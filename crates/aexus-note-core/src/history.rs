@@ -3,7 +3,7 @@ use crate::util::{new_id, now, optional_str, required_str};
 use crate::{Error, Result};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, Row};
 use serde_json::{json, Value};
 
 pub fn execute(conn: &Connection, op: &str, p: &Value) -> Result<Value> {
@@ -26,33 +26,47 @@ fn version_id(p: &Value) -> Result<&str> {
         .ok_or_else(|| Error::Message("Missing versionId.".into()))
 }
 
+const VERSION_QUERY: &str =
+    "SELECT v.id,v.note_id,v.title,v.document_json,v.plain_text,v.reason,v.created_at,n.is_locked
+     FROM note_versions v JOIN notes n ON n.id=v.note_id";
+
 fn list(conn: &Connection, id: &str) -> Result<Value> {
-    let note = crate::notes::summary(conn,id)?;
-    if note["isLocked"].as_bool()==Some(true) { return Ok(json!([])); }
-    let ids = {
-        let mut statement = conn.prepare("SELECT id FROM note_versions WHERE note_id=? ORDER BY created_at DESC,id")?;
-        let rows = statement.query_map([id],|row| row.get::<_,String>(0))?;
-        rows.collect::<rusqlite::Result<Vec<_>>>()?
-    };
-    let versions = ids.iter().map(|id| version(conn,id)).collect::<Result<Vec<_>>>()?;
+    // Distinguish a missing note from an empty history. Enforce visibility
+    // again in the query that actually reads the snapshots.
+    if crate::crypto::is_locked(conn,id)? { return Ok(json!([])); }
+    let mut statement = conn.prepare_cached(&format!(
+        "{VERSION_QUERY} WHERE v.note_id=? AND n.is_locked=0 ORDER BY v.created_at DESC,v.id"
+    ))?;
+    let mut rows = statement.query([id])?;
+    let mut versions = Vec::new();
+    while let Some(row) = rows.next()? {
+        versions.push(decode_version(row)?);
+    }
     Ok(Value::Array(versions))
 }
 
 fn version(conn: &Connection, id: &str) -> Result<Value> {
-    let row = conn.query_row(
-        "SELECT id,note_id,title,document_json,plain_text,reason,created_at FROM note_versions WHERE id=?",
-        [id], |row| Ok((
-            row.get::<_,String>(0)?,row.get::<_,String>(1)?,row.get::<_,String>(2)?,
-            crate::notes::blob_column(row,3)?.unwrap_or_default(),row.get::<_,String>(4)?,
-            row.get::<_,String>(5)?,row.get::<_,f64>(6)?
-        )),
-    ).optional()?.ok_or_else(|| Error::Message(format!("Note version not found: {id}")))?;
-    let note = crate::notes::summary(conn,&row.1)?;
-    if note["isLocked"].as_bool()==Some(true) { return Err(Error::Message("Version history is unavailable while the note is locked.".into())); }
-    let document: Value = serde_json::from_slice(&row.3)?;
+    let mut statement = conn.prepare_cached(&format!("{VERSION_QUERY} WHERE v.id=?"))?;
+    let mut rows = statement.query([id])?;
+    let row = rows.next()?.ok_or_else(|| Error::Message(format!("Note version not found: {id}")))?;
+    decode_version(row)
+}
+
+fn decode_version(row: &Row<'_>) -> Result<Value> {
+    if row.get::<_,bool>(7)? {
+        return Err(Error::Message("Version history is unavailable while the note is locked.".into()));
+    }
+    let bytes = crate::notes::blob_column(row,3)?.unwrap_or_default();
+    let document: Value = serde_json::from_slice(&bytes)?;
     crate::document::validate(&document)?;
-    Ok(json!({"id":row.0,"noteId":row.1,"title":row.2,"document":document,
-        "documentJSON":STANDARD.encode(&row.3),"plainText":row.4,"reason":row.5,"createdAt":row.6}))
+    let mut version = json!({
+        "id":row.get::<_,String>(0)?, "noteId":row.get::<_,String>(1)?,
+        "title":row.get::<_,String>(2)?, "plainText":row.get::<_,String>(4)?,
+        "reason":row.get::<_,String>(5)?, "createdAt":row.get::<_,f64>(6)?
+    });
+    version["document"] = document;
+    version["documentJSON"] = Value::String(STANDARD.encode(bytes));
+    Ok(version)
 }
 
 fn snapshot(conn: &Connection, id: &str, reason: &str) -> Result<Value> {
@@ -75,6 +89,7 @@ fn restore(conn: &Connection, p: &Value) -> Result<Value> {
     if let Ok(requested) = note_id(p) {
         if requested != id { return Err(Error::Message("The version does not belong to this note.".into())); }
     }
+    crate::workspace::input::check(conn,p,"note",id)?;
     snapshot(conn,id,"Before Restore")?;
     crate::notes::write_content(conn,id,&old["document"],true)?;
     crate::notes::get(conn,id)

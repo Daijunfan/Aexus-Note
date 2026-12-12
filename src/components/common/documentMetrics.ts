@@ -67,6 +67,11 @@ export function graphemeCount(text: string): number {
 
 /** Swift splits at whitespace Characters; it does not perform language segmentation. */
 export function textCounts(text: string): DocumentCounts {
+  // Plain ASCII, Han and punctuation have one grapheme per code unit.
+  // Keep combining marks, emoji, CRLF and other scripts on the Unicode path.
+  if (!/[^\x00-\x7f\u3000-\u3029\u3400-\u9fff\uff01-\uff60]|\r\n/u.test(text)) {
+    return { wordCount: text.match(/\S+/gu)?.length ?? 0, characterCount: text.length };
+  }
   let wordCount = 0, characterCount = 0, inWord = false;
   for (const { segment } of characters(text)) {
     characterCount += 1;
@@ -76,6 +81,19 @@ export function textCounts(text: string): DocumentCounts {
   return { wordCount, characterCount };
 }
 
+// The footer, inspector and history share the same immutable editor snapshot.
+const projections = new WeakMap<object, DocumentCounts & { text: string }>();
+export function documentMetrics(document: unknown) {
+  const key = document && typeof document === 'object' ? document : undefined;
+  const existing = key && projections.get(key);
+  if (existing) return existing;
+  const text = documentText(document);
+  const projection = { ...textCounts(text), text };
+  if (key) projections.set(key, projection);
+  return projection;
+}
+
 export function documentCounts(document: unknown): DocumentCounts {
-  return textCounts(documentText(document));
+  const { wordCount, characterCount } = documentMetrics(document);
+  return { wordCount, characterCount };
 }

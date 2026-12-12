@@ -6,7 +6,7 @@ import { ArrowDown, ArrowUp, Copy, Trash2 } from "lucide-react";
 import { registerWorkspaceCommand, registerWorkspaceFlush, useWorkspaceStore, withWorkspaceWriteBarrier } from "../../store";
 import { notifyNoteEditorSettled, registerNoteEditorProbe } from "../../store/workspace";
 import { BlockSegment } from "./BlockSegments";
-import { runEditorCommand, selectedParagraphs } from "./commands";
+import { headingFoldLevel, runEditorCommand, selectedParagraphs } from "./commands";
 import { insertSegmentsAtSelection, mergeAdjacentRichText, rememberInsertion, segmentKey } from "./documentEditing";
 import { FindBar } from "./FindBar";
 import { FormatPanel, LinkPanel, TaskPanel } from "./EditorPanels";
@@ -118,19 +118,25 @@ function NoteEditorSession(props: NoteEditorProps) {
     if (!editor || editor.isDestroyed) return undefined;
     return { segmentId: id, from: editor.state.selection.from, to: editor.state.selection.to };
   };
-  const restoreSelection = (selection?: SavedSelection) => {
+  const pendingSelection = useRef<SavedSelection | null>(null);
+  const restoreSelection = useCallback((selection?: SavedSelection) => {
+    focusAfterMount.current = null;
+    pendingSelection.current = selection ?? null;
     if (!selection) return;
+    activeId.current = selection.segmentId;
     requestAnimationFrame(() => {
-      if (!mounted.current) return;
+      if (!mounted.current || pendingSelection.current !== selection) return;
       const editor = registry.current.get(selection.segmentId);
-      if (!editor || editor.isDestroyed || !editor.isEditable || !visible()) return;
+      // Undo can recreate a segment. Its ready callback will retry once mounted.
+      if (!editor || editor.isDestroyed) return;
+      pendingSelection.current = null;
+      if (!editor.isEditable || !visible() || isAnySegmentComposing() || activeId.current !== selection.segmentId) return;
       const max = Math.max(1, editor.state.doc.content.size - 1);
       const from = Math.max(1, Math.min(max, selection.from));
       const to = Math.max(1, Math.min(max, selection.to));
-      editor.commands.focus();
-      editor.commands.setTextSelection({ from, to });
+      editor.chain().focus().setTextSelection({ from, to }).run();
     });
-  };
+  }, [registry, isAnySegmentComposing]);
   const apply = (next: DecodedDocument, group = "", recordHistory = true, beforeSelection?: SavedSelection) => {
     if (latest.current.readOnly || !current.current.valid) return;
     let nextKey: string | null = null;
@@ -183,6 +189,7 @@ function NoteEditorSession(props: NoteEditorProps) {
     flushAllSegments();
     let id = activeId.current;
     if (editor) id = Array.from(registry.current).find(([, instance]) => instance === editor)?.[0] ?? id;
+    const beforeSelection = captureSelection();
     const next = insertSegmentsAtSelection(current.current.segments, id, editor, segments, spliceAtParagraphBoundary);
     if (focusTrailing && next.focusId) {
       const target = { segmentId: next.focusId, paragraphIndex: next.focusParagraphIndex, edge: next.focusEdge };
@@ -198,7 +205,7 @@ function NoteEditorSession(props: NoteEditorProps) {
         }
       });
     }
-    apply({ ...current.current, segments: next.segments });
+    apply({ ...current.current, segments: next.segments }, "", true, beforeSelection);
     return true;
   };
   const importFiles = async (files: File[]) => {
@@ -355,20 +362,22 @@ function NoteEditorSession(props: NoteEditorProps) {
     };
   }, []);
   useEffect(() => registerWorkspaceFlush(() => {
-    if (composing.current || Array.from(registry.current.values()).some(editor => !editor.isDestroyed && editor.view.composing)) throw new Error(editorText("输入法正在组合文字，请完成输入后重试。", "Finish the current text composition before continuing."));
+    if (isAnySegmentComposing()) throw new Error(editorText("输入法正在组合文字，请完成输入后重试。", "Finish the current text composition before continuing."));
     if (pendingImports.current) throw new Error(editorText("附件正在保存，请完成后重试。", "Wait for the attachment to finish saving."));
     if (audioDraftRef.current) throw new Error(editorText("请先完成或取消新录音，再切换或关闭笔记。", "Finish or cancel the new recording before switching or closing the note."));
     flushAllSegments();
-  }, { priority: -10 }), [flushAllSegments]);
+  }, { priority: -10 }), [flushAllSegments, isAnySegmentComposing]);
   const ready = useCallback((id: string, editor: Editor) => {
     const unregister = registry.register(id, editor);
-    if (focusAfterMount.current?.segmentId === id) {
+    if (pendingSelection.current?.segmentId === id) {
+      restoreSelection(pendingSelection.current);
+    } else if (focusAfterMount.current?.segmentId === id) {
       const target = focusAfterMount.current;
       focusAfterMount.current = null; activeId.current = id;
       requestAnimationFrame(() => focusSegmentTarget(id, editor, target.paragraphIndex, target.edge));
     }
     return unregister;
-  }, [registry, focusSegmentTarget]);
+  }, [registry, focusSegmentTarget, restoreSelection]);
   const scrollToTarget = useCallback((targetId: string): boolean => {
     if (!targetId || !visible()) return false;
     const segment = Array.from(host.current?.querySelectorAll<HTMLElement>("[data-segment-id]") ?? []).find(element => element.dataset.segmentId === targetId);
@@ -378,14 +387,21 @@ function NoteEditorSession(props: NoteEditorProps) {
     }
     for (const editor of registry.current.values()) {
       if (editor.isDestroyed) continue;
-      const tr = editor.state.tr;
+      const ancestors: { level: number; pos: number }[] = [];
       let found = false;
       editor.state.doc.forEach((node, pos) => {
+        if (found) return;
+        const level = headingFoldLevel(node.attrs.style);
+        if (level) while (ancestors.length && ancestors[ancestors.length - 1].level >= level) ancestors.pop();
         if (node.attrs.id === targetId) found = true;
-        if (node.attrs.isCollapsed) tr.setNodeMarkup(pos, undefined, { ...node.attrs, isCollapsed: false });
+        else if (level && node.attrs.isCollapsed) ancestors.push({ level, pos });
       });
       if (!found) continue;
-      if (tr.docChanged) editor.view.dispatch(tr.setMeta("addToHistory", false));
+      if (ancestors.length && editor.isEditable && !editor.view.composing) {
+        const tr = editor.state.tr;
+        for (const { pos } of ancestors) tr.setNodeAttribute(pos, "isCollapsed", false);
+        editor.view.dispatch(tr.setMeta("addToHistory", false));
+      }
       requestAnimationFrame(() => {
         if (editor.isDestroyed) return;
         const element = Array.from(editor.view.dom.querySelectorAll<HTMLElement>("[data-paragraph-id]")).find(node => node.dataset.paragraphId === targetId);
@@ -395,12 +411,11 @@ function NoteEditorSession(props: NoteEditorProps) {
     }
     return false;
   }, []);
-  const signature = jsonKey(document.segments);
   useEffect(() => {
     const target = props.scrollTargetId ?? "";
     if (lastScrollTarget.current.requested !== target) lastScrollTarget.current = { requested: target, resolved: false };
     if (target && !lastScrollTarget.current.resolved) lastScrollTarget.current.resolved = scrollToTarget(target);
-  }, [props.scrollTargetId, editors, signature, scrollToTarget]);
+  }, [props.scrollTargetId, editors, document.segments, scrollToTarget]);
   useEffect(() => {
     const onCommand = (event: Event) => {
       const detail = (event as CustomEvent<EditorCommandDetail>).detail;
@@ -432,13 +447,23 @@ function NoteEditorSession(props: NoteEditorProps) {
   }, [scrollToTarget]);
   const linesBefore = useMemo(() => {
     const all: string[] = [], result = new Map<string, string[]>();
-    document.segments.forEach((value, index) => {
-      result.set(segmentKey(value, index), [...all]);
+    if (props.enableMathNotes === false) return result;
+    // Only assignments influence subsequent math segments. Avoid reading the
+    // final segment (the entire document for ordinary text-only notes).
+    const rich = document.segments.flatMap((value, index) => {
       const segment = readSegment(value);
-      if (segment.kind === "richText") all.push(...array(segment.data.paragraphs).map(paragraphText));
+      return segment.kind === "richText" ? [{ id: segmentKey(value, index), paragraphs: segment.data.paragraphs }] : [];
+    });
+    rich.forEach(({ id, paragraphs }, index) => {
+      if (all.length) result.set(id, all.slice());
+      if (index === rich.length - 1) return;
+      for (const paragraph of array(paragraphs)) {
+        const line = paragraphText(paragraph);
+        if (line.includes("=")) all.push(line);
+      }
     });
     return result;
-  }, [document.segments]);
+  }, [document.segments, props.enableMathNotes]);
   const metrics = resolveTypography({ defaultFontSize: props.fontSize, zoomScale: props.zoom });
   const pixel = (value: number) => value + "px";
   const style = {

@@ -28,10 +28,10 @@ button:disabled { cursor: default; opacity: .45; }
 .ax-dropdown {
   --ax-menu-accent: var(--ax-workspace-accent, #007aff);
   --ax-menu-selected: 6.5%;
-  position: fixed; z-index: 1100; box-sizing: border-box; padding: 5px;
+  position: fixed; z-index: 1100; box-sizing: border-box; padding: 6px;
   color: var(--ax-text, #1d1d1f); background: var(--menu-bg, var(--ax-editor-bg, #fff));
-  border: 0; border-radius: 10px; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain;
-  box-shadow: inset 0 0 0 .85px var(--menu-border, var(--ax-divider)), var(--menu-shadow);
+  border: 0; border-radius: 11px; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain;
+  box-shadow: inset 0 0 0 .75px var(--menu-border, var(--ax-divider)), var(--menu-shadow);
   font: 13px/1.25 var(--ax-font-family, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
 }
 [data-resolved-theme="dark"] .ax-dropdown { --ax-menu-selected: 10%; }

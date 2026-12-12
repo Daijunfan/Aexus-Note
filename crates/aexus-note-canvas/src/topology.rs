@@ -50,33 +50,25 @@ fn parse(payload: &Value) -> Result<Value, String> {
     let mut drafts = HashMap::new();
     let mut edge_drafts = Vec::new();
     let mut diagnostics = Vec::new();
-    let connectors = [
-        ("<-.->", "dashed", "bidirectional"),
-        ("-.->", "dashed", "directed"),
-        ("-.-", "dashed", "undirected"),
-        ("<->", "solid", "bidirectional"),
-        ("-->", "solid", "directed"),
-        ("->", "solid", "directed"),
-        ("--", "solid", "undirected"),
-    ];
     for (index, raw) in text.lines().enumerate() {
         let line = syntax::strip_comment(raw).trim();
         if line.is_empty() {
             continue;
         }
-        let lower = line.to_lowercase();
-        if lower.starts_with("graph ") || lower.starts_with("flowchart ") {
+        let (head, rest) = line.split_once(' ').unwrap_or((line, ""));
+        let keyword = if syntax::starts_edge(rest) { "" } else { head };
+        if !rest.is_empty() && (keyword.eq_ignore_ascii_case("graph") || keyword.eq_ignore_ascii_case("flowchart")) {
             continue;
         }
-        if lower == "map" || lower.starts_with("map ") {
-            let rest = line[3..].trim();
+        if keyword.eq_ignore_ascii_case("map") {
+            let rest = rest.trim();
             if let Some(value) = syntax::quoted(rest).or_else(|| (!rest.is_empty()).then(|| rest.to_owned())) {
                 title = Some(value);
             }
             continue;
         }
-        if lower.starts_with("node ") {
-            if let Some(draft) = syntax::node_declaration(&line[5..]) {
+        if keyword.eq_ignore_ascii_case("node") && !rest.is_empty() {
+            if let Some(draft) = syntax::node_declaration(rest) {
                 if !drafts.contains_key(&draft.code) {
                     order.push(draft.code.clone());
                 }
@@ -86,10 +78,7 @@ fn parse(payload: &Value) -> Result<Value, String> {
             }
             continue;
         }
-        let connector = connectors.iter().find_map(|&(token, style, arrow)| {
-            line.find(token).map(|offset| (offset, token.len(), style, arrow))
-        });
-        if let Some((offset, length, style, arrow)) = connector {
+        if let Some((offset, length, style, arrow)) = syntax::connector(line) {
             let (target, label) = syntax::target_and_label(line[offset + length..].trim());
             match (syntax::endpoint(&line[..offset]), syntax::endpoint(target)) {
                 (Some((source, source_title)), Some((target, target_title))) => {
@@ -110,23 +99,34 @@ fn parse(payload: &Value) -> Result<Value, String> {
         return Err(json!({"diagnostics":diagnostics}).to_string());
     }
     let existing_nodes: Vec<Node> = match payload.get("existingMap").and_then(|map| map.get("nodes")) {
-        Some(value) => serde_json::from_value(value.clone()).map_err(|error| format!("Invalid existing topology nodes: {error}"))?,
+        Some(value) => serde::Deserialize::deserialize(value).map_err(|error| format!("Invalid existing topology nodes: {error}"))?,
         None => Vec::new(),
     };
-    let existing: HashMap<_, _> = existing_nodes.iter().map(|node| (node.code.to_lowercase(), node)).collect();
-    let mut nodes = Vec::new();
-    let mut node_ids = HashMap::new();
-    let mut missing_positions = HashSet::new();
+    // Reserve exact names before the case-insensitive fallback. A and a must
+    // never inherit the same UUID or detached note, even if declared in reverse.
+    let mut exact = HashMap::new();
+    let mut folded = HashMap::new();
+    for node in &existing_nodes {
+        if drafts.contains_key(&node.code) {
+            exact.insert(node.code.as_str(), node);
+        } else {
+            folded.entry(node.code.to_lowercase()).and_modify(|slot| *slot = None).or_insert(Some(node));
+        }
+    }
+    let mut nodes = Vec::with_capacity(order.len());
+    let mut indices = HashMap::with_capacity(order.len());
+    let mut missing_positions = Vec::new();
     let mut detached_ids = Vec::new();
     for code in order {
         let Some(draft) = drafts.remove(&code) else { continue };
-        let previous = existing.get(&code.to_lowercase()).copied();
+        let previous = exact.get(code.as_str()).copied()
+            .or_else(|| folded.remove(&code.to_lowercase()).flatten());
         let id = previous.map_or_else(new_id, |node| node.id.clone());
         let binding = resolve_binding(&draft, previous, payload, &id, &mut detached_ids);
         if draft.x.is_none() || draft.y.is_none() {
-            missing_positions.insert(nodes.len());
+            missing_positions.push(nodes.len());
         }
-        node_ids.insert(code, id.clone());
+        indices.insert(code, nodes.len());
         nodes.push(Node {
             id, code: draft.code, title: draft.title,
             x: draft.x.unwrap_or(0.0), y: draft.y.unwrap_or(0.0),
@@ -134,28 +134,41 @@ fn parse(payload: &Value) -> Result<Value, String> {
             note_binding: binding,
         });
     }
-    let mut edges = Vec::new();
+    // Edge colors have no syntax in Topology Code. Preserve the metadata of
+    // unchanged edges when applying source to an existing map.
+    let prior: HashMap<_, _> = payload.get("existingMap").and_then(|map| map.get("edges"))
+        .and_then(Value::as_array).into_iter().flatten().filter_map(|edge| {
+            let source = edge.get("sourceNodeId")?.as_str()?;
+            let target = edge.get("targetNodeId")?.as_str()?;
+            let label = edge.get("label").and_then(Value::as_str).unwrap_or("").trim();
+            Some(((source, target, label), edge))
+        }).collect();
+    let mut edges = Vec::with_capacity(edge_drafts.len());
+    let mut endpoints = Vec::new();
     let mut seen = HashSet::new();
     for edge in edge_drafts {
-        let (Some(source), Some(target)) = (node_ids.get(&edge.source), node_ids.get(&edge.target)) else { continue };
-        let key = (source.clone(), target.clone(), edge.label.clone());
-        if source == target || !seen.insert(key) {
+        let (Some(&from), Some(&to)) = (indices.get(&edge.source), indices.get(&edge.target)) else { continue };
+        if from == to || !seen.insert((from, to, edge.label.clone())) {
             continue;
         }
+        if !missing_positions.is_empty() { endpoints.push((from, to)); }
+        let source = &nodes[from].id;
+        let target = &nodes[to].id;
+        let previous = prior.get(&(source.as_str(), target.as_str(), edge.label.as_str())).copied();
+        let id = previous.and_then(|value| value.get("id")?.as_str()).map_or_else(new_id, str::to_owned);
+        let color_hex = previous.and_then(|value| value.get("colorHex")?.as_str()).map(str::to_owned);
         edges.push(Edge {
-            id: new_id(), source_node_id: source.clone(), target_node_id: target.clone(),
+            id, source_node_id: source.clone(), target_node_id: target.clone(),
             label: edge.label, style: edge.style.to_owned(), arrow_style: edge.arrow.to_owned(),
-            color_hex: None,
+            color_hex,
         });
     }
     if !missing_positions.is_empty() {
-        let ids: Vec<_> = nodes.iter().map(|node| node.id.clone()).collect();
-        let endpoints: Vec<_> = edges.iter().map(|edge| (edge.source_node_id.clone(), edge.target_node_id.clone())).collect();
-        for (index, (x, y)) in layout::positions(&ids, &endpoints).into_iter().enumerate() {
-            if missing_positions.contains(&index) {
-                nodes[index].x = x;
-                nodes[index].y = y;
-            }
+        let positions = layout::positions(nodes.len(), endpoints);
+        for index in missing_positions {
+            let (x, y) = positions[index];
+            nodes[index].x = x;
+            nodes[index].y = y;
         }
     }
     Ok(json!({"title":title,"nodes":nodes,"edges":edges,"nodeIdsNeedingDetachedNote":detached_ids}))
@@ -187,10 +200,28 @@ fn resolve_binding(draft: &Draft, previous: Option<&Node>, payload: &Value, id: 
 fn serialize(payload: &Value) -> Result<Value, String> {
     let map = payload.get("map").or_else(|| payload.get("document")).unwrap_or(payload);
     let title = map.get("title").and_then(Value::as_str).unwrap_or("");
-    let nodes: Vec<Node> = serde_json::from_value(map.get("nodes").cloned().unwrap_or_else(|| json!([])))
-        .map_err(|error| format!("Invalid topology nodes: {error}"))?;
-    let edges: Vec<Edge> = serde_json::from_value(map.get("edges").cloned().unwrap_or_else(|| json!([])))
-        .map_err(|error| format!("Invalid topology edges: {error}"))?;
+    let nodes: Vec<Node> = map.get("nodes").map(serde::Deserialize::deserialize).transpose()
+        .map_err(|error| format!("Invalid topology nodes: {error}"))?.unwrap_or_default();
+    let edges: Vec<Edge> = map.get("edges").map(serde::Deserialize::deserialize).transpose()
+        .map_err(|error| format!("Invalid topology edges: {error}"))?.unwrap_or_default();
+    // The inverse resolver is keyed by exact title and cannot distinguish
+    // duplicates. Use the existing note-id syntax for ambiguous references.
+    let titles = payload.get("noteTitlesById").and_then(Value::as_object);
+    let mut title_counts = HashMap::new();
+    if let Some(titles) = titles {
+        for node in &nodes {
+            if let Binding::LinkedNote { note_id } = &node.note_binding {
+                if let Some(title) = titles.get(note_id).and_then(Value::as_str) {
+                    title_counts.insert(title, 0usize);
+                }
+            }
+        }
+        if !title_counts.is_empty() {
+            for title in titles.values().filter_map(Value::as_str) {
+                if let Some(count) = title_counts.get_mut(title) { *count += 1; }
+            }
+        }
+    }
     let mut lines = vec![format!("map \"{}\"", syntax::escape(title))];
     let mut codes = HashMap::new();
     let mut used = HashSet::new();
@@ -216,8 +247,9 @@ fn serialize(payload: &Value) -> Result<Value, String> {
         match &node.note_binding {
             Binding::None => {}
             Binding::LinkedNote { note_id } => {
-                let title = payload.get("noteTitlesById").and_then(|map| map.get(note_id))
-                    .and_then(Value::as_str).map(str::trim).filter(|title| !title.is_empty());
+                let title = titles.and_then(|map| map.get(note_id)).and_then(Value::as_str)
+                    .filter(|&title| !title.is_empty() && title.trim() == title
+                        && !title.contains(['\r', '\n']) && title_counts.get(title) == Some(&1));
                 attributes.push(match title {
                     Some(title) => format!("note: \"{}\"", syntax::escape(title)),
                     None => format!("note-id: {note_id}"),

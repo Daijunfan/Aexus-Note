@@ -106,17 +106,18 @@ pub(crate) fn list(conn:&Connection,options:&Value)->Result<Vec<Value>>{
     let query=string(options,"query").unwrap_or("").trim().to_lowercase();
     let mut result=Vec::new();
     for mut page in pages {
-        let text=blocks::plain_text(&array(&page,"blocks"));
+        let block_list=page["blocks"].as_array().map(Vec::as_slice).unwrap_or_default();
+        let text=blocks::plain_text(block_list);
         if !query.is_empty() && !string(&page,"title").unwrap_or("").to_lowercase().contains(&query) &&
             !text.to_lowercase().contains(&query) {continue;}
         let collapsed=text.split_whitespace().collect::<Vec<_>>().join(" ");
-        let mut snippet=collapsed.graphemes(true).take(140).collect::<String>();
-        if collapsed.graphemes(true).count()>140{snippet.push('…');}
-        let block_list=array(&page,"blocks");
-        let stats=blocks::stats(&block_list);
-        let headings=blocks::headings(&block_list);
+        let mut graphemes=collapsed.graphemes(true);
+        let mut snippet=graphemes.by_ref().take(140).collect::<String>();
+        if graphemes.next().is_some(){snippet.push('…');}
+        let stats=blocks::stats(block_list,&text);
+        let headings=blocks::headings(block_list);
         if let Some(map)=page.as_object_mut(){map.remove("blocks");}
-        page["snippet"]=json!(snippet); page["plainText"]=json!(text);
+        page["snippet"]=Value::String(snippet); page["plainText"]=Value::String(text);
         page["stats"]=stats; page["headings"]=headings;
         result.push(page);
     }

@@ -22,7 +22,7 @@ import type { TaskTarget } from "./extensions";
 import { FindHighlights } from "./find";
 import { SyntaxHighlighting, syntaxKey } from "./syntax";
 import { MathNotes, mathNotesKey } from "./mathNotes";
-import { headingLevel, isList, array, isRecord, jsonKey, newId, noteDestination, number, readSegment, record, safeColor, text } from "./model";
+import { headingLevel, isList, array, isRecord, jsonKey, makeParagraph, makeRun, newId, noteDestination, number, paragraphText, readSegment, record, safeColor, text } from "./model";
 import { insertInlineLink, setRunStyle, updateParagraphs } from "./commands";
 import { looksLikeMarkdownOrLaTeX, parseMarkdownDocument } from "./markdown";
 import { BREAK_HISTORY_META, matchSmartTrigger } from "./smartInput";
@@ -32,7 +32,7 @@ import { useLanguage } from "../common/useLanguage";
 import { editorText } from "./localization";
 import { categoryIcon } from "./taskCategories";
 import type { SmartMenuItem } from "./SmartMenu";
-import type { EditorCommandName, NoteEditorProps } from "./types";
+import type { EditorCommandName, JsonRecord, NoteEditorProps } from "./types";
 
 const CLIPBOARD_TYPE = "com.aexus.notes.paragraphs";
 export interface SegmentFlushHandle {
@@ -86,7 +86,68 @@ function freshParagraphIds(paragraphs: unknown[]): unknown[] {
   });
 }
 
+// Parse into an inert template. Only text and the supported inline flags enter
+// the note. Never mount clipboard DOM or copy CSS, event handlers or resources.
+function clipboardHtml(html: string) {
+  if (!html || html.length > 2_000_000) return null;
+  const template = document.createElement("template");
+  try { template.innerHTML = html; } catch { return null; }
+  const blocks = new Set(["P", "DIV", "LI", "UL", "OL", "BLOCKQUOTE", "PRE", "H1", "H2", "H3", "H4", "H5", "H6", "SECTION", "ARTICLE", "TR"]);
+  const skip = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE", "META", "LINK", "HEAD", "TITLE", "IFRAME", "OBJECT", "EMBED", "IMG", "SVG", "MATH", "AUDIO", "VIDEO"]);
+  const traits: Record<string, string> = {
+    STRONG: "isBold", B: "isBold", EM: "isItalic", I: "isItalic", U: "isUnderline",
+    S: "isStrikethrough", STRIKE: "isStrikethrough", DEL: "isStrikethrough", CODE: "isInlineCode",
+  };
+  const paragraphs: JsonRecord[] = [];
+  let runs: JsonRecord[] = [];
+  let formatted = false, invalid = false, count = 0;
+  const endLine = (force = false) => {
+    if (!force && !runs.length) return;
+    paragraphs.push(makeParagraph("body", "", { runs: runs.length ? runs : [makeRun()] }));
+    runs = [];
+  };
+  const walk = (node: Node, marks: JsonRecord, depth: number, pre: boolean): void => {
+    if (++count > 50_000 || depth > 80) { invalid = true; return; }
+    if (node.nodeType === Node.TEXT_NODE) {
+      const raw = (node.nodeValue ?? "").replace(/\r\n?/g, "\n").replace(/\uFFFC/g, "");
+      const lines = pre ? raw.split("\n") : [raw.replace(/[ \t\n\f]+/g, " ")];
+      if (lines.length > 50_000 - count) { invalid = true; return; }
+      count += lines.length - 1;
+      for (let i = 0; i < lines.length; ++i) {
+        if (i) endLine(true);
+        const value = !pre && !runs.length ? lines[i].replace(/^ +/, "") : lines[i];
+        if (!value) continue;
+        if (Object.keys(marks).length) formatted = true;
+        runs.push(makeRun(value, marks));
+      }
+      return;
+    }
+    if (node.nodeType !== Node.ELEMENT_NODE) return;
+    const el = node as Element;
+    const tag = el.localName.toUpperCase();
+    if (skip.has(tag) || el.hasAttribute("hidden") || el.namespaceURI !== "http://www.w3.org/1999/xhtml") return;
+    if (tag === "BR") { endLine(true); return; }
+    const block = blocks.has(tag);
+    if (block) endLine();
+    const trait = traits[tag];
+    const next = trait ? { ...marks, [trait]: true } : marks;
+    for (const child of el.childNodes) {
+      walk(child, next, depth + 1, pre || tag === "PRE");
+      if (invalid) return;
+    }
+    if (block) endLine();
+  };
+  for (const child of template.content.childNodes) {
+    walk(child, {}, 0, false);
+    if (invalid) return null;
+  }
+  endLine();
+  if (!paragraphs.length) return null;
+  return { paragraphs, formatted, plain: paragraphs.map(paragraphText).join("\n"), root: template.content };
+}
+
 function insertPlainMultiline(editor: Editor, plain: string) {
+  if (!plain || editor.isDestroyed || !editor.isEditable || editor.view.composing) return;
   const { $from } = editor.state.selection;
   const lines = plain.split("\n");
   if (lines.length <= 1) {
@@ -187,7 +248,7 @@ export function RichTextSegment(props: RichTextSegmentProps) {
   const updateTrigger = (editor: Editor, allowOpening: boolean) => {
     if (!allowOpening && !triggerRef.current) return;
     const next = matchSmartTrigger(editor.view);
-    if (!next) { closeTrigger(); return; }
+    if (!next) { if (triggerRef.current) closeTrigger(); return; }
     if (next.kind !== triggerRef.current?.kind || next.query !== triggerRef.current?.query) {
       setSelected(0); selectedRef.current = 0;
     }
@@ -306,7 +367,9 @@ export function RichTextSegment(props: RichTextSegmentProps) {
                 preDocSelection.current = { from: tr.selection.from, to: tr.selection.to };
                 return null;
               }
-              if (tr.docChanged) {
+              // Run-ID repair and math marks are appended to the original edit.
+              // They see the post-edit selection and must not overwrite its undo anchor.
+              if (tr.docChanged && !tr.getMeta("appendedTransaction")?.docChanged) {
                 const prevSel = { from: oldState.selection.from, to: oldState.selection.to };
                 if (tr.getMeta(BREAK_HISTORY_META) === true) {
                   if ((pendingEmitTimer.current !== null || (lastEmittedPmDoc.current && lastEmittedPmDoc.current !== oldState.doc)) && !pendingPreBreak.current) {
@@ -326,9 +389,13 @@ export function RichTextSegment(props: RichTextSegmentProps) {
   ], [props.noteId, props.segmentId, props.markdown, props.mathNotes, props.sortChecked]);
 
   const editor = useEditor({
-    extensions, content: paragraphsToTipTap(props.paragraphs), editable: !props.readOnly,
+    extensions, editable: !props.readOnly,
+    // useEditor reads these options when creating an instance. Subsequent
+    // content changes are reconciled below, after checking the live draft.
+    get content() { return paragraphsToTipTap(props.paragraphs); },
     immediatelyRender: false, shouldRerenderOnTransaction: false, enableInputRules: false, enablePasteRules: false,
-    onCreate: ({ editor: instance }) => {
+    // Tiptap defers onCreate. A quick switch can flush before that timer fires.
+    onMount: ({ editor: instance }) => {
       editorRef.current = instance;
       lastEmittedPmDoc.current = instance.state.doc;
       const sel = { from: instance.state.selection.from, to: instance.state.selection.to };
@@ -395,7 +462,7 @@ export function RichTextSegment(props: RichTextSegmentProps) {
           return true;
         },
         cut: (view, event) => {
-          if (!view.editable || view.state.selection.empty || !event.clipboardData) return false;
+          if (!view.editable || view.composing || view.state.selection.empty || !event.clipboardData) return false;
           const content = view.state.selection.content().content.toJSON() as JSONContent[] | null;
           const paragraphs = tipTapToParagraphs({ type: "doc", content: content ?? [] });
           const plain = view.state.doc.textBetween(view.state.selection.from, view.state.selection.to, "\n", node => text(record(node.attrs.raw).text));
@@ -411,59 +478,76 @@ export function RichTextSegment(props: RichTextSegmentProps) {
         const internal = clipboard.getData(CLIPBOARD_TYPE);
         if (internal) {
           try {
-            const payload = record(JSON.parse(internal) as unknown);
-            const paragraphs = freshParagraphIds(array(payload.paragraphs));
+            const raw: unknown = JSON.parse(internal);
+            const payload = record(raw);
+            const paragraphs = freshParagraphIds(Array.isArray(raw) ? raw : array(payload.paragraphs));
             if (paragraphs.length) {
-              const content = paragraphsToTipTap(paragraphs).content ?? [];
               if (view.state.selection.$from.parent.attrs.style === "monostyled") {
-                insertPlainMultiline(instance, paragraphs.map(paragraph => array(record(paragraph).runs).map(run => text(record(run).text)).join("")).join("\n"));
-              } else instance.commands.insertContent(payload.isInlineFragment === true && content.length === 1 ? content[0].content ?? [] : content);
+                const code = paragraphs.map(paragraph => array(record(paragraph).runs).map(run => text(record(run).text)).join("")).join("\n");
+                insertPlainMultiline(instance, payload.endsWithNewline === true && !code.endsWith("\n") ? code + "\n" : code);
+              } else {
+                const content = paragraphsToTipTap(paragraphs).content ?? [];
+                const inline = (Array.isArray(raw) || payload.isInlineFragment === true) && content.length === 1;
+                instance.chain().insertContent(inline ? content[0].content ?? [] : content).setMeta(BREAK_HISTORY_META, true).run();
+              }
               event.preventDefault(); return true;
             }
           } catch { /* A foreign or old clipboard payload falls through to clean text. */ }
         }
         if (clipboard.files.length) { latest.current.onFiles(Array.from(clipboard.files)); event.preventDefault(); return true; }
+        const html = clipboard.getData("text/html");
         let plain = clipboard.getData("text/plain");
-        if (!plain && clipboard.getData("text/html")) plain = new DOMParser().parseFromString(clipboard.getData("text/html"), "text/html").body.textContent ?? "";
-        if (!plain) return false;
+        const codeBlock = view.state.selection.$from.parent.attrs.style === "monostyled";
+        const parsed = !plain || (!codeBlock && /<(?:a|strong|b|em|i|u|s|strike|del|code)\b/i.test(html)) ? clipboardHtml(html) : null;
+        if (!plain) plain = parsed?.plain ?? "";
+        if (!plain) {
+          if (!html) return false;
+          event.preventDefault(); return true;
+        }
         plain = plain.replace(/\r\n?/g, "\n").replace(/\uFFFC/g, "");
-        if (plain.endsWith("\n") && plain !== "\n" && !plain.slice(0, -1).includes("\n")) plain = plain.slice(0, -1);
-        if (view.state.selection.$from.parent.attrs.style === "monostyled") {
+        if (!plain || codeBlock) {
           insertPlainMultiline(instance, plain); event.preventDefault(); return true;
         }
+        if (plain.endsWith("\n") && plain !== "\n" && !plain.slice(0, -1).includes("\n")) plain = plain.slice(0, -1);
         // Preserve a copied note URL (or the label of one complete HTML link) without importing foreign markup.
         let noteURL = noteDestination(plain) ? plain.trim() : "";
-        const html = clipboard.getData("text/html");
-        if (!noteURL && html && /aexus(?:-notes?|-cross)?:\/\//i.test(html)) {
-          const body = new DOMParser().parseFromString(html, "text/html").body;
-          const anchors = body.querySelectorAll("a[href]");
-          if (anchors.length === 1 && anchors[0].textContent?.trim() === plain.trim() && body.textContent?.trim() === plain.trim()) {
+        if (!noteURL && parsed && /aexus(?:-notes?|-cross)?:\/\//i.test(html)) {
+          const anchors = parsed.root.querySelectorAll("a[href]");
+          if (anchors.length === 1 && anchors[0].textContent?.trim() === plain.trim() && parsed.plain.trim() === plain.trim()) {
             const href = anchors[0].getAttribute("href");
             if (href && noteDestination(href)) noteURL = href.trim();
           }
         }
         if (noteURL) {
-          instance.commands.insertContent({ type: "text", text: plain, marks: [{ type: "aexusLink", attrs: { target: { url: { _0: noteURL } } } }] });
+          instance.chain().insertContent({ type: "text", text: plain, marks: [{ type: "aexusLink", attrs: { target: { url: { _0: noteURL } } } }] })
+            .setMeta(BREAK_HISTORY_META, true).run();
           event.preventDefault(); return true;
         }
         const { $from, $to } = view.state.selection;
         const replacingEntireLine = $from.sameParent($to) && $from.parentOffset === 0 && $to.parentOffset === $to.parent.content.size;
         if (!latest.current.markdown || !looksLikeMarkdownOrLaTeX(plain, replacingEntireLine)) {
-          insertPlainMultiline(instance, plain);
+          // Prefer the system text if layout, hidden nodes or unsupported markup would change it.
+          if (parsed?.formatted && parsed.plain.replace(/\u00a0/g, " ") === plain.replace(/\u00a0/g, " ")) {
+            const content = paragraphsToTipTap(parsed.paragraphs).content ?? [];
+            const fragment = content.length === 1 ? content[0].content ?? [] : content;
+            if (fragment.length) instance.chain().insertContent(fragment).setMeta(BREAK_HISTORY_META, true).run();
+            else insertPlainMultiline(instance, plain);
+          } else insertPlainMultiline(instance, plain);
           event.preventDefault(); return true;
         }
         const segments = parseMarkdownDocument(plain, latest.current.notes);
         const nonRich = segments.some(segment => readSegment(segment).kind !== "richText");
+        const midSentence = !plain.includes("\n") && !replacingEntireLine && !!$from.parent.textContent.trim();
         if (nonRich) {
-          instance.commands.deleteSelection();
-          latest.current.onPasteSegments(segments, instance);
+          if (midSentence) insertPlainMultiline(instance, plain);
+          else latest.current.onPasteSegments(segments, instance);
         } else {
           const paragraphs = segments.flatMap(segment => array(readSegment(segment).data.paragraphs));
           const content = paragraphsToTipTap(paragraphs).content ?? [];
           const single = !plain.includes("\n") && content.length === 1;
-          if (single && !replacingEntireLine && $from.parent.textContent.trim()
-            && text(record(paragraphs[0]).style) !== "body") instance.commands.insertContent({ type: "text", text: plain });
-          else instance.commands.insertContent(single && text(record(paragraphs[0]).style) === "body" ? content[0].content ?? [] : content);
+          const inline = single && text(record(paragraphs[0]).style) === "body";
+          if (midSentence && !inline) insertPlainMultiline(instance, plain);
+          else instance.chain().insertContent(inline ? content[0].content ?? [] : content).setMeta(BREAK_HISTORY_META, true).run();
         }
         event.preventDefault(); return true;
       },
@@ -515,7 +599,10 @@ export function RichTextSegment(props: RichTextSegmentProps) {
   useEffect(() => {
     if (!editor || editor.isDestroyed || editor.view.composing
         || !props.isCurrentParagraphs(props.segmentId, props.paragraphs)) return;
-    if (props.paragraphs === lastEmittedParagraphs.current && lastEmittedPmDoc.current === editor.state.doc) {
+    // The parent can commit our previous flush after another local transaction
+    // (e.g. bold followed immediately by zoom, or a fresh IME commit). Never
+    // replace the newer live document with that echo. Discard clears the ref.
+    if (props.paragraphs === lastEmittedParagraphs.current && lastEmittedPmDoc.current !== null) {
       lastPropRef.current = props.paragraphs;
       lastProp.current = "";
       return;
@@ -525,7 +612,7 @@ export function RichTextSegment(props: RichTextSegmentProps) {
     lastPropRef.current = props.paragraphs;
     lastProp.current = key;
     const emittedKey = lastEmitted.current || (lastEmitted.current = jsonKey(lastEmittedParagraphs.current));
-    if (key === emittedKey && lastEmittedPmDoc.current === editor.state.doc) return;
+    if (key === emittedKey && lastEmittedPmDoc.current !== null) return;
     const wasFocused = editor.isFocused;
     const prevFrom = editor.state.selection.from;
     const prevTo = editor.state.selection.to;
@@ -668,8 +755,8 @@ export function RichTextSegment(props: RichTextSegmentProps) {
     if (!ran && navigator.clipboard?.writeText) {
       const docAtCopy = editor.state.doc;
       void navigator.clipboard.writeText(plain).then(() => {
-        if (!cut || editor.isDestroyed || !editor.isEditable || editor.state.doc !== docAtCopy) return;
-        editor.view.dispatch(editor.state.tr.delete(from, to).scrollIntoView());
+        if (!cut || editor.isDestroyed || !editor.isEditable || editor.view.composing || editor.state.doc !== docAtCopy) return;
+        editor.view.dispatch(editor.state.tr.delete(from, to).setMeta(BREAK_HISTORY_META, true).scrollIntoView());
       }).catch(() => {
         if (cut) latest.current.onError(editorText("无法写入剪贴板，已保留选中文本。", "Could not access the clipboard. Your selection was kept."));
       });
@@ -678,8 +765,10 @@ export function RichTextSegment(props: RichTextSegmentProps) {
   const pastePlain = () => {
     if (!editor || editor.isDestroyed || !editor.isEditable) return;
     if (navigator.clipboard?.readText) {
+      const { doc, selection } = editor.state;
       void navigator.clipboard.readText().then(raw => {
-        if (!raw || editor.isDestroyed || !editor.isEditable) return;
+        if (!raw || editor.isDestroyed || !editor.isEditable || editor.view.composing
+          || editor.state.doc !== doc || !editor.state.selection.eq(selection)) return;
         const normalized = raw.replace(/\r\n?/g, "\n").replace(/\uFFFC/g, "");
         insertPlainMultiline(editor, normalized);
       }).catch(() => undefined);

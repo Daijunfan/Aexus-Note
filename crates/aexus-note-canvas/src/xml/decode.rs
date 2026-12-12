@@ -116,9 +116,9 @@ pub(crate) fn decode(xml: &str, bindings: &[Value]) -> Result<Value, String> {
     let mut nodes = Vec::new();
     let mut groups = Vec::new();
     for (vertex, id) in vertices.iter().zip(resolved) {
-        let parent = if vertex.parent != "0" && vertex.parent != "1" {
-            Some(ids.get(&(vertex.page.clone(), vertex.parent.clone())).cloned().unwrap_or_else(|| style::identifier(&vertex.parent)))
-        } else { None };
+        // Drawio layers and edge parents are not DSL groups. Their raw parent
+        // attributes survive incremental XML merges without a dangling DSL ID.
+        let parent = ids.get(&(vertex.page.clone(), vertex.parent.clone())).cloned();
         let title = style::label(&vertex.label, true);
         let title = if title.is_empty() { vertex.id.clone() } else { title };
         let container = parents.contains(&(vertex.page.clone(), vertex.id.clone())) || vertex.style.contains("swimlane") || vertex.style.contains("group");

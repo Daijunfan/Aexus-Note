@@ -10,14 +10,15 @@ pub(super) fn inspect(xml:&str)->Result<Value>{
 pub(super) fn list(conn:&Connection,p:&Value)->Result<Value>{
     let mut statement=conn.prepare_cached("SELECT b.diagram_id,b.page_id,b.page_name,b.cell_id,
         CASE WHEN n.is_locked=1 THEN 'Locked Note' WHEN n.is_deleted=1 THEN 'Deleted Note' ELSE b.cell_label END,
-        b.note_id,b.updated_at,d.updated_at FROM drawio_node_bindings b JOIN notes n ON n.id=b.note_id
+        b.note_id,b.updated_at,d.updated_at,d.title,d.accent_hex FROM drawio_node_bindings b JOIN notes n ON n.id=b.note_id
         JOIN drawio_diagrams d ON d.id=b.diagram_id
         WHERE (?1 IS NULL OR b.diagram_id=?1) AND (?2 IS NULL OR upper(b.note_id)=upper(?2))
         ORDER BY b.page_name,b.cell_label")?;
     let rows=statement.query_map(params![util::optional_str(p,"diagramId"),util::optional_str(p,"noteId")],|r|Ok(json!({
         "diagramId":r.get::<_,String>(0)?,"pageId":r.get::<_,String>(1)?,"pageName":r.get::<_,String>(2)?,
         "cellId":r.get::<_,String>(3)?,"cellLabel":r.get::<_,String>(4)?,"noteId":r.get::<_,String>(5)?,
-        "updatedAt":r.get::<_,f64>(6)?,"diagramUpdatedAt":r.get::<_,f64>(7)?
+        "updatedAt":r.get::<_,f64>(6)?,"diagramUpdatedAt":r.get::<_,f64>(7)?,
+        "diagramTitle":r.get::<_,String>(8)?,"diagramAccentHex":r.get::<_,String>(9)?
     })))?.collect::<std::result::Result<Vec<_>,_>>()?;
     Ok(json!(rows))
 }

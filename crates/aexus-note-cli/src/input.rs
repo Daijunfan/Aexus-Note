@@ -67,8 +67,45 @@ pub fn write_text(path: Option<&str>, content: &str) -> Result<()> {
     if let Some(parent) = resolved.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent).map_err(|e| CliError::runtime(format!("Cannot create output directory: {e}")))?;
     }
-    let mut file = std::fs::File::create(&resolved).map_err(|e| CliError::runtime(format!("Cannot write '{}': {e}", resolved.display())))?;
-    file.write_all(content.as_bytes()).map_err(|e| CliError::runtime(format!("Cannot write output: {e}")))
+    write_output(&resolved, content.as_bytes())
+        .map_err(|e| CliError::runtime(format!("Cannot write '{}': {e}", resolved.display())))
+}
+
+// Match the native CLI's atomic text exports. In-place formatting must never
+// truncate the input before all output bytes have been written successfully.
+fn write_output(path: &Path, content: &[u8]) -> std::io::Result<()> {
+    use std::fs::{self, OpenOptions};
+
+    let destination = match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_symlink() => fs::canonicalize(path)?,
+        Ok(_) => path.to_owned(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => path.to_owned(),
+        Err(error) => return Err(error),
+    };
+    match fs::metadata(&destination) {
+        Ok(meta) => {
+            // Keep device/pipe output streaming. Check access to a regular
+            // file before replacing it, even on a writable parent directory.
+            let mut existing = OpenOptions::new().write(true).open(&destination)?;
+            if !meta.is_file() { return existing.write_all(content); }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    let temporary = destination.with_file_name(format!(".aexus-{}.tmp", uuid::Uuid::new_v4()));
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&temporary)?;
+    let written = file.write_all(content).and_then(|()| file.sync_all());
+    drop(file);
+    let result = written.and_then(|()| fs::rename(&temporary, &destination));
+    if result.is_err() { let _ = fs::remove_file(&temporary); }
+    result
 }
 
 pub fn file_extension(path: &str) -> String {

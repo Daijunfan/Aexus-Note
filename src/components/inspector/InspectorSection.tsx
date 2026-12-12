@@ -37,7 +37,9 @@ export function InspectorSection({ title, icon: Icon, children }: SectionProps) 
         : <Icon size={12} strokeWidth={2.25} className="ax-inspector-section-icon" aria-hidden="true" />}
       <span>{title}</span>
     </button>
-    <div id={contentId} hidden={!expanded} className="ax-inspector-section-body">{children}</div>
+    <div id={contentId} inert={!expanded} className="ax-inspector-section-body">
+      <div>{children}</div>
+    </div>
   </section>;
 }
 

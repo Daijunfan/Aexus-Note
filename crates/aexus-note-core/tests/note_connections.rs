@@ -22,6 +22,35 @@ fn set(store: &mut AexusStore, source: &Value, target: &Value, connected: bool) 
 }
 
 #[test]
+fn scoped_links_project_the_current_visible_neighbor() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut store = AexusStore::open(temp.path().join("neighbors.sqlite"))?;
+    let target = create(&mut store, "Topic")?;
+    let source = create(&mut store, "Source\n[[Topic]]")?;
+    let other = create(&mut store, "Another")?;
+    let db = Connection::open(store.path())?;
+    for note in [&source, &other] {
+        db.execute(
+            "INSERT INTO entity_cross_links(id,source_kind,source_id,target_kind,target_id,created_at)
+             VALUES(?1,'note',lower(?2),'note',lower(?3),0)",
+            params![Uuid::new_v4().to_string(), note["id"].as_str(), target["id"].as_str()],
+        )?;
+    }
+    let outgoing = store.execute("note.get", json!({"id": source["id"]}))?;
+    assert_eq!(outgoing["outgoingLinks"].as_array().unwrap().len(), 1);
+    assert_eq!(outgoing["outgoingLinks"][0]["relatedTitle"], target["title"]);
+    assert_eq!(outgoing["outgoingLinks"][0]["relatedFolderId"], target["folderId"]);
+    let incoming = store.execute("note.backlinks", json!({"id": target["id"]}))?;
+    assert_eq!(incoming.as_array().unwrap().len(), 2);
+    db.execute("UPDATE notes SET is_deleted=1 WHERE id=?1", [source["id"].as_str()])?;
+    let incoming = store.execute("note.backlinks", json!({"id": target["id"]}))?;
+    assert_eq!(incoming.as_array().unwrap().len(), 1);
+    assert_eq!(incoming[0]["relatedTitle"], other["title"]);
+    assert_eq!(incoming[0]["relatedFolderId"], other["folderId"]);
+    Ok(())
+}
+
+#[test]
 fn missing_projection_preserves_unresolved_text_and_allows_explicit_connect() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let mut store = AexusStore::open(temp.path().join("missing.sqlite"))?;

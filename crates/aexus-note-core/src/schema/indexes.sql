@@ -1,6 +1,7 @@
 CREATE INDEX IF NOT EXISTS idx_notes_folder_sort ON notes(folder_id, sort_order);
 CREATE INDEX IF NOT EXISTS idx_notes_parent_note ON notes(parent_note_id);
 CREATE INDEX IF NOT EXISTS idx_notes_parent_page ON notes(parent_page_id);
+CREATE INDEX IF NOT EXISTS idx_notes_id_upper ON notes(UPPER(id));
 CREATE INDEX IF NOT EXISTS idx_block_pages_parent_note ON block_pages(parent_note_id);
 CREATE INDEX IF NOT EXISTS idx_notes_deleted_pinned_updated ON notes(is_deleted, is_pinned DESC, updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_notes_folder_deleted_pinned_updated ON notes(folder_id, is_deleted, is_pinned DESC, updated_at DESC);

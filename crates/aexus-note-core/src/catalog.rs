@@ -27,6 +27,16 @@ pub(crate) fn snapshot(conn: &Connection, p: &Value, revision: u64) -> Result<Va
     let default_id = conn.query_row("SELECT value FROM metadata WHERE key='default_notes_folder_id'",[],|row| crate::notes::blob_column(row,0)).optional()?.flatten()
         .map(|bytes| String::from_utf8(bytes).map_err(|_| Error::Message("Default folder metadata is not UTF-8.".into()))).transpose()?;
     let folders = crate::folders::list(conn)?;
+    if p["projection"].as_str() == Some("sidebar") {
+        let options = json!({
+            "projection":"sidebar", "includeDeleted":bool_or(p,"includeDeleted",false),
+            "sort":p["sort"], "direction":p["direction"]
+        });
+        let mut result = json!({"defaultFolderId":default_id});
+        result["folders"] = folders;
+        result["notes"] = crate::notes::list(conn,&options)?;
+        return Ok(result);
+    }
     let notes = crate::notes::list(conn,&json!({"includeDeleted":bool_or(p,"includeDeleted",false)}))?;
     let pages = page_summaries(conn,bool_or(p,"includeDeleted",false))?;
     Ok(json!({"folders":folders,"notes":notes,"pages":pages,"defaultFolderId":default_id,

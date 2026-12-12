@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, CalendarDays, Check, CircleAlert, CircleArrowRight, CirclePlus, Clock, FileText, Flag, ListChecks, MoreHorizontal, Plus, Trash2, TriangleAlert } from 'lucide-react';
 import type { CSSProperties } from 'react';
 import type { DatabaseViewProps, KanbanColumn, WorkspaceItem } from './domain';
@@ -9,6 +9,7 @@ import { IconButton, MenuRow, Popover, t } from './ui';
 import { GroupHeader } from './TableView';
 import { ComputedCell } from './ComputedCell';
 import { workspaceApi } from './api';
+import { DeferredField } from './DeferredField';
 
 import './cardParity.css';
 
@@ -42,8 +43,35 @@ function CardProperties({ database, item, gallery }: {
     style={{ color: pill.color }} key={pill.id}>{pill.text}</span>)}</>;
 }
 
-export function ItemCard({ item, props, gallery = false, advanced = false, groupDefaults }: {
-  item: WorkspaceItem; props: DatabaseViewProps; gallery?: boolean; advanced?: boolean; groupDefaults?: Partial<WorkspaceItem>;
+const groupMime = 'application/x-aexus-workspace-group';
+
+// A card may belong to several groups. A drop moves only the membership
+// represented by the dragged card and leaves unrelated options and tags alone.
+function moveToGroup(props: DatabaseViewProps, item: WorkspaceItem, source: string, target: string, defaults: Partial<WorkspaceItem>) {
+  if (source === target) return;
+  const propertyValues = { ...item.propertyValues, ...defaults.propertyValues };
+  const next = { ...item, ...defaults, propertyValues };
+  if (target.startsWith('tag:')) {
+    const kept = item.tags.filter(tag => 'tag:' + tag !== source);
+    next.tags = [...new Set([...kept, ...(defaults.tags ?? [])])];
+  }
+  const field = props.config.groupBy.field;
+  if (field.startsWith('prop:')) {
+    const id = field.slice(5);
+    const schema = props.database.properties.find(value => value.id === id);
+    if (schema?.type === 'multiSelect') {
+      const kept = (item.propertyValues[id]?.multiSelect?._0 ?? []).filter(key => field + ':' + key !== source);
+      const added = defaults.propertyValues?.[id]?.multiSelect?._0 ?? [];
+      const options = [...new Set([...kept, ...added])];
+      if (options.length) propertyValues[id] = { multiSelect: { _0: options } };
+      else delete propertyValues[id];
+    } else if (schema?.type === 'select' && target === field + ':_empty') delete propertyValues[id];
+  }
+  void props.onSave(next).catch(props.onError);
+}
+
+export function ItemCard({ item, props, gallery = false, advanced = false, group }: {
+  item: WorkspaceItem; props: DatabaseViewProps; gallery?: boolean; advanced?: boolean; group?: import('./domain').WorkspaceItemGroup;
 }) {
   const { database, onOpen, onSave, onDelete, onMove, onError, config } = props;
   const [menuOpen, setMenuOpen] = useState(false);
@@ -65,17 +93,24 @@ export function ItemCard({ item, props, gallery = false, advanced = false, group
       if (event.key === 'Enter') { event.preventDefault(); onOpen(item); }
       if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) { event.preventDefault(); setMenuOpen(true); }
     }}
-    draggable={!gallery} onDragStart={event => { event.dataTransfer.setData('application/x-aexus-workspace-item', item.id); event.dataTransfer.setData('text/plain', item.id); event.dataTransfer.effectAllowed = 'move'; }}
+    draggable={!gallery} onDragStart={event => {
+      event.dataTransfer.setData('application/x-aexus-workspace-item', item.id);
+      event.dataTransfer.setData('text/plain', item.id);
+      if (group) event.dataTransfer.setData(groupMime, group.key);
+      event.dataTransfer.effectAllowed = 'move';
+    }}
     onDragOver={event => { if (!gallery && event.dataTransfer.types.includes('application/x-aexus-workspace-item')) { event.preventDefault(); event.currentTarget.classList.add('is-drop-target'); } }}
     onDragLeave={event => event.currentTarget.classList.remove('is-drop-target')}
     onDrop={event => {
       event.currentTarget.classList.remove('is-drop-target'); if (gallery) return;
       const id = event.dataTransfer.getData('application/x-aexus-workspace-item');
-      if (!id || id === item.id || !props.items.some(value => value.id === id)) return;
+      if (!id) return;
       event.preventDefault(); event.stopPropagation();
+      event.currentTarget.closest('.ax-board-column')?.classList.remove('is-drop-target');
+      if (id === item.id) return;
       const dragged = props.items.find(value => value.id === id);
-      if (groupDefaults && dragged) void onSave({ ...dragged, ...groupDefaults,
-        propertyValues: { ...dragged.propertyValues, ...groupDefaults.propertyValues } }).catch(onError);
+      if (!dragged) return;
+      if (group) moveToGroup(props, dragged, event.dataTransfer.getData(groupMime), group.key, group.defaults ?? {});
       else void onMove(id, item.columnId, item.id).catch(onError);
     }}>
     {(gallery || item.coverColorHex) && <div className={'ax-card-cover' + (item.coverColorHex ? ' explicit' : '')}>
@@ -199,8 +234,11 @@ function ColumnEditor({ column, props, index, count }: { column: KanbanColumn; p
         const checked = event.target.checked;
         void props.onDatabase({ ...props.database, columns: props.database.columns.map(value => ({ ...value, isDefaultNewItemStage: value.id === column.id ? checked : false })) }).catch(props.onError);
       }} />{t('默认新建阶段', 'Default New Stage')}</label>
-      <label className="ax-field">{t('在制任务上限', 'Work in Progress Limit')}<input type="number" min={1} value={column.wipLimit ?? ''}
-        onChange={event => void save({ ...column, wipLimit: event.target.value ? Math.max(1, Number(event.target.value)) : null }).catch(props.onError)} /></label>
+      <label className="ax-field">{t('在制任务上限', 'Work in Progress Limit')}<DeferredField type="number" min={1} value={String(column.wipLimit ?? '')}
+        onCommit={value => {
+          const wipLimit = value ? Math.max(1, Math.trunc(Number(value))) : null;
+          if (wipLimit === null || Number.isSafeInteger(wipLimit)) void save({ ...column, wipLimit }).catch(props.onError);
+        }} /></label>
       <div className="ax-control-line"><IconButton icon={ArrowLeft} label={t('向左移动', 'Move Left')} disabled={index === 0} onClick={() => reorder(-1)} />
         <IconButton icon={ArrowRight} label={t('向右移动', 'Move Right')} disabled={index === count - 1} onClick={() => reorder(1)} />
         <button className="ax-text-button is-danger" disabled={count <= 1} onClick={() => { close(); void remove(); }}>{t('删除阶段', 'Delete Stage')}</button></div>
@@ -210,23 +248,33 @@ function ColumnEditor({ column, props, index, count }: { column: KanbanColumn; p
 export function BoardView(props: DatabaseViewProps) {
   const [adding, setAdding] = useState(false), [name, setName] = useState(''), [color, setColor] = useState('#007AFF'), [completed, setCompleted] = useState(false);
   const columns = [...props.database.columns].sort((a, b) => a.sortOrder - b.sortOrder);
+  const byColumn = useMemo(() => {
+    const result = new Map<string, WorkspaceItem[]>();
+    for (const item of props.items) {
+      const bucket = result.get(item.columnId);
+      if (bucket) bucket.push(item);
+      else result.set(item.columnId, [item]);
+    }
+    return result;
+  }, [props.items]);
   if (props.config.groupBy.field !== 'none' && props.config.groupBy.field !== 'status') {
     const groups = props.groups ?? groupItems(props.items, props.database, props.config);
     return <div className={`ax-board ${props.compact ? 'is-compact' : ''}`}>{groups.map(group => <section className="ax-board-column" key={group.key}
       onDragOver={event => { if (event.dataTransfer.types.includes('application/x-aexus-workspace-item')) event.preventDefault(); }}
       onDrop={event => {
-        const item = props.items.find(value => value.id === event.dataTransfer.getData('application/x-aexus-workspace-item'));
-        if (!item || !group.defaults) return;
-        event.preventDefault(); void props.onSave({ ...item, ...group.defaults,
-          propertyValues: { ...item.propertyValues, ...group.defaults.propertyValues } }).catch(props.onError);
+        const id = event.dataTransfer.getData('application/x-aexus-workspace-item');
+        const item = props.items.find(value => value.id === id);
+        if (!item) return;
+        event.preventDefault();
+        moveToGroup(props, item, event.dataTransfer.getData(groupMime), group.key, group.defaults ?? {});
       }}>
       <GroupHeader group={group} config={props.config} onConfig={props.onConfig} onError={props.onError} />
-      {!group.collapsed && <><div className="ax-board-cards">{group.items.map(item => <ItemCard key={item.id} item={item} props={props} advanced groupDefaults={group.defaults} />)}</div>
+      {!group.collapsed && <><div className="ax-board-cards">{group.items.map(item => <ItemCard key={item.id} item={item} props={props} advanced group={group} />)}</div>
         <NewCard props={props} defaults={group.defaults} /></>}
     </section>)}</div>;
   }
   return <div className={`ax-board ${props.compact ? 'is-compact' : ''}`}>{columns.map((column, index) => {
-    const items = props.items.filter(item => item.columnId === column.id), overLimit = column.wipLimit != null && items.length > column.wipLimit;
+    const items = byColumn.get(column.id) ?? [], overLimit = column.wipLimit != null && items.length > column.wipLimit;
     return <section key={column.id} className={`ax-board-column ${overLimit ? 'is-over-limit' : ''}`}
       onDragOver={event => { if (event.dataTransfer.types.includes('application/x-aexus-workspace-item')) { event.preventDefault(); event.currentTarget.classList.add('is-drop-target'); } }}
       onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) event.currentTarget.classList.remove('is-drop-target'); }}
@@ -254,10 +302,10 @@ export function BoardView(props: DatabaseViewProps) {
     </form> : <button className="ax-add-column" onClick={() => setAdding(true)}><Plus size={13} />{t('添加列', 'Add Column')}</button>}
   </div>;
 }
-export function GalleryView(props: DatabaseViewProps) {
+export function GalleryView(props: DatabaseViewProps & { searching?: boolean }) {
   const { config, database, items } = props;
   const grid = useRef<HTMLDivElement>(null);
-  const advanced = config.groupBy.field !== 'none' || config.filterGroup.rules.length > 0 || config.filterGroup.subgroups.length > 0
+  const advanced = props.searching || config.groupBy.field !== 'none' || config.filterGroup.rules.length > 0 || config.filterGroup.subgroups.length > 0
     || config.sortRules.length > 0 || config.formulas.length > 0 || config.relations.length > 0 || config.rollups.length > 0;
   const groups = props.groups ?? groupItems(items, database, config);
   return <div ref={grid} className={`ax-gallery ${props.compact ? 'is-compact' : ''} ${advanced ? 'is-advanced' : ''}`}>

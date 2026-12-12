@@ -15,6 +15,8 @@ export const U11 = {
   async run(t) {
     t.result.scope = 'Preferences and live browser styles only. No native picker, backup restore, database opening, OS authentication or real OS menus.';
     const old = await t.rpc('settings.get');
+    // Start one keyboard step below the target independently of earlier editor cases.
+    await t.rpc('settings.update', { zoomScale: 1 }, 'explicit_isolated_test_setup');
     const source = await fixtureNote(t, 'typography');
     const page = await t.reloadNote(source.id, source.title);
     const before = await visual(page, source.id), panel = dialog(page), mod = await primary(page);

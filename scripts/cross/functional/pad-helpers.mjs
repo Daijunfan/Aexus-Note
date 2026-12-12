@@ -25,8 +25,8 @@ export async function newPad(t) {
   const page = await t.newPage(); await t.navigate(page, 'pad', null);
   const before = new Set(array(await t.rpc('canvas.list')).map(value => value.id));
   await t.action('Create actual Node Flow through the Pad header menu', async () => {
-    await page.getByRole('button', { name: '更多节点流图操作', exact: true }).click();
-    await page.getByRole('menuitem', { name: '新建节点流图', exact: true }).click();
+    await t.clickVisibleCenter(page, page.getByRole('button', { name: '更多节点流图操作', exact: true }));
+    await t.clickVisibleCenter(page, page.getByRole('menuitem', { name: '新建节点流图', exact: true }));
     await page.getByRole('textbox', { name: '新建节点流图', exact: true }).fill(t.prefix);
     await page.locator('.pad-modal').getByRole('button', { name: '创建', exact: true }).click();
   });
@@ -50,7 +50,7 @@ export async function reloadPad(t, id) {
 }
 export async function codePanel(t, page) {
   if (!await page.locator('.pad-code-editor').count()) {
-    await t.action('Open actual Canvas DSL split pane', () => page.getByRole('button', { name: '画布代码 (DSL)', exact: true }).click());
+    await t.action('Open actual Canvas DSL split pane', () => t.clickVisibleCenter(page, page.getByRole('button', { name: '画布代码 (DSL)', exact: true })));
   }
   const editor = page.getByRole('textbox', { name: '画布 DSL 代码', exact: true });
   await t.until(() => editor.inputValue(), value => value.startsWith('aexus-canvas v1'), 'Real XML to DSL projection did not populate the actual editor');

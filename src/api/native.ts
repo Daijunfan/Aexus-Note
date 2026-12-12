@@ -1,6 +1,7 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { flushSync } from 'react-dom';
 import { listen } from '@tauri-apps/api/event';
+import { getCurrentWindow } from '@tauri-apps/api/window';
 import type { UnlistenFn } from '@tauri-apps/api/event';
 import {
   acquireWorkspaceInert,
@@ -36,7 +37,7 @@ function reportError(value: unknown): void {
 }
 
 async function routeMenuCommand(id: string): Promise<void> {
-  if (document.body.inert) return;
+  if (document.body.inert || document.querySelector('[role="alertdialog"][aria-modal="true"]')) return;
   const state = useWorkspaceStore.getState();
   if (state.isComposing) return;
   if (id === 'file.delete' && (
@@ -89,6 +90,7 @@ async function installIntegration(): Promise<() => void> {
   if (!isTauri()) return () => cleanups.reverse().forEach((cleanup) => cleanup());
   // Own one lease from listener installation through the native readiness
   // handshake. Overlapping close/flush owners cannot restore this lease early.
+  const windowLabel = getCurrentWindow().label;
   const releaseReadiness = acquireWorkspaceInert();
   cleanups.push(releaseReadiness);
   cleanups.push(installNativeActivity(reportError));
@@ -99,12 +101,35 @@ async function installIntegration(): Promise<() => void> {
   let refreshFrame: number | null = null;
   let noteRefreshTimer: number | null = null;
 
+  const trackCommand = (command: Promise<void>) => {
+    const task = command.catch(reportError);
+    menuTasks.add(task);
+    void task.finally(() => menuTasks.delete(task));
+  };
+
+  // Like the native key monitor, navigate even when the editor owns Cmd+[ / Cmd+].
+  const mac = getPlatform() === 'macos';
+  const historyKey = (event: KeyboardEvent) => {
+    if (!event.altKey || event.shiftKey || windowLabel !== 'main'
+      || (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight')) return;
+    const primaryOnly = mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
+    if (!primaryOnly || event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229
+      || closeCoordinator.pending || document.body.inert) return;
+    const state = useWorkspaceStore.getState();
+    const back = event.key === 'ArrowLeft';
+    if (state.isComposing || !(back ? state.canNavigateBack : state.canNavigateForward)
+      || document.querySelector('[aria-modal="true"]')) return;
+    event.preventDefault();
+    event.stopPropagation();
+    trackCommand(withWorkspaceWriteBarrier(back ? state.navigateBack : state.navigateForward));
+  };
+  window.addEventListener('keydown', historyKey, true);
+  cleanups.push(() => window.removeEventListener('keydown', historyKey, true));
+
   const registrations = await Promise.allSettled([
     listen<{ id: string }>('aexus://menu', ({ payload }) => {
       if (closeCoordinator.pending || document.body.inert) return;
-      const task = routeMenuCommand(payload.id).catch(reportError);
-      menuTasks.add(task);
-      void task.finally(() => menuTasks.delete(task));
+      trackCommand(routeMenuCommand(payload.id));
     }),
     listen<NativeCloseRequest>('aexus://close-requested', ({ payload }) => {
       closeCoordinator.request(payload);
@@ -118,7 +143,7 @@ async function installIntegration(): Promise<() => void> {
     listen<{ operation: string }>('aexus://store-replaced', ({ payload }) => {
       notifyStoreReplaced(payload.operation);
     }),
-    listen<{ operation: string; id?: string; revokedNoteIds?: string[]; purgedNoteIds?: string[] }>('aexus://data-changed', ({ payload }) => {
+    listen<{ operation: string; id?: string; sourceWindow?: string; revokedNoteIds?: string[]; purgedNoteIds?: string[] }>('aexus://data-changed', ({ payload }) => {
       // Mask projections immediately, even if an unrelated event already scheduled this frame.
       notifyNoteVisibilityInvalidated(payload.operation, payload.id, payload.revokedNoteIds);
       dispatchNoteEviction(payload.operation, payload.id, payload.purgedNoteIds);
@@ -128,11 +153,12 @@ async function installIntegration(): Promise<() => void> {
       if (['native.auth.changed', 'security.setPassword', 'security.changePassword'].includes(payload.operation)) {
         window.dispatchEvent(new Event('aexus:auth-changed'));
       }
-      const activeEditorHost = document.activeElement instanceof Element
-        ? document.activeElement.closest('.ax-note-editor[data-note-id]') : null;
-      const isEditingSameNote = payload.operation === 'note.update' && !!payload.id
-        && activeEditorHost?.getAttribute('data-note-id') === payload.id;
-      if (isEditingSameNote) {
+      // Only debounce our own editor's save echo. Peer edits and revoked
+      // credentials must revalidate immediately, even with this note focused.
+      const ownSave = payload.operation === 'note.update' && !!payload.id
+        && payload.sourceWindow === windowLabel && !payload.revokedNoteIds?.length
+        && document.activeElement?.closest('.ax-note-editor[data-note-id]')?.getAttribute('data-note-id') === payload.id;
+      if (ownSave) {
         if (refreshFrame !== null) return;
         if (noteRefreshTimer !== null) window.clearTimeout(noteRefreshTimer);
         noteRefreshTimer = window.setTimeout(() => {
@@ -169,7 +195,7 @@ async function installIntegration(): Promise<() => void> {
     const state = useWorkspaceStore.getState();
     const active = document.activeElement;
     const textEditing = isTextEditingTarget(active);
-    const modalOpen = !!document.querySelector('[role="dialog"][aria-modal="true"]');
+    const modalOpen = !!document.querySelector('[aria-modal="true"]');
     const interactive = !document.body.inert && !state.isComposing && !modalOpen;
     const padActive = state.section === 'pad';
     const padCanvasFocused = interactive && padActive && (active?.matches('.pad-drawio-frame') === true
@@ -180,8 +206,14 @@ async function installIntegration(): Promise<() => void> {
     const sceneNote = (main?.querySelector('.ax-detail .ax-note-pane') ?? (main ? null : document.body))
       ?.querySelector('.ax-note-editor[data-readonly="false"]');
     const editor = focusedNote ?? sceneNote;
-    const canFormatNote = interactive && !padCanvasFocused && !!editor && !editor.closest('[hidden], [inert]');
+    const canFormatNote = interactive && !padCanvasFocused && !!editor
+      && !editor.closest('[hidden], [inert], [data-revalidating-mask="true"]');
+    const noteSection = state.section === 'notes' || state.section === 'tags' || state.section === 'smart-folders';
     const context = {
+      padActive,
+      inspectorVisible: padActive ? !!main?.querySelector('.pad-split-pane:not([hidden])') : state.inspectorVisible,
+      focusMode: state.focusMode,
+      canToggleInspector: windowLabel !== 'main' || padActive || (noteSection && !!state.selectedId),
       canDelete: interactive && !textEditing && (state.focusContext === 'tree' || state.focusContext === 'canvas'),
       canFormatNote,
       padCanvasFocused,
@@ -192,7 +224,10 @@ async function installIntegration(): Promise<() => void> {
     const key = JSON.stringify(context);
     if (key === previousContext) return;
     previousContext = key;
-    void invoke('set_menu_context', { context }).catch(reportError);
+    void invoke('set_menu_context', { context }).catch((error: unknown) => {
+      if (previousContext === key) previousContext = '';
+      reportError(error);
+    });
   };
   let contextFrame: number | null = null;
   let contextTimer: number | null = null;
@@ -206,19 +241,38 @@ async function installIntegration(): Promise<() => void> {
     if (contextFrame !== null) return;
     contextFrame = requestAnimationFrame(() => { contextFrame = null; synchronizeMenuContext(); });
   };
-  const menuObserver = new MutationObserver(scheduleContext);
+  // Text nodes, editor decorations, search results and canvas objects do not
+  // change menu ownership. Only watch insertion/removal of a relevant host.
+  const menuHosts = '.ax-note-editor, .ax-note-pane, .ax-app[data-section], .pad-split-pane, [aria-modal="true"]';
+  const containsHost = (nodes: NodeList) => {
+    for (const node of nodes) {
+      if (node instanceof Element && (node.matches(menuHosts)
+        || (node.childElementCount > 0 && node.querySelector(menuHosts)))) return true;
+    }
+    return false;
+  };
+  const menuObserver = new MutationObserver(records => {
+    if (records.some(record => record.type === 'attributes'
+      || containsHost(record.addedNodes) || containsHost(record.removedNodes))) scheduleContext();
+  });
   menuObserver.observe(document.body, { subtree: true, childList: true, attributes: true,
-    attributeFilter: ['data-readonly', 'data-section', 'aria-modal', 'hidden', 'inert'] });
-  document.addEventListener('focusin', synchronizeMenuContext, true);
+    attributeFilter: ['data-readonly', 'data-section', 'data-revalidating-mask', 'aria-modal', 'hidden', 'inert'] });
+  document.addEventListener('focusin', scheduleContext, true);
   document.addEventListener('focusout', scheduleContext, true);
   cleanups.push(() => {
-    document.removeEventListener('focusin', synchronizeMenuContext, true);
+    document.removeEventListener('focusin', scheduleContext, true);
     document.removeEventListener('focusout', scheduleContext, true);
     menuObserver.disconnect();
     if (contextFrame !== null) cancelAnimationFrame(contextFrame);
     if (contextTimer !== null) window.clearTimeout(contextTimer);
   });
-  cleanups.push(useWorkspaceStore.subscribe(scheduleContext));
+  cleanups.push(useWorkspaceStore.subscribe((next, previous) => {
+    if (next.section !== previous.section || next.focusContext !== previous.focusContext
+      || next.focusMode !== previous.focusMode || next.inspectorVisible !== previous.inspectorVisible
+      || Boolean(next.selectedId) !== Boolean(previous.selectedId)
+      || next.isComposing !== previous.isComposing || next.canNavigateBack !== previous.canNavigateBack
+      || next.canNavigateForward !== previous.canNavigateForward) scheduleContext();
+  }));
   synchronizeMenuContext();
 
   try {

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { CalendarDays, CalendarRange, Check, ChevronDown, Columns3, Copy, LayoutGrid, List, MoreHorizontal, Pencil, Plus, Table2, Trash2, X } from 'lucide-react';
-import type { CSSProperties } from 'react';
+import type { CSSProperties, ReactNode } from 'react';
 import { InlineDatabaseActions, RecordTitlePopover } from './InlineDatabaseActions';
 import type { InlineDatabaseOptions } from './InlineDatabaseActions';
 import type { LucideIcon } from 'lucide-react';
@@ -10,6 +10,7 @@ import { addDays, startOfDay } from './dates';
 import { useDatabase } from './useDatabase';
 import { projectedGroups } from './query';
 import { QueryControls } from './QueryControls';
+import { DeferredField } from './DeferredField';
 import { TableView } from './TableView';
 import { BoardView, GalleryView } from './CardViews';
 import { ListView } from './ListView';
@@ -30,9 +31,10 @@ function tabLabel(tab: SavedView): string {
   return tab.name === builtInName || !tab.name ? viewName(tab.viewType) : tab.name;
 }
 
-export function DatabaseWorkspace({ id, compact = false, readOnly = false, onOpenNote, onDeleteDatabase, onTitle, inline, refreshRevision }: {
+export function DatabaseWorkspace({ id, compact = false, readOnly = false, onOpenNote, onDeleteDatabase, onTitle, inline, refreshRevision, navigation }: {
   id: string; compact?: boolean; readOnly?: boolean; onOpenNote?: (id: string) => void; onDeleteDatabase?: (id: string) => void;
   onTitle?: (title: string) => void; inline?: InlineDatabaseOptions; refreshRevision?: number;
+  navigation?: ReactNode;
 }) {
   const data = useDatabase(id, refreshRevision);
   const { database, loading, error, setError, onError } = data;
@@ -119,8 +121,8 @@ export function DatabaseWorkspace({ id, compact = false, readOnly = false, onOpe
     <header className={`ax-database-header ${readOnly ? 'is-readonly' : ''}`}>
       <Popover disabled={readOnly} title={t('数据库图标与颜色', 'Database Icon and Color')} className="ax-database-icon"
         label={<EntityIcon icon={database.icon} database size={compact ? 15 : 16} />} width={230}>
-        <div className="ax-control-popover"><label>{t('图标', 'Icon')}<input aria-label={t('数据库图标', 'Database icon')} value={database.icon}
-          onChange={event => { void data.onDatabase({ ...database, icon: event.target.value }).catch(onError); }} /></label>
+        <div className="ax-control-popover"><label>{t('图标', 'Icon')}<DeferredField aria-label={t('数据库图标', 'Database icon')} value={database.icon}
+          onCommit={icon => { void data.onDatabase({ ...database, icon }).catch(onError); }} /></label>
           <div className="ax-swatch-row">{swatches.map(color => <button key={color} type="button" className={database.colorHex?.toLowerCase() === color.toLowerCase() ? 'is-selected' : undefined} style={{ background: color }} aria-label={color}
             onClick={() => { void data.onDatabase({ ...database, colorHex: color }).catch(onError); }}>{database.colorHex?.toLowerCase() === color.toLowerCase() && <Check size={11} color="#fff" />}</button>)}</div></div>
       </Popover>
@@ -144,7 +146,8 @@ export function DatabaseWorkspace({ id, compact = false, readOnly = false, onOpe
           </>}
         </Popover></div>}
       {!compact && !readOnly && onDeleteDatabase && <Popover align="end" label={<MoreHorizontal size={16} />} title={t('数据库选项', 'Database Options')}>
-        {close => <><MenuRow icon={Pencil} onClick={() => { setEditingTitle(true); close(); }}>{t('重命名', 'Rename')}</MenuRow>
+        {close => <>{navigation && <>{navigation}<div className="ax-menu-divider" /></>}
+          <MenuRow icon={Pencil} onClick={() => { setEditingTitle(true); close(); }}>{t('重命名', 'Rename')}</MenuRow>
           <MenuRow icon={Trash2} danger onClick={() => { setConfirmDelete(true); close(); }}>{t('删除数据库', 'Delete Database')}</MenuRow></>}
       </Popover>}
     </header>
@@ -188,8 +191,8 @@ export function DatabaseWorkspace({ id, compact = false, readOnly = false, onOpe
     <ComputedValuesProvider value={data.result?.computedByItem ?? {}}><fieldset disabled={readOnly} className={`ax-database-content view-${config.activeViewType} ${readOnly ? 'is-readonly' : ''}`} aria-busy={loading}>
       {config.activeViewType === 'table' && <TableView {...props} summaries={data.result?.summaries} />}
       {config.activeViewType === 'board' && <BoardView {...props} />}
-      {config.activeViewType === 'list' && <ListView {...props} />}
-      {config.activeViewType === 'gallery' && <GalleryView {...props} />}
+      {config.activeViewType === 'list' && <ListView {...props} searching={!!data.appliedQuery.trim()} />}
+      {config.activeViewType === 'gallery' && <GalleryView {...props} searching={!!data.appliedQuery.trim()} />}
       {config.activeViewType === 'calendar' && <CalendarView {...props} />}
       {config.activeViewType === 'timeline' && <TimelineView {...props} />}
     </fieldset></ComputedValuesProvider>

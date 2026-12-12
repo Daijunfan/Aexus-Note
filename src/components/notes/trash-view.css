@@ -4,6 +4,9 @@
   background: var(--notes-list);
 }
 :root[data-resolved-theme="dark"] .ax-trash-workspace { --trash-red: #ff453a; }
+.ax-trash-workspace > .ax-empty-state h2 { margin: 0; font-size: 25px; font-weight: 600; line-height: 31px; color: var(--native-label-secondary); }
+.ax-trash-workspace > .ax-empty-state .ax-empty-icon { margin-bottom: 18px; line-height: 0; }
+.ax-trash-workspace > .ax-empty-state .ax-empty-icon svg { width: 46px; height: 46px; }
 .ax-trash-workspace .ax-utility-header {
   border-bottom: 0;
   box-shadow: inset 0 -.5px var(--notes-divider);

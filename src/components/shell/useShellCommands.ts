@@ -37,8 +37,8 @@ export function useShellCommands(handlers: Record<string, ShellCommand>, onError
       const state = useWorkspaceStore.getState(), key = event.key.toLowerCase();
       const desktop = isTauri();
       const primaryOnly = primaryKey(event) && !event.altKey && (isMac() ? !event.ctrlKey : !event.metaKey);
-      const zoom = key === '=' || key === '+' ? 'view.zoomIn'
-        : key === '-' || key === '_' ? 'view.zoomOut'
+      const zoom = key === '=' || key === '+' || event.code === 'Equal' || event.code === 'NumpadAdd' ? 'view.zoomIn'
+        : key === '-' || key === '_' || event.code === 'Minus' || event.code === 'NumpadSubtract' ? 'view.zoomOut'
         : key === '0' && (!event.shiftKey || event.code === 'Numpad0') ? 'view.actualSize' : undefined;
       // The unshifted main keys use the existing native View menu accelerators.
       if (primaryOnly && zoom && (!desktop || event.shiftKey || event.code.startsWith('Numpad'))) {

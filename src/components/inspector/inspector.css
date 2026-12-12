@@ -42,7 +42,13 @@
 .ax-inspector-section-heading > svg:first-child { color: var(--inspector-tertiary); transition: transform .16s ease-in-out; flex: none; }
 .ax-inspector-section-heading > svg.is-expanded { transform: rotate(90deg); }
 .ax-inspector-section-icon, .ax-inspector-accent { color: var(--inspector-accent-ink); }
-.ax-inspector-section-body { margin-top: 8px; min-width: 0; }
+.ax-inspector-section-body {
+  display: grid; grid-template-rows: 1fr; padding-top: 8px;
+  transition: grid-template-rows .16s ease-in-out, padding-top .16s ease-in-out, opacity .16s ease-in-out;
+}
+.ax-inspector-section-body[inert] { grid-template-rows: 0fr; padding-top: 0; opacity: 0; }
+.ax-inspector-section-body > div { min-height: 0; overflow: hidden; }
+.ax-inspector-section-body button:focus-visible { outline-offset: -2px; }
 .ax-inspector-empty { color: var(--inspector-tertiary); margin: 0; font-size: 11.5px; }
 .ax-inspector-locked { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 20px; text-align: center; color: var(--inspector-secondary); }
 .ax-inspector-locked p { margin: 0; }
@@ -79,9 +85,9 @@
   flex: none;
   align-items: center;
   justify-content: center;
-  min-height: 17px;
-  padding: 2px 7.5px;
-  border: .5px solid var(--aexus-hairline, rgba(0,0,0,.09));
+  min-height: 14px;
+  padding: .5px 7.5px;
+  border: 0;
   border-radius: 4.5px;
   color: var(--inspector-ink);
   background: var(--inspector-control);
@@ -144,10 +150,10 @@
   .ax-note-inspector :is(.ax-inspector-link-row, .ax-inspector-heading-row, .ax-inspector-mini-button, .ax-inspector-close):hover:not(:disabled) { background: color-mix(in srgb, var(--inspector-ink) 6%, transparent); }
 }
 @media (prefers-reduced-motion: reduce) {
-  .ax-inspector-section-heading > svg:first-child { transition: none; }
+  .ax-inspector-section-body, .ax-inspector-section-heading > svg:first-child { transition: none; }
 }
 
-.ax-inspector-convert { gap: 5px; }
+.ax-note-inspector .ax-inspector-convert { gap: 7px; min-height: 16px; }
 [data-resolved-theme="dark"] .ax-note-inspector {
   --inspector-accent-ink: #e5a900;
   --inspector-fill: rgba(255,255,255,.03);

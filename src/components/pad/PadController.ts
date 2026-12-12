@@ -50,6 +50,46 @@ export interface PadControllerOptions {
   onExportPdf: (payload: Record<string, unknown>) => Promise<void>;
 }
 
+const READ_ONLY_DRAWIO_METHODS = new Set<string>([
+  'focusAndSelectCell',
+  'spotlightTarget',
+  'getTopologicalWalkthroughSteps',
+  'setToolMode',
+  'setAdvancedShapesDrawerVisible',
+  'toggleAdvancedShapesDrawer',
+  'isComposing',
+  'setDiagramPreferences',
+  'setLanguage',
+]);
+const READ_ONLY_PAD_COMMANDS = new Set<string>([
+  'refitCanvas',
+  'fitCanvas',
+  'zoomIn',
+  'zoomOut',
+  'resetZoom',
+  'actualSize',
+  'toggleGrid',
+  'setZoomScale',
+  'exportPng',
+  'exportRasterPng',
+  'exportSvg',
+  'exportPdf',
+]);
+
+function isReadOnlyBridgeCall(method: DrawioMethod, args: unknown[]): boolean {
+  if (READ_ONLY_DRAWIO_METHODS.has(method)) return true;
+  return method === 'performCommand' && typeof args[0] === 'string' && READ_ONLY_PAD_COMMANDS.has(args[0]);
+}
+
+function isSnapshotUnchanged(current: PadDiagram | null, snapshot: PadSnapshot): boolean {
+  if (!current || current.id !== snapshot.diagramId) return false;
+  return snapshot.xmlContent === current.xmlContent
+    && snapshot.nodeCount === current.nodeCount
+    && snapshot.edgeCount === current.edgeCount
+    && snapshot.pageCount === current.pageCount
+    && (!snapshot.svgPreview || current.svgPreview != null);
+}
+
 export class PadController {
   bridge: PadBridge | null = null;
   readonly notes = new PadNoteBridge();
@@ -80,7 +120,7 @@ export class PadController {
     this.revokedIds.clear(); this.privacyFrame = null;
     this.acceptingSnapshots = false; this.unconfirmedSnapshot = null; this.pendingReplacement = null; this.focusTarget = null;
     this.writes.invalidate(new Error('The note store was replaced.'));
-    this.notes.invalidate(); this.bridge?.dispose(); this.bridge = null; this.frame = null;
+    this.notes.invalidate(); this.detachFrameListeners?.(); this.detachFrameListeners = null; this.bridge?.dispose(); this.bridge = null; this.frame = null; this.frameTouched = true;
     this.state = { ...this.state, catalog: [], diagram: null, floatingNote: null, noteId: null, noteDetached: false, pickCellId: null,
       selection: emptySelection, pages: [], pageId: '', advancedShapesOpen: false, engineReady: false, visualReady: false, saving: false, loading: false, error: '', failure: null };
     for (const listener of this.listeners) listener();
@@ -102,6 +142,8 @@ export class PadController {
   private isActiveView = true;
   private justFlushedClean = false;
   private cleanWhileHidden = false;
+  private frameTouched = true;
+  private detachFrameListeners: (() => void) | null = null;
   private editMutationSeq = 0;
   private bridgeMutationSeq = 0;
   private activeNoteRefreshCount = 0;
@@ -116,6 +158,7 @@ export class PadController {
     if (bridgeMutated) this.bridgeMutationSeq += 1;
     this.justFlushedClean = false;
     this.cleanWhileHidden = false;
+    this.frameTouched = true;
   }
 
   private runNotesRefresh(diagramId: string, bridge: PadBridge | null, xmlContent?: string): Promise<boolean> {
@@ -144,6 +187,7 @@ export class PadController {
       this.justFlushedClean = false;
     } else if (this.justFlushedClean && this.activeNoteRefreshCount === 0 && !this.unconfirmedSnapshot) {
       this.cleanWhileHidden = true;
+      this.frameTouched = false;
     }
   }
 
@@ -178,7 +222,14 @@ export class PadController {
   report = (error: unknown): void => this.patch({ error: errorMessage(error), failure: error });
   handleEvent = (event: DrawioEvent): void => {
     if (!this.isCurrent || isPadUnavailable(this.state.diagram)) return;
+    if (event.type === 'canvasTouched') { this.markCanvasActivity(false); return; }
     if (event.type === 'diagramSnapshot') this.markCanvasActivity(true);
+    else if (event.type === 'htmlInputFocusChanged' || event.type === 'htmlInputCompositionChanged'
+      || event.type === 'nodesCreated' || event.type === 'nodesRenamed'
+      || event.type === 'nodesRemovedFromDiagram' || event.type === 'nodesRestored'
+      || event.type === 'dropIdentifierString') {
+      this.markCanvasActivity(false);
+    }
     if (this.state.privacyPending) {
       if (!this.privacyFrame || this.bridge !== this.privacyFrame) {
         // The old iframe may have posted its last dirty snapshot just before
@@ -195,8 +246,24 @@ export class PadController {
   };
 
   attachBridge(bridge: PadBridge | null, frame: HTMLIFrameElement | null = null): void {
+    this.detachFrameListeners?.();
+    this.detachFrameListeners = null;
     this.bridge = bridge;
     this.frame = frame;
+    if (frame) {
+      const touch = () => { this.markCanvasActivity(false); };
+      const onWindowBlur = () => { if (document.activeElement === frame) touch(); };
+      frame.addEventListener('dragenter', touch, true);
+      frame.addEventListener('pointerdown', touch, true);
+      frame.addEventListener('focus', touch, true);
+      window.addEventListener('blur', onWindowBlur);
+      this.detachFrameListeners = () => {
+        frame.removeEventListener('dragenter', touch, true);
+        frame.removeEventListener('pointerdown', touch, true);
+        frame.removeEventListener('focus', touch, true);
+        window.removeEventListener('blur', onWindowBlur);
+      };
+    }
     if (this.state.privacyPending) this.privacyFrame = bridge;
     this.acceptingSnapshots = false;
     this.markCanvasActivity();
@@ -291,8 +358,10 @@ export class PadController {
       return this.inFlightOpen.promise;
     }
     this.requestedId = id;
+    // A catalog refresh can arrive while Draw.io is starting. Its ready event
+    // mounts the already loaded XML. Reopening it also flushes unrelated edits.
     if (!force && id === this.state.diagram?.id && !this.state.error
-      && (!this.state.diagram || this.state.visualReady || isPadUnavailable(this.state.diagram))) {
+      && (this.inFlightOpenId === undefined || this.state.visualReady || isPadUnavailable(this.state.diagram))) {
       if (this.inFlightOpenId !== undefined && this.inFlightOpenId !== id) {
         this.loadGeneration += 1;
         this.inFlightOpenId = undefined;
@@ -454,7 +523,7 @@ export class PadController {
   run = async (method: DrawioMethod, args: unknown[] = []): Promise<unknown> => {
     this.assertEditable();
     if (this.state.privacyPending || !this.bridge || !this.state.engineReady) throw new Error('The canvas engine is not ready.');
-    this.markCanvasActivity(true);
+    if (!isReadOnlyBridgeCall(method, args)) this.markCanvasActivity(true);
     return this.bridge.call(method, ...args);
   };
 
@@ -486,17 +555,36 @@ export class PadController {
     if (!this.acceptingSnapshots || !id || isPadUnavailable(this.state.diagram)) return;
     try {
       const snapshot = this.capture(value, id);
-      if (snapshot) await this.writes.enqueue(() => this.persistSnapshot(snapshot));
+      if (snapshot) {
+        if (!this.writes.hasPending && isSnapshotUnchanged(this.state.diagram, snapshot)) {
+          if (this.unconfirmedSnapshot === snapshot) this.unconfirmedSnapshot = null;
+          return;
+        }
+        await this.writes.enqueue(() => this.persistSnapshot(snapshot));
+      }
     } catch (error) {
       await this.bridge?.call('restoreSnapshotDirty', id).catch(() => undefined);
       throw error;
     }
   }
 
-  flush = (): Promise<void> => {
+  flush = (): void | Promise<void> => {
+    if (!this.isCurrent) return;
     const diagramId = this.state.diagram?.id ?? null;
     const existing = this.inFlightFlush;
     if (existing && existing.diagramId === diagramId) return existing.promise;
+    if (!existing && !this.writes.hasPending && !this.state.privacyPending && !this.unconfirmedSnapshot
+      && !this.pendingReplacement && this.activeNoteRefreshCount === 0) {
+      const diagram = this.state.diagram;
+      const unavailable = !diagram || isPadUnavailable(diagram) || !this.bridge
+        || !this.state.engineReady || !this.acceptingSnapshots;
+      const cleanFrame = !this.frameTouched && document.activeElement !== this.frame;
+      if (unavailable || (!this.isActiveView && this.cleanWhileHidden)) return;
+      if (cleanFrame) {
+        this.justFlushedClean = true;
+        return;
+      }
+    }
     const run = (existing ? existing.promise.catch(() => undefined) : Promise.resolve())
       .then(() => this.performFlush())
       .finally(() => {
@@ -541,18 +629,28 @@ export class PadController {
     for (let pass = 0; pass < 2; pass += 1) {
       try {
         const bridgeSeqAtStart = this.bridgeMutationSeq;
-        const value = await bridge.call('__flushChecked', diagram.id);
+        const value = await bridge.call('__flushChecked', diagram.id, true);
         if (!this.isCurrent || this.bridge !== bridge || this.state.diagram?.id !== diagram.id) return;
         const snapshot = this.capture(value, diagram.id);
         const seqAfterCapture = this.editMutationSeq;
         if (this.state.privacyPending || !this.acceptingSnapshots) return;
-        if (snapshot) await this.writes.enqueue(() => this.persistSnapshot(snapshot));
+        if (snapshot) {
+          if (!this.writes.hasPending && isSnapshotUnchanged(this.state.diagram, snapshot)) {
+            if (this.unconfirmedSnapshot === snapshot) this.unconfirmedSnapshot = null;
+          } else {
+            await this.writes.enqueue(() => this.persistSnapshot(snapshot));
+          }
+        }
         await this.writes.wait();
         if (!this.isCurrent || this.bridge !== bridge || this.state.diagram?.id !== diagram.id) return;
         if (this.bridgeMutationSeq === bridgeSeqAtStart && this.editMutationSeq === seqAfterCapture
           && this.activeNoteRefreshCount === 0 && !this.unconfirmedSnapshot) {
           this.justFlushedClean = true;
-          if (!this.isActiveView) this.cleanWhileHidden = true;
+          this.frameTouched = document.activeElement === this.frame;
+          if (!this.isActiveView) {
+            this.cleanWhileHidden = true;
+            this.frameTouched = false;
+          }
           return;
         }
         if (this.bridgeMutationSeq === bridgeSeqAtStart && !this.unconfirmedSnapshot) {

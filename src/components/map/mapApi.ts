@@ -52,7 +52,7 @@ export const mapApi = {
     request('topology.folder.update', { id, parentId, expectedUpdatedAt: requireEntityToken(expectedUpdatedAt) }),
   removeFolder: (id: string, expectedUpdatedAt: number): Promise<unknown> =>
     request('topology.folder.delete', { id, expectedUpdatedAt: requireEntityToken(expectedUpdatedAt) }),
-  notes: (): Promise<NoteSummary[]> => request('note.list', { includeDeleted: false }),
+  notes: (): Promise<NoteSummary[]> => request('note.list', { projection: 'sidebar' }),
   createNote: (title: string): Promise<NoteSummary> => request('note.create', { title, text: title }),
   detachedNotes: (mapId?: string): Promise<DetachedNote[]> => request('topology.detached.list', mapId ? { mapId } : {}),
   detachedNote: (id: string): Promise<DetachedNote> => request('topology.detached.get', { id }),

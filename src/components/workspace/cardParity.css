@@ -164,7 +164,8 @@
 .ax-workspace .ax-item-card .ax-card-progress progress { min-width: 0; flex: 1; }
 .ax-workspace .ax-board .ax-card-progress small { order: 1; }
 
-.ax-workspace .ax-database-content .ax-gallery { padding: 18px; }
+/* Notes also uses .ax-gallery with a 24px flex gap. Here the header owns the spacing. */
+.ax-workspace .ax-database-content .ax-gallery { display: block; gap: 0; padding: 18px; }
 .ax-workspace .ax-database-content .ax-gallery.is-compact { padding: 12px; }
 .ax-workspace .ax-gallery .ax-gallery-count { display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px; }
 .ax-workspace .ax-gallery .ax-gallery-count button {
@@ -175,6 +176,10 @@
 .ax-workspace .ax-gallery .ax-gallery-grid .ax-new-card,
 .ax-workspace .ax-gallery .ax-gallery-grid .ax-new-card-form { min-height: 185px; max-width: 360px; }
 .ax-workspace .ax-gallery.is-compact .ax-gallery-grid > * { min-height: 150px; }
+.ax-workspace .ax-gallery .ax-gallery-grid > .ax-new-card {
+  align-self: center;
+  border: 1px dashed var(--workspace-border-strong, var(--ws-border));
+}
 .ax-workspace .ax-gallery.is-advanced .ax-gallery-grid > .ax-item-card { min-height: 0; max-width: 340px; }
 .ax-workspace .ax-gallery .ax-card-cover {
   display: flex; justify-content: flex-end; align-items: flex-start;

@@ -68,17 +68,18 @@ pub(crate) fn execute(conn:&Connection,operation:&str,payload:&Value)->Result<Va
         if let Some(span)=context.timeline_span(item){spans.insert(id.into(),span);}
         let mut values=serde_json::Map::new();
         for (key,prefix) in [("formulas","formula"),("relations","relation"),("rollups","rollup")]{
-            for spec in array(&context.config,key){
-                if let Some(spec_id)=string(&spec,"id"){
+            for spec in entries(&context.config,key){
+                if let Some(spec_id)=string(spec,"id"){
                     let field=format!("{prefix}:{spec_id}");
-                    let value=context.value(item,&field,&mut HashSet::new());
+                    let (value,display)=if prefix=="rollup"{
+                        let summary=context.rollup_summary(item,spec,&context.database,&context.config,&mut HashSet::new());
+                        (rollup_value(&summary),string(&summary,"formattedValue").unwrap_or("").to_owned())
+                    }else{
+                        let value=context.value(item,&field,&mut HashSet::new());
+                        let display=value.formatted(spec.get("format").unwrap_or(&Value::Null));
+                        (value,display)
+                    };
                     let mut cell=value.json();
-                    let display=if prefix=="formula"{
-                        value.formatted(spec.get("format").unwrap_or(&Value::Null))
-                    }else if prefix=="rollup"{
-                        let summary=context.rollup_summary(item,&spec,&context.database,&context.config,&mut HashSet::new());
-                        string(&summary,"formattedValue").unwrap_or("").to_owned()
-                    }else{value.text()};
                     cell["displayText"]=json!(display);cell["formatted"]=cell["displayText"].clone();
                     if prefix=="relation"{
                         cell["relatedItemIds"]=context.config["itemRelationsByKey"][id][spec_id].as_array().cloned().map(Value::Array).unwrap_or_else(||json!([]));
@@ -96,6 +97,15 @@ pub(crate) fn execute(conn:&Connection,operation:&str,payload:&Value)->Result<Va
         "viewType":context.config["activeViewType"],"viewTabs":context.config["viewTabs"],
         "activeViewTabId":context.config["activeViewTabId"],"config":context.config,"database":context.database
     }))
+}
+
+fn entries<'a>(object: &'a Value, key: &str) -> &'a [Value] {
+    object[key].as_array().map(Vec::as_slice).unwrap_or_default()
+}
+
+fn rollup_value(summary: &Value) -> ResultValue {
+    if let Some(number)=summary["numericValue"].as_f64(){ResultValue::Number(number)}
+    else{ResultValue::Text(string(summary,"formattedValue").unwrap_or("").into())}
 }
 
 struct Context{
@@ -127,6 +137,13 @@ impl Context{
             crate::workspace::wire::config_value(patch)?;
             config=merge(config,patch);
         }
+        // Only relations can dereference items outside the selected database.
+        // Preserve legacy configurations with orphaned relationship mappings.
+        if entries(&config,"relations").is_empty()
+            && config["itemRelationsByKey"].as_object().is_none_or(|map|map.is_empty()){
+            let items=store::items(conn,Some(id))?;
+            return Ok(Self{database,config,items,databases:HashMap::new(),all_items:HashMap::new(),now:crate::util::now()});
+        }
         let mut all_items:HashMap<String,Vec<Value>>=HashMap::new();
         for item in store::items(conn,None)?{all_items.entry(required(&item,"databaseId")?.into()).or_default().push(item);}
         let items=all_items.get(id).cloned().unwrap_or_default();
@@ -141,21 +158,21 @@ impl Context{
     fn value_in(&self,item:&Value,field:&str,database:&Value,config:&Value,visiting:&mut HashSet<String>)->ResultValue{
         let field=field.strip_prefix("builtin:").unwrap_or(field);
         if let Some(id)=field.strip_prefix("prop:"){
-            let schema=array(database,"properties").into_iter().find(|p|string(p,"id")==Some(id));
-            return property_value(&item["propertyValues"][id],schema.as_ref());
+            let schema=entries(database,"properties").iter().find(|p|string(p,"id")==Some(id));
+            return property_value(&item["propertyValues"][id],schema);
         }
         if let Some(id)=field.strip_prefix("formula:"){
-            let spec=array(config,"formulas").into_iter().find(|f|string(f,"id")==Some(id));
+            let spec=entries(config,"formulas").iter().find(|f|string(f,"id")==Some(id));
             let Some(spec)=spec else{return ResultValue::Null;};
             if !visiting.insert(id.to_owned()){return ResultValue::Error("Circular formula".into());}
-            let value=self.evaluate_in(string(&spec,"expression").unwrap_or(""),item,database,config,visiting);
+            let value=self.evaluate_in(string(spec,"expression").unwrap_or(""),item,database,config,visiting);
             visiting.remove(id);return value;
         }
         if let Some(id)=field.strip_prefix("relation:"){
-            let targets=config["itemRelationsByKey"][required(item,"id").unwrap_or("")][id].as_array().cloned().unwrap_or_default();
+            let targets=entries(&config["itemRelationsByKey"][required(item,"id").unwrap_or("")],id);
             if targets.is_empty(){return ResultValue::Null;}
-            let relation=array(config,"relations").into_iter().find(|r|string(r,"id")==Some(id));
-            let target_id=relation.as_ref().and_then(|r|string(r,"targetDatabaseId")).or_else(||string(database,"id")).unwrap_or("");
+            let relation=entries(config,"relations").iter().find(|r|string(r,"id")==Some(id));
+            let target_id=relation.and_then(|r|string(r,"targetDatabaseId")).or_else(||string(database,"id")).unwrap_or("");
             let pool=self.all_items.get(target_id);
             return ResultValue::List(targets.iter().filter_map(Value::as_str).map(|id|{
                 let title=pool.and_then(|pool|pool.iter().find(|item|string(item,"id")==Some(id))).and_then(|item|string(item,"title")).unwrap_or(id);
@@ -163,15 +180,13 @@ impl Context{
             }).collect());
         }
         if let Some(id)=field.strip_prefix("rollup:"){
-            let spec=array(config,"rollups").into_iter().find(|r|string(r,"id")==Some(id));
+            let spec=entries(config,"rollups").iter().find(|r|string(r,"id")==Some(id));
             let Some(spec)=spec else{return ResultValue::Null;};
-            let result=self.rollup_summary(item,&spec,database,config,visiting);
-            return if let Some(number)=result["numericValue"].as_f64(){ResultValue::Number(number)}
-                else{ResultValue::Text(string(&result,"formattedValue").unwrap_or("").into())};
+            return rollup_value(&self.rollup_summary(item,spec,database,config,visiting));
         }
         match field{
             "title"=>nonempty(string(item,"title").unwrap_or("")),
-            "status"=>nonempty(array(database,"columns").iter().find(|c|c["id"]==item["columnId"]).and_then(|c|string(c,"name")).unwrap_or("")),
+            "status"=>nonempty(entries(database,"columns").iter().find(|c|c["id"]==item["columnId"]).and_then(|c|string(c,"name")).unwrap_or("")),
             "priority"=>if number(item,"priority",0.0)==0.0{ResultValue::Null}else{ResultValue::Text(priority_name(item).into())},
             "dueDate"=>item["dueDate"].as_f64().map(ResultValue::Date).unwrap_or(ResultValue::Null),
             "createdAt"=>ResultValue::Date(number(item,"createdAt",0.0)),
@@ -190,10 +205,11 @@ impl Context{
         let relation_id=string(spec,"relationPropertyId").unwrap_or("");
         let field=string(spec,"targetField").unwrap_or("builtin:isCompleted");
         let function=string(spec,"aggregation").unwrap_or("checked_percent");
-        let relation=array(config,"relations").into_iter().find(|r|string(r,"id")==Some(relation_id));
+        let relation=entries(config,"relations").iter().find(|r|string(r,"id")==Some(relation_id));
         let Some(relation)=relation else{return json!({"field":field,"function":function,"numericValue":null,"formattedValue":""});};
-        let target=string(&relation,"targetDatabaseId").unwrap_or("");
-        let targets=config["itemRelationsByKey"][string(item,"id").unwrap_or("")][relation_id].as_array().cloned().unwrap_or_default();
+        let target=string(relation,"targetDatabaseId").unwrap_or("");
+        let targets=entries(&config["itemRelationsByKey"][string(item,"id").unwrap_or("")],relation_id);
+        if targets.is_empty(){return aggregate::summarize(field,function,&[]);}
         let target_database=self.databases.get(target).unwrap_or(database);
         let values=self.all_items.get(target).into_iter().flatten().filter(|item|targets.iter().any(|id|id==&item["id"]))
             .map(|item|self.value_in(item,field,target_database,&json!({}),visiting)).collect::<Vec<_>>();
@@ -208,7 +224,7 @@ impl Context{
         formula::evaluate(expression,self.now,&mut |name|{
             let key=name.trim();let lower=key.to_lowercase();
             for (collection,prefix) in [("properties","prop"),("formulas","formula"),("rollups","rollup")]{
-                let specs=if collection=="properties"{array(database,collection)}else{array(config,collection)};
+                let specs=entries(if collection=="properties"{database}else{config},collection);
                 let spec=specs.iter().find(|s|string(s,"name")==Some(key))
                     .or_else(||specs.iter().find(|s|string(s,"name").is_some_and(|s|s.to_lowercase()==lower)));
                 if let Some(id)=spec.and_then(|s|string(s,"id")){

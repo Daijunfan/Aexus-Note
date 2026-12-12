@@ -50,10 +50,14 @@ export const U03 = {
       await t.action('Set real preferences to ascending title order without date groups', async () => {
         await button(page, '偏好设置').click();
         const dialog = page.locator('.ax-settings-dialog');
-        const sort = dialog.getByLabel('排序方式', { exact: true });
-        await sort.selectOption('title');
+        const pick = async (field, option) => {
+          await dialog.getByRole('combobox', { name: field, exact: true }).click();
+          await page.getByRole('listbox', { name: field, exact: true })
+            .getByRole('option', { name: option, exact: true }).click();
+        };
+        await pick('排序方式', '标题');
         await t.until(() => t.rpc('settings.get'), v => v.defaultSort === 'title', 'Title sort did not save');
-        await dialog.getByLabel('排序方向', { exact: true }).selectOption('ascending');
+        await pick('排序方向', '升序');
         await t.until(() => t.rpc('settings.get'), v => v.sortDirection === 'ascending', 'Title direction did not save');
         await dialog.getByRole('switch', { name: '按日期分组' }).uncheck();
         await t.until(() => t.rpc('settings.get'), v => v.groupByDate === false, 'Date grouping did not clear');

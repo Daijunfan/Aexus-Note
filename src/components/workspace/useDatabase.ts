@@ -31,13 +31,15 @@ export function useDatabase(id: string, refreshRevision?: number) {
   const owner = useRef(workspaceGeneration());
   const ownsStore = () => owner.current === workspaceGeneration();
   const [database, setDatabase] = useState<WorkspaceDatabase | null>(null), [allItems, setAllItems] = useState<WorkspaceItem[]>([]);
-  const [result, setResult] = useState<QueryResult | null>(null), [query, setQuery] = useState('');
+  const [result, setResult] = useState<QueryResult | null>(null);
+  const [appliedQuery, setAppliedQuery] = useState('');
+  const searchTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const [loading, setLoading] = useState(true), [error, setError] = useState(''), [saving, setSaving] = useState(0);
   const databaseRef = useRef<WorkspaceDatabase | null>(null), itemRef = useRef<WorkspaceItem[]>([]);
-  const queryRef = useRef(query), queue = useRef<Promise<void>>(Promise.resolve()), serial = useRef(0);
+  const queryRef = useRef(''), queue = useRef<Promise<void>>(Promise.resolve()), serial = useRef(0);
   const currentId = useRef(id), lastWriteError = useRef<unknown>(null), rowVersions = useRef(new Map<string, number>());
   const pendingRows = useRef(new Set<string>()), configVersion = useRef(0), confirmedConfig = useRef(0);
-  currentId.current = id; queryRef.current = query;
+  currentId.current = id;
   const onError = useCallback((value: unknown) => { if (ownsStore()) setError(errorText(value)); }, []);
   const replaceDatabase = (value: WorkspaceDatabase) => {
     if (!ownsStore() || currentId.current !== id || value.id.toUpperCase() !== id.toUpperCase()) return;
@@ -82,11 +84,15 @@ export function useDatabase(id: string, refreshRevision?: number) {
   };
   const reloadQuery = useCallback(async (config?: DatabaseConfig) => {
     const db = databaseRef.current; if (!ownsStore() || !db || db.id.toUpperCase() !== id.toUpperCase()) return;
+    if (!config) clearTimeout(searchTimer.current);
     const ticket = ++serial.current, search = queryRef.current;
     const current = () => ownsStore() && currentId.current === id && ticket === serial.current && queryRef.current === search;
     try {
       const next = await workspaceApi.query(db.id, config ?? db.advancedConfig, search);
-      if (current()) setResult({ ...next, items: projectedRows(next.items, itemRef.current, pendingRows.current, false) });
+      if (current()) {
+        setAppliedQuery(search);
+        setResult({ ...next, items: projectedRows(next.items, itemRef.current, pendingRows.current, false) });
+      }
     } catch (reason) {
       if (current()) throw reason;
     }
@@ -119,16 +125,20 @@ export function useDatabase(id: string, refreshRevision?: number) {
     void refresh().catch(value => { if (current()) onError(value); }).finally(() => { if (current()) setLoading(false); });
     return () => { cancelled = true; };
   }, [id, revision, refreshRevision, onError, reloadQuery]);
-  useEffect(() => {
-    let cancelled = false;
-    const timer = setTimeout(() => {
+  // The initial fetch and completed writes already issue a query. Only actual
+  // search edits schedule another one, without rerendering every row per key.
+  const setQuery = useCallback((text: string) => {
+    if (queryRef.current === text) return;
+    queryRef.current = text;
+    clearTimeout(searchTimer.current);
+    searchTimer.current = setTimeout(() => {
       const tail = queue.current;
       void tail.then(() => {
-        if (!cancelled && tail === queue.current && ownsStore()) return reloadQuery();
+        if (tail === queue.current && ownsStore() && queryRef.current === text && currentId.current === id) return reloadQuery();
       }).catch(onError);
     }, 160);
-    return () => { cancelled = true; clearTimeout(timer); };
-  }, [query, reloadQuery, onError]);
+  }, [id, reloadQuery, onError]);
+  useEffect(() => () => { clearTimeout(searchTimer.current); ++serial.current; }, [id]);
   const write = <T,>(action: () => Promise<T>): Promise<T> => {
     ++serial.current;
     setSaving(count => count + 1);
@@ -234,6 +244,6 @@ export function useDatabase(id: string, refreshRevision?: number) {
   }, []);
   useEffect(() => registerWorkspaceFlush(flush), [flush]);
   const currentItem = (itemId: string) => acknowledged<WorkspaceItem>('item', itemId) ?? itemRef.current.find(item => item.id === itemId);
-  return { database, allItems, items: result?.items ?? [], result, query, setQuery, loading, error, setError, saving,
+  return { database, allItems, items: result?.items ?? [], result, query: queryRef.current, appliedQuery, setQuery, loading, error, setError, saving,
     onSave, onCreate, onDelete, onMove, onTimeline, onConfig, onDatabase, onError, flush, retry, currentItem, preview: reloadQuery };
 }

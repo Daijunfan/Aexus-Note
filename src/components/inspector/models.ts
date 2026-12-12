@@ -38,12 +38,10 @@ export function tagsFor(value: unknown): string[] {
 }
 
 export interface FolderInfo { id: string; name: string; colorHex: string; }
-export interface RelatedNote { id: string; title: string; folderId: string; colorHex: string; }
-export interface NoteLink { sourceNoteId: string; targetNoteId: string; }
+export interface RelatedNote { id: string; title: string; folderId: string; colorHex: string; contextSnippet?: string; }
 export interface NoteRelations {
   outgoing: RelatedNote[];
   backlinks: RelatedNote[];
-  links: NoteLink[];
 }
 export interface StudioLink { id: string; kind: string; entityId: string; title: string; subId?: string; containerId?: string; }
 export interface PadBinding {
@@ -55,7 +53,7 @@ export interface NoteVersion {
 }
 export interface DiffLine { id: number; kind: 'added' | 'removed' | 'unchanged'; text: string; }
 export interface DiffResult { lines: DiffLine[]; addedCount: number; removedCount: number; }
-export interface Heading { id: string; text: string; level: number; children: Heading[]; }
+export interface Heading { id: string; text: string; level: number; }
 export interface NoteMetrics {
   wordCount: number; characterCount: number; readingMinutes: number;
   checklistTotal: number; checklistCompleted: number;

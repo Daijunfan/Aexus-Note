@@ -2,7 +2,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from
 import type { CSSProperties, KeyboardEvent, ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, Layers, X } from 'lucide-react';
-import { PageBadge } from '../workspace/PageNavigation';
+import { PageBadge } from '../common/PageBadge';
 import type { TreeRow } from './model';
 
 export type Labeler = (chinese: string, english: string) => string;

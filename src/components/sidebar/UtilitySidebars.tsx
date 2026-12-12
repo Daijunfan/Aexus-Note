@@ -26,7 +26,7 @@ export function AttachmentsSidebar({ revision, selectedId, onSelect, onError, on
   useEffect(() => {
     let active = true;
     setAttachments([]);
-    void Promise.all([request<AttachmentSummary[]>('attachment.list'), loadNotes()])
+    void Promise.all([request<AttachmentSummary[]>('attachment.list'), loadNotes({ projection: 'sidebar' })])
       .then(([items, nextNotes]) => {
         if (!active) return;
         const visibleSourceIds = new Set(nextNotes.filter(note => !note.isLocked && !note.isDeleted).map(note => note.id));

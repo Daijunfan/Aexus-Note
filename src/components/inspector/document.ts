@@ -1,60 +1,30 @@
-import { documentCounts, textCounts } from '../common/documentMetrics';
+import { documentMetrics } from '../common/documentMetrics';
 import { array, number, object, string } from './models';
-import type { DiffLine, DiffResult, Heading, JsonObject, NoteMetrics } from './models';
-export { documentCounts, documentText, graphemeCount, textCounts } from '../common/documentMetrics';
+import type { DiffLine, DiffResult, Heading, NoteMetrics } from './models';
 
-interface Paragraph { id: string; style: string; text: string; checked: boolean; }
-
-function documentObject(value: unknown): JsonObject {
-  if (typeof value !== 'string') return object(value);
-  try { return object(JSON.parse(value)); } catch { return {}; }
-}
-
-function segmentPayload(segment: unknown, name: string): JsonObject {
-  return object(object(segment)[name]);
-}
-
-function paragraphsFor(value: unknown): Paragraph[] {
-  return array(documentObject(value).segments).flatMap((segment) => {
-    const rich = segmentPayload(segment, 'richText');
-    return array(rich.paragraphs ?? rich._1).map((entry) => {
-      const paragraph = object(entry);
-      return {
-        id: string(paragraph.id), style: string(paragraph.style, 'body'),
-        text: array(paragraph.runs).map((run) => string(object(run).text)).join(''),
-        checked: paragraph.isChecked === true,
-      };
-    });
-  });
-}
-
-/** The native inspector renders the root items returned by extractHierarchy. */
-export function outlineFor(value: unknown): Heading[] {
-  const roots: Heading[] = [];
-  const stack: Heading[] = [];
+/** Swift presents the roots of the heading tree. Ignore ordinary body runs. */
+export function inspectDocument(document: unknown) {
+  const { text: currentText, wordCount, characterCount } = documentMetrics(document);
+  const metrics: NoteMetrics = { wordCount, characterCount, readingMinutes: Math.floor(wordCount / 200),
+    checklistTotal: 0, checklistCompleted: 0 };
+  const headings: Heading[] = [];
   const levels: Record<string, number> = { title: 0, heading: 1, subheading: 2 };
-  for (const paragraph of paragraphsFor(value)) {
-    const level = levels[paragraph.style];
-    if (level === undefined || !paragraph.id || !paragraph.text.trim()) continue;
-    const heading: Heading = { id: paragraph.id, text: paragraph.text.trim(), level, children: [] };
-    while (stack.length && stack[stack.length - 1].level >= level) stack.pop();
-    if (stack.length) stack[stack.length - 1].children.push(heading); else roots.push(heading);
-    stack.push(heading);
+  for (const segment of array(object(document).segments)) {
+    const rich = object(object(segment).richText);
+    for (const entry of array(rich.paragraphs ?? rich._1)) {
+      const paragraph = object(entry), style = string(paragraph.style);
+      const level = levels[style];
+      if (style !== 'checklist' && level === undefined) continue;
+      const text = array(paragraph.runs).map(run => string(object(run).text)).join('').trim();
+      if (style === 'checklist') {
+        if (text || paragraph.isChecked) metrics.checklistTotal++;
+        if (paragraph.isChecked) metrics.checklistCompleted++;
+      } else if (text && paragraph.id && level <= (headings.at(-1)?.level ?? 2)) {
+        headings.push({ id: string(paragraph.id), text, level });
+      }
+    }
   }
-  return roots;
-}
-
-export function metricsFor(noteValue: unknown, document: unknown, useLiveDocument: boolean): NoteMetrics {
-  const note = object(noteValue);
-  const plainText = string(note.plainText);
-  const derived = !useLiveDocument && plainText ? textCounts(plainText) : documentCounts(document);
-  const wordCount = useLiveDocument ? derived.wordCount : number(note.wordCount) || derived.wordCount;
-  const characterCount = useLiveDocument ? derived.characterCount : number(note.characterCount) || derived.characterCount;
-  const checklist = paragraphsFor(document).filter((item) => item.style === 'checklist' && (item.text.trim() || item.checked));
-  return {
-    wordCount, characterCount, readingMinutes: Math.max(0, Math.floor(wordCount / 200)),
-    checklistTotal: checklist.length, checklistCompleted: checklist.filter((item) => item.checked).length,
-  };
+  return { currentText, metrics, headings };
 }
 
 /** Match VersionDiffEngine's bounded LCS and removal-first tie breaking. */

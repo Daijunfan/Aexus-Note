@@ -5,6 +5,13 @@
   var expectedOrigin = new URLSearchParams(window.location.search).get('parentOrigin');
   var parentOrigin = expectedOrigin && expectedOrigin !== 'null' ? expectedOrigin : '*';
   var generation = 0;
+  var touched = true;
+  function markTouched() {
+    if (touched) return;
+    touched = true;
+    var bridge = window.AexusDrawioBridge;
+    emit({ type: 'canvasTouched', payload: { diagramId: bridge && bridge.diagramId || null } });
+  }
   var methods = new Set([
     'loadDiagram', 'setLanguage', 'setDiagramPreferences', 'setChromeStyle',
     'setGridPreferences', 'syncNoteMetadataOverlays', 'refreshAllCellOverlays',
@@ -125,7 +132,7 @@
     });
   }, true);
 
-  function checkedSnapshot(bridge, expectedId) {
+  function checkedSnapshot(bridge, expectedId, onlyWhenChanged) {
     if (!bridge || !bridge.ui || !bridge.ui.editor || !bridge.ui.editor.graph) {
       throw new Error('The Pad canvas is not ready.');
     }
@@ -136,13 +143,21 @@
     if (!diagramId || (expectedId && diagramId !== expectedId)) {
       throw new Error('The Pad changed before its snapshot could be captured.');
     }
+    var skipClean = Boolean(onlyWhenChanged);
     var before = generation;
-    var snapshot = bridge.flushSnapshotNow(true, false, false);
+    var snapshot = bridge.flushSnapshotNow(true, false, skipClean);
+    var graph = bridge.ui && bridge.ui.editor && bridge.ui.editor.graph;
+    var canMarkClean = !bridge.isComposing() && !(graph && graph.isEditing()) && !bridge._snapshotDirty;
+    if (skipClean && snapshot === null && bridge.diagramId === diagramId && before === generation) {
+      if (canMarkClean) touched = false;
+      return null;
+    }
     if (!snapshot || snapshot.diagramId !== diagramId || bridge.diagramId !== diagramId ||
         before !== generation || typeof snapshot.xmlContent !== 'string' ||
         !Array.isArray(snapshot.bindings)) {
       throw new Error('The Pad snapshot could not be confirmed.');
     }
+    if (canMarkClean) touched = false;
     return snapshot;
   }
 
@@ -173,7 +188,8 @@
           composing: Boolean(bridge && bridge.isComposing())
         };
       } else if (message.method === '__flushChecked') {
-        value = checkedSnapshot(bridge, (message.args || [])[0]);
+        var flushArgs = Array.isArray(message.args) ? message.args : [];
+        value = checkedSnapshot(bridge, flushArgs[0], flushArgs[1]);
       } else {
         if (!bridge || !bridge.ui) throw new Error('The Pad engine is still loading.');
         if (!methods.has(message.method) || typeof bridge[message.method] !== 'function') {
@@ -188,7 +204,12 @@
           throw new Error('Finish the current text composition before this Pad command.');
         }
         value = bridge[message.method].apply(bridge, Array.isArray(message.args) ? message.args : []);
-        if (message.method === 'loadDiagram' && value !== false) generation += 1;
+        if (message.method === 'loadDiagram' && value !== false) {
+          generation += 1;
+          touched = true;
+        } else if (message.method === 'restoreSnapshotDirty') {
+          touched = true;
+        }
       }
       Promise.resolve(value).then(function (value) {
         result(value);
@@ -198,6 +219,10 @@
     } catch (error) {
       result(null, String(error && error.message || error));
     }
+  });
+
+  ['pointerdown', 'mousedown', 'keydown', 'input', 'beforeinput', 'compositionstart', 'paste', 'cut', 'drop', 'focusin'].forEach(function (type) {
+    document.addEventListener(type, markTouched, { capture: true, passive: true });
   });
 
   var lastActivity = 0;

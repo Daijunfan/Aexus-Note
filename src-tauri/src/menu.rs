@@ -10,10 +10,11 @@ use tauri::{
 #[derive(Default)]
 pub(crate) struct MenuState {
     contexts: Mutex<BTreeMap<String, EditorMenuContext>>,
+    english: Mutex<Option<bool>>,
 }
 
 #[derive(Clone, Copy, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub(crate) struct EditorMenuContext {
     can_delete: bool,
     can_format_note: bool,
@@ -21,6 +22,10 @@ pub(crate) struct EditorMenuContext {
     can_find: bool,
     can_navigate_back: bool,
     can_navigate_forward: bool,
+    can_toggle_inspector: bool,
+    pad_active: bool,
+    inspector_visible: bool,
+    focus_mode: bool,
 }
 
 impl EditorMenuContext {
@@ -32,6 +37,7 @@ impl EditorMenuContext {
             "edit.find" => Some(self.can_find),
             "view.back" => Some(self.can_navigate_back),
             "view.forward" => Some(self.can_navigate_forward),
+            "view.inspector" => Some(self.can_toggle_inspector),
             "format.insertLink" | "format.bold" | "format.italic" | "format.underline" =>
                 Some(self.can_format_note || self.pad_canvas_focused),
             _ if id.starts_with("format.") => Some(self.can_format_note),
@@ -89,6 +95,25 @@ fn apply_editor_context(menu: &Submenu<tauri::Wry>, context: EditorMenuContext) 
     Ok(())
 }
 
+fn update_view_labels(menu: &Submenu<tauri::Wry>, context: EditorMenuContext, english: bool) -> tauri::Result<()> {
+    if let Some(MenuItemKind::MenuItem(item)) = menu.get("view.inspector") {
+        item.set_text(match (context.pad_active, context.inspector_visible) {
+            (true, true) => label(english, "隐藏右侧分屏笔记", "Hide Split Note"),
+            (true, false) => label(english, "显示右侧分屏笔记", "Show Split Note"),
+            (false, true) => label(english, "隐藏右侧检查器", "Hide Inspector"),
+            (false, false) => label(english, "显示右侧检查器", "Show Inspector"),
+        })?;
+    }
+    if let Some(MenuItemKind::MenuItem(item)) = menu.get("view.focus") {
+        item.set_text(if context.focus_mode {
+            label(english, "退出专注模式", "Exit Focus Mode")
+        } else {
+            label(english, "进入专注模式", "Enter Focus Mode")
+        })?;
+    }
+    Ok(())
+}
+
 fn update_focused_menu(app: &AppHandle) -> tauri::Result<()> {
     let Some(menu) = app.menu() else { return Ok(()); };
     let focused = focused_editor(app);
@@ -96,6 +121,14 @@ fn update_focused_menu(app: &AppHandle) -> tauri::Result<()> {
     for id in ["menu.file", "menu.edit", "menu.format", "menu.view"] {
         if let Some(MenuItemKind::Submenu(submenu)) = menu.get(id) {
             apply_editor_context(&submenu, context)?;
+            if id == "menu.view" {
+                // Detached editors forward these commands to the main workspace.
+                let main = editor_context(app, "main");
+                let english = app.try_state::<MenuState>()
+                    .and_then(|state| state.english.lock().ok().and_then(|value| *value))
+                    .unwrap_or_else(system_prefers_english);
+                update_view_labels(&submenu, main, english)?;
+            }
         }
     }
     if let Some(MenuItemKind::Submenu(window)) = menu.get(WINDOW_SUBMENU_ID) {
@@ -327,8 +360,8 @@ fn view_menu(app: &AppHandle, english: bool) -> tauri::Result<Submenu<tauri::Wry
         ("view.forward", "前进", "Forward", Some("CmdOrCtrl+]")),
         ("", "", "", None),
         ("view.sidebar", "切换侧边栏", "Toggle Sidebar", Some("CmdOrCtrl+Alt+S")),
-        ("view.inspector", "切换右侧检查器", "Toggle Inspector", Some("CmdOrCtrl+Alt+I")),
-        ("view.focus", "切换专注模式", "Toggle Focus Mode", Some("CmdOrCtrl+Alt+D")),
+        ("view.inspector", "显示右侧检查器", "Show Inspector", Some("CmdOrCtrl+Alt+I")),
+        ("view.focus", "进入专注模式", "Enter Focus Mode", Some("CmdOrCtrl+Alt+D")),
         ("", "", "", None),
     ])?;
     menu.append(&submenu(app, "menu.language", "语言 / Language", "Language / 语言", english, &[
@@ -338,11 +371,13 @@ fn view_menu(app: &AppHandle, english: bool) -> tauri::Result<Submenu<tauri::Wry
     ])?)?;
     let notes_key = if cfg!(target_os = "macos") { "Ctrl+1" } else { "Ctrl+Alt+1" };
     let tags_key = if cfg!(target_os = "macos") { "Ctrl+3" } else { "Ctrl+Alt+3" };
+    let attachments_key = if cfg!(target_os = "macos") { "Ctrl+4" } else { "Ctrl+Alt+4" };
     let trash_key = if cfg!(target_os = "macos") { "Ctrl+6" } else { "Ctrl+Alt+6" };
     append(app, &menu, english, &[
         ("", "", "", None),
         ("view.notes", "Notes · 笔记与页面", "Notes & Pages", Some(notes_key)),
         ("view.tags", "标签与智能文件夹", "Tags & Smart Folders", Some(tags_key)),
+        ("view.sidebarAttachments", "附件中心", "Attachments", Some(attachments_key)),
         ("view.trash", "最近删除", "Recently Deleted", Some(trash_key)),
     ])?;
     Ok(menu)
@@ -416,8 +451,16 @@ pub(crate) fn set_menu_language(app: AppHandle, language: String) -> Result<(), 
     } else {
         system_prefers_english()
     };
+    // Every webview reports its preferences. Reuse a menu already installed
+    // for this language, and never hold a guard while calling the native UI.
+    let state = app.state::<MenuState>();
+    if state.english.lock().is_ok_and(|current| *current == Some(english)) {
+        return Ok(());
+    }
     let menu = build(&app, english).map_err(|error| error.to_string())?;
-    app.set_menu(menu).and_then(|_| update_focused_menu(&app)).map_err(|error| error.to_string())
+    app.set_menu(menu).map_err(|error| error.to_string())?;
+    *state.english.lock().map_err(|error| error.to_string())? = Some(english);
+    update_focused_menu(&app).map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -492,6 +535,8 @@ pub(crate) fn on_menu_event(app: &AppHandle, event: MenuEvent) {
         }
         return;
     }
+    // The sidebar shortcut shares the browser command, but only Cmd/Ctrl+3 selects a Settings tab.
+    let id = if id == "view.sidebarAttachments" { "view.attachments" } else { id };
     let Some(window) = focused_editor(app) else { return; };
     if editor_context(app, window.label()).enabled(id) == Some(false) { return; }
     match id {
@@ -526,7 +571,11 @@ mod tests {
         let note = EditorMenuContext { can_format_note: true, can_find: true, ..empty };
         assert_eq!(note.enabled("file.attach"), Some(true));
         assert_eq!(note.enabled("menu.highlight"), Some(true));
-        let pad = EditorMenuContext { pad_canvas_focused: true, can_find: true, ..empty };
+        assert_eq!(empty.enabled("view.inspector"), Some(false));
+        let pad = EditorMenuContext {
+            pad_canvas_focused: true, can_find: true, can_toggle_inspector: true, ..empty
+        };
+        assert_eq!(pad.enabled("view.inspector"), Some(true));
         assert_eq!(pad.enabled("format.bold"), Some(true));
         assert_eq!(pad.enabled("format.insertLink"), Some(true));
         assert_eq!(pad.enabled("format.table"), Some(false));

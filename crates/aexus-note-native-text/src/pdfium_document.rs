@@ -5,7 +5,7 @@ pub(super) mod preview;
 
 use std::ptr::NonNull;
 use super::{
-    nonempty_text,
+    append_pdf_page,
     pdfium_bindings::{
         Pdfium, RawDocument, RawPage, RawTextPage, FPDF_ERR_FILE, FPDF_ERR_FORMAT,
         FPDF_ERR_PASSWORD, FPDF_ERR_SECURITY, FPDF_ERR_PAGE,
@@ -19,17 +19,19 @@ pub(super) fn extract(api: &Pdfium, bytes: &[u8]) -> Result<Option<String>, Stri
     if count < 0 {
         return Err("The PDF text engine returned an invalid page count.".into());
     }
-    let mut pages = Vec::new();
+    let mut output = String::new();
     for index in 0..count {
         let page = document.page(index)?;
         let text_page = page.text_page()?;
         let text = text_page.text()
             .map_err(|error| format!("Cannot extract selectable text on PDF page {}: {error}", index + 1))?;
-        if let Some(text) = nonempty_text(text.replace("\r\n", "\n")) {
-            pages.push(text);
+        if text.contains("\r\n") {
+            append_pdf_page(&mut output, &text.replace("\r\n", "\n"));
+        } else {
+            append_pdf_page(&mut output, &text);
         }
     }
-    Ok(nonempty_text(pages.join("\n")))
+    Ok((!output.is_empty()).then_some(output))
 }
 
 struct Document<'a> {

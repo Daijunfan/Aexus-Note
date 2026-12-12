@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AlignLeft, Book, BriefcaseBusiness, Bug, CalendarCheck, Check, ChevronLeft, CirclePlus, Cpu, FileChartColumn, FileText, FolderPlus, GraduationCap, LayoutGrid, Lightbulb, ListChecks, Plus, Search, Sparkles, SquareFunction, SquareTerminal, Star, Sun, Users, Workflow, X } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { request } from '../../api';
@@ -73,9 +73,11 @@ export function TemplatesDialog({ revision, sourceNoteId, onClose, onCreated, on
     if (!creating && effectiveId) gallery.current?.querySelector<HTMLElement>(`[data-template-id="${CSS.escape(effectiveId)}"]`)
       ?.scrollIntoView({ block: 'center', inline: 'nearest', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
   }, [creating, effectiveId]);
-  useEffect(() => {
-    const frame = requestAnimationFrame(() => { if (creating) nameField.current?.focus(); else search.current?.focus(); });
-    return () => cancelAnimationFrame(frame);
+  // Focus the newly mounted form before it accepts input. Deferring to the
+  // next frame can redirect a fast switch to Description back into Name.
+  useLayoutEffect(() => {
+    const field = creating ? nameField.current : search.current;
+    field?.focus({ preventScroll: true });
   }, [creating]);
   useEffect(() => {
     const panel = layout.current?.closest<HTMLElement>('[role="dialog"]');

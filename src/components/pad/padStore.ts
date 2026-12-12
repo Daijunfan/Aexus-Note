@@ -19,8 +19,11 @@ export function trackPadTask<T>(task: () => Promise<T>): Promise<T> {
   return pending;
 }
 
-registerWorkspaceFlush(async () => {
-  while (active.size) await Promise.allSettled([...active]);
+registerWorkspaceFlush(() => {
+  if (!active.size) return;
+  return (async () => {
+    while (active.size) await Promise.allSettled([...active]);
+  })();
 }, { priority: -100 });
 
 /** Ignore replies from the previous database; callers must not continue that write chain. */

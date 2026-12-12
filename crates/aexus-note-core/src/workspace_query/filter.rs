@@ -22,13 +22,14 @@ pub(super) fn query(context:&Context,search:&str,show_completed:bool)->Vec<Value
         matches_group(context,item,&context.config["filterGroup"],0)
     }).cloned().collect::<Vec<_>>();
     let rules=array(&context.config,"sortRules");
+    let status_columns = std::cell::OnceCell::new();
     items.sort_by(|left,right|{
         for rule in &rules{
             let field=string(rule,"field").unwrap_or("builtin:title");
             let comparison=match field.strip_prefix("builtin:").unwrap_or(field){
                 "priority"=>number(left,"priority",0.0).total_cmp(&number(right,"priority",0.0)),
                 "status"=>{
-                    let columns=crate::workspace::store::sorted_columns(&context.database);
+                    let columns=status_columns.get_or_init(|| crate::workspace::store::sorted_columns(&context.database));
                     let order=|item:&Value|columns.iter().position(|c|c["id"]==item["columnId"]).unwrap_or(usize::MAX);
                     order(left).cmp(&order(right))
                 }

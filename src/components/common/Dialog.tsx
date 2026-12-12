@@ -20,7 +20,7 @@ export function Dialog({ title, children, onClose, className = '', footer, busy 
     const target = node?.querySelector<HTMLElement>('[data-autofocus]') ?? focusable()[0] ?? node;
     target?.focus();
     const keydown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !event.isComposing) {
+      if (event.key === 'Escape' && !event.isComposing && event.keyCode !== 229) {
         event.preventDefault(); event.stopPropagation(); if (!busyRef.current) closeRef.current();
       }
       if (event.key !== 'Tab') return;

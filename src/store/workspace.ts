@@ -162,16 +162,22 @@ export const useWorkspaceStore = create<WorkspaceState>((set) => ({
   dismissNodeFlowReturn: () => set((state) => nodeFlowReturnIndex(state) < 0 ? state
     : historyState(state.navigationHistory.map(({ nodeFlowOrigin: _origin, ...target }) => target), state.historyIndex)),
   redactNodeFlowReturn: (noteIds) => set((state) => {
-    const ids = noteIds?.map(id => id.toLowerCase());
+    const ids = noteIds && new Set(noteIds.map(id => id.toLowerCase()));
     const redact = (target: WorkspaceNavigationTarget) => {
       const origin = target.nodeFlowOrigin;
-      return origin?.shapeLabel && (!ids || ids.includes(origin.noteId.toLowerCase()))
+      return origin?.shapeLabel && (!ids || ids.has(origin.noteId.toLowerCase()))
         ? { ...target, nodeFlowOrigin: { ...origin, shapeLabel: '' } } : target;
     };
-    return {
-      activeTarget: redact(state.activeTarget),
-      navigationHistory: state.navigationHistory.map(redact),
-    };
+    const activeTarget = redact(state.activeTarget);
+    let entries: WorkspaceNavigationTarget[] | undefined;
+    for (const [index, target] of state.navigationHistory.entries()) {
+      const next = redact(target);
+      if (next === target) continue;
+      entries ??= state.navigationHistory.slice();
+      entries[index] = next;
+    }
+    if (!entries && activeTarget === state.activeTarget) return state;
+    return { activeTarget, navigationHistory: entries ?? state.navigationHistory };
   }),
   navigateBack: () => set((state) => {
     return state.canNavigateBack ? historyPosition(state, state.historyIndex - 1) : state;

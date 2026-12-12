@@ -43,6 +43,7 @@ export function useMapDocument(id: string | null, revision: number) {
   const retiredByMap = useRef(new Map<string, Set<string>>());
   const currentId = useRef(id);
   const tail = useRef<Promise<unknown>>(Promise.resolve());
+  const inFlightWrites = useRef(0);
   const failure = useRef<unknown>(null);
   const failedTokens = useRef(new Map<string, number>());
   const version = useRef(0);
@@ -55,14 +56,19 @@ export function useMapDocument(id: string | null, revision: number) {
     const reset = () => {
       epoch.current += 1; version.current += 1; currentId.current = null;
       mapRef.current = null; notesRef.current = []; acknowledged.current.clear(); history.current.clear();
-      retiredByMap.current.clear(); failedTokens.current.clear(); failure.current = null; tail.current = Promise.resolve();
+      retiredByMap.current.clear(); failedTokens.current.clear(); failure.current = null; tail.current = Promise.resolve(); inFlightWrites.current = 0;
       setVerified(null); setMap(null); setNotes([]); setRecovery(null); setConflict(null); setError(null); setLoading(false); setSaving(false);
     };
     const unsubscribe = subscribeMapStore(reset);
-    const unregister = registerWorkspaceFlush(async () => {
+    const unregister = registerWorkspaceFlush(() => {
       if (!store.current()) return;
-      await tail.current;
-      if (store.current() && failure.current) throw failure.current;
+      if (inFlightWrites.current === 0) {
+        if (failure.current) throw failure.current;
+        return;
+      }
+      return tail.current.then(() => {
+        if (store.current() && failure.current) throw failure.current;
+      });
     });
     return () => { mounted.current = false; unregister(); unsubscribe(); if (!store.current()) reset(); };
   }, [store, setRecovery]);
@@ -124,6 +130,8 @@ export function useMapDocument(id: string | null, revision: number) {
     const patch = changedFields(before, next);
     setSaving(true);
     if (!failure.current) setError(null);
+    const writeEpochCounted = writeEpoch;
+    inFlightWrites.current += 1;
     const task = tail.current.then(async () => {
       store.assert();
       if (writeEpoch !== epoch.current) return;
@@ -163,7 +171,9 @@ export function useMapDocument(id: string | null, revision: number) {
         if (retrying) setRecovery(null);
       }
     });
-    tail.current = task.catch(() => undefined);
+    tail.current = task.catch(() => undefined).finally(() => {
+      if (writeEpochCounted === epoch.current) inFlightWrites.current = Math.max(0, inFlightWrites.current - 1);
+    });
     return task.catch((cause: unknown) => {
       if (!store.current()) throw cause;
       if (writeEpoch !== epoch.current) return;

@@ -13,6 +13,7 @@ window.DRAWIO_LIGHTBOX_URL = null;
 window.DRAW_MATH_URL = 'math4/es5';
 window.DRAWIO_CONFIG = {
   showSplashOnStart: false,
+  noAutoFocus: true,
   compressXml: false,
   defaultGridEnabled: true,
   defaultPageVisible: false,

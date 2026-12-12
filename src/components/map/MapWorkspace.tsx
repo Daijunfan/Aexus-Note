@@ -9,6 +9,7 @@ import { flushWorkspaceChanges } from '../../store/transitions';
 import { MapBindingPopover } from './MapBindingPopover';
 import type { BindingChoice } from './MapBindingPopover';
 import { MapCanvas } from './MapCanvas';
+import { ResizableSplit } from '../workspace/ResizableSplit';
 import type { MapCanvasHandle } from './MapCanvas';
 import { MapCodeDialog } from './MapCodeDialog';
 import { MapConfirmDialog } from './MapDialog';
@@ -64,6 +65,7 @@ function MapWorkspaceOwner({ selectedId, onSelect, onOpenNote, onActionNoteChang
   const [message, setMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [splitWidth, setSplitWidth] = useState(420);
+  const splitWrite = useRef<Promise<unknown> | null>(null);
   const [workspaceWidth, setWorkspaceWidth] = useState(900);
   const workspace = useRef<HTMLDivElement>(null);
   const canvas = useRef<MapCanvasHandle>(null);
@@ -128,7 +130,7 @@ function MapWorkspaceOwner({ selectedId, onSelect, onOpenNote, onActionNoteChang
     let active = true;
     void request<Record<string, unknown>>('settings.get').then(settings => {
       const width = settings['aexus.map.splitNoteWidth.v1'];
-      if (active && typeof width === 'number' && Number.isFinite(width)) setSplitWidth(Math.max(280, Math.min(680, width)));
+      if (active && !splitWrite.current && typeof width === 'number' && Number.isFinite(width)) setSplitWidth(width);
     }).catch(() => undefined);
     return () => { active = false; };
   }, []);
@@ -276,14 +278,20 @@ function MapWorkspaceOwner({ selectedId, onSelect, onOpenNote, onActionNoteChang
     if (!map) return;
     await flush();
     const current = state.current();
-    if (!current) return;
+    if (!current || current.id !== map.id || maskedRef.current || visibility !== mapVisibility()) return;
     const result = await mapApi.layout(current);
+    // The user may have dragged a node, switched maps or lost access during layout.
+    if (!store.current() || state.current() !== current || maskedRef.current || visibility !== mapVisibility()) return;
     const positions = new Map(result.nodes.map(node => [node.id, node]));
     await state.mutate(current => ({ ...current, nodes: current.nodes.map(node => {
       const position = positions.get(node.id);
       return position && Number.isFinite(position.x) && Number.isFinite(position.y) ? { ...node, x: position.x, y: position.y } : node;
     }) }));
-    requestAnimationFrame(() => canvas.current?.fit()); setMenu(null);
+    if (state.current()?.id !== current.id || visibility !== mapVisibility()) return;
+    requestAnimationFrame(() => {
+      if (store.current() && state.current()?.id === current.id && visibility === mapVisibility()) canvas.current?.fit();
+    });
+    setMenu(null);
   };
   const openCode = async () => {
     await flush();
@@ -350,8 +358,7 @@ function MapWorkspaceOwner({ selectedId, onSelect, onOpenNote, onActionNoteChang
     return new Map((map?.nodes ?? []).map(node => [node.id, node.noteBinding.kind === 'linkedNote' ? normal.get(node.noteBinding.noteId) ?? ''
       : node.noteBinding.kind === 'detachedMapNote' ? detached.get(node.noteBinding.mapNoteId) ?? '' : '']));
   }, [map, notes, state.notes]);
-  const maximumSplit = Math.max(280, Math.min(680, workspaceWidth * 0.56, workspaceWidth - 320));
-  const effectiveSplit = Math.min(maximumSplit, Math.max(280, splitWidth));
+  const maximumSplit = Math.max(280, Math.min(680, workspaceWidth * .56, workspaceWidth - 320));
   const contextNode = menu?.kind === 'context' && menu.nodeId ? map?.nodes.find(node => node.id === menu.nodeId) ?? null : null;
   const bindingNode = menu?.kind === 'binding' ? map?.nodes.find(node => node.id === menu.nodeId) ?? null : null;
 
@@ -412,30 +419,23 @@ function MapWorkspaceOwner({ selectedId, onSelect, onOpenNote, onActionNoteChang
           onEdgeChange={patch => { if (selectedEdge) run(updateEdge(selectedEdge.id, patch)); }}
           onReverse={() => { if (selectedEdge) run(updateEdge(selectedEdge.id, { sourceNodeId: selectedEdge.targetNodeId, targetNodeId: selectedEdge.sourceNodeId })); }} />
       </MapCanvas>}
-      {isMapActive && openNode && <><div className="map-split-handle" role="separator" aria-orientation="vertical" aria-label={t('调整笔记面板宽度', 'Resize note pane')} tabIndex={0}
-        onKeyDown={event => {
-          if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
-            event.preventDefault(); const width = Math.max(280, Math.min(maximumSplit, effectiveSplit + (event.key === 'ArrowLeft' ? 16 : -16)));
-            setSplitWidth(width); run(request('settings.update', { settings: { 'aexus.map.splitNoteWidth.v1': width } }));
-          }
-        }}
-        onPointerDown={event => {
-          const startX = event.clientX, width = effectiveSplit, target = event.currentTarget;
-          target.setPointerCapture(event.pointerId);
-          let current = width;
-          const move = (pointer: PointerEvent) => { current = Math.max(280, Math.min(maximumSplit, width - (pointer.clientX - startX))); setSplitWidth(current); };
-          const finish = () => { target.removeEventListener('pointermove', move); target.removeEventListener('pointerup', finish); target.removeEventListener('pointercancel', finish);
-            if (target.hasPointerCapture(event.pointerId)) target.releasePointerCapture(event.pointerId);
-            run(request('settings.update', { settings: { 'aexus.map.splitNoteWidth.v1': current } })); };
-          target.addEventListener('pointermove', move); target.addEventListener('pointerup', finish); target.addEventListener('pointercancel', finish);
-        }} /><div className="map-note-container" style={{ width: effectiveSplit }}>
+      {isMapActive && openNode && <ResizableSplit handleClass="map-split-handle" paneClass="map-note-container"
+        label={t('调整笔记面板宽度', 'Resize note pane')} minimum={280} maximum={maximumSplit} savedWidth={splitWidth}
+        onCommit={width => {
+          setSplitWidth(width);
+          const previous = splitWrite.current ?? Promise.resolve();
+          const write = previous.catch(() => undefined).then(() =>
+            request('settings.update', { settings: { 'aexus.map.splitNoteWidth.v1': width } }));
+          splitWrite.current = write;
+          run(write);
+        }}>
         <MapNotePane key={bindingId(openNode.noteBinding)} node={openNode} notes={notes} revision={revision} translate={t} masked={masked} onActionNoteChange={onActionNoteChange}
           onClose={() => setOpenNodeId(null)} onOpenNote={openNote} onDetachedSaved={state.registerDetached}
           onNoteSaved={saved => {
             if (visibility === mapVisibility()) setNotes(current => [...current.filter(note => note.id !== saved.id), projectNoteSummary(saved)]);
           }} />
-      </div></>}
-    </div> : !masked && <div className="map-workspace-empty"><TopologySymbol size={42} strokeWidth={1.2} /><h2>{t('暂无图谱', 'No Map Selected')}</h2>
+      </ResizableSplit>}
+    </div> : !masked && <div className="map-workspace-empty"><TopologySymbol size={36} strokeWidth={1.2} /><h2>{t('暂无图谱', 'No Map Selected')}</h2>
       <button className="map-button is-primary" disabled={busy} onClick={() => { void createMap(); }}><Plus size={15} />{t('新建图谱', 'Create Map')}</button></div>}
     {!masked && menu?.kind === 'binding' && bindingNode && <MapBindingPopover anchor={menu.anchor} node={bindingNode} notes={notes} busy={busy} translate={t}
       onChoose={choice => { void bind(bindingNode.id, choice); }} onClose={() => setMenu(null)} />}

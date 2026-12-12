@@ -1123,7 +1123,9 @@ window.ICON_SERVICE_PATH = null;
       var ui = this.ui;
       var target = pg || (ui && ui.currentPage);
       if (!target) return;
+      var wasDirty = this._snapshotDirty;
       this._snapshotDirty = true;
+      if (!wasDirty) postMessageToNative('canvasTouched', { diagramId: this.diagramId || null });
       if (ui && target === ui.currentPage) {
         if (typeof target.setDiagramModified === 'function') {
           target.setDiagramModified(true);
@@ -1188,6 +1190,7 @@ window.ICON_SERVICE_PATH = null;
     loadDiagram: function (diagramId, xmlString, options) {
       var ui = this.ui;
       if (!ui) return false;
+      if (this._cancelFirstFrame) this._cancelFirstFrame();
       options = options || {};
       this._autoFitCanvas = false;
 
@@ -1295,14 +1298,53 @@ window.ICON_SERVICE_PATH = null;
       this._emitPagesChanged();
       this._emitChromeState();
 
-      if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
-        window.requestAnimationFrame(function () {
-          window.requestAnimationFrame(function () {
-            postMessageToNative('firstFrameReady', { diagramId: diagramId });
-          });
+      // WKWebView can lay out and snapshot a hidden SVG while suppressing all
+      // rAF callbacks. In that state watch the actual drawing pane, not a clock.
+      // A subsequent load (even of the same ID) owns a new pair of callbacks.
+      var owner = this;
+      var frame = 0;
+      var timer = 0;
+      var disposed = false;
+      function cancelReady() {
+        disposed = true;
+        if (frame) window.cancelAnimationFrame(frame);
+        if (timer) window.clearTimeout(timer);
+        document.removeEventListener('visibilitychange', observeLayout);
+        if (owner._cancelFirstFrame === cancelReady) owner._cancelFirstFrame = null;
+      }
+      function ready(source) {
+        if (disposed || owner.diagramId !== diagramId || owner.ui !== ui) return;
+        cancelReady();
+        postMessageToNative('firstFrameReady', { diagramId: diagramId, source: source });
+      }
+      function observeLayout() {
+        if (disposed || !document.hidden || timer) return;
+        timer = window.setTimeout(function () {
+          timer = 0;
+          if (disposed || !document.hidden || owner.diagramId !== diagramId || owner.ui !== ui) return;
+          var graph = ui.editor.graph;
+          var pane = graph.view && graph.view.drawPane;
+          var host = graph.container;
+          if (!pane || !pane.isConnected || !host || !host.contains(pane) ||
+              !host.clientWidth || !host.clientHeight || graph.model.updateLevel > 0) return;
+          // A populated page needs rendered geometry. A truly empty page
+          // needs the mounted SVG viewport but has no measurable shapes.
+          var layer = graph.getDefaultParent();
+          if (!layer || typeof pane.getBBox !== 'function') return;
+          var bounds = pane.getBBox();
+          if (graph.model.getChildCount(layer) && !(bounds.width > 0 || bounds.height > 0)) return;
+          ready('hidden-svg-layout');
+        }, 100);
+      }
+      this._cancelFirstFrame = cancelReady;
+      if (typeof window.requestAnimationFrame === 'function') {
+        frame = window.requestAnimationFrame(function () {
+          if (!disposed) frame = window.requestAnimationFrame(function () { ready('animation-frame'); });
         });
+        document.addEventListener('visibilitychange', observeLayout);
+        observeLayout();
       } else {
-        postMessageToNative('firstFrameReady', { diagramId: diagramId });
+        ready('synchronous');
       }
 
       if (options.focusAndSelectCellId) {
@@ -2746,7 +2788,9 @@ window.ICON_SERVICE_PATH = null;
 
     scheduleSnapshotSync: function (immediate) {
       var self = this;
+      var wasDirty = this._snapshotDirty;
       this._snapshotDirty = true;
+      if (!wasDirty) postMessageToNative('canvasTouched', { diagramId: this.diagramId || null });
       if (!immediate && this.isComposing()) {
         this._pendingAfterIME = true;
         return;

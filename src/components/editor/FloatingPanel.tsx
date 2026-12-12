@@ -86,7 +86,9 @@ export function FloatingPanel({ anchor, contextElement, anchorElement, getCaret,
   const semantics = useRole(context, { role });
   const { getFloatingProps } = useInteractions([dismiss, semantics]);
   if (!anchor) return null;
-  const body = <div ref={refs.setFloating} data-positioned={isPositioned} style={{ ...floatingStyles, opacity: isPositioned ? undefined : 0 }}
+  const body = <div ref={refs.setFloating} data-positioned={isPositioned}
+    style={{ ...floatingStyles, opacity: isPositioned ? undefined : 0,
+      visibility: anchorElement && !isPositioned ? "hidden" : undefined }}
     className={"ax-editor-floating " + className} {...getFloatingProps({ "aria-label": label })}>
     {anchorElement && <FloatingArrow ref={arrowRef} context={context} fill="var(--aexus-card)" stroke="var(--aexus-glass-border)"
       strokeWidth={1} tipRadius={1} aria-hidden="true" />}

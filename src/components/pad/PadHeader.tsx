@@ -55,7 +55,10 @@ export function PadHeader({ controller, state, t, shortcut, codeVisible, noteVis
   };
   const commitRef = useRef(commitRename); commitRef.current = commitRename;
   useEffect(() => {
-    const unregister = registerWorkspaceFlush(() => commitRef.current(), { priority: 100 });
+    const unregister = registerWorkspaceFlush(() => {
+      if (!pendingRename.current && !draft.current.active) return;
+      return commitRef.current();
+    }, { priority: 100 });
     const replaced = () => { draft.current.active = false; pendingRename.current = null; setRenaming(false); setTitleDraft(''); };
     window.addEventListener('aexus:store-replaced', replaced);
     return () => { unregister(); window.removeEventListener('aexus:store-replaced', replaced); draft.current.active = false; };

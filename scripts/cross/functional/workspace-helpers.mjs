@@ -10,8 +10,8 @@ export const configTab = (db, type) => db.advancedConfig.viewTabs.find(view => v
 export async function newDatabase(t) {
   const page = await t.newPage(); await t.navigate(page, 'pages', null);
   const before = new Set(array(await t.rpc('workspace.database.list')).map(value => value.id));
-  await t.action('Create database from the actual Pages home create menu', async () => {
-    await page.getByRole('button', { name: '创建页面或数据库', exact: true }).click();
+  await t.action('Create database from the actual Page Tools menu', async () => {
+    await page.getByRole('button', { name: '页面工具', exact: true }).click();
     await page.getByRole('menuitem', { name: '新建数据库', exact: true }).click();
   });
   const id = await t.until(() => t.selected(page), value => typeof value === 'string' && !before.has(value), 'New Database UI did not select a new ID');
@@ -109,7 +109,7 @@ export async function addNumberProperty(t, page, id, name = 'Points', formula = 
     await dialog.getByRole('button', { name: '添加属性', exact: true }).click();
     const card = dialog.locator('.ax-schema-card').last();
     await card.getByRole('textbox', { name: '属性名称', exact: true }).fill(name);
-    await choose(page, card.locator('button.ax-select').first(), 'number');
+    await choose(page, card.locator('button.ax-select').first(), '数字');
     if (formula) {
       await dialog.locator('.ax-segmented').getByRole('button', { name: '公式', exact: true }).click();
       await dialog.getByRole('button', { name: '添加公式', exact: true }).click();
@@ -146,7 +146,8 @@ export async function rowsMatch(t, page, expected, ordered = false) {
 
 export async function dragPointer(page, locator, dx, dy = 0) {
   // The committed RPC can precede rendering and the component's busy=false transition.
-  await locator.click({ trial: true });
+  await locator.scrollIntoViewIfNeeded();
+  await page.waitForFunction(el => !el.matches(':disabled'), await locator.elementHandle());
   const bounds = await locator.boundingBox(); if (!bounds) throw new Error('Actual pointer target has no visible bounds');
   const x = bounds.x + bounds.width / 2, y = bounds.y + bounds.height / 2;
   await page.mouse.move(x, y);

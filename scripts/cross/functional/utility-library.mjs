@@ -126,8 +126,8 @@ export const U07 = {
     t.assert((await t.rpc('pages.get', { id: block.id })).isDeleted === false, 'Restored block page is still deleted');
     await filter(page, '笔记');
     await t.action('Restore the note through the filtered trash, then open it', async () => {
-      await button(trashRow(page, noteName), '恢复 ' + noteName).click();
-      await page.locator('.ax-restored-notice').filter({ hasText: noteName }).getByRole('button', { name: '打开页面' }).click();
+      await t.clickVisibleCenter(page, button(trashRow(page, noteName), '恢复 ' + noteName));
+      await t.clickVisibleCenter(page, page.locator('.ax-restored-notice').filter({ hasText: noteName }).getByRole('button', { name: '打开页面' }));
     });
     await noteEditor(page, owner.id).waitFor();
     t.assert((await note(t, owner.id)).isDeleted === false && (await searchHits(t, noteName)).some(v => v.id === owner.id),

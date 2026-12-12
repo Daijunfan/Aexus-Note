@@ -54,6 +54,14 @@ export const U10 = {
     for (const group of ['大纲', '统计', '标签', '双向链接', 'Pad 节点流图', '局部图谱', '版本历史']) {
       t.assert(sections.some(s => s.trim() === group), 'Missing actual inspector group ' + group);
     }
+    t.assert(!sections.includes('关联工作区'), 'Empty Connected Studios section should be hidden');
+    await t.action('Collapse and reopen the statistics group without leaving offscreen controls focusable', async () => {
+      const stats = button(panel, '统计');
+      await stats.click();
+      await panel.locator('.ax-inspector-section-body[inert] .ax-inspector-stat-grid').waitFor({ state: 'attached' });
+      await stats.click();
+      await panel.locator('.ax-inspector-section-body:not([inert]) .ax-inspector-stat-grid').waitFor();
+    });
     await metrics(t, panel, stored);
     await outline(t, page, panel, source, heading, stored);
     t.assert(array(await t.rpc('note.links', { id: source.id })).some(link => link.targetNoteId === target.id) &&

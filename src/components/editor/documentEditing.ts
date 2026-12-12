@@ -76,8 +76,11 @@ export function insertSegmentsAtSelection(segments: unknown[], activeId: string 
   const current = readSegment(segments[index]);
   const existingId = current.id;
   if (spliceAtParagraphBoundary && inserted.length > 0) {
-    const allParagraphs = tipTapToParagraphs(editor.state.doc.toJSON());
-    const rawIdx = editor.state.selection.$from.index(0);
+    // Compute the replacement without dispatching a separate deletion. The
+    // parent journals the selection and the complete splice as one edit.
+    const { doc, selection } = editor.state.tr.deleteSelection();
+    const allParagraphs = tipTapToParagraphs(doc.toJSON());
+    const rawIdx = selection.$from.index(0);
     const clamped = Math.min(Math.max(0, rawIdx), Math.max(0, allParagraphs.length - 1));
     const blank = clamped < allParagraphs.length && isParagraphBlank(allParagraphs[clamped]);
     const before = allParagraphs.slice(0, blank ? clamped : clamped + 1);

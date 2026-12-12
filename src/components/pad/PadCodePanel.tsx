@@ -129,6 +129,7 @@ interface EditorProps extends Props {
 function CodeEditor({ diagramId, xml, title, disabled, t, onClose, onApply, onExport, onCopy, live, isCurrent }: EditorProps) {
   const restored = live.current?.diagramId === diagramId ? live.current : null;
   const [source, setSource] = useState(restored?.text ?? '');
+  const [composing, setComposing] = useState(false);
   const [dirty, setDirty] = useState(!!restored);
   const [newerCanvas, setNewerCanvas] = useState(!!restored);
   const [diagnostics, setDiagnostics] = useState<PadCodeDiagnostic[]>([]);
@@ -144,10 +145,12 @@ function CodeEditor({ diagramId, xml, title, disabled, t, onClose, onApply, onEx
   const seen = useRef<string | null>(restored ? xml : null);
   const generation = useRef(0);
   const validationGeneration = useRef(0);
+  const editRevision = useRef(0);
+  const composingRef = useRef(false);
   const editor = useRef<HTMLTextAreaElement>(null);
 
   const refresh = useCallback(async () => {
-    if (!isCurrent() || disabled) return;
+    if (!isCurrent() || disabled || composingRef.current) return;
     const current = ++generation.current;
     const validRequest = () => current === generation.current && isCurrent();
     setRefreshing(true); setError('');
@@ -164,12 +167,12 @@ function CodeEditor({ diagramId, xml, title, disabled, t, onClose, onApply, onEx
   useEffect(() => {
     if (!isCurrent()) return;
     setRefreshing(false);
-    if (!disabled && seen.current !== xml) {
+    if (!disabled && !composingRef.current && seen.current !== xml) {
       if (dirtyRef.current) setNewerCanvas(true);
       else void refresh();
     }
     return () => { generation.current += 1; };
-  }, [xml, disabled, dirty, refresh, isCurrent]);
+  }, [xml, disabled, dirty, composing, refresh, isCurrent]);
 
   useEffect(() => {
     if (!isCurrent()) return;
@@ -185,7 +188,7 @@ function CodeEditor({ diagramId, xml, title, disabled, t, onClose, onApply, onEx
     const current = ++validationGeneration.current;
     const validRequest = () => current === validationGeneration.current && isCurrent();
     setValid(false); setValidatedSource(null); setDiagnostics([]);
-    if (!source.trim()) { setValidating(false); return; }
+    if (composing || !source.trim()) { setValidating(false); return; }
     setValidating(true);
     const timer = window.setTimeout(() => {
       if (!validRequest()) return;
@@ -198,10 +201,19 @@ function CodeEditor({ diagramId, xml, title, disabled, t, onClose, onApply, onEx
         .finally(() => { if (validRequest()) setValidating(false); });
     }, 140);
     return () => { window.clearTimeout(timer); validationGeneration.current += 1; };
-  }, [source, t, isCurrent]);
+  }, [source, composing, t, isCurrent]);
 
+  // A late XML projection must not replace a keystroke between React commits.
+  // Invalidate synchronously, including when a draft is already dirty.
+  const cancelProjection = () => {
+    generation.current += 1;
+    editRevision.current += 1;
+    setRefreshing(false);
+  };
+  const endComposition = () => { composingRef.current = false; setComposing(false); };
   const change = (next: string) => {
     if (disabled || !isCurrent()) return;
+    cancelProjection();
     live.current = { diagramId, text: next };
     dirtyRef.current = true; setDirty(true); setSource(next); setError('');
   };
@@ -212,8 +224,9 @@ function CodeEditor({ diagramId, xml, title, disabled, t, onClose, onApply, onEx
     finally { if (isCurrent()) setActing(false); }
   };
   const apply = async () => {
+    const revision = editRevision.current;
     await onApply(source);
-    if (!isCurrent()) return;
+    if (!isCurrent() || revision !== editRevision.current) return;
     live.current = null; dirtyRef.current = false; setDirty(false); setNewerCanvas(false);
   };
   const copy = async (text: string) => {
@@ -224,8 +237,9 @@ function CodeEditor({ diagramId, xml, title, disabled, t, onClose, onApply, onEx
     window.setTimeout(() => { if (isCurrent()) setCopied(false); }, 1500);
   };
   const loadTemplate = async (id: string) => {
+    const revision = editRevision.current;
     const result = await padApi.template(id);
-    if (!isCurrent()) return;
+    if (!isCurrent() || revision !== editRevision.current) return;
     const text = typeof result === 'string' ? result : stringValue(record(result).dsl);
     if (!text) throw new Error(t('模板未返回代码。', 'The template did not return code.'));
     change(text);
@@ -251,11 +265,13 @@ function CodeEditor({ diagramId, xml, title, disabled, t, onClose, onApply, onEx
       <button type="button" className="pad-icon-button" title={t('关闭代码', 'Close code')} aria-label={t('关闭代码', 'Close code')} onClick={() => { if (isCurrent()) onClose(); }}><X size={13}/></button>
     </header>
     {newerCanvas && <div className="pad-code-update"><span>{t('画布有新更改', 'Canvas has new changes')}</span><button type="button" disabled={busy || disabled} onClick={() => void refresh()}>{t('刷新', 'Refresh')}</button></div>}
-    <textarea ref={editor} wrap="soft" className="pad-code-editor" value={source} readOnly={busy || disabled} spellCheck={false} autoCapitalize="off" autoCorrect="off" aria-label={t('画布 DSL 代码', 'Canvas DSL source')} onChange={(event) => change(event.target.value)}
+    <textarea ref={editor} wrap="soft" className="pad-code-editor" value={source} readOnly={acting || disabled || (refreshing && seen.current === null)} spellCheck={false} autoCapitalize="off" autoCorrect="off" aria-label={t('画布 DSL 代码', 'Canvas DSL source')} onChange={(event) => change(event.target.value)}
+      onCompositionStart={() => { composingRef.current = true; cancelProjection(); setComposing(true); }}
+      onCompositionEnd={endComposition} onBlur={endComposition}
       onCopy={(event) => { if (disabled || !isCurrent()) event.preventDefault(); }}
       onCut={(event) => { if (disabled || busy || !isCurrent()) event.preventDefault(); }}
       onKeyDown={(event) => {
-        if (disabled || busy || !isCurrent() || event.nativeEvent.isComposing) return;
+        if (disabled || busy || !isCurrent() || composing || event.nativeEvent.isComposing || event.keyCode === 229) return;
         if (event.key === 'Tab') {
           event.preventDefault(); const target = event.currentTarget; const start = target.selectionStart; const end = target.selectionEnd;
           change(`${source.slice(0, start)}  ${source.slice(end)}`);

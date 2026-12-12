@@ -5,7 +5,7 @@ mod value;
 pub(crate) use value::{local_datetime, parse_date, start_of_day, ResultValue};
 
 use std::collections::VecDeque;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 #[derive(Clone,Debug,PartialEq)]
 enum Token{
@@ -13,14 +13,15 @@ enum Token{
     LeftParen,RightParen,LeftBracket,RightBracket,Comma,Question,Colon,End
 }
 
-#[derive(Clone,Debug)]
+#[derive(Debug)]
 enum Expr{
     Literal(ResultValue),Identifier(String),List(Vec<Expr>),
-    Unary(String,Box<Expr>),Binary(String,Box<Expr>,Box<Expr>),
+    Unary(String,Box<Expr>),Binary(Box<Expr>,Vec<(String,Expr)>),
     Ternary(Box<Expr>,Box<Expr>,Box<Expr>),Call(String,Vec<Expr>)
 }
 
-struct CacheEntry{source:String,parsed:std::result::Result<Expr,String>,cost:usize}
+type Parsed = std::result::Result<Arc<Expr>,String>;
+struct CacheEntry{source:String,parsed:Parsed,cost:usize}
 #[derive(Default)]
 struct AstCache{entries:VecDeque<CacheEntry>,bytes:usize}
 static CACHE:OnceLock<Mutex<AstCache>>=OnceLock::new();
@@ -36,7 +37,7 @@ pub(crate) fn evaluate(expression:&str,now:f64,lookup:&mut dyn FnMut(&str)->Resu
     }
 }
 
-fn parsed(source:&str)->std::result::Result<Expr,String>{
+fn parsed(source:&str)->Parsed{
     let cache=CACHE.get_or_init(||Mutex::new(AstCache::default()));
     if let Ok(mut cache)=cache.lock(){
         if let Some(index)=cache.entries.iter().position(|entry|entry.source==source){
@@ -49,7 +50,7 @@ fn parsed(source:&str)->std::result::Result<Expr,String>{
         let mut parser=Parser{tokens,cursor:0};
         let expression=parser.expression(0)?;
         if parser.peek()!=Token::End{return Err("Unexpected token near end of formula".into());}
-        Ok(expression)
+        Ok(Arc::new(expression))
     });
     let cost=source.len().saturating_mul(64).saturating_add(256);
     if cost<=CACHE_BYTES{
@@ -142,18 +143,22 @@ impl Parser{
         Self::depth(depth)?;
         let operators:&[&[&str]]=&[&["||"],&["&&"],&["==","!="],&["<","<=",">",">="],&["+","-"],&["*","/","%"]];
         if level>=operators.len(){return self.power(depth+1);}
-        let mut left=self.binary(level+1,depth+1)?;
+        // Keep a left-associative run flat. A long sum otherwise builds an
+        // unbounded Box chain during parsing, even before evaluation can reject it.
+        let left=self.binary(level+1,depth+1)?;
+        let mut tail=Vec::new();
         while let Token::Op(operator)=self.peek(){
             if !operators[level].contains(&operator.as_str()){break;}
-            self.advance();left=Expr::Binary(operator,Box::new(left),Box::new(self.binary(level+1,depth+1)?));
+            self.advance();
+            tail.push((operator,self.binary(level+1,depth+1)?));
         }
-        Ok(left)
+        if tail.is_empty(){Ok(left)}else{Ok(Expr::Binary(Box::new(left),tail))}
     }
     fn power(&mut self,depth:usize)->std::result::Result<Expr,String>{
         Self::depth(depth)?;
         let left=self.unary(depth+1)?;
         if self.peek()!=Token::Op("^".into()){return Ok(left);}
-        self.advance();Ok(Expr::Binary("^".into(),Box::new(left),Box::new(self.power(depth+1)?)))
+        self.advance();Ok(Expr::Binary(Box::new(left),vec![("^".into(),self.power(depth+1)?)]))
     }
     fn unary(&mut self,depth:usize)->std::result::Result<Expr,String>{
         Self::depth(depth)?;

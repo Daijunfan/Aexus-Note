@@ -58,7 +58,7 @@ interface RetainedDraft {
 interface SessionProps extends Props {
   retained: { current: RetainedDraft | null };
   resetSession: () => void;
-  sessionFlush: { current: (() => Promise<void>) | null };
+  sessionFlush: { current: (() => void | Promise<void>) | null };
 }
 
 /** A visibility change retires both editors and their queue. Only the unsaved
@@ -71,16 +71,20 @@ function PadNoteOwner(props: Props) {
   const retained = useRef<RetainedDraft | null>(null);
   const [generation, setGeneration] = useState(0);
   const resetSession = useCallback(() => flushSync(() => setGeneration((value) => value + 1)), []);
-  const sessionFlush = useRef<(() => Promise<void>) | null>(null);
+  const sessionFlush = useRef<(() => void | Promise<void>) | null>(null);
   const translate = useRef(props.t); translate.current = props.t;
   // Keep this registration across revocations. An already pending navigation
   // must still notice a draft retained while its previous read was in flight.
-  useLayoutEffect(() => registerWorkspaceFlush(async () => {
-    await sessionFlush.current?.();
-    if (retained.current) throw new Error(translate.current(
-      '请先解锁并恢复保留的草稿，或将它另存为副本。',
-      'Unlock the note and recover the retained draft or save a copy first.',
-    ));
+  useLayoutEffect(() => registerWorkspaceFlush(() => {
+    const verify = () => {
+      if (retained.current) throw new Error(translate.current(
+        '请先解锁并恢复保留的草稿，或将它另存为副本。',
+        'Unlock the note and recover the retained draft or save a copy first.',
+      ));
+    };
+    const pending = sessionFlush.current?.();
+    if (pending) return pending.then(verify);
+    verify();
   }), []);
   return <PadNoteSession key={generation} {...props} retained={retained} resetSession={resetSession} sessionFlush={sessionFlush}/>;
 }
@@ -145,11 +149,12 @@ function PadNoteSession({ noteId, detached, revision, summary, t, availableNotes
     else { setNote(null); setError(''); setConflict(false); setCheckedRevision(-1); }
   }, [resetSession, retained, writes]);
 
-  const flush = useCallback((): Promise<void> => {
-    if (retired.current || storeVersion !== padStoreVersion()) return Promise.resolve();
-    if (retained.current) return Promise.resolve();
+  const flush = useCallback((): void | Promise<void> => {
+    if (retired.current || storeVersion !== padStoreVersion()) return;
+    if (retained.current) return;
     if (timer.current) { clearTimeout(timer.current); timer.current = null; }
     if (flushFlight.current) return flushFlight.current;
+    if (!writes.hasPending && (!dirty.current || draft.current === undefined)) return;
     const operation = (async () => {
       await writes.wait();
       while (!retired.current && storeVersion === padStoreVersion() && dirty.current && draft.current !== undefined) {
@@ -172,11 +177,11 @@ function PadNoteSession({ noteId, detached, revision, summary, t, availableNotes
             if (writeEpoch !== accessEpoch.current || storeVersion !== padStoreVersion()) return;
             unconfirmed.current = false;
             acknowledged.current = { updatedAt: saved.updatedAt };
-            // A newer edit may already be waiting for the next loop iteration.
-            // Only the exact acknowledged draft may receive this document back.
+            // Keep the editor's own document identity. A serialized echo can
+            // otherwise replace newer, still-buffered keystrokes in the editor.
             if (draft.current === document) {
-              dirty.current = false; draft.current = saved.document;
-              if (alive.current) setNote(saved);
+              dirty.current = false;
+              if (alive.current) setNote(isPrivateNote(saved) || saved.document == null ? saved : { ...saved, document });
             }
             savedCallback.current();
           });
@@ -210,7 +215,7 @@ function PadNoteSession({ noteId, detached, revision, summary, t, availableNotes
       window.removeEventListener('aexus:note-visibility-invalidated', invalidate);
       if (sessionFlush.current === flush) sessionFlush.current = null;
       if (!retired.current && storeVersion === padStoreVersion() && !retained.current) {
-        void flush().catch((reason: unknown) => { if (!retired.current) errorCallback.current(reason); });
+        void Promise.resolve(flush()).catch((reason: unknown) => { if (!retired.current) errorCallback.current(reason); });
       }
       alive.current = false;
     };
@@ -225,9 +230,9 @@ function PadNoteSession({ noteId, detached, revision, summary, t, availableNotes
       }
       setNote(value);
     } else if (!dirty.current && !pendingSave.current) {
-      // A read started before a completed write must not undo its ACK.
+      // Ignore an old read or the same revision echoed by a catalog refresh.
       if (typeof value.updatedAt === 'number' && typeof acknowledged.current?.updatedAt === 'number'
-        && value.updatedAt < acknowledged.current.updatedAt) {
+        && value.updatedAt <= acknowledged.current.updatedAt) {
         setCheckedRevision(revision);
         return;
       }
@@ -263,6 +268,9 @@ function PadNoteSession({ noteId, detached, revision, summary, t, availableNotes
   const categories = useResource<unknown[]>('task.category.list', {}, revision, !hidden && !retained.current);
   const taskCategories = useMemo(() => (categories.data ?? []).map(taskCategory)
     .filter((value): value is TaskCategoryReference => value !== null), [categories.data]);
+  const noteOptions = useMemo(() => availableNotes.map(({ id, title }) => ({ id, title })), [availableNotes]);
+  const tagOptions = useMemo(() => [...new Set(availableNotes.flatMap(item =>
+    Array.isArray(item.tags) ? item.tags.filter((tag): tag is string => typeof tag === 'string') : []))], [availableNotes]);
   const recoverable = !hidden && retained.current !== null;
   const recovering = useRef(false);
   const assertReadable = () => {
@@ -357,7 +365,7 @@ function PadNoteSession({ noteId, detached, revision, summary, t, availableNotes
       <button type="button" onClick={categories.reload}><RefreshCw size={12}/>{t('重试加载任务分类', 'Retry loading task categories')}</button>
     </div>}
     {readable && !retained.current && <div className="pad-note-editor-region" style={{ visibility: hidden ? 'hidden' : 'visible', height: hidden ? 0 : undefined }} inert={hidden} aria-hidden={hidden}>
-      <NoteEditor noteId={noteId} document={note.document} className="pad-bound-editor" fontSize={preferences.defaultFontSize} zoom={preferences.zoomScale} enableMarkdownShortcuts={preferences.enableMarkdownShortcuts} enableMathNotes={preferences.enableMathNotes} sortCheckedItemsToBottom={preferences.sortCheckedItemsToBottom} availableNotes={availableNotes.map((item) => ({ id: item.id, title: item.title }))}
+      <NoteEditor noteId={noteId} document={note.document} className="pad-bound-editor" fontSize={preferences.defaultFontSize} zoom={preferences.zoomScale} enableMarkdownShortcuts={preferences.enableMarkdownShortcuts} enableMathNotes={preferences.enableMathNotes} sortCheckedItemsToBottom={preferences.sortCheckedItemsToBottom} availableNotes={noteOptions}
         taskCategories={taskCategories}
         onCreateTaskCategory={async (name, icon, colorHex) => {
           // The editor already owns the workspace barrier. Only refresh the
@@ -376,9 +384,9 @@ function PadNoteSession({ noteId, detached, revision, summary, t, availableNotes
           draft.current = document; dirty.current = true;
           setNote((current) => current ? { ...current, document } : null);
           if (timer.current) clearTimeout(timer.current);
-          timer.current = setTimeout(() => { void flush().catch(reportError); }, 250);
+          timer.current = setTimeout(() => { void Promise.resolve(flush()).catch(reportError); }, 250);
         }} onOpenNote={onOpenNote} onSelectTag={onSelectTag} onError={reportError}
-        availableTags={[...new Set(availableNotes.flatMap((item) => Array.isArray(item.tags) ? item.tags.filter((tag): tag is string => typeof tag === 'string') : []))]}
+        availableTags={tagOptions}
         onCreateNote={async (title) => {
           assertReadable();
           const created = await request<PadNoteSummary>('note.create', { title, folderId: note.folderId ?? null, document: { schemaVersion: 1, segments: [makeRichText(title, preferences.newNoteStartsWith)] } });

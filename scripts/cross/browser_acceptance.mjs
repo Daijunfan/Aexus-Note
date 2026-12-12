@@ -1138,7 +1138,7 @@ async function performScreen(page, capture, result, restoreTasks) {
       if (noteId) {
         const note = await rpc('note.get', { id: noteId });
         if (note.isLocked && !note.isUnlocked) {
-          const gate = pane.locator('form.pad-note-unlock-card');
+          const gate = pane.locator('form.ax-note-unlock-card');
           await assertVisible(gate.getByRole('heading', { name: /^(已锁定笔记|Locked Note)$/ }), 'Real private-note mask');
           await assertVisible(gate.locator('input[type="password"]'), 'Bound-note password entry');
           ensure(await pane.locator('.ax-editor-prosemirror').count() === 0, 'Locked Pad note still has an editor');

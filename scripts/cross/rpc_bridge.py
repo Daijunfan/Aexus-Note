@@ -34,7 +34,9 @@ class RustSession:
         self.process = subprocess.Popen(
             [str(executable), "--db", str(database), "rpc-stdio"],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.log,
-            env=env, bufsize=0,
+            # Buffered readline avoids one system call per byte of a large catalog.
+            # Requests stay synchronous because execute() explicitly flushes stdin.
+            env=env, bufsize=65536,
         )
         self.counter = 0
 

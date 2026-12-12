@@ -52,7 +52,9 @@ export function createNativeCloseCoordinator(
         const wasComposing = useWorkspaceStore.getState().isComposing;
         const entry: ActiveRequest = {
           request, cancelled: false, restored: false,
-          previousFocus: document.activeElement, releaseInert: acquireWorkspaceInert(),
+          // Reject a vote during IME without blurring the element holding marked text.
+          previousFocus: wasComposing ? null : document.activeElement,
+          releaseInert: wasComposing ? () => undefined : acquireWorkspaceInert(),
         };
         active = entry;
         let approved = false;

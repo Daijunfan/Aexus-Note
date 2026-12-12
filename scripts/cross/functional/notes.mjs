@@ -132,11 +132,16 @@ const N01 = {
       t.assert(await t.selected(page) === second.id, 'Expanding a folder changed the active note');
     });
     await typeLines(t, second.editor, [marker(t, 'second-note')]);
-    await t.action('Navigate immediately through actual sidebar row while a save is pending', () => firstRow.click());
+    await t.action('Navigate immediately through actual sidebar row while a save is pending', () => t.clickVisibleCenter(page, firstRow));
     await t.until(() => t.selected(page), id => id === first.id, 'Sidebar did not navigate back');
     const secondSaved = await t.rpc('note.get', { id: second.id });
     t.assert(noteText(secondSaved) === marker(t, 'second-note'), 'Pending second note save was lost or mixed');
-    await t.reloadNote(first.id, text + '!');
+    const reopened = await t.reloadNote(first.id, text + '!');
+    const untouched = await t.rpc('note.get', { id: first.id });
+    await t.navigate(reopened, 'notes', second.id);
+    await t.flush(reopened);
+    t.assert((await t.rpc('note.get', { id: first.id })).updatedAt === untouched.updatedAt,
+      'Navigating away from an untouched editor changed the note timestamp');
     t.result.scope = 'Unicode characters via real keyboard input, not OS IME composition; undo/redo and two-note save barrier.';
   },
 };
@@ -152,12 +157,14 @@ const N02 = {
     const checked = await t.saveNote(page, created.id, value => paragraphs(value).some(p => p.style === 'checklist' && p.isChecked), 'Checklist completion was not persisted');
     const taskParagraph = paragraphs(checked).find(p => p.style === 'checklist');
     t.assert(Number.isFinite(taskParagraph?.taskMeta?.completedAt), 'Completion timestamp is absent');
-    await t.action('Collapse the actual heading', () => page.locator('.ax-note-editor [data-aexus-toggle="fold"]').first().click());
+    await t.action('Collapse the actual heading', () => t.clickVisibleCenter(page,
+      page.locator('.ax-note-editor [data-aexus-toggle="fold"]').first()));
     const collapsed = await t.saveNote(page, created.id, value => paragraphs(value).some(p => p.style === 'heading' && p.isCollapsed), 'Heading collapse was not persisted');
     t.assert(noteText(collapsed).includes(hidden) && noteText(collapsed).includes(task), 'Folding deleted hidden content');
     const reopened = await t.reloadNote(created.id, heading);
     await reopened.locator('.ax-editor-folded').first().waitFor({ state: 'hidden' });
-    await t.action('Expand the real saved heading in a fresh context', () => reopened.locator('[data-aexus-toggle="fold"]').first().click());
+    await t.action('Expand the real saved heading in a fresh context', () => t.clickVisibleCenter(reopened,
+      reopened.locator('.ax-note-editor [data-aexus-toggle="fold"]').first()));
     await t.until(() => body(reopened).innerText(), value => value.includes(hidden) && value.includes(task), 'Expanded saved content is missing');
   },
 };
@@ -406,7 +413,7 @@ const N10 = {
       await passwordSubmit(page, t.h.password);
     });
     await page.locator('#ax-password-form').waitFor({ state: 'hidden' });
-    await page.getByText('这篇笔记已锁定', { exact: true }).waitFor({ state: 'visible' });
+    await page.getByRole('heading', { name: '已锁定笔记', exact: true }).waitFor({ state: 'visible' });
     let locked = await t.rpc('note.get', { id: created.id });
     t.assert(locked.isLocked === true && !JSON.stringify(locked).includes(secret), 'Locked note RPC leaked private body');
     t.assert(await page.locator('.ax-note-pane .ax-note-editor').count() === 0 && !(await page.locator('.ax-app').textContent()).includes(secret),
@@ -416,27 +423,38 @@ const N10 = {
     t.evidence('locked_search_hits', { queryVerified: search.query === secret, total: search.total, hits });
     t.assert(search.query === secret && !JSON.stringify(hits).includes(secret) && !JSON.stringify(hits).includes(created.id), 'Locked private body remained in actual search result data');
     t.expectError({ operation: 'note.unlock', id: created.id, code: 'usage_error', message: /^Incorrect password or corrupted encrypted note$/ });
-    await t.action('Submit one incorrect password through actual unlock dialog', async () => {
-      await page.getByRole('button', { name: '使用密码解锁', exact: true }).click();
-      await passwordSubmit(page, t.h.password + '-incorrect');
+    const gate = page.locator('.ax-note-pane form.ax-note-unlock-card');
+    const field = gate.getByLabel('笔记密码', { exact: true });
+    await t.action('Reveal, conceal and submit one incorrect password through the inline lock screen', async () => {
+      await field.fill(t.h.password + '-incorrect');
+      await gate.getByRole('button', { name: '显示密码' }).click();
+      t.assert(await field.getAttribute('type') === 'text', 'Reveal button did not reveal the entry');
+      await gate.getByRole('button', { name: '隐藏密码' }).click();
+      t.assert(await field.getAttribute('type') === 'password', 'Conceal button did not secure the entry');
+      await field.press('Enter');
     });
-    await page.locator('#ax-password-form [role=alert]').waitFor({ state: 'visible' });
+    await gate.getByRole('alert').waitFor({ state: 'visible' });
+    await t.until(() => field.evaluate(el => el.value === '' && document.activeElement === el), Boolean,
+      'Incorrect password must clear the password and restore focus');
     locked = await t.rpc('note.get', { id: created.id });
     t.assert(!JSON.stringify(locked).includes(secret), 'Wrong password exposed the private body');
-    await t.action('Unlock with the correct test password', () => passwordSubmit(page, t.h.password));
-    await page.locator('#ax-password-form').waitFor({ state: 'hidden' });
+    await t.action('Unlock with the correct test password', async () => {
+      await field.fill(t.h.password);
+      await gate.getByRole('button', { name: '解锁笔记' }).click();
+    });
+    await gate.waitFor({ state: 'hidden' });
     await t.until(() => body(page).innerText(), value => value.includes(secret), 'Correct password did not restore the real document');
     const dialog = await settings(t, page, '笔记锁定');
     await t.action('Explicitly close all lock sessions through actual Settings control', () =>
       dialog.locator('.ax-setting-row').filter({ hasText: '立即锁定所有笔记' }).getByRole('button', { name: '锁定', exact: true }).click());
     await closeSettings(page);
-    await page.getByText('这篇笔记已锁定', { exact: true }).waitFor({ state: 'visible' });
+    await page.getByRole('heading', { name: '已锁定笔记', exact: true }).waitFor({ state: 'visible' });
     locked = await t.rpc('note.get', { id: created.id });
     t.assert(!JSON.stringify(locked).includes(secret), 'Explicit close left a readable backend session');
     t.assert(await page.locator('.ax-note-pane .ax-note-editor').count() === 0 && !(await page.locator('.ax-app').textContent()).includes(secret),
       'Explicit close left the editor or private body in the DOM');
     const reopened = await t.newPage(); await t.navigate(reopened, 'notes', created.id);
-    await reopened.getByText('这篇笔记已锁定', { exact: true }).waitFor({ state: 'visible' });
+    await reopened.getByRole('heading', { name: '已锁定笔记', exact: true }).waitFor({ state: 'visible' });
     t.result.scope = 'Password path, actual shared Rust session close, Notes body and FTS privacy. No biometric prompt or microphone; Pad/Map masks are P05.';
   },
 };
@@ -549,7 +567,7 @@ const N14 = {
     const panel = page.getByRole('dialog', { name: '文本格式', exact: true });
     const button = name => panel.getByRole('button', { name, exact: true });
     await t.action('Open Aa from the real toolbar and exercise each List command', async () => {
-      await trigger.click();
+      await t.clickVisibleCenter(page, trigger);
       await panel.waitFor();
       const bounds = await t.until(() => panel.boundingBox(), rect => rect && Math.abs(rect.width - 396) < 0.1, 'Aa panel did not reach native logical width');
       const anchor = await trigger.boundingBox();
@@ -557,20 +575,21 @@ const N14 = {
         && anchor.x + anchor.width / 2 > bounds.x && anchor.x + anchor.width / 2 < bounds.x + bounds.width,
       'Aa panel is not attached to the toolbar control');
       for (const [name, style] of [['项目符号列表', 'bulletList'], ['短划线列表', 'dashedList'], ['编号列表', 'numberedList'], ['引用块', 'blockQuote'], ['清单', 'checklist']]) {
-        await button(name).click();
+        await t.clickVisibleCenter(page, button(name));
         await created.editor.locator('[data-style="' + style + '"]').waitFor();
         t.assert(await button(name).getAttribute('aria-pressed') === 'true', 'Aa did not mark the active ' + name + ' button');
       }
     });
     await t.action('Use real Aa indent, alignment, highlight and color controls', async () => {
-      await button('增加缩进').click();
-      await button('增加缩进').click();
-      await button('减少缩进').click();
-      await button('居中对齐').click();
-      await button('绯红').click();
-      await button('紫色').click();
-      await panel.locator('input[type="color"]').waitFor();
-      await trigger.click();
+      for (const name of ['增加缩进', '增加缩进', '减少缩进', '居中对齐', '绯红', '紫色', '自定义文字颜色']) {
+        await t.clickVisibleCenter(page, button(name));
+      }
+      const hex = page.getByRole('textbox', { name: 'Hex color', exact: true });
+      await hex.waitFor();
+      t.assert((await hex.inputValue()).toUpperCase() === '#DC2626', 'Custom text picker lost the selected red');
+      await hex.press('Enter');
+      await hex.waitFor({ state: 'hidden' });
+      await t.clickVisibleCenter(page, trigger);
       await panel.waitFor({ state: 'hidden' });
     });
     const saved = await t.saveNote(page, created.id, value => paragraphs(value).some(p => p.style === 'checklist' &&
@@ -651,4 +670,62 @@ const N15 = {
   },
 };
 
-export const noteCases = [N01, N02, N03, N04, N05, N06, N07, N08, N09, N10, N11, N12, N13, N14, N15];
+const N16 = {
+  id: 'N16', title: 'Composition commits exactly once and leaves the caret before the suffix',
+  async run(t) {
+    const page = await t.newPage();
+    const { id, editor } = await t.createNote(page);
+    await editor.click();
+    await editor.pressSequentially('AB');
+    await editor.press('ArrowLeft');
+    await t.saveNote(page, id, n => noteText(n) === 'AB', 'Initial text did not persist');
+    if (t.engine === 'chromium') {
+      const cdp = await page.context().newCDPSession(page);
+      try {
+        for (const text of ['z', 'zh', 'zhong', '中文']) {
+          await cdp.send('Input.imeSetComposition', { text, selectionStart: text.length, selectionEnd: text.length });
+        }
+        await t.until(() => editor.innerText(), value => value === 'A中文B', 'The live composition moved the insertion point');
+        await page.waitForTimeout(950);
+        t.assert(noteText(await t.rpc('note.get', { id })) === 'AB', 'Uncommitted text reached storage');
+        await cdp.send('Input.insertText', { text: '中文' });
+      } finally { await cdp.detach(); }
+      t.result.scope = 'Chromium composition via DevTools. No OS input method or candidate panel.';
+    } else {
+      await page.keyboard.insertText('中文');
+      t.result.scope = 'WebKit text insertion at a nonterminal caret. No simulated OS IME claim.';
+    }
+    await editor.pressSequentially('x');
+    await t.saveNote(page, id, n => noteText(n) === 'A中文xB', 'Composition lost or duplicated text, or displaced the caret');
+    await t.reloadNote(id, 'A中文xB');
+  },
+};
+
+const N17 = {
+  id: 'N17', title: 'HTML paste preserves emphasis, undo boundaries and persisted inline styles',
+  async run(t) {
+    const page = await t.newPage();
+    const { id, editor } = await t.createNote(page);
+    await editor.click();
+    await editor.pressSequentially('prefix');
+    await t.saveNote(page, id, n => noteText(n) === 'prefix', 'Failed to save prefix');
+    await editor.evaluate(node => {
+      const data = new DataTransfer();
+      data.setData('text/plain', '富文本格式');
+      data.setData('text/html', '<p><strong>富文本</strong><em>格式</em></p>');
+      node.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+    });
+    const intact = n => noteText(n) === 'prefix富文本格式' &&
+      runs(n).some(r => r.text === '富文本' && r.isBold) && runs(n).some(r => r.text === '格式' && r.isItalic);
+    await t.saveNote(page, id, intact, 'HTML text or emphasis was lost');
+    await editor.press('ControlOrMeta+z');
+    await t.saveNote(page, id, n => noteText(n) === 'prefix', 'Undoing paste also removed earlier typing');
+    await editor.press('ControlOrMeta+Shift+z');
+    await t.saveNote(page, id, intact, 'Redo lost the original emphasis');
+    const fresh = await t.reloadNote(id, 'prefix富文本格式');
+    t.assert(await body(fresh).innerText() === 'prefix富文本格式', 'Pasted text changed after reload');
+    t.result.scope = 'DataTransfer HTML and plain text through the browser paste handler, without changing the system clipboard.';
+  },
+};
+
+export const noteCases = [N01, N02, N03, N04, N05, N06, N07, N08, N09, N10, N11, N12, N13, N14, N15, N16, N17];

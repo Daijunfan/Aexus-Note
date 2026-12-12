@@ -61,8 +61,8 @@ pub(crate) struct Selection {
 }
 
 pub(super) fn permitted(app: &AppHandle, window: &WebviewWindow) -> Result<(), String> {
-    if window.label() != "main" {
-        return Err("Import a workspace from Settings in the main window.".to_owned());
+    if window.label() != "main" && window.label() != crate::settings_window::LABEL {
+        return Err("Import a workspace from Settings.".to_owned());
     }
     #[cfg(debug_assertions)]
     if crate::audit::is_active(app) {

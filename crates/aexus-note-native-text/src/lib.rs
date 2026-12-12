@@ -94,5 +94,17 @@ pub fn extract(path: &Path, kind: &str) -> Result<Option<String>, String> {
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 fn nonempty_text(text: String) -> Option<String> {
     let trimmed = text.trim();
-    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+    if trimmed.is_empty() { None }
+    else if trimmed.len() == text.len() { Some(text) }
+    else { Some(trimmed.to_owned()) }
+}
+
+// Accumulate one page at a time. Keep only the final string and the current
+// page alive, preserving the existing single separator between nonempty pages.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn append_pdf_page(output: &mut String, text: &str) {
+    let page = text.trim();
+    if page.is_empty() { return; }
+    if !output.is_empty() { output.push('\n'); }
+    output.push_str(page);
 }

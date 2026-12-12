@@ -205,7 +205,7 @@ fn scrub_plaintext(conn: &Connection, id: &str) -> Result<()> {
 
 pub(crate) fn save_locked(conn: &Connection, sessions: &mut SessionState, payload: &Value) -> Result<Value> {
     let id = util::required_str(payload,"id")?;
-    let current = notes::get(conn,id)?;
+    let current = notes::summary(conn,id)?;
     if current["isDeleted"].as_bool().unwrap_or(false) { return Err(Error::Message("Cannot edit a deleted note".into())); }
     util::check_expected(payload,"note",id,current["updatedAt"].as_f64().unwrap_or(0.0))?;
     let has_content = ["document","markdown","text","title","appendMarkdown","appendSketch","tags"]
@@ -214,13 +214,15 @@ pub(crate) fn save_locked(conn: &Connection, sessions: &mut SessionState, payloa
         return notes::execute(conn,"note.update",payload);
     }
     // A metadata-only patch never decrypts or replaces the existing ciphertext.
-    let verified = note_get(conn,sessions,id)?;
+    let mut verified = note_get(conn,sessions,id)?;
     if verified["isUnlocked"].as_bool()!=Some(true) {
         return Err(Error::Message("Unlock this note before editing".into()));
     }
     let session = sessions.unlocked.get(id).ok_or_else(|| Error::Message("Unlock this note before editing".into()))?;
     let password = session.password.clone();
-    let original = decrypt(&encrypted_payload(conn,id)?,&password)?;
+    // note_get checked the current ciphertext digest, re-authenticating any
+    // external change. Use that same verified document inside this transaction.
+    let original = verified["document"].take();
     let document = notes::updated_document(payload,original)?;
     let mut metadata = json!({"id":id});
     for key in ["isPinned","isQuickNote","folderId","parentNoteId","parentPageId","parent","sortOrder"]{

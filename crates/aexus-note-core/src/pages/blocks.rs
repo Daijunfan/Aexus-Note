@@ -14,10 +14,14 @@ pub(crate) fn paragraph(text:&str)->Value{
     })
 }
 
+fn elements<'a>(block: &'a Value, key: &str) -> &'a [Value] {
+    block[key].as_array().map(Vec::as_slice).unwrap_or_default()
+}
+
 pub(crate) fn own_text(block:&Value)->String{
     let text=string(block,"text").unwrap_or("");
     if !text.is_empty(){return text.to_owned();}
-    let runs=array(block,"richRuns");
+    let runs=elements(block,"richRuns");
     if !runs.is_empty(){return runs.iter().filter_map(|r|string(r,"text")).collect();}
     string(block,"bookmarkURL").unwrap_or("").to_owned()
 }
@@ -37,13 +41,12 @@ pub(crate) fn plain_text(blocks:&[Value])->String{
 pub(crate) fn visit(blocks:&[Value],visitor:&mut impl FnMut(&Value)){
     for block in blocks{
         visitor(block);
-        visit(&array(block,"children"),visitor);
-        for column in array(block,"columns"){visit(&array(&column,"blocks"),visitor);}
+        visit(elements(block,"children"),visitor);
+        for column in elements(block,"columns"){visit(elements(column,"blocks"),visitor);}
     }
 }
 
-pub(crate) fn stats(blocks:&[Value])->Value{
-    let text=plain_text(blocks);
+pub(super) fn stats(blocks:&[Value],text:&str)->Value{
     let mut count=0;
     let mut todos=0;
     let mut checked=0;
@@ -108,9 +111,9 @@ pub(crate) fn collect_fresh_ids(block:&mut Value,ids:&mut HashMap<String,String>
 pub(crate) fn find(blocks:&[Value],id:&str)->Option<Value>{
     for block in blocks{
         if string(block,"id")==Some(id){return Some(block.clone());}
-        if let Some(found)=find(&array(block,"children"),id){return Some(found);}
-        for column in array(block,"columns"){
-            if let Some(found)=find(&array(&column,"blocks"),id){return Some(found);}
+        if let Some(found)=find(elements(block,"children"),id){return Some(found);}
+        for column in elements(block,"columns"){
+            if let Some(found)=find(elements(column,"blocks"),id){return Some(found);}
         }
     }
     None

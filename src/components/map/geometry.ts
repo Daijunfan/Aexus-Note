@@ -26,10 +26,11 @@ export function zoomAround(viewport: Viewport, proposed: number, anchor?: Point)
 }
 export function fitViewport(nodes: readonly MapNode[], viewport: Viewport): Viewport {
   if (nodes.length === 0) return { ...viewport, pan: { x: 0, y: 0 }, zoom: 1 };
-  const xs = nodes.map(node => node.x);
-  const ys = nodes.map(node => node.y);
-  const minX = Math.min(...xs), maxX = Math.max(...xs);
-  const minY = Math.min(...ys), maxY = Math.max(...ys);
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  for (const { x, y } of nodes) {
+    minX = Math.min(minX, x); maxX = Math.max(maxX, x);
+    minY = Math.min(minY, y); maxY = Math.max(maxY, y);
+  }
   const contentWidth = Math.max(240, maxX - minX + NODE_WIDTH + 120);
   const contentHeight = Math.max(180, maxY - minY + 180);
   const zoom = clamp(Math.min(Math.max(320, viewport.width - 80) / contentWidth,
@@ -44,7 +45,7 @@ export function edgeGeometry(startCenter: Point, endCenter: Point, zoom: number,
   const halfHeight = NODE_MIN_HEIGHT * zoom / 2 + 5;
   const dx = endCenter.x - startCenter.x, dy = endCenter.y - startCenter.y;
   const boundary = (center: Point, vx: number, vy: number): Point => {
-    if (Math.abs(vx) <= 0.5 && Math.abs(vy) <= 0.5) return center;
+    if (Math.abs(vx) <= .5 && Math.abs(vy) <= .5) return center;
     const scale = Math.min(Math.abs(vx) > 0.001 ? halfWidth / Math.abs(vx) : Infinity,
       Math.abs(vy) > 0.001 ? halfHeight / Math.abs(vy) : Infinity);
     return { x: center.x + vx * scale, y: center.y + vy * scale };

@@ -119,13 +119,22 @@ export function Dropdown({
     const place = () => positionPopup(button, popup, align, placement, maxHeight);
     place();
     let frame: number | undefined;
-    const observer = new ResizeObserver(() => {
+    const schedulePlacement = () => {
       if (frame !== undefined) return;
       frame = requestAnimationFrame(() => {
         frame = undefined;
-        if (popup.isConnected && button.isConnected) place();
+        if (!popup.isConnected || !button.isConnected) return;
+        const rect = button.getBoundingClientRect();
+        if (!rect.width || !rect.height || rect.right <= 0 || rect.left >= window.innerWidth ||
+            rect.bottom <= 0 || rect.top >= window.innerHeight) {
+          close();
+          return;
+        }
+        place();
+        popup.querySelector<HTMLElement>('[data-highlighted="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
       });
-    });
+    };
+    const observer = new ResizeObserver(schedulePlacement);
     observer.observe(popup);
     observer.observe(button);
     const releaseKeys = bindMenuKeys(popup, preserve, initial.current, close);
@@ -144,7 +153,7 @@ export function Dropdown({
     document.addEventListener('pointerdown', outside, true);
     document.addEventListener('focusin', outside, true);
     window.addEventListener('scroll', scroll, true);
-    window.addEventListener('resize', dismiss);
+    window.addEventListener('resize', schedulePlacement);
     window.addEventListener('blur', dismiss);
     return () => {
       observer.disconnect();
@@ -153,7 +162,7 @@ export function Dropdown({
       document.removeEventListener('pointerdown', outside, true);
       document.removeEventListener('focusin', outside, true);
       window.removeEventListener('scroll', scroll, true);
-      window.removeEventListener('resize', dismiss);
+      window.removeEventListener('resize', schedulePlacement);
       window.removeEventListener('blur', dismiss);
     };
   }, [open, disabled, align, placement, maxHeight, resignFirstResponderOnOpen, close]);

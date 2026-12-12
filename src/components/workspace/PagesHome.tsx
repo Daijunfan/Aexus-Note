@@ -1,6 +1,5 @@
-import { useEffect, useState } from 'react';
-import type { ReactNode } from 'react';
-import { ChevronDown, ChevronRight, CircleEllipsis, LayoutTemplate, ListChecks, Square, SquareCheck, Sun } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { ChevronDown, ChevronRight, CircleEllipsis, FilePlus2, LayoutTemplate, ListChecks, Square, SquareCheck, Sun, Table2 } from 'lucide-react';
 import { formatForDisplay } from '../common/formulaDisplay';
 import { useWorkspaceStore } from '../../store';
 import { workspaceApi } from './api';
@@ -10,11 +9,13 @@ import type { BlockPage } from './domain';
 import { PageBadge } from './PageNavigation';
 import { MenuRow, Popover, t } from './ui';
 
-interface RecentNote { id: string; title: string; updatedAt?: number; isDeleted?: boolean }
+interface RecentNote { id: string; title: string; updatedAt: number }
 interface Props {
   pages: BlockPage[];
   notes: RecentNote[];
-  createMenu: ReactNode;
+  onCreatePage: () => void;
+  onCreateDatabase: () => void;
+  busy: boolean;
   onOpenPage: (id: string) => void;
   onOpenNote: (id: string) => void;
   onDailyBrief: () => void;
@@ -42,7 +43,18 @@ function relativeEdited(seconds: number, now: Date) {
   return new Intl.DateTimeFormat(t('zh-CN', 'en-US'), { month: t('numeric', 'short') as 'numeric' | 'short', day: 'numeric' }).format(date);
 }
 
-export function PagesHome({ pages, notes, createMenu, onOpenPage, onOpenNote, onDailyBrief, onTemplates, onToggleTodo, onError }: Props) {
+export function PageLibraryRow({ icon, title, detail, onOpen }: {
+  icon?: string; title: string; detail?: string; onOpen: () => void;
+}) {
+  return <button className="ax-pages-recent-row" type="button" onClick={onOpen}>
+    <span className="ax-pages-recent-icon"><PageBadge icon={icon} size={13} /></span>
+    <strong>{formatForDisplay(title.trim() || t('无标题页面', 'Untitled Page'))}</strong>
+    {detail && <small>{detail}</small>}
+    <ChevronRight size={10} strokeWidth={2.5} />
+  </button>;
+}
+
+export function PagesHome({ pages, notes, onCreatePage, onCreateDatabase, busy, onOpenPage, onOpenNote, onDailyBrief, onTemplates, onToggleTodo, onError }: Props) {
   const history = useWorkspaceStore(state => state.navigationHistory);
   const [showsTasks, setShowsTasks] = useState(false);
   const [todoPages, setTodoPages] = useState<BlockPage[] | null>(null);
@@ -57,15 +69,14 @@ export function PagesHome({ pages, notes, createMenu, onOpenPage, onOpenNote, on
     return () => { current = false; };
   }, [pages, showsTasks, onError]);
 
-  const sortedPages = pages.slice().sort(compareUpdated);
-  const pageById = new Map(sortedPages.map(page => [page.id, page]));
-  const recentIds = new Set(history.slice().reverse().flatMap(entry => entry.section === 'pages' && entry.id && pageById.has(entry.id) ? [entry.id] : []));
-  sortedPages.forEach(page => recentIds.add(page.id));
-  const recent = [
-    ...Array.from(recentIds).slice(0, 8).map(id => ({ ...pageById.get(id)!, kind: 'page' as const })),
-    ...notes.filter(note => !note.isDeleted).map(note => ({ ...note, kind: 'note' as const, icon: 'note.text', updatedAt: note.updatedAt ?? 0 }))
-      .sort(compareUpdated).slice(0, 8),
-  ].sort(compareUpdated).slice(0, 8);
+  const recent = useMemo(() => {
+    const pageById = new Map(pages.map(page => [page.id, page]));
+    const ids = new Set(history.slice().reverse().flatMap(entry => entry.section === 'pages' && entry.id && pageById.has(entry.id) ? [entry.id] : []));
+    if (ids.size < 8) pages.slice().sort(compareUpdated).forEach(page => ids.add(page.id));
+    const recentPages = Array.from(ids).slice(0, 8).map(id => ({ ...pageById.get(id)!, kind: 'page' as const }));
+    return [...recentPages, ...notes.map(note => ({ ...note, kind: 'note' as const, icon: 'note.text' }))]
+      .sort(compareUpdated).slice(0, 8);
+  }, [pages, notes, history]);
   const todos = (todoPages ?? []).flatMap(page => walkBlocks(page.blocks).flatMap(block => {
     if (block.type !== 'todo') return [];
     const text = (block.text || block.richRuns.map(run => run.text).join('')).replace(/\s+/g, ' ').trim();
@@ -78,7 +89,6 @@ export function PagesHome({ pages, notes, createMenu, onOpenPage, onOpenNote, on
       <header>
         <h1>{t('页面', 'Pages')}</h1>
         <div className="ax-pages-overview-actions">
-          {createMenu}
           <Popover title={t('页面工具', 'Page Tools')} label={<><CircleEllipsis size={13} /><span>{t('页面工具', 'Page Tools')}</span><ChevronDown size={9} /></>}
             className="ax-page-tools-trigger" align="end" width={198}>
             {close => <>
@@ -86,19 +96,18 @@ export function PagesHome({ pages, notes, createMenu, onOpenPage, onOpenNote, on
               <MenuRow icon={LayoutTemplate} onClick={() => { close(); onTemplates(); }}>{t('页面模板', 'Templates')}</MenuRow>
               <div className="ax-menu-divider" />
               <MenuRow icon={ListChecks} selected={showsTasks} onClick={() => { close(); setShowsTasks(!showsTasks); }}>{t('显示页面待办', 'Show Page To-dos')}</MenuRow>
+              <div className="ax-menu-divider" />
+              <MenuRow icon={FilePlus2} disabled={busy} onClick={() => { close(); onCreatePage(); }}>{t('新建页面', 'New Page')}</MenuRow>
+              <MenuRow icon={Table2} disabled={busy} onClick={() => { close(); onCreateDatabase(); }}>{t('新建数据库', 'New Database')}</MenuRow>
             </>}
           </Popover>
         </div>
       </header>
       <section aria-label={t('最近编辑', 'Recently Edited')}>
         <h2>{t('最近编辑', 'Recently Edited')}</h2>
-        {recent.length ? recent.map(entry => <button className="ax-pages-recent-row" key={entry.kind + ':' + entry.id} type="button"
-          onClick={() => entry.kind === 'note' ? onOpenNote(entry.id) : onOpenPage(entry.id)}>
-          <span className="ax-pages-recent-icon"><PageBadge icon={entry.icon} size={13} /></span>
-          <strong>{formatForDisplay(entry.title.trim() || t('无标题页面', 'Untitled Page'))}</strong>
-          <small>{entry.kind === 'note' ? t('笔记', 'Notes') : t('块页面', 'Page')} · {relativeEdited(entry.updatedAt, now)}</small>
-          <ChevronRight size={10} strokeWidth={2.5} />
-        </button>) : <p>{t('新建笔记或块页面后会显示在这里。', 'New notes or block pages will appear here.')}</p>}
+        {recent.length ? recent.map(entry => <PageLibraryRow key={entry.kind + ':' + entry.id} icon={entry.icon} title={entry.title}
+          detail={(entry.kind === 'note' ? t('笔记', 'Notes') : t('块页面', 'Page')) + ' · ' + relativeEdited(entry.updatedAt, now)}
+          onOpen={() => entry.kind === 'note' ? onOpenNote(entry.id) : onOpenPage(entry.id)} />) : <p>{t('新建笔记或块页面后会显示在这里。', 'New notes or block pages will appear here.')}</p>}
       </section>
       {showsTasks && <section aria-label={t('页面待办', 'Page To-dos')}>
         <h2>{t('页面待办', 'Page To-dos')}</h2>

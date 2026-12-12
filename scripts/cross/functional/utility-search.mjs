@@ -42,7 +42,7 @@ async function query(t, page, key, shortcut = false) {
     const input = modal(page).getByRole('combobox');
     await input.fill(key + 'discarded'); await input.fill(key);
   });
-  await uiRPC(t, 'search', e => e.payload.query === key, from);
+  await uiRPC(t, 'search', e => e.payload.query === key && e.payload.mode === 'omni', from);
   await modal(page).locator('[role=listbox][aria-busy=false]').waitFor();
 }
 async function category(t, page, label, entities) {
@@ -51,7 +51,17 @@ async function category(t, page, label, entities) {
   const from = t.result.rpc.length;
   const term = await modal(page).getByRole('combobox').inputValue();
   await t.action('Choose the real search scope ' + label, async () => {
-    await t.clickVisibleCenter(page, button(modal(page), '搜索范围'));
+    const scope = button(modal(page), '搜索范围');
+    // The dialog is vertically centred and moves when results change height.
+    // Check stability before sending the one real pointer click in WebKit.
+    await t.until(() => scope.evaluate(async element => {
+      const first = element.getBoundingClientRect();
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const last = element.getBoundingClientRect();
+      return element.isConnected && first.top === last.top && first.left === last.left &&
+        first.width === last.width && first.height === last.height;
+    }), Boolean, 'Scope button did not settle after the results changed');
+    await t.clickVisibleCenter(page, scope);
     const menu = page.getByRole('menu', { name: '搜索范围', exact: true });
     await t.clickVisibleCenter(page, menu.getByRole('menuitemcheckbox', { name: label, exact: true }));
     await modal(page).locator('.ax-omni-search[data-category="' + kind + '"]').waitFor();
@@ -85,6 +95,8 @@ export const U08 = {
     const fileHit = response.results.find(v => v.kind === 'attachment' && v.id === all.attachment.id);
     t.assert(fileHit?.noteId === all.attachment.noteId && fileHit.segmentId === all.attachment.segmentId,
       'Search did not identify the exact source note and attachment segment');
+    t.assert(!await page.locator('.ax-toolbar-search').getByText(key, { exact: true }).count(),
+      'Omni query leaked into the independent sidebar or gallery filter');
     await category(t, page, 'Notes', [all.note, all.page]);
     const noteOption = candidates(page).filter({ has: page.getByText(all.note.title, { exact: true }) });
     await noteOption.locator('small').filter({ hasText: 'Body ' + key }).waitFor();
@@ -120,6 +132,8 @@ export const U08 = {
       await noteEditor(commandPage, all.note.id).waitFor();
       await t.clickVisibleCenter(commandPage, button(commandPage, '全局搜索'));
       const input = modal(commandPage).getByRole('combobox');
+      await input.waitFor();
+      t.assert(await input.inputValue() === '', 'Reopening global search retained the previous query');
       await input.fill('>快捷键速查');
       await candidates(commandPage).filter({ hasText: '快捷键速查' }).waitFor();
       await input.press('Enter'); await commandPage.locator('.ax-shortcut-dialog').waitFor();

@@ -15,6 +15,10 @@ export class PadWriteQueue {
   private waiters: Array<{resolve: () => void; reject: (reason: unknown) => void}> = [];
   constructor(private onState: (saving: boolean, error?: unknown) => void) {}
 
+  get hasPending(): boolean {
+    return this.jobs.length > 0 || this.running || this.failure !== null || this.invalidation !== null;
+  }
+
   enqueue<T>(action: () => Promise<T>): Promise<T> {
     if (this.invalidation) return Promise.reject(this.invalidation);
     const promise = new Promise<T>((resolve, reject) => {

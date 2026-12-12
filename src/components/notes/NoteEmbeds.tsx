@@ -1,8 +1,10 @@
-import { PadEmbed } from '../pad';
-import { DatabaseEmbed } from '../workspace';
+import { lazy, Suspense } from 'react';
 import { changeSegment, readSegment } from '../editor/model';
 import type { EmbedContext } from '../editor/types';
 import { text } from '../common/models';
+
+const PadEmbed = lazy(() => import('../pad').then(m => ({ default: m.PadEmbed })));
+const DatabaseEmbed = lazy(() => import('../workspace').then(m => ({ default: m.DatabaseEmbed })));
 
 interface Props {
   context: EmbedContext;
@@ -12,12 +14,12 @@ interface Props {
 
 /** Inline blocks share their studio's real data owner and preserve the source segment. */
 export function NoteEmbed({ context, revision, onOpen }: Props) {
-  if (context.kind === 'database') return <DatabaseEmbed databaseId={context.id}
+  if (context.kind === 'database') return <Suspense><DatabaseEmbed databaseId={context.id}
     readOnly={context.readOnly} onOpenNote={(id) => onOpen(id, 'notes')}
-    onOpenDatabase={(id) => onOpen(id, 'database')} />;
+    onOpenDatabase={(id) => onOpen(id, 'database')} /></Suspense>;
   const segment = readSegment(context.segment);
-  return <PadEmbed diagramId={context.id} caption={text(segment.data.caption)} revision={revision}
+  return <Suspense><PadEmbed diagramId={context.id} caption={text(segment.data.caption)} revision={revision}
     readOnly={context.readOnly} onOpen={(id) => onOpen(id, 'drawio')}
     onChange={(diagramId, caption) => context.onChange(changeSegment(context.segment, { diagramId, caption }))}
-    onDelete={() => context.onChange(null)} />;
+    onDelete={() => context.onChange(null)} /></Suspense>;
 }

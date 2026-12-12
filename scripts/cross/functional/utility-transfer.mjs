@@ -16,6 +16,10 @@ export const U09 = {
       await button(modal.locator('.ax-dialog-footer'), /^将当前笔记存为模板/).click();
       await modal.getByLabel('模板名称', { exact: true }).fill(name);
       await modal.getByLabel('简介', { exact: true }).fill(description);
+      const fields = await modal.locator('.ax-template-custom-form input').evaluateAll(inputs =>
+        inputs.map(input => input.value));
+      t.assert(fields[0] === name && fields[1] === description,
+        'Switching quickly to the description redirected input into the template name');
       await button(modal.locator('.ax-template-icon-picker'), '星标').click();
       await button(modal.locator('.ax-dialog-footer'), /^保存模板/).click();
     });

@@ -181,20 +181,28 @@ fn convert(rest: &[String], session: &mut Session) -> Result<Output> {
     let options = Options::parse(rest, &["to", "title", "out"], &[], &["save"])?;
     let input = options.required(0, "canvas ID or path")?;
     let target = codec::kind(options.required_value("to")?)?;
-    let source = codec::resolve(input, session)?;
+    // Keep only the source metadata needed for --save. The conversion, folder
+    // and cross-link should all refer to the same snapshot.
+    let (source, origin) = if validate_uuid(input, "canvas").is_ok() {
+        let mut loaded = codec::load_stored(input, session)?;
+        let id = loaded.entity["id"].take();
+        let folder = loaded.entity["folderId"].take();
+        (loaded.document, Some((loaded.kind, id, folder)))
+    } else {
+        (codec::from_text(&input::read_text(input)?, session)?, None)
+    };
     let mut document = codec::convert(&source, target, session)?;
     if let Some(title) = options.value("title").filter(|title| !title.is_empty()) { document["title"] = json!(title); }
     let text = codec::format(&document, session)?;
     input::write_text(options.value("out"), &text)?;
     if !options.has("save") { return Ok(Output::raw(document, text)); }
-    let loaded = if validate_uuid(input, "canvas").is_ok() { Some(codec::load_stored(input, session)?) } else { None };
-    let folder = loaded.as_ref().and_then(|loaded| loaded.entity["folderId"].as_str());
+    let folder = origin.as_ref().and_then(|(_, _, folder)| folder.as_str());
     let saved = persist::save_new(&document, folder, false, None, session)?;
-    if let Some(loaded) = loaded.filter(|loaded| loaded.kind != target) {
-        let from_mindmap = loaded.kind == "mindmap";
+    if let Some((kind, id, _)) = origin.filter(|(kind, _, _)| *kind != target) {
+        let from_mindmap = kind == "mindmap";
         session.request("cross-link.create", json!({
-            "sourceKind": "mindMap", "sourceId": if from_mindmap { &loaded.entity["id"] } else { &saved["id"] },
-            "targetKind": "drawioDiagram", "targetId": if from_mindmap { &saved["id"] } else { &loaded.entity["id"] },
+            "sourceKind": "mindMap", "sourceId": if from_mindmap { &id } else { &saved["id"] },
+            "targetKind": "drawioDiagram", "targetId": if from_mindmap { &saved["id"] } else { &id },
             "relationType": if from_mindmap { "compiledTo" } else { "derivedFrom" }
         }))?;
     }

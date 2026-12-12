@@ -164,14 +164,14 @@ pub(super) fn pdf_preview(path: &Path) -> Result<(Vec<u8>, u32), String> {
 
 fn pdf_text(path: &Path) -> Result<Option<String>, String> {
     let document = open_pdf(path)?;
-    let mut pages = Vec::new();
+    let mut output = String::new();
     let count = unsafe { document.pageCount() };
     for index in 0..count {
         let page = unsafe { document.pageAtIndex(index) }
             .ok_or_else(|| format!("PDFKit cannot read PDF page {}.", index + 1))?;
-        if let Some(text) = unsafe { page.string() }.and_then(|text| nonempty_text(text.to_string())) {
-            pages.push(text);
+        if let Some(text) = unsafe { page.string() } {
+            super::append_pdf_page(&mut output, &text.to_string());
         }
     }
-    Ok(nonempty_text(pages.join("\n")))
+    Ok((!output.is_empty()).then_some(output))
 }

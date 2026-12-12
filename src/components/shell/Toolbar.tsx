@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
-import { ChevronLeft, CircleEllipsis, CircleX, ListChecks, PanelRight, Plus, Search, SquarePen, Table2, Paperclip, Link, PenTool, Mic, Sigma, Minus, List, Columns3, Workflow, Grid2X2, Undo2 } from 'lucide-react';
+import { ChevronLeft, CircleEllipsis, CircleX, ListChecks, Plus, Search, SquarePen, Table2, Paperclip, Link, PenTool, Mic, Sigma, Minus, List, Columns3, Workflow, Grid2X2, Undo2 } from 'lucide-react';
 import { SidebarLeftSymbol } from '../sidebar/ui';
 import { IconButton } from '../common/IconButton';
 import { Dropdown } from '../common/Dropdown';
@@ -113,10 +113,10 @@ export function Toolbar({
           help={t('插入待办、数据库、表格、附件、链接、手绘、语音、公式或节点流图', 'Insert checklist, database, table, attachment, link, sketch, audio, math, or Node Flow')}
           minWidth={288} maxWidth={340} maxHeight={540} resignFirstResponderOnOpen={false} />
       </>}
-      {showInspectorToggle && <IconButton label={t('切换右侧检查器', 'Toggle Inspector') + ' (' + option + modifier + 'I)'}
-        active={inspectorVisible} onClick={onInspector}><PanelRight size={17} strokeWidth={inspectorVisible ? 1.85 : 1.5} /></IconButton>}
+      {showInspectorToggle && <IconButton className="ax-toolbar-inspector" label={t('切换右侧检查器', 'Toggle Inspector') + ' (' + option + modifier + 'I)'}
+        active={inspectorVisible} onClick={onInspector}><SidebarLeftSymbol size={17} strokeWidth={inspectorVisible ? 1.85 : 1.5} /></IconButton>}
       <Dropdown className="ax-toolbar-more" label={t('更多操作', 'More Actions')} trigger={<CircleEllipsis size={17.5} strokeWidth={1.5} />}
-        items={moreItems} minWidth={288} maxWidth={340} maxHeight={560} resignFirstResponderOnOpen />
+        help={t('更多操作（模板、画廊、专注模式、锁定、导出、删除）', 'More Actions (Templates, Gallery, Focus, Lock, Export, Delete)')} items={moreItems} minWidth={288} maxWidth={340} maxHeight={560} resignFirstResponderOnOpen />
     </div>
   </header>;
 }

@@ -318,6 +318,7 @@ pub(crate) fn references(document: &Value) -> Vec<Reference> {
 }
 
 fn text_references(text: &str) -> Vec<Reference> {
+    if !text.contains("[[") && !text.contains(">>") { return Vec::new(); }
     let mut refs = Vec::new();
     let mut seen = HashSet::new();
     for line in text.lines() {

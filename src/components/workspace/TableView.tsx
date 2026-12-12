@@ -13,6 +13,7 @@ import type { ItemGroup } from './query';
 import { formatDueDate, useLocalToday } from './dates';
 import { MenuRow, Popover, t } from './ui';
 import { PropertyEditor, RelationCell } from './ItemDetail';
+import { DeferredField } from './DeferredField';
 import { ComputedCell, computedValue } from './ComputedCell';
 import { summaryName, summaryOptions } from './summaries';
 import './tableParity.css';
@@ -117,27 +118,34 @@ function TableProperty({ schema, value, onChange }: {
       </MenuRow>)}
     </Popover>;
   }
+  if (schema.type === 'number' || schema.type === 'url' || schema.type === 'text') {
+    return <DeferredField type={schema.type === 'url' ? 'url' : 'text'} aria-label={schema.name}
+      inputMode={schema.type === 'number' ? 'decimal' : undefined} value={raw == null ? '' : String(raw)}
+      onCommit={text => {
+        if (schema.type !== 'number') onChange(propertyValue(schema.type, text));
+        else if (!text.trim()) onChange(undefined);
+        else if (Number.isFinite(Number(text))) onChange(propertyValue('number', Number(text)));
+      }} />;
+  }
   return <PropertyEditor schema={schema} value={value} onChange={onChange} />;
 }
 
 export function TableView(props: DatabaseViewProps & { summaries?: Record<string, unknown> }) {
   const { database, config, items, compact, onOpen, onSave, onCreate, onMove, onConfig, onError, summaries = {} } = props;
   const today = useLocalToday();
-  const [focused, setFocused] = useState<string | null>(null);
-  const [newTitle, setNewTitle] = useState('');
   const hidden = activeView(config)?.hiddenPropertyKeys ?? [];
   const properties = database.properties.filter(value => value.isVisibleInTable && !hidden.includes('prop:' + value.id));
   const formulas = config.formulas.filter(value => value.isVisibleInTable && !hidden.includes('formula:' + value.id));
   const relations = config.relations.filter(value => value.isVisibleInTable && !hidden.includes('relation:' + value.id));
   const rollups = config.rollups.filter(value => value.isVisibleInTable && !hidden.includes('rollup:' + value.id));
   const stages = [...database.columns].sort((a, b) => a.sortOrder - b.sortOrder);
-  // Each native column includes a trailing half-point hairline. Only the title grows.
+  // The title column takes any extra space. Narrow tables scroll at their minimum width.
   const widths = [38, compact ? 205 : 258, 128, 100, 124,
     ...properties.map(() => 148), ...[...formulas, ...relations, ...rollups].map(() => 152)];
   const tracks = widths.map(width => width + 0.5);
   const total = tracks.reduce((sum, width) => sum + width, 0);
   const rowStyle: CSSProperties = {
-    gridTemplateColumns: tracks.map((width, index) => index === 1 ? 'minmax(' + width + 'px, 1fr)' : width + 'px').join(' '),
+    gridTemplateColumns: tracks.map((width, index) => index === 1 ? '1fr' : width + 'px').join(' '),
   };
   const grouped = config.groupBy.field !== 'none';
   const groups = grouped ? props.groups ?? groupItems(items, database, config) : [];
@@ -162,9 +170,8 @@ export function TableView(props: DatabaseViewProps & { summaries?: Record<string
   const renderRow = (item: WorkspaceItem) => {
     const title = item.title || t('无标题', 'Untitled');
     const overdue = item.dueDate != null && !item.isCompleted && item.dueDate < (item.hasTime ? Date.now() / 1000 : today);
-    return <div role="row" key={item.id} style={rowStyle} className={'ax-table-row' + (focused === item.id ? ' is-focused' : '')}
+    return <div role="row" key={item.id} style={rowStyle} className="ax-table-row"
       tabIndex={0} aria-label={title} aria-keyshortcuts="Space Enter"
-      onFocus={() => setFocused(item.id)} onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setFocused(null); }}
       onKeyDown={event => {
         if (event.target !== event.currentTarget || event.nativeEvent.isComposing || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
         if (event.key === ' ') { event.preventDefault(); toggle(item); }
@@ -235,17 +242,7 @@ export function TableView(props: DatabaseViewProps & { summaries?: Record<string
     </div>) : <>
       {!items.length && <p className="ax-table-empty">{t('暂无匹配的数据库记录。可在下方新建记录或调整筛选条件。', 'No matching database records. Add a record below or adjust active filters.')}</p>}
       {items.map(renderRow)}
-      <form className="ax-table-creator" onSubmit={event => {
-        event.preventDefault();
-        if (!newTitle.trim()) return;
-        const submitted = newTitle;
-        void onCreate({ title: submitted.trim() }).then(created => {
-          if (created) setNewTitle(current => current === submitted ? '' : current);
-        }).catch(onError);
-      }}>
-        <Plus size={12} strokeWidth={2.6} /><input placeholder={t('新建记录…', 'New row…')} value={newTitle}
-          onChange={event => setNewTitle(event.target.value)} aria-label={t('新记录标题', 'New record title')} />
-      </form>
+      <TableCreator onCreate={onCreate} onError={onError} />
     </>}
     <div className="ax-table-footer" role="row" style={rowStyle}>
       {footer('builtin:isCompleted', 'checked_percent', completed)}{footer('builtin:title', 'count', title)}
@@ -256,6 +253,21 @@ export function TableView(props: DatabaseViewProps & { summaries?: Record<string
       {rollups.map(rollup => footer('rollup:' + rollup.id, 'none', rollup.name))}
     </div>
   </div></div>;
+}
+
+function TableCreator({ onCreate, onError }: Pick<DatabaseViewProps, 'onCreate' | 'onError'>) {
+  const [newTitle, setNewTitle] = useState('');
+  return <form className="ax-table-creator" onSubmit={event => {
+    event.preventDefault();
+    if (!newTitle.trim()) return;
+    const submitted = newTitle;
+    void onCreate({ title: submitted.trim() }).then(created => {
+      if (created) setNewTitle(current => current === submitted ? '' : current);
+    }).catch(onError);
+  }}>
+    <Plus size={12} strokeWidth={2.6} /><input placeholder={t('新建记录…', 'New row…')} value={newTitle}
+      onChange={event => setNewTitle(event.target.value)} aria-label={t('新记录标题', 'New record title')} />
+  </form>;
 }
 
 export function GroupHeader({ group, config, onConfig, onError }: {

@@ -90,7 +90,7 @@ export function useOmniResults(query: string, category: OmniCategory, commandMod
         if (current === generation.current) setResponse({ key, rows: [], error: message(failure), generation: current });
       });
     };
-    const timer = window.setTimeout(load, query ? 90 : 0);
+    const timer = window.setTimeout(load, query ? 24 : 0);
     return () => {
       generation.current += 1;
       window.clearTimeout(timer);

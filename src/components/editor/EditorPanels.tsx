@@ -184,7 +184,7 @@ export function LinkPanel({ editor, anchor, notes, noteId, onClose, onCreateNote
     <label>{t("显示文字", "Display Text")}<input value={label} onChange={event => setLabel(event.target.value)} /></label>
     <label>{tab === "note" ? t("搜索笔记", "Search Notes") : t("网址", "URL")}<div className="ax-editor-search-field"><Search size={14} /><input autoFocus value={query} spellCheck={false} placeholder={tab === "note" ? t("输入笔记名称…", "Note name…") : "https://"}
       onChange={event => { setQuery(event.target.value); setError(""); }} onKeyDown={event => {
-        if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
+        if (event.key !== "Enter" || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
         event.preventDefault();
         if (tab === "url" || pastedNote) applyURL();
         else if (matching[0]) apply({ note: { noteId: matching[0].id, title: matching[0].title } }, matching[0].title);
@@ -250,7 +250,7 @@ export function TaskPanel({ target, categories, onClose, onCreateCategory }: { t
     <div className="ax-editor-task-pills ax-editor-category-pills"><button type="button" aria-pressed={!metadata.categoryId} onClick={() => change({ categoryId: null })}>{t("无", "None")}</button>
       {availableCategories.map(category => <button type="button" key={category.id} aria-pressed={metadata.categoryId === category.id} onClick={() => change({ categoryId: category.id })}><i style={{ background: safeColor(category.colorHex) ?? "var(--ax-accent)" }} />{category.name}</button>)}</div>
     {creating && onCreateCategory && <div className="ax-editor-category-create"><div><input value={categoryName} placeholder={t("分类名称…", "Category name…")} aria-label={t("分类名称", "Category Name")} onChange={event => setCategoryName(event.target.value)}
-      onKeyDown={event => { if (event.key === "Enter" && !event.nativeEvent.isComposing) { event.preventDefault(); void createCategory(); } }} /><button type="button" disabled={!categoryName.trim() || categoryBusy} onClick={() => void createCategory()}>{t("添加", "Add")}</button></div>
+      onKeyDown={event => { if (event.key === "Enter" && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) { event.preventDefault(); void createCategory(); } }} /><button type="button" disabled={!categoryName.trim() || categoryBusy} onClick={() => void createCategory()}>{t("添加", "Add")}</button></div>
       <div className="ax-editor-swatches">{CATEGORY_COLORS.map(color => <button key={color} type="button" aria-label={color} aria-pressed={categoryColor === color} style={{ background: color }} onClick={() => setCategoryColor(color)} />)}</div>
       <div className="ax-editor-category-icons" role="group" aria-label={t("分类图标", "Category Icon")}>{CATEGORY_ICON_OPTIONS.map(({ value, chinese, english, Icon }) =>
         <button key={value} type="button" title={t(chinese, english)} aria-label={t(chinese, english)} aria-pressed={categoryIcon === value} onClick={() => setCategoryIcon(value)}><Icon size={12} /></button>)}</div></div>}

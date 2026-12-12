@@ -65,8 +65,9 @@ interface Props {
   onExpandOutline: () => void;
 }
 
-function dockTier(width: number) {
-  const available = width - 240;
+// Match the Swift dock thresholds against the actual canvas pane.
+function dockTier(available: number) {
+  available -= 240; // Reserve the page and zoom controls, including their margins.
   if (available >= 960) return 'labels';
   if (available >= 820) return 'icons';
   if (available >= 700) return 'compact';
@@ -101,9 +102,9 @@ export function PadToolbar(props: Props) {
   const libraryTitle = t('图形库', 'Shapes'), styleTitle = t('样式排版', 'Style'), templateTitle = t('模板', 'Templates');
   return <div ref={dock} className="pad-canvas-controls">
     {!walkthrough && <div className="pad-floating-tools" data-tier={tier} role="toolbar" aria-label={t('画布工具', 'Canvas tools')}>
-      <div className="pad-dock-modes">
-        <button type="button" className={tool === 'select' ? 'is-active' : ''} aria-pressed={tool === 'select'} disabled={disabled} title={`${t('选择', 'Select')} (V)`} aria-label={t('选择', 'Select')} onClick={() => run('setToolMode', ['select'])}><MousePointer2 size={14} strokeWidth={1.8} fill={tool === 'select' ? 'currentColor' : 'none'}/></button>
-        <button type="button" className={tool === 'pan' ? 'is-active' : ''} aria-pressed={tool === 'pan'} disabled={disabled} title={`${t('平移', 'Pan')} (H / Space)`} aria-label={t('平移', 'Pan')} onClick={() => run('setToolMode', ['pan'])}><HandRaisedSymbol size={15} strokeWidth={tool === 'pan' ? 1.75 : 1.55}/></button>
+      <div className="pad-dock-modes" data-tool={tool}>
+        <button type="button" className={tool === 'select' ? 'is-active' : ''} aria-pressed={tool === 'select'} disabled={disabled} title={t('选择与移动工具 (V)', 'Select & Move Tool (V)')} aria-label={t('选择', 'Select')} onClick={() => run('setToolMode', ['select'])}><MousePointer2 size={14} strokeWidth={1.8} fill={tool === 'select' ? 'currentColor' : 'none'}/></button>
+        <button type="button" className={tool === 'pan' ? 'is-active' : ''} aria-pressed={tool === 'pan'} disabled={disabled} title={t('抓手平移画布 (H / 按住空格 Space)', 'Hand Pan Tool (H / Hold Space)')} aria-label={t('平移', 'Pan')} onClick={() => run('setToolMode', ['pan'])}><HandRaisedSymbol size={15} strokeWidth={tool === 'pan' ? 1.75 : 1.55}/></button>
       </div>
       {!minimal && <span className="pad-tool-divider"/>}
       <div className="pad-primary-shapes">

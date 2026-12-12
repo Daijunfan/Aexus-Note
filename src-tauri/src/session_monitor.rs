@@ -7,7 +7,7 @@ use std::{
 use serde_json::{json, Value};
 use tauri::{AppHandle, Manager, WebviewWindow};
 
-use crate::{events, lifecycle, routing::Store};
+use crate::{events, lifecycle, routing::{Projection, Store}};
 
 const REFRESH_INTERVAL: Duration = Duration::from_secs(1);
 const IDLE_CHECK_INTERVAL: Duration = Duration::from_secs(20);
@@ -23,6 +23,7 @@ struct MonitorState {
     activity: Mutex<Activity>,
     wake: Condvar,
     started: AtomicBool,
+    published_note: Mutex<Option<Projection>>,
 }
 
 #[derive(Clone)]
@@ -36,6 +37,7 @@ impl Default for SessionMonitor {
             }),
             wake: Condvar::new(),
             started: AtomicBool::new(false),
+            published_note: Mutex::new(None),
         }))
     }
 }
@@ -90,10 +92,26 @@ impl SessionMonitor {
         Ok(true)
     }
 
+    pub(crate) fn note_published(&self, projection: Projection) {
+        if let Ok(mut published) = self.0.published_note.lock() {
+            *published = Some(projection);
+        }
+    }
+
+    fn already_published(&self, previous: Projection, current: Projection) -> bool {
+        // A gap may contain revocations, changes from another process or a
+        // failed broadcast. Only skip the exact single save already delivered.
+        previous.generation == current.generation
+            && previous.revision.checked_add(1) == Some(current.revision)
+            && self.0.published_note.lock().is_ok_and(|published| *published == Some(current))
+    }
+
     fn run(&self, app: AppHandle) {
         let store = app.state::<Store>().inner().clone();
-        let mut revision = store.projection_revision().unwrap_or_default();
-        let mut reload_signal = store.0.lock().ok().and_then(|core| core.gui_reload_signal().ok()).flatten();
+        let (mut previous, mut reload_signal) = store.0.lock().map(|core| {
+            let projection = Projection { generation: store.generation(), revision: core.projection_revision() };
+            (projection, core.gui_reload_signal().ok().flatten())
+        }).unwrap_or_default();
         let mut next_idle_check = Instant::now() + IDLE_CHECK_INTERVAL;
         let mut last_error: Option<String> = None;
         loop {
@@ -104,13 +122,13 @@ impl SessionMonitor {
             }
             let check_idle = Instant::now() >= next_idle_check;
             if check_idle { next_idle_check = Instant::now() + IDLE_CHECK_INTERVAL; }
-            let result = poll(&store, check_idle).and_then(|Poll { revision: current, minutes, signal }| {
+            let result = poll(&store, check_idle).and_then(|Poll { projection: current, minutes, signal }| {
                 let reload_requested = signal.is_some() && signal != reload_signal;
                 reload_signal = signal;
-                if reload_requested || current != revision {
-                    revision = current;
+                if reload_requested || (current != previous && !self.already_published(previous, current)) {
                     events::changed(&app, if reload_requested { "gui.reload" } else { "session.refresh" }, None);
                 }
+                previous = current;
                 let should_lock = match minutes {
                     Some(minutes) if !lifecycle::is_global_barrier_pending(&app) => self.claim_idle(minutes)?,
                     _ => false,
@@ -135,7 +153,7 @@ impl SessionMonitor {
 }
 
 struct Poll {
-    revision: u64,
+    projection: Projection,
     minutes: Option<f64>,
     signal: Option<Vec<u8>>,
 }
@@ -148,7 +166,8 @@ fn poll(store: &Store, check_idle: bool) -> Result<Poll, String> {
         Some(settings.get("autoLockMinutes").and_then(Value::as_f64).unwrap_or(5.0))
     } else { None };
     let signal = core.gui_reload_signal().map_err(|error| error.to_string())?;
-    Ok(Poll { revision: core.projection_revision(), minutes, signal })
+    let projection = Projection { generation: store.generation(), revision: core.projection_revision() };
+    Ok(Poll { projection, minutes, signal })
 }
 
 pub(crate) fn start(app: &AppHandle) -> Result<(), String> {
@@ -170,4 +189,24 @@ pub(crate) fn record_user_activity(app: AppHandle, window: WebviewWindow) -> Res
         return Err("Only a workspace window can report user activity.".to_owned());
     }
     record_activity(&app)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Projection, SessionMonitor};
+
+    #[test]
+    fn only_a_published_single_save_can_skip_a_refresh() {
+        let monitor = SessionMonitor::default();
+        let previous = Projection { generation: 4, revision: 8 };
+        let saved = Projection { generation: 4, revision: 9 };
+        assert!(!monitor.already_published(previous, saved));
+        monitor.note_published(saved);
+        assert!(monitor.already_published(previous, saved));
+        assert!(!monitor.already_published(Projection { revision: 7, ..previous }, saved));
+        assert!(!monitor.already_published(Projection { generation: 3, ..previous }, saved));
+        assert!(!monitor.already_published(saved, Projection { revision: 10, ..saved }));
+        let replaced = Projection { generation: 5, ..previous };
+        assert!(!monitor.already_published(replaced, Projection { generation: 5, ..saved }));
+    }
 }

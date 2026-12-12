@@ -204,8 +204,8 @@ function specialEnter(editor: Editor, options: InteractionOptions): boolean {
   return true;
 }
 
-let imeKeyPending = false;
-const isImeActive = (editor: Editor) => editor.view.composing || imeKeyPending;
+const imeKeyPending = new WeakSet<Editor>();
+const isImeActive = (editor: Editor) => editor.view.composing || imeKeyPending.has(editor);
 
 export const AexusInteractions = Extension.create<InteractionOptions>({
   name: "aexusInteractions", priority: 1200,
@@ -359,8 +359,9 @@ export const AexusInteractions = Extension.create<InteractionOptions>({
         // never hands an internal URL off to the system, even in a read-only editor.
         handleDOMEvents: {
           keydown: (view, event) => {
-            imeKeyPending = event.isComposing || event.keyCode === 229;
-            if (!imeKeyPending && options.markdown && view.editable && !view.composing
+            if (event.isComposing || event.keyCode === 229) imeKeyPending.add(editor);
+            else imeKeyPending.delete(editor);
+            if (!isImeActive(editor) && options.markdown && view.editable
               && event.key === " " && !event.metaKey && !event.ctrlKey && !event.altKey && view.state.selection.empty) {
               const { from, to } = view.state.selection;
               if (handleMarkdownInput(view, from, to, " ")) {
@@ -370,19 +371,31 @@ export const AexusInteractions = Extension.create<InteractionOptions>({
             }
             return false;
           },
-          keyup: () => { imeKeyPending = false; return false; },
+          keyup: () => { imeKeyPending.delete(editor); return false; },
+          blur: () => { imeKeyPending.delete(editor); return false; },
+          // ProseMirror otherwise turns Mod+mousedown into a paragraph node
+          // selection before click, invalidating the link's empty-caret check.
+          mousedown: (view, event) => {
+            if (event.button !== 0 || !(event.metaKey || event.ctrlKey) || event.shiftKey || event.altKey
+              || view.composing || !(event.target instanceof Element)
+              || !event.target.closest("[data-aexus-link][data-note-id], [data-wiki-title]")) return false;
+            event.preventDefault();
+            return true;
+          },
           click: (view, event) => {
             if (!(event.target instanceof Element)) return false;
+            const follow = !view.composing && !event.shiftKey && !event.altKey
+              && (event.metaKey || event.ctrlKey || !view.editable || view.state.selection.empty);
             const link = event.target.closest<HTMLElement>("[data-aexus-link][data-note-id]");
             if (link?.dataset.noteId) {
               event.preventDefault();
-              if (!view.composing && !event.shiftKey && !event.altKey && view.state.selection.empty) {
+              if (follow) {
                 options.onOpenNote(link.dataset.noteId, link.dataset.noteSubId);
               }
               return true;
             }
             const wiki = event.target.closest<HTMLElement>("[data-wiki-title]");
-            if (wiki?.dataset.wikiTitle && !view.composing && !event.shiftKey && !event.altKey && view.state.selection.empty) {
+            if (wiki?.dataset.wikiTitle && follow) {
               event.preventDefault();
               options.onOpenWiki?.(wiki.dataset.wikiTitle);
               return true;

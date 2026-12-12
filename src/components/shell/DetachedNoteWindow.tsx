@@ -3,7 +3,7 @@ import { invoke, isTauri } from '@tauri-apps/api/core';
 import { emitTo } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { ArrowUpLeft, Copy, Ellipsis, FileDown, Link, ListChecks, LockKeyhole, PenTool, Pin, Printer, Table2, Trash2, UnlockKeyhole, X } from 'lucide-react';
-import { request, unlockNoteWithNativeAuth } from '../../api';
+import { request } from '../../api';
 import { useNotePassword } from '../notes/useNotePassword';
 import { openNoteWindow, printNote } from '../../api/note-output';
 import { flushWorkspaceChanges, registerWorkspaceFlush, useWorkspaceStore, withWorkspaceWriteBarrier } from '../../store';
@@ -60,13 +60,13 @@ export function DetachedNoteWindow({ noteId }: DetachedNoteWindowProps) {
 
   const [discardDraft, setDiscardDraft] = useState(false), [deleting, setDeleting] = useState(false);
   const [showCreated, setShowCreated] = useState(false), [floating, setFloating] = useState(false);
-  const [busy, setBusy] = useState(false), [nativeUnlockBusy, setNativeUnlockBusy] = useState(false);
-  const actionPending = useRef(false), authPending = useRef(false), mounted = useRef(true);
+  const [busy, setBusy] = useState(false);
+  const actionPending = useRef(false), mounted = useRef(true);
   const note = session.note, readable = !!note && (!note.isLocked || note.isUnlocked);
   const canEdit = readable && !note?.isDeleted;
   const counts = useMemo(() => documentCounts(note?.document), [note?.document]);
   const onError = useCallback((value: string) => setNotice({ text: value, error: true }), []);
-  const { password, setPassword, submitPassword, master } = useNotePassword({
+  const { password, setPassword, submitPassword, master, unlock } = useNotePassword({
     recoverAccess: session.recoverAccess,
     auth: authentication.status, useBiometrics: preferences.value.useBiometricsForLockedNotes, refresh, onError,
   });
@@ -143,15 +143,6 @@ export function DetachedNoteWindow({ noteId }: DetachedNoteWindowProps) {
   }, [onError]);
 
 
-  const unlockWithNativeAuth = async () => {
-    if (authPending.current || !authentication.status?.available || !authentication.status.enabled) return;
-    authPending.current = true; setNativeUnlockBusy(true);
-    try {
-      const reason = t('在 Aexus-Note 中解锁此笔记', 'Unlock this note in Aexus-Note');
-      await (session.recoverAccess(noteId, { kind: 'native', reason })
-        ?? withWorkspaceWriteBarrier(async () => { await unlockNoteWithNativeAuth(noteId, reason); refresh(); }));
-    } finally { authPending.current = false; if (mounted.current) setNativeUnlockBusy(false); }
-  };
   const closeLockedNotes = async () => {
     await withWorkspaceWriteBarrier(async () => { await request('note.close'); refresh(); });
   };
@@ -245,8 +236,7 @@ export function DetachedNoteWindow({ noteId }: DetachedNoteWindowProps) {
       <NotePane note={note} selectedId={noteId} loading={session.loading} revalidatingMask={session.revalidatingMask} error={session.error} saveState={session.saveState} saveError={session.saveError} saveConflict={session.saveConflict} revision={revision} preferences={{ ...preferences.value, showWordCountBar: false }}
         onChange={session.updateDocument} onRetry={session.reload} onRetrySave={() => run(session.retrySave)} onDiscardDraft={() => setDiscardDraft(true)} onSaveDraftAsNew={() => run(recoverAsNew)}
         onNew={() => run(() => sendToMain({ command: 'file.newNote' }))} onSelectTag={tag => run(() => sendToMain({ id: noteId, kind: 'notes', tag }))}
-        onUnlock={() => setPassword({ id: noteId, mode: 'unlock' })} nativeAuthLabel={authentication.status?.method === 'touchId' ? 'Touch ID' : 'Windows Hello'} nativeUnlockBusy={nativeUnlockBusy}
-        onNativeUnlock={authentication.status?.available && authentication.status.enabled && preferences.value.useBiometricsForLockedNotes ? () => run(unlockWithNativeAuth) : undefined}
+        unlock={unlock}
         onRestore={() => run(() => mutate('note.restore'))} onOpen={openEntity} onError={onError} onChanged={refresh} />
     </main>
     {preferences.value.showWordCountBar && visibleNote && readable && <footer className="ax-detached-footer"><span>{counts.wordCount} {t('词', counts.wordCount === 1 ? 'word' : 'words')}</span><span aria-hidden="true">·</span><span>{counts.characterCount} {t('字符', counts.characterCount === 1 ? 'character' : 'characters')}</span>

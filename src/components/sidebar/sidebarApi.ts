@@ -49,17 +49,16 @@ function normalizeEntry(value: unknown): TreeEntry {
 }
 
 export async function loadLibrary(sortOptions: RecordValue = {}): Promise<LibraryData> {
-  const [tree, folders, notes, snapshot] = await Promise.all([
-    request<unknown>('tree.list'), request<unknown>('folder.list'),
-    request<unknown>('note.list', sortOptions), request<unknown>('catalog.snapshot'),
+  const [tree, snapshot] = await Promise.all([
+    request<unknown>('tree.list', { projection: 'sidebar' }),
+    request<unknown>('catalog.snapshot', { ...sortOptions, projection: 'sidebar' }),
   ]);
-  const normalizedNotes = list(notes, ['notes', 'items']).map(normalizeNote);
-  const noteById = new Map(normalizedNotes.map(note => [note.id, note]));
   const catalog = record(snapshot);
+  const { folders, notes } = catalog;
   const defaultFolderId = nullableText(catalog.defaultFolderId) ?? nullableText(record(catalog.defaultFolder).id);
-  return { entries: list(tree, ['entries', 'items']).map(normalizeEntry).map(entry => ({
-    ...entry, isLocked: entry.kind === 'notes' ? noteById.get(entry.id)?.isLocked ?? entry.isLocked : false,
-  })), folders: list(folders, ['folders', 'items']).map(normalizeFolder), notes: normalizedNotes, defaultFolderId };
+  return { entries: list(tree, ['entries', 'items']).map(normalizeEntry),
+    folders: list(folders, ['folders', 'items']).map(normalizeFolder),
+    notes: list(notes, ['notes', 'items']).map(normalizeNote), defaultFolderId };
 }
 export async function loadNotes(payload: RecordValue = {}): Promise<SidebarNote[]> {
   return list(await request<unknown>('note.list', payload), ['notes', 'items']).map(normalizeNote);

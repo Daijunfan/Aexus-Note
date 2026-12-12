@@ -194,6 +194,7 @@
   --accent-ink: var(--notes-accent-ink);
   --accent-text: var(--notes-accent-ink);
   --on-accent: var(--notes-on-accent);
+  --accent-contrast: var(--on-accent);
   --editor-bg: var(--notes-editor);
   --editor-background: var(--notes-editor);
   --paper: var(--notes-editor);

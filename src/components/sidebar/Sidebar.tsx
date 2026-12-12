@@ -1,15 +1,16 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { useWorkspaceStore } from '../../store';
 import { useSidebarProjection } from './useSidebarProjection';
-import { MapLibrary } from '../map';
-import { PadLibrary } from '../pad';
 import { TagsSidebar } from './TagsSidebar';
 import { TreeSidebar } from './TreeSidebar';
 import { AttachmentsSidebar, TrashSidebar } from './UtilitySidebars';
 import type { SidebarFilter, SidebarProps } from './props';
-import type { TagsSidebarViewState, TreeSidebarViewState } from './viewState';
+import type { TagsSidebarViewState } from './viewState';
 import './sidebar.css';
+
+const MapLibrary = lazy(() => import('../map').then(m => ({ default: m.MapLibrary })));
+const PadLibrary = lazy(() => import('../pad').then(m => ({ default: m.PadLibrary })));
 
 export function Sidebar(props: SidebarProps) {
   const generation = useRef(0);
@@ -41,7 +42,6 @@ function SidebarSession(props: SidebarProps) {
   const [folderRequest, setFolderRequest] = useState<number | null>(null);
   const [smartRequest, setSmartRequest] = useState<number | null>(null);
   const [selectTagRequest, setSelectTagRequest] = useState<string | null>(null);
-  const [treeView, setTreeView] = useState<TreeSidebarViewState>();
   const [tagsView, setTagsView] = useState<TagsSidebarViewState>();
   const [attachmentKind, setAttachmentKind] = useState<string | null>(null);
   const [trashKind, setTrashKind] = useState<'notes' | 'notion' | null>(null);
@@ -94,13 +94,13 @@ function SidebarSession(props: SidebarProps) {
   }, [group, mounted.tree, mounted.pad, mounted.map]);
   return <>
     {(mounted.tree || group === 'tree') && <div className="ax-sidebar-slot" hidden={group !== 'tree'} inert={group !== 'tree'} aria-hidden={group !== 'tree'}>
-      <TreeSidebar {...props} selectedId={group === 'tree' ? props.selectedId : lastTreeSelectedRef.current} onSelect={(id, kind) => { if (useWorkspaceStore.getState().section === props.section) props.onSelect(id, kind); }} onReserveSectionIntent={props.onReserveSectionIntent ? () => { const originSection = props.section; return useWorkspaceStore.getState().section === originSection ? props.onReserveSectionIntent!() : () => false; } : undefined} onSectionChange={(next, options) => { const originSection = props.section; if (useWorkspaceStore.getState().section === originSection) props.onSectionChange(next, { ...options, canCommit: () => useWorkspaceStore.getState().section === originSection && options?.canCommit?.() !== false }); }} viewState={treeView} onViewStateChange={setTreeView} createFolderRequest={folderRequest} onCreateFolderRequestConsumed={() => setFolderRequest(null)} />
+      <TreeSidebar {...props} selectedId={group === 'tree' ? props.selectedId : lastTreeSelectedRef.current} onSelect={(id, kind) => { if (useWorkspaceStore.getState().section === props.section) props.onSelect(id, kind); }} onReserveSectionIntent={props.onReserveSectionIntent ? () => { const originSection = props.section; return useWorkspaceStore.getState().section === originSection ? props.onReserveSectionIntent!() : () => false; } : undefined} onSectionChange={(next, options) => { const originSection = props.section; if (useWorkspaceStore.getState().section === originSection) props.onSectionChange(next, { ...options, canCommit: () => useWorkspaceStore.getState().section === originSection && options?.canCommit?.() !== false }); }} createFolderRequest={folderRequest} onCreateFolderRequestConsumed={() => setFolderRequest(null)} />
     </div>}
     {(mounted.pad || group === 'pad') && <div className="ax-sidebar-slot" hidden={group !== 'pad'} inert={group !== 'pad'} aria-hidden={group !== 'pad'}>
-      <PadLibrary selectedId={padSelectedId} onSelect={id => { if (useWorkspaceStore.getState().section === 'pad') props.onSelect(id ?? '', id ? 'drawio' : 'none'); }} />
+      <Suspense><PadLibrary selectedId={padSelectedId} onSelect={id => { if (useWorkspaceStore.getState().section === 'pad') props.onSelect(id ?? '', id ? 'drawio' : 'none'); }} /></Suspense>
     </div>}
     {(mounted.map || group === 'map') && <div className="ax-sidebar-slot" hidden={group !== 'map'} inert={group !== 'map'} aria-hidden={group !== 'map'}>
-      <MapLibrary selectedId={mapSelectedId} onSelect={id => { if (useWorkspaceStore.getState().section === 'map') props.onSelect(id ?? '', id ? 'topology' : 'none'); }} />
+      <Suspense><MapLibrary selectedId={mapSelectedId} onSelect={id => { if (useWorkspaceStore.getState().section === 'map') props.onSelect(id ?? '', id ? 'topology' : 'none'); }} /></Suspense>
     </div>}
     {group === 'tags' && <TagsSidebar {...props} selectTagRequest={selectTagRequest} onSelectTagRequestConsumed={() => setSelectTagRequest(null)} viewState={tagsView} onViewStateChange={setTagsView} createSmartFolderRequest={smartRequest} onCreateSmartFolderRequestConsumed={() => setSmartRequest(null)} />}
     {group === 'attachments' && <AttachmentsSidebar key={attachmentEpoch} {...props} initialKind={props.attachmentKind === undefined ? attachmentKind : props.attachmentKind} onFilterChange={updateFilter} />}

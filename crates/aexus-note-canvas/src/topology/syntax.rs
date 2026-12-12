@@ -170,6 +170,63 @@ pub(super) fn node_declaration(input: &str) -> Option<Draft> {
     Some(draft)
 }
 
+const CONNECTORS: [(&str, &str, &str); 7] = [
+    ("<-.->", "dashed", "bidirectional"),
+    ("-.->", "dashed", "directed"),
+    ("-.-", "dashed", "undirected"),
+    ("<->", "solid", "bidirectional"),
+    ("-->", "solid", "directed"),
+    ("->", "solid", "directed"),
+    ("--", "solid", "undirected"),
+];
+
+pub(super) fn starts_edge(rest: &str) -> bool {
+    let first = rest.split_whitespace().next().unwrap_or("");
+    CONNECTORS.iter().any(|(token, _, _)| first == *token)
+}
+
+/// Match only outside inline titles. A quoted arrow in either endpoint or
+/// the edge label must never override the actual connector.
+pub(super) fn connector(input: &str) -> Option<(usize, usize, &'static str, &'static str)> {
+    let mut depth = 0usize;
+    let mut in_quotes = false;
+    let mut escaped = false;
+    let mut compact = None;
+    for (offset, ch) in input.char_indices() {
+        if escaped {
+            escaped = false;
+        } else if ch == '\\' && in_quotes {
+            escaped = true;
+        } else if ch == '"' {
+            in_quotes = !in_quotes;
+        } else if !in_quotes {
+            match ch {
+                '[' => depth += 1,
+                ']' => depth = depth.saturating_sub(1),
+                ':' if depth == 0 => break,
+                '<' | '-' if depth == 0 => {
+                    let suffix = &input[offset..];
+                    if let Some(&(token, style, arrow)) = CONNECTORS.iter()
+                        .find(|(token, _, _)| suffix.starts_with(*token))
+                    {
+                        let found = (offset, token.len(), style, arrow);
+                        // '--' is also legal in identifiers. Prefer a delimited
+                        // operator in exported code, retaining compact A--B.
+                        if token != "--" || (input[..offset].ends_with(char::is_whitespace)
+                            && suffix[token.len()..].starts_with(char::is_whitespace))
+                        {
+                            return Some(found);
+                        }
+                        compact.get_or_insert(found);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    compact
+}
+
 pub(super) fn endpoint(raw: &str) -> Option<(String, Option<String>)> {
     let input = raw.trim();
     if let Some((prefix, inside)) = input.split_once('[')

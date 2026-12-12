@@ -28,26 +28,36 @@ pub fn parse(source: &str, session: &mut Session) -> Result<Value> {
         .ok_or_else(|| CliError::runtime("DSL parser returned no document."))
 }
 
-pub fn load_stored(raw: &str, session: &mut Session) -> Result<Loaded> {
+/// Metadata (notably the privacy-filtered binding list) is still available
+/// when the stored diagram cannot be decoded as a DSL document.
+pub(super) fn load_entity(raw: &str, session: &mut Session) -> Result<(&'static str, Value)> {
     let id = validate_uuid(raw, "canvas")?;
     match session.request("mindmap.get", json!({ "id": id })) {
-        Ok(entity) => {
-            let document = session.request("canvas.mindmap.decode", json!({ "mindmap": entity }))?;
-            Ok(Loaded { entity, document, xml: None, kind: "mindmap" })
-        }
+        Ok(entity) => Ok(("mindmap", entity)),
         Err(error) if error.exit_code == 3 => {
-            let entity = session.request("canvas.get", json!({ "id": id })).map_err(|error| {
+            let mut entity = session.request("canvas.get", json!({ "id": id })).map_err(|error| {
                 if error.exit_code == 3 { CliError::not_found(format!("Canvas not found: {id}")) } else { error }
             })?;
-            let xml = entity["xmlContent"].as_str()
-                .ok_or_else(|| CliError::runtime("Stored diagram has no XML content."))?.to_owned();
-            let bindings = session.request("canvas.binding.list", json!({ "diagramId": id }))?;
-            let mut document = session.request("canvas.xml.decode", json!({ "xml": xml, "noteBindings": bindings }))?;
-            document["title"] = entity["title"].clone();
-            Ok(Loaded { entity, document, xml: Some(xml), kind: "diagram" })
+            if !entity["bindings"].is_array() {
+                entity["bindings"] = session.request("canvas.binding.list", json!({ "diagramId": id }))?;
+            }
+            Ok(("diagram", entity))
         }
         Err(error) => Err(error),
     }
+}
+
+pub fn load_stored(raw: &str, session: &mut Session) -> Result<Loaded> {
+    let (kind, entity) = load_entity(raw, session)?;
+    if kind == "mindmap" {
+        let document = session.request("canvas.mindmap.decode", json!({ "mindmap": entity }))?;
+        return Ok(Loaded { entity, document, xml: None, kind });
+    }
+    let xml = entity["xmlContent"].as_str()
+        .ok_or_else(|| CliError::runtime("Stored diagram has no XML content."))?.to_owned();
+    let mut document = session.request("canvas.xml.decode", json!({ "xml": xml, "noteBindings": entity["bindings"] }))?;
+    document["title"] = entity["title"].clone();
+    Ok(Loaded { entity, document, xml: Some(xml), kind })
 }
 
 pub fn resolve(raw: &str, session: &mut Session) -> Result<Value> {

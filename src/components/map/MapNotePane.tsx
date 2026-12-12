@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUpRight, FileText, LockKeyhole, StickyNote, X } from 'lucide-react';
 import { subscribeMapStore, useMapStoreLease } from './storeLifetime';
 import { mapVisibility, useMapVisibility } from './mapVisibility';
@@ -57,7 +57,8 @@ export function MapNotePane({ node, notes, revision, translate: t, masked, onClo
   const mounted = useRef(true);
   const savedCallback = useRef({ detached: onDetachedSaved, ordinary: onNoteSaved });
   savedCallback.current = { detached: onDetachedSaved, ordinary: onNoteSaved };
-  const summary = detached ? undefined : notes.find(item => item.id.toUpperCase() === id?.toUpperCase());
+  const summary = useMemo(() => detached ? undefined : notes.find(item => item.id.toUpperCase() === id?.toUpperCase()), [notes, id, detached]);
+  const availableNotes = useMemo(() => notes.filter(item => !item.isDeleted && !item.isRedacted), [notes]);
   const awaiting = verifiedVisibility !== visibility || note?.id.toUpperCase() !== id?.toUpperCase();
   const conflict = readEntityConflict(failure.current);
   const blocked = !note || !isReadable(note) || (!detached && !summary) || Boolean(summary?.isDeleted)
@@ -153,6 +154,7 @@ export function MapNotePane({ node, notes, revision, translate: t, masked, onClo
       // A partial transcript may have been saved while the final transcript was still arriving.
       // A read issued before that final edit must never advance its CAS token or replace its text.
       if (!awaiting && issuedAt !== sequence.current) return;
+      if (!awaiting && acknowledged.current.get(id)?.updatedAt === loaded.updatedAt) return;
       setVerifiedVisibility(visibility);
       if (!failure.current && !pending.current) acknowledged.current.set(id, loaded);
       setNote(loaded); setSaving(Boolean(pending.current && !failure.current));
@@ -210,11 +212,16 @@ export function MapNotePane({ node, notes, revision, translate: t, masked, onClo
     setBusy(true);
     if (timer.current) { clearTimeout(timer.current); timer.current = null; }
     try {
-      await tail.current.catch(() => undefined);
-      store.assert();
+      const previous = tail.current, version = sequence.current;
+      const stillCurrent = () => mounted.current && store.current() && visibility === mapVisibility()
+        && currentId.current === id && tail.current === previous && sequence.current === version;
+      await previous.catch(() => undefined);
+      if (!stillCurrent()) return;
       const draft = pending.current?.document ?? document;
       const latest: NoteResult = detached ? await mapApi.detachedNote(id) : await request<NoteResult>('note.get', { id });
-      if (visibility !== mapVisibility()) return;
+      if (!stillCurrent()) return;
+      // Only a successful, same-owner reload retires the failed save barrier.
+      tail.current = Promise.resolve();
       setVerifiedVisibility(visibility);
       if (draft != null) setRecovery({ document: draft });
       pending.current = null; failure.current = null; sequence.current += 1;
@@ -286,7 +293,7 @@ export function MapNotePane({ node, notes, revision, translate: t, masked, onClo
         enableMathNotes={preferences.enableMathNotes} sortCheckedItemsToBottom={preferences.sortCheckedItemsToBottom}
         onOpenEmbed={openEmbed} onRequestInsertBlock={insertExternalBlock}
         renderEmbed={context => <MapEditorEmbed context={context} revision={revision} onOpen={openEmbed} onOpenNote={open} />}
-        availableNotes={notes.filter(item => !item.isDeleted && !item.isRedacted)} availableTags={tags} taskCategories={categories}
+        availableNotes={availableNotes} availableTags={tags} taskCategories={categories}
         onCreateTaskCategory={async (name, icon, colorHex) => {
           if (!mounted.current || !store.current() || visibility !== mapVisibility() || currentId.current !== id) return null;
           // NoteEditor owns the surrounding write barrier. Return the exact persisted UUID.

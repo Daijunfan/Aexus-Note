@@ -19,6 +19,32 @@ interface FlushRegistration {
 const flushHandlers = new Set<FlushRegistration>();
 let nextRegistrationOrder = 0;
 let transitionQueue: Promise<void> = Promise.resolve();
+let activeTransitions = 0;
+
+function isPromiseLike<T>(value: unknown): value is PromiseLike<T> {
+  return value !== null && (typeof value === 'object' || typeof value === 'function')
+    && typeof (value as PromiseLike<T>).then === 'function';
+}
+
+function sortedRegistrations(): FlushRegistration[] {
+  return [...flushHandlers].sort((left, right) =>
+    left.priority - right.priority || left.order - right.order);
+}
+
+function runFlushPhases(registrations: FlushRegistration[], startIndex = 0): void | Promise<void> {
+  for (let index = startIndex; index < registrations.length; index += 1) {
+    const registration = registrations[index];
+    if (!flushHandlers.has(registration)) continue;
+    const outcome = registration.flush();
+    if (isPromiseLike(outcome)) {
+      return (async () => {
+        await outcome;
+        const rest = runFlushPhases(registrations, index + 1);
+        if (isPromiseLike(rest)) await rest;
+      })();
+    }
+  }
+}
 
 /**
  * Register a mounted editor or canvas's durable flush. The owner must also flush
@@ -41,11 +67,8 @@ export function registerWorkspaceFlush(
 
 /** A rejected flush stops later phases and the transition, and reaches the caller. */
 export async function flushWorkspaceChanges(): Promise<void> {
-  const registrations = [...flushHandlers].sort((left, right) =>
-    left.priority - right.priority || left.order - right.order);
-  for (const registration of registrations) {
-    if (flushHandlers.has(registration)) await registration.flush();
-  }
+  const outcome = runFlushPhases(sortedRegistrations());
+  if (isPromiseLike(outcome)) await outcome;
 }
 
 /**
@@ -54,6 +77,48 @@ export async function flushWorkspaceChanges(): Promise<void> {
  * Neither a registered flush nor the action may enter another barrier.
  */
 export function withWorkspaceWriteBarrier<T>(action: () => T | Promise<T>): Promise<T> {
+  if (activeTransitions === 0) {
+    activeTransitions = 1;
+    let flushed: void | Promise<void>;
+    try {
+      flushed = runFlushPhases(sortedRegistrations());
+    } catch (error) {
+      activeTransitions = 0;
+      return Promise.reject(error);
+    }
+    if (!isPromiseLike(flushed)) {
+      let outcome: T | Promise<T>;
+      try {
+        outcome = action();
+      } catch (error) {
+        activeTransitions = 0;
+        return Promise.reject(error);
+      }
+      if (!isPromiseLike(outcome)) {
+        activeTransitions = 0;
+        return Promise.resolve(outcome);
+      }
+      const releaseInert = acquireWorkspaceInert();
+      const result = Promise.resolve(outcome).finally(() => {
+        releaseInert();
+        activeTransitions -= 1;
+      });
+      transitionQueue = result.then(() => undefined, () => undefined);
+      return result;
+    }
+    const releaseInert = acquireWorkspaceInert();
+    const result = (async () => {
+      try {
+        await flushed;
+        return await action();
+      } finally {
+        releaseInert();
+        activeTransitions -= 1;
+      }
+    })();
+    transitionQueue = result.then(() => undefined, () => undefined);
+    return result;
+  }
   return enqueueTransition(async () => {
     await flushWorkspaceChanges();
     return action();
@@ -61,6 +126,7 @@ export function withWorkspaceWriteBarrier<T>(action: () => T | Promise<T>): Prom
 }
 
 function enqueueTransition<T>(action: () => Promise<T>): Promise<T> {
+  activeTransitions += 1;
   const result = transitionQueue.then(async () => {
     // Acquire before any flush phase: body input must not create a new draft
     // while a later metadata flush or the durable operation is still awaiting.
@@ -69,6 +135,7 @@ function enqueueTransition<T>(action: () => Promise<T>): Promise<T> {
       return await action();
     } finally {
       releaseInert();
+      activeTransitions -= 1;
     }
   });
   transitionQueue = result.then(() => undefined, () => undefined);

@@ -21,7 +21,7 @@ interface Entry extends PageRef {
   parent: PageRef | null; title: string; icon: string; isDeleted: boolean; isLocked: boolean;
 }
 interface Props {
-  noteId: string; revision: number; readOnly: boolean; zoomScale: number;
+  noteId: string; revision: number; readOnly: boolean; zoomScale: number; active?: boolean;
   onOpen: (id: string, kind?: string) => void;
   onChanged: () => void;
   onError: (message: string) => void;
@@ -65,7 +65,7 @@ export function NoteSubpages(props: Props) {
   return <SubpageIndex key={props.noteId} {...props} />;
 }
 
-function SubpageIndex({ noteId, revision, readOnly, zoomScale, onOpen, onChanged, onError }: Props) {
+function SubpageIndex({ noteId, revision, readOnly, zoomScale, active = true, onOpen, onChanged, onError }: Props) {
   const t = useLanguage();
   const listId = useId();
   const [expanded, setExpanded] = useState(true);
@@ -77,9 +77,11 @@ function SubpageIndex({ noteId, revision, readOnly, zoomScale, onOpen, onChanged
   const writing = useRef(false);
   const writable = useRef(!readOnly);
   useLayoutEffect(() => { writable.current = !readOnly; }, [readOnly]);
+  const completedKey = useRef<string | null>(null);
   useLayoutEffect(() => {
     const invalidate = () => {
       generation.current += 1;
+      completedKey.current = null;
       flushSync(() => {
         setChildren([]); setError(''); setBusy(false);
         setAttempt(value => value + 1);
@@ -94,10 +96,14 @@ function SubpageIndex({ noteId, revision, readOnly, zoomScale, onOpen, onChanged
     };
   }, []);
   useEffect(() => {
-    let live = true;
+    if (!active) return;
     const owner = generation.current;
-    void request<Entry[]>('tree.list').then(entries => {
+    const key = `${noteId}:${revision}:${attempt}:${owner}`;
+    if (completedKey.current === key) return;
+    let live = true;
+    void request<Entry[]>('tree.list', { directParent: { kind: 'notes', id: noteId } }).then(entries => {
       if (!live || generation.current !== owner) return;
+      completedKey.current = key;
       // PageLibraryStore.activeChildren preserves the mixed repository order.
       const rows = entries.filter(item => !item.isDeleted && item.parent?.kind === 'notes'
         && item.parent.id === noteId && (item.kind === 'notes' || item.kind === 'notion'));
@@ -106,7 +112,7 @@ function SubpageIndex({ noteId, revision, readOnly, zoomScale, onOpen, onChanged
       if (live && generation.current === owner) { setChildren([]); setError(message(failure)); }
     });
     return () => { live = false; };
-  }, [noteId, revision, attempt]);
+  }, [noteId, revision, attempt, active]);
 
   const create = async (kind: Kind) => {
     if (writing.current || !writable.current) return;

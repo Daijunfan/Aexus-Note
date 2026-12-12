@@ -42,7 +42,7 @@ impl Group {
             Self::Map => "SELECT id,title,'',json_array_length(nodes_json),json_array_length(edges_json)
                 FROM topology_maps WHERE (?1 IS NULL OR folder_id=?1) ORDER BY sort_order,updated_at DESC".into(),
             Self::Attachment => "SELECT a.id,a.filename,coalesce(a.ocr_text,''),a.note_id,a.kind
-                FROM attachments a JOIN notes n ON n.id=a.note_id
+                FROM attachments a CROSS JOIN notes n ON n.id=a.note_id
                 WHERE n.is_locked=0 AND n.is_deleted=0 AND (?1 IS NULL OR n.folder_id=?1)
                 ORDER BY a.created_at DESC,a.id".into(),
         }
@@ -53,11 +53,26 @@ impl Group {
         let mut rows = statement.query([folder])?;
         let end = results.len() + self.limit();
         let mut owners = std::collections::HashMap::new();
+        // Work on SQLite's borrowed text until a result is actually displayed.
+        // Restrict the fast path to needles whose case and normalisation are
+        // unaffected by non-ASCII letters in the simple text ranges.
+        let simple = needle.chars().all(|ch| ch.is_ascii() || super::basic_han(ch));
+        let han_only = needle.chars().all(super::basic_han);
+        let mut buffer = String::new();
+        let mut matches = |text: &str| {
+            if !simple || !super::simple_text(text) {
+                return super::fold(text).contains(needle);
+            }
+            if han_only { return text.contains(needle); }
+            buffer.clear();
+            buffer.push_str(text);
+            buffer.make_ascii_lowercase();
+            buffer.contains(needle)
+        };
         while let Some(row) = rows.next()? {
-            let title: String = row.get(1)?;
-            let snippet: String = row.get(2)?;
-            if !needle.is_empty() && !super::fold(&title).contains(needle)
-                && !super::fold(&snippet).contains(needle) {
+            let title = super::row_text(row,1)?;
+            let snippet = super::row_text(row,2)?;
+            if !needle.is_empty() && !matches(title) && (snippet == title || !matches(snippet)) {
                 continue;
             }
             let id: String = row.get(0)?;

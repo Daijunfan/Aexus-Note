@@ -1,6 +1,6 @@
 import { request } from '../../api';
 import { array, cssColor, folderColor, number, object, string } from './models';
-import type { FolderInfo, NoteLink, NoteRelations, NoteVersion, PadBinding, RelatedNote, StudioLink } from './models';
+import type { FolderInfo, NoteRelations, NoteVersion, PadBinding, RelatedNote, StudioLink } from './models';
 
 function list(value: unknown, label: string): unknown[] {
   if (!Array.isArray(value)) throw new Error(`${label}返回的数据格式不正确`);
@@ -24,34 +24,20 @@ export async function loadVersions(noteId: string): Promise<NoteVersion[]> {
   }).filter((version) => version.id).sort((a, b) => b.createdAt - a.createdAt);
 }
 
-export async function loadRelations(noteId: string, folders: FolderInfo[]): Promise<NoteRelations> {
-  const [rawOutgoing, rawBacklinks, rawNotes] = await Promise.all([
-    request<unknown>('note.links', { id: noteId }),
-    request<unknown>('note.backlinks', { id: noteId }),
-    request<unknown>('note.list'),
-  ]);
-  const notes = new Map(list(rawNotes, '笔记关联').flatMap((value): [string, RelatedNote][] => {
-    const note = object(value);
-    const id = string(note.id);
-    if (!id || note.isDeleted === true || note.isLocked === true) return [];
-    const folderId = string(note.folderId);
-    return [[id, { id, title: string(note.title, '无标题笔记') || '无标题笔记', folderId,
-      colorHex: folders.find((folder) => folder.id === folderId)?.colorHex ?? folderColor(folderId) }]];
-  }));
-  const readLink = (value: unknown): NoteLink => {
-    const link = object(value);
-    return { sourceNoteId: string(link.sourceNoteId), targetNoteId: string(link.targetNoteId) };
+/** The note response already includes the visible endpoints of both link sets. */
+export function relatedNotes(outgoing: unknown, incoming: unknown, folders: FolderInfo[]): NoteRelations {
+  const colors = new Map(folders.map(folder => [folder.id, folder.colorHex]));
+  const neighbors = (links: unknown, key: 'targetNoteId' | 'sourceNoteId') => {
+    const notes = new Map<string, RelatedNote>();
+    for (const value of array(links)) {
+      const link = object(value);
+      const id = string(link[key]), folderId = string(link.relatedFolderId);
+      if (id) notes.set(id, { id, folderId, title: string(link.relatedTitle), contextSnippet: string(link.contextSnippet),
+        colorHex: colors.get(folderId) ?? folderColor(folderId) });
+    }
+    return [...notes.values()];
   };
-  const outgoing = list(rawOutgoing, '出链').map(readLink);
-  const incoming = list(rawBacklinks, '反链').map(readLink);
-  const visibleOutgoing = outgoing.filter((link) => link.sourceNoteId === noteId && notes.has(link.targetNoteId));
-  const visibleIncoming = incoming.filter((link) => link.targetNoteId === noteId && notes.has(link.sourceNoteId));
-  const unique = new Map<string, NoteLink>([...visibleOutgoing, ...visibleIncoming].map((link) => [`${link.sourceNoteId}->${link.targetNoteId}`, link]));
-  return {
-    outgoing: [...new Map<string, RelatedNote>(visibleOutgoing.map((link) => [link.targetNoteId, notes.get(link.targetNoteId)!])).values()],
-    backlinks: [...new Map<string, RelatedNote>(visibleIncoming.map((link) => [link.sourceNoteId, notes.get(link.sourceNoteId)!])).values()],
-    links: [...unique.values()],
-  };
+  return { outgoing: neighbors(outgoing, 'targetNoteId'), backlinks: neighbors(incoming, 'sourceNoteId') };
 }
 
 const endpointOperations: Record<string, string> = {
@@ -91,21 +77,15 @@ export async function loadStudios(noteId: string): Promise<StudioLink[]> {
 
 export async function loadPadBindings(noteId: string): Promise<PadBinding[]> {
   const raw = list(await request<unknown>('canvas.binding.list', { noteId }), 'Pad 关联');
-  if (!raw.length) return [];
-  const diagrams = new Map(list(await request<unknown>('canvas.list'), 'Pad').map((value) => {
-    const diagram = object(value);
-    return [string(diagram.id), diagram] as const;
-  }));
   return raw.flatMap((value): PadBinding[] => {
     const binding = object(value);
     const diagramId = string(binding.diagramId);
-    const diagram = diagrams.get(diagramId);
-    if (string(binding.noteId) !== noteId || !diagram || diagram.isDeleted === true) return [];
+    if (string(binding.noteId) !== noteId || !diagramId) return [];
     const pageId = string(binding.pageId);
     const cellId = string(binding.cellId);
     return [{ id: `${diagramId}:${pageId}:${cellId}`, diagramId, pageId, cellId,
-      cellLabel: string(binding.cellLabel), diagramTitle: string(diagram.title, '无标题节点流图'),
-      accentHex: cssColor(diagram.accentHex) }];
+      cellLabel: string(binding.cellLabel), diagramTitle: string(binding.diagramTitle, '无标题节点流图'),
+      accentHex: cssColor(binding.diagramAccentHex) }];
   });
 }
 

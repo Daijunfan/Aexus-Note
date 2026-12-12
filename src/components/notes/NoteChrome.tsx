@@ -5,10 +5,9 @@ import { shortcutLabel } from '../../api';
 import { dispatchWorkspaceCommand, nodeFlowDisplayLabel, useWorkspaceStore, withWorkspaceWriteBarrier } from '../../store';
 import type { NodeFlowOrigin } from '../../store';
 import { documentCounts } from '../common/documentMetrics';
-import { dateValue, message } from '../common/models';
+import { dateValue, items, message } from '../common/models';
 import type { NoteRecord } from '../common/models';
 import { useLanguage } from '../common/useLanguage';
-import { useResource } from '../common/useResource';
 import './note-chrome.css';
 
 interface ChromeProps {
@@ -48,7 +47,9 @@ export function NoteTimestamp({ note, zoomScale, onError, folder }: ChromeProps 
   const [timestamp, setTimestamp] = useState<'initial' | 'created' | 'edited'>('initial');
   const created = timestamp === 'created';
   const date = dateValue(created ? note.createdAt : note.updatedAt);
-  const formatted = date ? new Intl.DateTimeFormat(t('zh-CN', 'en-US'), { dateStyle: 'medium', timeStyle: 'short' }).format(date) : '';
+  const locale = t('zh-CN', 'en-US');
+  const formatter = useMemo(() => new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' }), [locale]);
+  const formatted = date ? formatter.format(date) : '';
   return <div className="ax-note-date" style={{ fontSize: 12 * Math.max(.85, Math.min(1.25, zoomScale)) }}>
     <button type="button" title={t('切换创建时间与编辑时间', 'Toggle created / edited timestamp')}
       onClick={() => setTimestamp(created ? 'edited' : 'created')}>
@@ -62,21 +63,17 @@ export function NoteTimestamp({ note, zoomScale, onError, folder }: ChromeProps 
 }
 
 interface StripProps extends ChromeProps {
-  revision: number;
   saveState: string;
   onSelectTag: (tag: string) => void;
 }
 
-export function NoteStatsStrip({ note, zoomScale, revision, saveState, onSelectTag, onError }: StripProps) {
+export function NoteStatsStrip({ note, zoomScale, saveState, onSelectTag, onError }: StripProps) {
   const t = useLanguage();
   const focus = useWorkspaceStore((state) => state.focusMode);
   const zoom = Math.round(zoomScale * 100);
   const { wordCount, characterCount } = useMemo(() => documentCounts(note.document), [note.document]);
-  const incoming = useResource<unknown[]>('note.backlinks', { id: note.id }, revision);
-  const outgoing = useResource<unknown[]>('note.links', { id: note.id }, revision);
-  const count = incoming.data?.length;
-  const backlinks = t('笔记反链 ', 'Backlinks ') + (count ?? '–');
-  const linksError = incoming.error ?? outgoing.error;
+  const count = items(note.backlinks).length, outgoing = items(note.outgoingLinks).length;
+  const backlinks = t('笔记反链 ', 'Backlinks ') + count;
   const toggleFocus = focus ? t('退出专注', 'Exit Focus') : t('专注', 'Focus');
   const command = (id: string) => invokeCommand(id, onError);
   return <footer className="ax-note-status">
@@ -98,15 +95,14 @@ export function NoteStatsStrip({ note, zoomScale, revision, saveState, onSelectT
         <button type="button" aria-label={t('放大', 'Zoom In')} disabled={zoom >= 200} onClick={() => command('view.zoomIn')}><Plus size={10} strokeWidth={2.5} /></button>
       </div>}
       <button type="button" className="ax-backlinks-button" data-active={!!count} aria-label={backlinks}
-        disabled={note.isDeleted} title={linksError || t('笔记反链与关联内容', 'Backlinks & Related Items') + ' (' + shortcutLabel('I', { alt: true }) + ')'}
+        disabled={note.isDeleted} title={t('笔记反链与关联内容', 'Backlinks & Related Items') + ' (' + shortcutLabel('I', { alt: true }) + ')'}
         onClick={() => {
-          if (linksError) { incoming.reload(); outgoing.reload(); }
           const state = useWorkspaceStore.getState();
           if (!state.inspectorVisible) state.setInspectorVisible(true);
         }}>
         <ArrowTriangleBranchSymbol size={12} /><span className="ax-stats-wide">{backlinks}</span>
-        <span className="ax-stats-short">{count ?? '–'}</span>
-        {!!outgoing.data?.length && <span className="ax-stats-outgoing">· {outgoing.data.length}{t(' 条出链', ' out')}</span>}
+        <span className="ax-stats-short">{count}</span>
+        {outgoing > 0 && <span className="ax-stats-outgoing">· {outgoing}{t(' 条出链', ' out')}</span>}
       </button>
       <button type="button" aria-label={toggleFocus} className="ax-stats-focus" aria-pressed={focus} onClick={() => command('view.focus')}
         title={t('切换专注模式', 'Toggle Focus Mode') + ' (' + shortcutLabel('D', { alt: true }) + ')'}>

@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
-import { ArrowRight, FileText } from 'lucide-react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { FileText } from 'lucide-react';
 import { MapNoteSymbol } from './MapSymbols';
 import type { PointerEvent as ReactPointerEvent } from 'react';
 import { arrowPath, bezierPath, edgeGeometry, worldToScreen } from './geometry';
@@ -18,7 +18,7 @@ export function MapInlineField({ value, label, onCommit, onCancel }: InlineField
     onPointerDown={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}
     onKeyDown={event => {
       event.stopPropagation();
-      if (event.nativeEvent.isComposing) return;
+      if (event.nativeEvent.isComposing || event.keyCode === 229) return;
       if (event.key === 'Enter') { event.preventDefault(); commit(); }
       if (event.key === 'Escape') { event.preventDefault(); ended.current = true; onCancel(); }
     }} />;
@@ -31,7 +31,7 @@ interface NodeCardProps {
   onConnect: (event: ReactPointerEvent<HTMLButtonElement>) => void;
   onOpenNote: () => void; onContextMenu: (point: Point) => void;
 }
-export function MapNodeCard(props: NodeCardProps) {
+export const MapNodeCard = memo(function MapNodeCard(props: NodeCardProps) {
   const { node, translate: t } = props;
   const detached = node.noteBinding.kind === 'detachedMapNote';
   const editable = canRenameNode(node), editing = editable && props.editing;
@@ -58,35 +58,38 @@ export function MapNodeCard(props: NodeCardProps) {
     {!editing && <button className="map-node-connector" onPointerDown={props.onConnect}
       onClick={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}
       aria-label={t('拖动连接节点', 'Drag to connect node')}
-      title={t('拖到其他节点连线，或拖到空白处新建连接节点', 'Drag to connect, or drop on canvas to create a connected node')}>
-      <ArrowRight size={11} strokeWidth={3} />
-    </button>}
+      title={t('拖到其他节点连线，或拖到空白处新建连接节点', 'Drag to connect to another node, or drop on canvas to spawn a connected node')} />}
   </div>;
-}
+});
 interface EdgeLayerProps {
   edges: readonly MapEdge[]; nodes: ReadonlyMap<string, MapNode>; viewport: Viewport; selection: Selection;
-  connection: { sourceId: string; cursor: Point } | null;
+  connection: { start: Point; cursor: Point } | null;
 }
+const MapEdgePath = memo(function MapEdgePath({ edge, source, target, viewport, selected }: {
+  edge: MapEdge; source: MapNode; target: MapNode; viewport: Viewport; selected: boolean;
+}) {
+    const curve = edgeGeometry(worldToScreen(source, viewport), worldToScreen(target, viewport), viewport.zoom);
+    if (Math.hypot(curve.end.x - curve.start.x, curve.end.y - curve.start.y) <= 6) return null;
+    const color = selected ? 'var(--map-accent-ink)' : edge.colorHex || 'var(--map-edge)';
+    return <g>
+      <path d={bezierPath(curve)} stroke={color} fill="none" strokeWidth={selected ? 2.5 : 1.7}
+        strokeDasharray={edge.style === 'dashed' ? '6 4' : undefined} strokeLinecap="round" />
+      {edge.arrowStyle !== 'undirected' && <path d={arrowPath(curve.end, curve.control2, viewport.zoom)} fill={color} />}
+      {edge.arrowStyle === 'bidirectional' && <path d={arrowPath(curve.start, curve.control1, viewport.zoom)} fill={color} />}
+    </g>;
+});
 export function MapEdgeLayer({ edges, nodes, viewport, selection, connection }: EdgeLayerProps) {
-  const previewSource = connection ? nodes.get(connection.sourceId) : undefined;
-  const preview = previewSource && connection ? edgeGeometry(worldToScreen(previewSource, viewport), worldToScreen(connection.cursor, viewport), viewport.zoom, false) : null;
+  const preview = connection ? edgeGeometry(worldToScreen(connection.start, viewport),
+    worldToScreen(connection.cursor, viewport), viewport.zoom, false) : null;
+  const paths = useMemo(() => edges.map(edge => {
+    const source = nodes.get(edge.sourceNodeId), target = nodes.get(edge.targetNodeId);
+    return source && target ? <MapEdgePath key={edge.id} edge={edge} source={source} target={target}
+      viewport={viewport} selected={selection?.kind === 'edge' && selection.id === edge.id} /> : null;
+  }), [edges, nodes, viewport, selection]);
   return <svg className="map-edges" aria-hidden="true">
-    {edges.map(edge => {
-      const source = nodes.get(edge.sourceNodeId), target = nodes.get(edge.targetNodeId);
-      if (!source || !target) return null;
-      const curve = edgeGeometry(worldToScreen(source, viewport), worldToScreen(target, viewport), viewport.zoom);
-      if (Math.hypot(curve.end.x - curve.start.x, curve.end.y - curve.start.y) <= 6) return null;
-      const selected = selection?.kind === 'edge' && selection.id === edge.id;
-      const color = selected ? 'var(--map-accent-ink)' : edge.colorHex || 'var(--map-edge)';
-      return <g key={edge.id}>
-        <path d={bezierPath(curve)} stroke={color} fill="none" strokeWidth={selected ? 2.5 : 1.7}
-          strokeDasharray={edge.style === 'dashed' ? '6 4' : undefined} strokeLinecap="round" />
-        {edge.arrowStyle !== 'undirected' && <path d={arrowPath(curve.end, curve.control2, viewport.zoom)} fill={color} />}
-        {edge.arrowStyle === 'bidirectional' && <path d={arrowPath(curve.start, curve.control1, viewport.zoom)} fill={color} />}
-      </g>;
-    })}
-    {preview && <g>
-      <path d={bezierPath(preview)} fill="none" stroke="var(--map-accent-ink)" strokeWidth={2.2} strokeDasharray="6 4" />
+    {paths}
+    {preview && Math.hypot(preview.end.x - preview.start.x, preview.end.y - preview.start.y) > 6 && <g>
+      <path d={bezierPath(preview)} fill="none" stroke="var(--map-accent-ink)" strokeWidth={2.2} strokeDasharray="6 4" strokeLinecap="round" />
       <path d={arrowPath(preview.end, preview.control2, viewport.zoom)} fill="var(--map-accent-ink)" />
     </g>}
   </svg>;
@@ -99,7 +102,7 @@ export function MapEdgeLabel(props: EdgeLabelProps) {
   // The clipping offsets and control handles are centrally symmetric at t = 1/2.
   const point = worldToScreen({ x: (props.source.x + props.target.x) / 2, y: (props.source.y + props.target.y) / 2 }, props.viewport);
   return <div className={'map-edge-label ' + (props.selected ? 'is-selected ' : '') + (props.editing ? 'is-editing' : '')}
-    style={{ left: point.x, top: point.y, fontSize: Math.max(10, 11 * props.viewport.zoom) }}
+    style={{ left: point.x, top: point.y, fontSize: props.editing ? Math.max(11, 11.5 * props.viewport.zoom) : Math.max(10, 11 * props.viewport.zoom) }}
     onPointerDown={event => event.stopPropagation()}
     onClick={event => { event.stopPropagation(); props.onSelect(); }}
     onDoubleClick={event => { event.stopPropagation(); props.onEdit(); }}>

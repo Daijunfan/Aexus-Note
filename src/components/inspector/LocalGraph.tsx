@@ -11,12 +11,9 @@ interface LocalGraphProps {
 /** KnowledgeGraphView.swift uses ten direct neighbors on a responsive 34% × 33% ellipse. */
 export function LocalGraph({ noteId, title, color, relations, onOpenNote, label }: LocalGraphProps) {
   const points = useMemo(() => {
-    const noteMap = new Map([...relations.outgoing, ...relations.backlinks].map((note) => [note.id, note]));
     const seen = new Set([noteId]), neighbors: RelatedNote[] = [];
-    for (const link of relations.links) {
-      const id = link.sourceNoteId === noteId ? link.targetNoteId : link.targetNoteId === noteId ? link.sourceNoteId : '';
-      const note = noteMap.get(id);
-      if (note && !seen.has(id)) { seen.add(id); neighbors.push(note); }
+    for (const note of [...relations.outgoing, ...relations.backlinks]) {
+      if (!seen.has(note.id)) { seen.add(note.id); neighbors.push(note); }
       if (neighbors.length >= 10) break;
     }
     const center: GraphPoint = { id: noteId, title, folderId: '', colorHex: color, x: 50, y: 50, center: true };

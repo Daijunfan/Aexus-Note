@@ -78,7 +78,7 @@
 }
 
 .ax-workspace .ax-v2-grid .ax-table-row:hover { background: var(--workspace-hover, var(--ws-hover)); }
-.ax-workspace .ax-v2-grid .ax-table-row.is-focused { background: color-mix(in srgb, var(--ws-accent) 12%, transparent); }
+.ax-workspace .ax-v2-grid .ax-table-row:focus-within { background: color-mix(in srgb, var(--ws-accent) 12%, transparent); }
 .ax-workspace .ax-v2-grid :is(button, .ax-table-row):focus-visible { outline-offset: -2px; }
 
 .ax-workspace .ax-v2-grid .ax-table-check {
@@ -235,7 +235,7 @@
 }
 
 .ax-workspace .ax-v2-grid .ax-table-creator > input::placeholder {
-  color: var(--ws-faint, rgba(0, 0, 0, .28));
+  color: var(--ws-muted);
   opacity: 1;
 }
 

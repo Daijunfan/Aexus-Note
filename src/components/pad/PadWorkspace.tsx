@@ -18,6 +18,7 @@ import { PadFloatingNoteWindow } from './PadFloatingNoteWindow';
 import { PadTemplateGallery } from './PadTemplateGallery';
 import type { PadBuiltInTemplateId } from './PadTemplateGallery';
 import { usePadSplitWidth } from './usePadSplitWidth';
+import { ResizableSplit } from '../workspace/ResizableSplit';
 import { padVersion } from './padVersion';
 import { PadNotePicker, PadTextDialog } from './PadDialogs';
 import { PadMenu, PadMenuItem } from './PadMenu';
@@ -115,7 +116,7 @@ function PadWorkspaceSession({ selectedId, onSelect, onOpenNote, onSplitVisibili
   const [heatmap, setHeatmap] = useState(false);
   const [dialog, setDialog] = useState<DialogState | null>(null);
   const [frameKey, setFrameKey] = useState(0);
-  const { splitWidth, changeSplitWidth, persistSplitWidth } = usePadSplitWidth();
+  const split = usePadSplitWidth();
   const [width, setWidth] = useState(900);
   const [steps, setSteps] = useState<WalkStep[]>([]);
   const [stepIndex, setStepIndex] = useState(0);
@@ -168,7 +169,7 @@ function PadWorkspaceSession({ selectedId, onSelect, onOpenNote, onSplitVisibili
     const unregisterSession = registerPadSession(controller);
     const replace = () => controller.invalidate();
     window.addEventListener('aexus:store-replaced', replace);
-    return () => { window.removeEventListener('aexus:store-replaced', replace); unregisterSession(); unregister(); void controller.flush().catch(controller.report); };
+    return () => { window.removeEventListener('aexus:store-replaced', replace); unregisterSession(); unregister(); void Promise.resolve(controller.flush()).catch(controller.report); };
   }, [controller]);
 
   useLayoutEffect(() => {
@@ -182,8 +183,15 @@ function PadWorkspaceSession({ selectedId, onSelect, onOpenNote, onSplitVisibili
     }
   }, [controller, active]);
 
+  const syncStateRef = useRef<{ controller: PadController; key: string; dirty: boolean } | null>(null);
   useEffect(() => {
+    const syncKey = `${revision}:${state.visibilityRevision}`;
+    const prev = syncStateRef.current;
+    if (!prev || prev.controller !== controller || prev.key !== syncKey) {
+      syncStateRef.current = { controller, key: syncKey, dirty: true };
+    }
     if (!active) return;
+    if (syncStateRef.current && !syncStateRef.current.dirty) return;
     let cancelled = false;
     void controller.refreshCatalog().then(async (catalog) => {
       if (cancelled) return;
@@ -197,10 +205,17 @@ function PadWorkspaceSession({ selectedId, onSelect, onOpenNote, onSplitVisibili
         await controller.open(catalog[0].id);
         choose(catalog[0].id);
       }
-      if (!cancelled) await controller.refreshNotes();
+      if (!cancelled) {
+        // mountDiagram and firstFrameReady own the initial projection. A parallel
+        // refresh here would invalidate their generation and re-read every binding.
+        if (controller.getSnapshot().visualReady) await controller.refreshNotes();
+        if (!cancelled && syncStateRef.current?.controller === controller && syncStateRef.current.key === syncKey) {
+          syncStateRef.current.dirty = false;
+        }
+      }
     }).catch(controller.report);
     return () => { cancelled = true; };
-  }, [active, revision, controller]);
+  }, [active, revision, state.visibilityRevision, controller]);
 
   useEffect(() => {
     if (!active) return;
@@ -244,11 +259,17 @@ function PadWorkspaceSession({ selectedId, onSelect, onOpenNote, onSplitVisibili
     return () => observer.disconnect();
   }, []);
 
+  const lastRefitKeyRef = useRef<string>('');
   useEffect(() => {
     if (!active || !state.visualReady) return;
-    const timer = window.setTimeout(() => { void controller.run('performCommand', ['refitCanvas']).catch(controller.report); }, 140);
+    const refitKey = `${state.diagram?.id ?? ''}:${state.frameRevision}:${codeVisible ? 1 : 0}:${noteVisible ? 1 : 0}`;
+    if (lastRefitKeyRef.current === refitKey) return;
+    const timer = window.setTimeout(() => {
+      lastRefitKeyRef.current = refitKey;
+      void controller.run('performCommand', ['refitCanvas']).catch(controller.report);
+    }, 140);
     return () => window.clearTimeout(timer);
-  }, [codeVisible, noteVisible, active, controller]);
+  }, [codeVisible, noteVisible, active, state.visualReady, state.diagram?.id, state.frameRevision, controller]);
 
   const createDiagram = () => setDialog({ title: t('新建节点流图', 'New Node Flow'), initialValue: t('未命名节点流图', 'Untitled Node Flow'), submitLabel: t('创建', 'Create'), submit: async (title) => { const diagram = await controller.create(title); choose(diagram.id); } });
   const rename = () => { if (state.diagram) setDialog({ title: t('重命名节点流图', 'Rename Node Flow'), initialValue: state.diagram.title, submitLabel: t('保存', 'Save'), submit: (title) => controller.update({ title }) }); };
@@ -342,8 +363,7 @@ function PadWorkspaceSession({ selectedId, onSelect, onOpenNote, onSplitVisibili
   const inlineCodeWidth = Math.min(460, Math.max(260, (width - 0.5) / 2));
   const stageWidth = width - (codeVisible && state.diagram && !unavailable && width >= 780 ? inlineCodeWidth + 0.5 : 0);
   const splitMaximum = Math.min(640, Math.max(320, stageWidth - 389), Math.max(320, stageWidth * 0.45));
-  const effectiveSplit = Math.min(splitMaximum, Math.max(320, splitWidth));
-  const narrow = stageWidth < 600;
+  const narrow = stageWidth < 760;
   const floating = state.floatingNote;
   const mainNoteId = noteVisible ? state.noteId : floating?.noteId ?? null;
   const mainDetached = mainNoteId === state.noteId ? state.noteDetached : controller.notes.isDetached(mainNoteId ?? '');
@@ -387,7 +407,7 @@ function PadWorkspaceSession({ selectedId, onSelect, onOpenNote, onSplitVisibili
           {unavailable ? <div className="pad-loading-cover" role="alert"><LockKeyhole size={20}/><span>{state.diagram?.xmlUnavailableForPrivacy
             ? t('无法安全显示此画布。原始内容已保留，当前不可编辑。', 'This canvas cannot be displayed safely. The original is preserved and editing is disabled.')
             : t('无法读取此画布的 XML。原始内容已保留，当前不可编辑。', 'This canvas XML could not be read. The original is preserved and editing is disabled.')}</span></div>
-            : <PadFrame key={`${frameKey}:${state.frameRevision}`} controller={controller}/>}
+            : <PadFrame key={`${frameKey}:${state.frameRevision}`} controller={controller} ready={state.visualReady && !state.loading}/>}
           {state.diagram && !unavailable && <div className="pad-blank-guide" data-visible={showBlankGuide} inert={!showBlankGuide}>
             <span>{t('拖入笔记，或添加形状', 'Drop a note, or add a shape')}</span>
             <button type="button" onClick={() => run('insertQuickShape', ['roundedCard', {}])}
@@ -407,7 +427,7 @@ function PadWorkspaceSession({ selectedId, onSelect, onOpenNote, onSplitVisibili
                 controller.handleEvent(drop);
               }}><Plus size={13} />{t('添加形状', 'Add Shape')}</button>
           </div>}
-          {state.diagram && !unavailable && (!state.visualReady || state.loading) && <div className="pad-loading-cover" role="status"><LoaderCircle size={21} className="pad-spinner"/>{t('正在载入画布…', 'Loading canvas…')}</div>}
+          {state.diagram && !unavailable && (!state.visualReady || state.loading) && <div className="pad-loading-cover" role="status"><LoaderCircle size={18} className="pad-spinner"/>{t('正在准备画板…', 'Preparing Pad…')}</div>}
           {state.diagram && !unavailable && state.visualReady && <>
             {state.tool === 'connect' && steps.length === 0 && <div className="pad-binding-pill pad-connect-hint">
               <Link2 size={14}/><span>{t('选择要连接的两个形状', 'Select two shapes to connect')}</span>
@@ -442,23 +462,15 @@ function PadWorkspaceSession({ selectedId, onSelect, onOpenNote, onSplitVisibili
         </div>
         {!state.diagram && <div className="pad-empty-state"><Shapes size={42} strokeWidth={1.1}/><h2>{t('节点流图', 'Node Flow')}</h2><p>{t('把想法连成一张图，让每个节点连接笔记。', 'Connect ideas on a canvas and bind each node to a note.')}</p><button type="button" className="pad-primary-button" onClick={createDiagram}><Plus size={14}/>{t('新建节点流图', 'New Node Flow')}</button><button type="button" className="pad-text-button" onClick={chooseImport}>{t('导入 .drawio 文件', 'Import a .drawio file')}</button></div>}
         {(noteVisible || floating) && state.diagram && !unavailable && <>
-          {noteVisible && <div className="pad-split-handle" role="separator" aria-orientation={narrow ? 'horizontal' : 'vertical'} aria-label={t('调整笔记宽度', 'Resize note pane')} aria-valuemin={320} aria-valuemax={splitMaximum} aria-valuenow={effectiveSplit} tabIndex={0}
-            onKeyDown={(event) => { if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') { event.preventDefault(); changeSplitWidth(Math.min(splitMaximum, Math.max(320, effectiveSplit + (event.key === 'ArrowLeft' ? 16 : -16)))); guard(persistSplitWidth); } }}
-            onPointerDown={(event) => {
-              if (narrow) return;
-              event.currentTarget.setPointerCapture(event.pointerId);
-              event.currentTarget.dataset.startX = String(event.clientX);
-              event.currentTarget.dataset.startWidth = String(effectiveSplit);
-            }}
-            onPointerMove={(event) => { if (event.currentTarget.hasPointerCapture(event.pointerId)) changeSplitWidth(Math.min(splitMaximum, Math.max(320, Number(event.currentTarget.dataset.startWidth) + Number(event.currentTarget.dataset.startX) - event.clientX))); }}
-            onPointerUp={(event) => { if (event.currentTarget.hasPointerCapture(event.pointerId)) { event.currentTarget.releasePointerCapture(event.pointerId); guard(persistSplitWidth); } }}/>}
-          <div className="pad-split-pane" hidden={!noteVisible} style={{ width: narrow ? '100%' : effectiveSplit }}>
+          <ResizableSplit visible={noteVisible} narrow={narrow} minimum={320} maximum={splitMaximum} savedWidth={split.splitWidth}
+            handleClass="pad-split-handle" paneClass="pad-split-pane" label={t('调整笔记宽度', 'Resize note pane')}
+            onCommit={width => { split.changeSplitWidth(width); guard(split.persistSplitWidth); }}>
             {mainNoteId ? <PadNotePane key={`${mainDetached}:${mainNoteId}`} noteId={mainNoteId} detached={mainDetached} revision={revision} summary={controller.notes.get(mainNoteId)}
               inlineVisible={noteVisible} onActionNoteChange={active ? onActionNoteChange : undefined} renderFloating={floating?.noteId === mainNoteId ? renderFloatingNote : undefined}
               onError={controller.report} onSelectNote={(id, detached) => controller.patch({ noteId: id, noteDetached: detached, ...(floating && floating.noteId === mainNoteId ? { floatingNote: { ...floating, noteId: id } } : {}) })}
               t={t} availableNotes={controller.notes.visibleNotes} onClose={() => setNoteVisible(false)} onOpenNote={openNote} onOpenNoteInNotes={jumpToNote} onSelectTag={(tag) => selectTag(tag, mainNoteId, mainDetached)} onSaved={refresh}/>
               : <div className="pad-note-empty"><span className="pad-note-empty-badge" aria-hidden="true"><FileText size={24}/></span><h3>{t('关联笔记分屏', 'Split Note Pane')}</h3><p>{t('在左侧画布中选择一个已绑定笔记的节点，即可在此同步阅读与编辑。', 'Select a bound node on the canvas to read and edit its note side by side.')}</p><button type="button" className="pad-icon-button" aria-label={t('关闭分屏', 'Close split pane')} onClick={() => setNoteVisible(false)}><X size={14}/></button></div>}
-          </div>
+          </ResizableSplit>
           {floating && floating.noteId !== mainNoteId && <PadNotePane key={`floating:${floating.noteId}`} noteId={floating.noteId} detached={controller.notes.isDetached(floating.noteId)} revision={revision}
             summary={controller.notes.get(floating.noteId)} inlineVisible={false} renderFloating={renderFloatingNote} t={t} availableNotes={controller.notes.visibleNotes}
             onError={controller.report} onSelectNote={(id) => controller.patch({ floatingNote: { ...floating, noteId: id } })}

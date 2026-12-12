@@ -92,14 +92,19 @@ fn reference(payload:&Value)->Result<Reference>{
 }
 
 fn records(conn:&Connection)->Result<Vec<Record>>{
-    let sql="SELECT 'notes',id,parent_note_id,parent_page_id,folder_id,title,'note.text',is_deleted,1,is_locked,is_pinned,sort_order,created_at,updated_at,page_trash_root_id,snippet
-        FROM notes UNION ALL
+    query_records(conn, "", None)
+}
+
+fn query_records(conn: &Connection, predicate: &'static str, id: Option<&str>) -> Result<Vec<Record>> {
+    // Both halves use the same indexed parent/ID predicate and binding.
+    let sql=format!("SELECT 'notes',id,parent_note_id,parent_page_id,folder_id,title,'note.text',is_deleted,1,is_locked,is_pinned,sort_order,created_at,updated_at,page_trash_root_id,snippet
+        FROM notes {predicate} UNION ALL
         SELECT 'notion',id,parent_note_id,parent_page_id,folder_id,title,icon,is_deleted,
         (is_template=0 AND IFNULL(CASE WHEN json_valid(properties_json) THEN json_extract(properties_json,'$._syncedSource') END,'')!='true'),
-        0,is_favorite,sort_order,created_at,updated_at,page_trash_root_id,'' FROM block_pages
-        ORDER BY 12,13,2,1";
-    let mut statement=conn.prepare(sql)?;
-    let rows=statement.query_map([],|row|{
+        0,is_favorite,sort_order,created_at,updated_at,page_trash_root_id,'' FROM block_pages {predicate}
+        ORDER BY 12,13,2,1");
+    let mut statement=conn.prepare_cached(&sql)?;
+    let rows=statement.query_map(rusqlite::params_from_iter(id),|row|{
         let kind=if row.get::<_,String>(0)?=="notes"{Kind::Note}else{Kind::Page};
         let note:Option<String>=row.get(2)?;let page:Option<String>=row.get(3)?;
         Ok(Record{
@@ -118,6 +123,7 @@ fn index(records:&[Record])->HashMap<Reference,&Record>{
 }
 
 fn folder_of(record:&Record,by_ref:&HashMap<Reference,&Record>)->Option<String>{
+    if record.parent.is_none() { return record.folder.clone(); }
     let mut folder=record.folder.clone();
     let mut current=Some(record);let mut visited=HashSet::new();
     while let Some(record)=current{
@@ -134,34 +140,80 @@ fn visible_parent(record:&Record,by_ref:&HashMap<Reference,&Record>)->Option<Ref
         .map(|record|record.reference.clone())
 }
 
-fn entry(record:&Record,by_ref:&HashMap<Reference,&Record>,fallback:&str)->Value{
+fn entry(record:&Record,by_ref:&HashMap<Reference,&Record>,fallback:&str,sidebar:bool)->Value{
     let parent=visible_parent(record,by_ref);
-    json!({
+    let mut item = json!({
         "id":record.reference.id,"kind":record.reference.kind.name(),
-        "ref":record.reference.value(),"reference":record.reference.value(),
         "parent":parent.as_ref().map(Reference::value),
-        "originalParent":if record.deleted{record.parent.as_ref().map(Reference::value)}else{None},
-        "parentNoteId":record.parent.as_ref().filter(|p|p.kind==Kind::Note).map(|p|&p.id),
-        "parentPageId":record.parent.as_ref().filter(|p|p.kind==Kind::Page).map(|p|&p.id),
         "folderId":folder_of(record,by_ref).unwrap_or_else(||fallback.to_owned()),
         "title":record.title,"icon":record.icon,"isDeleted":record.deleted,"isLocked":record.locked,
-        "isPinned":record.favorite,"isFavorite":record.favorite,
-        "sortOrder":record.order,"createdAt":record.created,"updatedAt":record.updated,
-        "pageTrashRootId":record.trash_root,"snippet":record.snippet
-    })
+        "sortOrder":record.order
+    });
+    if !sidebar {
+        item["ref"] = record.reference.value();
+        item["reference"] = record.reference.value();
+        item["originalParent"] = if record.deleted { record.parent.as_ref().map_or(Value::Null, Reference::value) } else { Value::Null };
+        item["parentNoteId"] = json!(record.parent.as_ref().filter(|p|p.kind==Kind::Note).map(|p|&p.id));
+        item["parentPageId"] = json!(record.parent.as_ref().filter(|p|p.kind==Kind::Page).map(|p|&p.id));
+        item["isPinned"] = json!(record.favorite);
+        item["isFavorite"] = json!(record.favorite);
+        item["createdAt"] = json!(record.created);
+        item["updatedAt"] = json!(record.updated);
+        item["pageTrashRootId"] = json!(record.trash_root);
+        item["snippet"] = json!(record.snippet);
+    }
+    item
+}
+
+fn direct_records(conn: &Connection, parent: &Reference) -> Result<Vec<Record>> {
+    let predicate = match parent.kind {
+        Kind::Note => "WHERE parent_note_id=?1",
+        Kind::Page => "WHERE parent_page_id=?1 AND parent_note_id IS NULL",
+    };
+    query_records(conn, predicate, Some(&parent.id))
+}
+
+// Only the parent and its ancestor chain are needed to reproduce visible_parent
+// and inherited folders. Ancestors are indexed but never emitted as extra rows.
+fn ancestors(conn: &Connection, parent: &Reference) -> Result<Vec<Record>> {
+    let mut chain = Vec::new();
+    let mut seen = HashSet::new();
+    let mut next = Some(parent.clone());
+    while let Some(reference) = next {
+        if !seen.insert(reference.clone()) { break; }
+        let rows = query_records(conn, "WHERE id=?1", Some(&reference.id))?;
+        let Some(record) = rows.into_iter().find(|r| r.reference == reference) else { break; };
+        next = record.parent.clone();
+        chain.push(record);
+    }
+    Ok(chain)
 }
 
 pub(crate) fn list(conn:&Connection,options:&Value)->Result<Vec<Value>>{
-    let fallback=crate::notes::default_folder(conn)?;
-    let records=records(conn)?;let by_ref=index(&records);
+    let parent = options.get("directParent").map(Reference::from_value).transpose()?;
     let kind=string(options,"kind").map(Kind::parse).transpose()?;
+    let mut records = match &parent {
+        Some(reference) => direct_records(conn,reference)?,
+        None => records(conn)?,
+    };
+    let count = records.len();
+    if let Some(reference) = &parent {
+        if count == 0 { return Ok(Vec::new()); }
+        records.extend(ancestors(conn,reference)?);
+    }
+    let sidebar = string(options, "projection") == Some("sidebar");
+    let by_ref = if records.iter().any(|r| r.parent.is_some()) { index(&records) } else { HashMap::new() };
+    let expected_parent=parent.as_ref().map(Reference::value);
+    let fallback=crate::notes::default_folder(conn)?;
     let mut result=Vec::new();
-    for record in &records{
+    for record in &records[..count]{
+        if parent.as_ref().is_some_and(|p| record.parent.as_ref()!=Some(p)){continue;}
         if !record.visible||kind.is_some_and(|kind|record.reference.kind!=kind){continue;}
         if boolean(options,"deletedOnly",false){
             if !record.deleted{continue;}
         }else if !boolean(options,"includeDeleted",false)&&record.deleted{continue;}
-        let item=entry(record,&by_ref,&fallback);
+        let item=entry(record,&by_ref,&fallback,sidebar);
+        if expected_parent.as_ref().is_some_and(|p| &item["parent"]!=p){continue;}
         if let Some(folder)=string(options,"folderId"){
             if string(&item,"folderId")!=Some(folder){continue;}
         }

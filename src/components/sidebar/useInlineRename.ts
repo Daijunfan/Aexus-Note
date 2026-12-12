@@ -76,7 +76,10 @@ export function useInlineRename(options: Options) {
   }, []);
   useLayoutEffect(() => {
     live.current = true;
-    const unregister = registerWorkspaceFlush(flush, { priority: 100 });
+    const unregister = registerWorkspaceFlush(() => {
+      if (!live.current || (!work.current && !pending.current)) return;
+      return flush();
+    }, { priority: 100 });
     return () => {
       live.current = false;
       generation.current += 1;

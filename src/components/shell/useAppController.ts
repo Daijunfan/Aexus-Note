@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { isTauri } from '@tauri-apps/api/core';
-import { request, unlockNoteWithNativeAuth } from '../../api';
+import { request } from '../../api';
 import type { NoteVisibilityInvalidation } from '../../api';
 import { openSettingsWindow, setSettingsImportFolder } from '../../api/settings-window';
 import { useNotePassword } from '../notes/useNotePassword';
@@ -31,7 +32,19 @@ const studioSections = ['pages', 'pad', 'map'] as const;
 type StudioSection = (typeof studioSections)[number];
 
 export function useAppController() {
-  const state = useWorkspaceStore();
+  // Commands read focus and IME state at dispatch time. Their updates must
+  // not invalidate the mounted editors and canvases in the main window.
+  const state = useWorkspaceStore(useShallow((s) => ({
+    section: s.section, selectedId: s.selectedId, selectedBySection: s.selectedBySection, revision: s.revision,
+    activeTarget: s.activeTarget, navigationHistory: s.navigationHistory, historyIndex: s.historyIndex,
+    canNavigateBack: s.canNavigateBack, canNavigateForward: s.canNavigateForward,
+    focusMode: s.focusMode, sidebarVisible: s.sidebarVisible, sidebarWidth: s.sidebarWidth,
+    inspectorVisible: s.inspectorVisible, isGlobalSearchOpen: s.isGlobalSearchOpen,
+    setSection: s.setSection, select: s.select, refresh: s.refresh, navigateTo: s.navigateTo,
+    navigateBack: s.navigateBack, openNoteFromNodeFlow: s.openNoteFromNodeFlow, forgetEntity: s.forgetEntity,
+    setFocusMode: s.setFocusMode, setSidebarVisible: s.setSidebarVisible, setSidebarWidth: s.setSidebarWidth,
+    setInspectorVisible: s.setInspectorVisible, setGlobalSearchOpen: s.setGlobalSearchOpen,
+  })));
   useEffect(() => {
     const invalidate = (event: Event) => useWorkspaceStore.getState().redactNodeFlowReturn((event as CustomEvent<NoteVisibilityInvalidation>).detail?.noteIds);
     window.addEventListener('aexus:note-visibility-invalidated', invalidate);
@@ -39,12 +52,14 @@ export function useAppController() {
   }, []);
   const preferences = usePreferences();
   const authentication = useNativeAuthentication();
-  const [nativeUnlockBusy, setNativeUnlockBusy] = useState(false);
   const previousSection = useRef<WorkspaceSection>('notes');
   if (state.section !== 'settings' && state.section !== 'templates') previousSection.current = state.section;
   const section = state.section === 'settings' || state.section === 'templates' ? previousSection.current : state.section;
   const selectedId = state.section === section ? state.selectedId : state.selectedBySection[section];
   const notesActive = section === 'notes' || section === 'tags' || section === 'smart-folders';
+  const lastNotesSection = useRef<'notes' | 'tags' | 'smart-folders'>('notes');
+  if (notesActive) lastNotesSection.current = section;
+  const sessionNoteId = notesActive ? selectedId : state.selectedBySection[lastNotesSection.current];
   const [preferredViewMode, setViewMode] = useState<'list' | 'gallery'>('list');
   const viewMode = state.focusMode ? 'list' : preferredViewMode;
   const [settingsOpen, setSettingsOpen] = useState(false), [templatesOpen, setTemplatesOpen] = useState(false), [shortcutsOpen, setShortcutsOpen] = useState(false);
@@ -89,12 +104,12 @@ export function useAppController() {
     return setSettingsImportFolder(destination.current.folderId).then(() => openSettingsWindow(title))
       .catch((failure: unknown) => onError(message(failure)));
   };
-  const session = useNoteSession(notesActive ? selectedId : null, state.revision, state.refresh);
+  const session = useNoteSession(sessionNoteId, state.revision, state.refresh, notesActive);
   const [padActionNote, setPadActionNote] = useState<NoteActionTarget | null>(null);
   const [mapActionNote, setMapActionNote] = useState<NoteActionTarget | null>(null);
   const sceneActionNote = notesActive ? (session.note?.id === selectedId ? session.note : null)
     : section === 'pad' ? padActionNote : section === 'map' ? mapActionNote : null;
-  const { password, setPassword, submitPassword, master, openMasterPassword } = useNotePassword({
+  const { password, setPassword, submitPassword, master, openMasterPassword, unlock } = useNotePassword({
     recoverAccess: session.recoverAccess,
     auth: authentication.status, useBiometrics: preferences.value.useBiometricsForLockedNotes, refresh: state.refresh, onError,
   });
@@ -104,12 +119,16 @@ export function useAppController() {
   const { exportActive, openWindow } = noteActions;
   const openQuickNote = useQuickNoteLauncher(preferences.value, state.refresh);
   useIdleLock(preferences.value.autoLockMinutes, onError);
-  const flush = session.flush;
-  useEffect(() => registerWorkspaceFlush(async () => {
-    if (!await flush()) throw new Error('笔记尚未保存。请修复保存错误后重试。');
-  }), [flush]);
+  const { flush, hasPending } = session;
+  useEffect(() => registerWorkspaceFlush(() => {
+    if (!hasPending()) return;
+    return flush().then((ok) => {
+      if (!ok) throw new Error('笔记尚未保存。请修复保存错误后重试。');
+    });
+  }), [flush, hasPending]);
   const beforeMutation = useCallback(async () => { await flushWorkspaceChanges(); }, []);
   const retireReplacedWorkspace = useCallback(() => {
+    lastNotesSection.current = 'notes';
     setVisibleNoteIds(undefined); setViewMode('list'); setCreationDestination({});
     setSearchFolderId(undefined); replaceFilter({}); setAttachmentQuery(''); setTemplatesOpen(false);
     storeGeneration.current += 1;
@@ -143,16 +162,21 @@ export function useAppController() {
     if (pending.some(section => record(result[section]).created === true)) current.refresh();
   };
   const sectionIntent = useRef(0);
-  const navigate = async (nextSection: WorkspaceSection, id?: string | null, openEditor = false, context?: WorkspaceNavigationContext, canCommit?: () => boolean) => {
+  const navigate = (nextSection: WorkspaceSection, id?: string | null, openEditor = false, context?: WorkspaceNavigationContext, canCommit?: () => boolean) => {
     const generation = storeGeneration.current;
     sectionIntent.current += 1;
-    await withWorkspaceWriteBarrier(async () => {
+    return withWorkspaceWriteBarrier(() => {
       if (storeGeneration.current !== generation || (canCommit && !canCommit())) return;
-      if (nextSection === 'pages' && !id) await initializeStudios(['pages']);
-      if (storeGeneration.current !== generation || (canCommit && !canCommit())) return;
-      if (openEditor) setViewMode('list');
-      if (nextSection === 'attachments' && id) setAttachmentQuery('');
-      useWorkspaceStore.getState().navigateTo(nextSection, id, context);
+      const commit = () => {
+        if (storeGeneration.current !== generation || (canCommit && !canCommit())) return;
+        if (openEditor) setViewMode('list');
+        if (nextSection === 'attachments' && id) setAttachmentQuery('');
+        useWorkspaceStore.getState().navigateTo(nextSection, id, context);
+      };
+      if (nextSection === 'pages' && !id && !initializedStudios.current.has('pages')) {
+        return initializeStudios(['pages']).then(commit);
+      }
+      commit();
     });
   };
   const openEntity = async (id: string, kind = 'notes', subId?: string) => {
@@ -233,12 +257,18 @@ export function useAppController() {
     const allowed = () => generation === storeGeneration.current
       && intentGuard()
       && options?.canCommit?.() !== false;
-    void withWorkspaceWriteBarrier(async () => {
+    void withWorkspaceWriteBarrier(() => {
       if (!allowed()) return;
-      if (next === 'pages' || next === 'pad' || next === 'map') await initializeStudios([next]);
-      if (!allowed()) return;
-      state.setSidebarVisible(true); state.setFocusMode(false); state.navigateTo(next);
-      options?.onCommit?.();
+      const commit = () => {
+        if (!allowed()) return;
+        const current = useWorkspaceStore.getState();
+        current.setSidebarVisible(true); current.setFocusMode(false); current.navigateTo(next);
+        options?.onCommit?.();
+      };
+      if ((next === 'pages' || next === 'pad' || next === 'map') && !initializedStudios.current.has(next)) {
+        return initializeStudios([next]).then(commit);
+      }
+      commit();
     }).catch((failure: unknown) => { if (allowed()) onError(message(failure)); });
   };
   const selectRail = (next: WorkspaceSection) => {
@@ -327,18 +357,6 @@ export function useAppController() {
       state.refresh(); state.navigateTo('notes', text(result.id));
     });
   };
-  const unlockWithNativeAuth = async () => {
-    const id = session.note?.id;
-    if (!id || nativeUnlockBusy || !authentication.status?.available || !authentication.status.enabled) return;
-    setNativeUnlockBusy(true);
-    try {
-      const reason = document.documentElement.lang.startsWith('en') ? 'Unlock this note in Aexus-Note' : '在 Aexus-Note 中解锁此笔记';
-      await (session.recoverAccess(id, { kind: 'native', reason })
-        ?? withWorkspaceWriteBarrier(async () => { await unlockNoteWithNativeAuth(id, reason); state.refresh(); }));
-    }
-    finally { setNativeUnlockBusy(false); }
-  };
-
   const closeModalSection = () => { if (state.section === 'settings' || state.section === 'templates') state.setSection(previousSection.current); };
   // Settings and the File menu both own a write barrier around these imports.
   const importFiles = () => {
@@ -370,7 +388,12 @@ export function useAppController() {
       if (!state.isGlobalSearchOpen && isTextInput(document.activeElement) && window.getSelection()?.isCollapsed === false && command('link')) return;
       toggleSearch();
     },
-    'file.delete': () => { if (session.note && !isTextInput(document.activeElement)) setDeleting({ id: session.note.id, title: session.note.title }); else return false; },
+    'file.delete': () => {
+      const current = useWorkspaceStore.getState();
+      if (!notesActive || current.section !== section || !session.note || session.note.isDeleted
+        || current.selectedId !== session.note.id || isTextInput(document.activeElement)) return false;
+      setDeleting({ id: session.note.id, title: session.note.title });
+    },
     'file.duplicate': duplicate,
     'file.closeLocked': noteActions.closeLockedNotes,
     'file.import': async () => {
@@ -471,12 +494,12 @@ export function useAppController() {
       }
     }),
   });
-  return { state, preferences, authentication, nativeUnlockBusy, unlockWithNativeAuth, submitPassword, master, openMasterPassword, welcome, welcomeOpen, setWelcomeOpen, section, selectedId, notesActive, viewMode, setViewMode, session, notice, setNotice, onError, notify, run, navigate, onOpen, openEntity, openNote, openNoteFromNodeFlow, openAttachmentNote, reserveSectionIntent, changeSection, selectRail, create, command, mutateNote, duplicate, noteActions, exportActive, openWindow, beforeMutation,
+  return { state, preferences, authentication, unlock, submitPassword, master, openMasterPassword, welcome, welcomeOpen, setWelcomeOpen, section, selectedId, sessionNoteId, notesActive, viewMode, setViewMode, session, notice, setNotice, onError, notify, run, navigate, onOpen, openEntity, openNote, openNoteFromNodeFlow, openAttachmentNote, reserveSectionIntent, changeSection, selectRail, create, command, mutateNote, duplicate, noteActions, exportActive, openWindow, beforeMutation,
     importFiles, importFolder, sceneActionNote, setPadActionNote, setMapActionNote,
     settingsOpen: !isTauri() && (settingsOpen || state.section === 'settings'), openSettings, closeSettings: () => { setSettingsOpen(false); closeModalSection(); },
     templatesOpen: templatesOpen || state.section === 'templates', openTemplates: () => setTemplatesOpen(true), closeTemplates: () => { setTemplatesOpen(false); closeModalSection(); },
     openSearch, searchFolderId, goBack, toggleSidebar, toggleFocus, changeView, selectTag, shortcutsOpen, setShortcutsOpen, password, setPassword, deleting, setDeleting, filter, setFilter, visibleNoteIds, setVisibleNoteIds, restoreOpen, setRestoreOpen,
     restoreBackup: async () => { await withWorkspaceWriteBarrier(async () => { if (await backupWorkspace(true)) notify('工作区已恢复'); }); },
-    getTemplateFolderId: async () => { const catalog = record(await request('catalog.snapshot')); const current = useWorkspaceStore.getState(); const folders = Array.isArray(catalog.folders) ? catalog.folders : []; const pageFolder = current.section === 'pages' && folders.some((folder) => text(record(folder).id) === current.selectedId) ? current.selectedId : null; return pageFolder || destination.current.folderId || text(catalog.defaultFolderId) || undefined; },
+    getTemplateFolderId: async () => { const catalog = record(await request('catalog.snapshot', { projection: 'sidebar' })); const current = useWorkspaceStore.getState(); const folders = Array.isArray(catalog.folders) ? catalog.folders : []; const pageFolder = current.section === 'pages' && folders.some((folder) => text(record(folder).id) === current.selectedId) ? current.selectedId : null; return pageFolder || destination.current.folderId || text(catalog.defaultFolderId) || undefined; },
     setCreationDestination, attachmentQuery, setAttachmentQuery };
 }

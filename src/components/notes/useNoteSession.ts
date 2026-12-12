@@ -23,7 +23,7 @@ function project(note: NoteRecord, draft?: Draft): NoteRecord {
 const suspendedMessage = () => document.documentElement.lang.startsWith('en')
   ? 'Access changed. Your draft is still here. Unlock the note and retry the save.'
   : '访问权限已变化，草稿已保留。请解锁笔记后重试保存。';
-export function useNoteSession(id: string | null, revision: number, onSaved: () => void) {
+export function useNoteSession(id: string | null, revision: number, onSaved: () => void, active = true) {
   const [note, setNote] = useState<NoteRecord | null>(null);
   const [loading, setLoading] = useState(false);
   const [revalidatingMask, setRevalidatingMask] = useState(false);
@@ -61,6 +61,8 @@ export function useNoteSession(id: string | null, revision: number, onSaved: () 
   const saveGeneration = useRef(new Map<string, number>());
   const noteRef = useRef(note); noteRef.current = note;
   const activeId = useRef(id); activeId.current = id;
+  const activeRef = useRef(active); activeRef.current = active;
+  const completedLoadKey = useRef<string | null>(null);
   const loadSequence = useRef(0);
   const storeEpoch = useRef(0);
   const visibilityEpoch = useRef(0);
@@ -170,6 +172,7 @@ export function useNoteSession(id: string | null, revision: number, onSaved: () 
     drain.current = promise;
     return promise;
   }, [cacheNote, rememberAckDoc]);
+  const hasPending = useCallback(() => timer.current !== null || drain.current !== null || drafts.current.size > 0, []);
   const updateDocument = useCallback((document: unknown) => {
     const noteId = activeId.current;
     const source = noteRef.current ?? flushingForGlobalEvict.current;
@@ -240,11 +243,8 @@ export function useNoteSession(id: string | null, revision: number, onSaved: () 
     if (preservedDoc !== undefined) {
       const merged: NoteRecord = { ...loaded, document: preservedDoc };
       cacheNote(merged);
-      if (!existing || existing.id !== id || existing.document !== preservedDoc
-        || loaded.title !== existing.title || loaded.snippet !== existing.snippet || loaded.isPinned !== existing.isPinned
-        || loaded.isDeleted !== existing.isDeleted || loaded.folderId !== existing.folderId || loaded.updatedAt !== existing.updatedAt) {
-        startTransition(() => setNote(merged));
-      }
+      // A neighbor may have changed or been locked without touching this note's updatedAt.
+      startTransition(() => setNote(merged));
       setLoading(false);
       return;
     }
@@ -287,9 +287,28 @@ export function useNoteSession(id: string | null, revision: number, onSaved: () 
     if (reloadingDiscard.current && (reloadingDiscard.current.id !== id || reloadingDiscard.current.owner !== owner.current)) {
       reloadingDiscard.current = null;
     }
+    if (!id) {
+      loadSequence.current += 1;
+      completedLoadKey.current = null;
+      deferredExternal.current = null;
+      setNote(null); setLoading(false); setError(null);
+      return;
+    }
+    const loadKey = `${id}:${revision}:${reloadToken}:${storeEpoch.current}:${visibilityEpoch.current}:${evictEpoch.current}`;
+    if (!active && !pendingGlobalTeardown.current) {
+      loadSequence.current += 1;
+      deferredExternal.current = null;
+      if (noteRef.current?.id !== id) {
+        completedLoadKey.current = null;
+        setNote(null); setLoading(false); setError(null);
+      }
+      return;
+    }
+    if (completedLoadKey.current === loadKey && noteRef.current?.id === id && !pendingGlobalTeardown.current) {
+      return;
+    }
     const current = ++loadSequence.current;
     deferredExternal.current = null;
-    if (!id) { setNote(null); setLoading(false); setError(null); return; }
     const savedAtStart = saveGeneration.current.get(id) ?? 0;
     const isSwitching = noteRef.current?.id !== id;
     let loadingTimer: ReturnType<typeof setTimeout> | null = null;
@@ -307,7 +326,7 @@ export function useNoteSession(id: string | null, revision: number, onSaved: () 
       if (loadSequence.current !== current) return;
       const needsReveal = noteRef.current?.id !== id || pendingGlobalTeardown.current?.id === id;
       const saveAdvanced = (saveGeneration.current.get(id) ?? 0) !== savedAtStart;
-      if (saveAdvanced && !needsReveal) { setLoading(false); return; }
+      if (saveAdvanced && !needsReveal) { completedLoadKey.current = loadKey; setLoading(false); return; }
       const loaded = noteRecord(value);
       if (loaded.id !== id) throw new Error('笔记响应与当前选择不一致。');
       const ack = acknowledged.current.get(id);
@@ -315,6 +334,7 @@ export function useNoteSession(id: string | null, revision: number, onSaved: () 
         setReloadToken((next) => next + 1);
         return;
       }
+      completedLoadKey.current = loadKey;
       applyLoadedNote(id, loaded);
     }).catch((failure: unknown) => {
       if (loadingTimer) { clearTimeout(loadingTimer); loadingTimer = null; }
@@ -323,6 +343,7 @@ export function useNoteSession(id: string | null, revision: number, onSaved: () 
         const notFound = (failure instanceof WorkspaceRequestError && failure.code === 'not_found')
           || /not found|does not exist|不存在|找不到/i.test(text);
         if (notFound) {
+          completedLoadKey.current = null;
           pendingGlobalTeardown.current = null;
           setRevalidatingMask(false);
           pendingDiscardReload.current.delete(id);
@@ -346,7 +367,7 @@ export function useNoteSession(id: string | null, revision: number, onSaved: () 
       if (loadingTimer) clearTimeout(loadingTimer);
       loadSequence.current += 1;
     };
-  }, [id, revision, reloadToken, applyLoadedNote]);
+  }, [id, revision, reloadToken, active, applyLoadedNote]);
   useEffect(() => {
     const beforeUnload = (event: BeforeUnloadEvent) => {
       if (drafts.current.size === 0) return;
@@ -386,6 +407,7 @@ export function useNoteSession(id: string | null, revision: number, onSaved: () 
       // Reject the old read and any late write projection before React can paint.
       visibilityEpoch.current += 1;
       loadSequence.current += 1;
+      completedLoadKey.current = null;
       pendingGlobalTeardown.current = null;
       reloadingDiscard.current = null;
       deferredExternal.current = null;
@@ -398,7 +420,7 @@ export function useNoteSession(id: string | null, revision: number, onSaved: () 
       }
       flushSync(() => {
         setRevalidatingMask(false);
-        setNote(null); setError(null); setLoading(true);
+        setNote(null); setError(null); setLoading(activeRef.current);
         const failure = failed.current.get(noteId);
         if (failure) { setSaveState('error'); setSaveError(failure.message); setSaveConflict(failure.conflict); }
         setReloadToken((value) => value + 1);
@@ -410,6 +432,7 @@ export function useNoteSession(id: string | null, revision: number, onSaved: () 
       noteRef.current = null;
       if (timer.current) { clearTimeout(timer.current); timer.current = null; }
       loadSequence.current += 1;
+      completedLoadKey.current = null;
       pendingGlobalTeardown.current = null;
       setRevalidatingMask(false);
       reloadingDiscard.current = null;
@@ -464,6 +487,7 @@ export function useNoteSession(id: string | null, revision: number, onSaved: () 
       if (!noteId || (targets && !targets.has(noteId.toLowerCase()))) return;
       evictEpoch.current += 1;
       loadSequence.current += 1;
+      completedLoadKey.current = null;
       reloadingDiscard.current = null;
       deferredExternal.current = null;
       if (permanent) {
@@ -476,7 +500,7 @@ export function useNoteSession(id: string | null, revision: number, onSaved: () 
             setRevalidatingMask(false);
             setNote(null);
             setError(null);
-            setLoading(true);
+            setLoading(activeRef.current);
             setSaveConflict(false);
             setSaveError(null);
             setSaveState(drafts.current.size ? 'pending' : 'saved');
@@ -508,7 +532,7 @@ export function useNoteSession(id: string | null, revision: number, onSaved: () 
             setRevalidatingMask(false);
             setNote(null);
             setError(null);
-            setLoading(true);
+            setLoading(activeRef.current);
             setReloadToken((value) => value + 1);
           });
         } finally {
@@ -554,6 +578,7 @@ export function useNoteSession(id: string | null, revision: number, onSaved: () 
         throw new Error('笔记响应缺少有效版本，草稿已保留。');
       }
       loadSequence.current = Math.max(loadSequence.current, requestSeq) + 1;
+      completedLoadKey.current = null;
       noteCache.current.delete(noteId);
       drafts.current.delete(noteId);
       acknowledged.current.delete(noteId);
@@ -599,5 +624,5 @@ export function useNoteSession(id: string | null, revision: number, onSaved: () 
     if (!failed.current.get(noteId)?.conflict) failed.current.delete(noteId);
     return flush();
   };
-  return { note: note?.id === id ? note : null, setNote, loading, revalidatingMask, error, saveError, saveConflict, saveState, updateDocument, recoverAccess, flush, retrySave, discardDraft, saveDraftAsNew, reload: () => setReloadToken((value) => value + 1) };
+  return { note: note?.id === id ? note : null, setNote, loading, revalidatingMask, error, saveError, saveConflict, saveState, updateDocument, recoverAccess, flush, hasPending, retrySave, discardDraft, saveDraftAsNew, reload: () => setReloadToken((value) => value + 1) };
 }

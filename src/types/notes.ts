@@ -76,6 +76,9 @@ export interface NoteLink {
   targetNoteId: UUID;
   targetTitle: string;
   contextSnippet: string;
+  /** Current visible neighbor on scoped reads (note.get, note.links, note.backlinks). */
+  relatedTitle?: string;
+  relatedFolderId?: UUID;
 }
 
 /** Native Codable representation; a history endpoint may provide a separate hydrated document. */

@@ -19,6 +19,8 @@ function syncPages(controller: PadController, payload: Record<string, unknown>):
   if (Object.keys(changes).length) controller.patch(changes);
 }
 
+const compositionEnds = new WeakMap<PadController, number>();
+
 export async function dispatchPadEvent(controller: PadController, event: DrawioEvent): Promise<void> {
   if (!controller.isCurrent) return;
   const { type, payload } = event;
@@ -33,10 +35,21 @@ export async function dispatchPadEvent(controller: PadController, event: DrawioE
     case 'htmlInputFocusChanged':
       if (controller.options.isActive) useWorkspaceStore.getState().setFocusContext(payload.focused === true ? 'editor' : 'canvas');
       return;
-    case 'htmlInputCompositionChanged':
+    case 'htmlInputCompositionChanged': {
       if (controller.options.isActive) useWorkspaceStore.getState().setComposing(payload.composing === true);
-      if (payload.composing === false) await controller.refreshNotes();
+      const sequence = (compositionEnds.get(controller) ?? 0) + 1;
+      compositionEnds.set(controller, sequence);
+      if (payload.composing !== false || !diagram || !controller.bridge) return;
+      // PostConfig still protects the editor for 45 ms after compositionend.
+      // Only deferred bound titles require a fresh access check and projection.
+      const bridge = controller.bridge;
+      await new Promise<void>(resolve => window.setTimeout(resolve, 70));
+      if (controller.isCurrent && controller.bridge === bridge && compositionEnds.get(controller) === sequence
+        && controller.getSnapshot().diagram?.id === diagram.id && controller.notes.hasPendingTitles) {
+        await controller.refreshNotes();
+      }
       return;
+    }
     case 'ready':
       controller.patch({ engineReady: true, error: state.privacyPending && state.failure ? state.error : '' });
       await controller.mountDiagram();

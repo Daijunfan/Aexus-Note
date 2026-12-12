@@ -44,7 +44,7 @@ pub fn execute(operation: &str, payload: Value) -> Result<Value, String> {
         "canvas.mindmap.decode" => api::decode_mindmap(&payload),
         "canvas.mindmap.encode" => api::encode_mindmap(&payload),
         "canvas.noteOutline.compile" => note_outline::compile(&payload),
-        "graph.layout" => graph::layout(&payload),
+        "graph.layout" => graph::layout(payload),
         "topology.dsl.parse" | "topology.dsl.serialize" => topology::execute(operation, &payload),
         _ => Err(format!("Unknown pure canvas operation: {operation}")),
     }

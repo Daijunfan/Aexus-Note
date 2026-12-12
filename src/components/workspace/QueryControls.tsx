@@ -12,6 +12,7 @@ import { IconButton, MenuRow, Popover, Select, t } from './ui';
 import { workspaceApi } from './api';
 import { SchemaDialog } from './SchemaDialog';
 import { summaryName, summaryOptions } from './summaries';
+import { DeferredField } from './DeferredField';
 
 const operators = [
   ['contains', '包含', 'contains'], ['not_contains', '不包含', 'does not contain'], ['is', '等于', 'is'],
@@ -38,8 +39,8 @@ function RuleEditor({ rule, database, config, onChange, onDelete }: {
       onChange={value => onChange({ ...rule, op: value })} label={t('比较方式', 'Operator')} />
     {!['empty', 'not_empty'].includes(rule.op) && (choices?.length
       ? <Select value={rule.value} options={choices} onChange={value => onChange({ ...rule, value })} label={t('比较值', 'Value')} />
-      : <input value={rule.value} placeholder={field === 'dueDate' ? 'YYYY-MM-DD / today' : t('输入值…', 'Value…')}
-        onChange={event => onChange({ ...rule, value: event.target.value })} />)}
+      : <DeferredField value={rule.value} placeholder={field === 'dueDate' ? 'YYYY-MM-DD / today' : t('输入值…', 'Value…')}
+        onCommit={value => onChange({ ...rule, value })} />)}
     <IconButton icon={X} label={t('移除条件', 'Remove rule')} onClick={onDelete} />
   </div>;
 }
@@ -63,11 +64,14 @@ function FilterEditor({ group, database, config, onChange, nested = false }: {
     </div>
   </div>;
 }
-export function QueryControls({ database, config, query, onQuery, onConfig, onDatabase, onError, compact }: {
+export function QueryControls({ database, config, query: initialQuery, onQuery, onConfig, onDatabase, onError, compact }: {
   database: WorkspaceDatabase; config: DatabaseConfig; query: string; onQuery: (query: string) => void;
   onConfig: (config: DatabaseConfig) => Promise<void>; onDatabase: (database: WorkspaceDatabase) => Promise<void>;
   onError: (error: unknown) => void; compact?: boolean;
 }) {
+  const [query, setQuery] = useState(initialQuery);
+  const composing = useRef(false);
+  const search = (value: string) => { setQuery(value); if (!composing.current) onQuery(value); };
   const [schemaOpen, setSchemaOpen] = useState(false);
   const owner = useRef(workspaceGeneration());
   const [schemaTab, setSchemaTab] = useState<'properties' | 'formulas' | 'relations' | 'rollups' | 'templates'>('properties');
@@ -83,7 +87,14 @@ export function QueryControls({ database, config, query, onQuery, onConfig, onDa
   const currentGroup = groupOptions.find(option => option.value === config.groupBy.field)?.label;
   const grouped = config.groupBy.field !== 'none';
   const advancedCount = config.formulas.length + config.relations.length + config.rollups.length;
+  const summaryCount = Object.values(config.columnSummaries).filter(value => value !== 'none').length;
   const save = (patch: Partial<DatabaseConfig>) => { void onConfig({ ...config, ...patch }).catch(onError); };
+  const summaryEditor = () => <div className="ax-control-popover">
+    <strong>{t('列底统计汇总', 'Column Footer Summaries')}</strong>
+    {fieldOptions(database, config).map(field => <label className="ax-field" key={field.value}>{field.label}<Select
+      value={config.columnSummaries[field.value] ?? 'none'} options={summaryOptions.map(value => ({ value, label: summaryName(value) }))}
+      onChange={value => save({ columnSummaries: { ...config.columnSummaries, [field.value]: value } })} /></label>)}
+  </div>;
   const openSchema = (tab: typeof schemaTab) => { setSchemaTab(tab); setSchemaOpen(true); };
   const exportView = async (format: 'csv' | 'markdown', copy = false) => {
     try {
@@ -110,9 +121,12 @@ export function QueryControls({ database, config, query, onQuery, onConfig, onDa
   };
   return <>
     <div className="ax-query-strip">
-      <label className="ax-query-search"><Search size={12} /><input value={query} onChange={event => onQuery(event.target.value)}
+      <label className="ax-query-search"><Search size={12} /><input value={query} onChange={event => search(event.target.value)}
+        onCompositionStart={() => { composing.current = true; }}
+        onCompositionEnd={event => { composing.current = false; search(event.currentTarget.value); }}
+        onBlur={event => { if (composing.current) { composing.current = false; search(event.currentTarget.value); } }}
         placeholder={t('搜索记录…', 'Search rows…')} aria-label={t('搜索记录', 'Search rows')} />
-        {query && <button aria-label={t('清除搜索', 'Clear search')} onClick={() => onQuery('')}><X size={11} /></button>}</label>
+        {query && <button aria-label={t('清除搜索', 'Clear search')} onClick={() => search('')}><X size={11} /></button>}</label>
       <Popover width={520} className={`ax-control-pill ${filterCount ? 'is-active' : ''}`} title={t('复合筛选', 'Compound Filters')}
         label={<><ListFilter size={12} />{t('筛选', 'Filter')}{filterCount > 0 && ' · ' + filterCount}</>}>
         <div className="ax-control-popover"><label className="ax-check-line"><input type="checkbox" checked={current?.showCompleted ?? true}
@@ -142,15 +156,13 @@ export function QueryControls({ database, config, query, onQuery, onConfig, onDa
       </Popover>
       {advancedCount > 0 && <button type="button" className="ax-control-pill is-active" onClick={() => openSchema('formulas')}>
         <Sigma size={12} />{t('公式', 'Formulas')} · {advancedCount}</button>}
+      {!compact && summaryCount > 0 && <Popover width={280} className="ax-control-pill is-active" title={t('配置列底统计汇总', 'Configure column footer summaries')}
+        label={<><Sigma size={12} />{t('汇总', 'Summary')} · {summaryCount}</>}>{summaryEditor}</Popover>}
       <Popover width={268} title={t('数据库工具', 'Database Tools')} className="ax-control-pill ax-db-more" label={<><MoreHorizontal size={12} />{!compact && t('工具', 'Tools')}</>}>
         {close => <><span className="ax-menu-heading">{t('结构与自动化', 'Schema & Automation')}</span>
           <MenuRow icon={Settings2} onClick={() => { close(); openSchema('properties'); }}>{t('属性、公式与关联', 'Properties, Formulas & Relations')}</MenuRow>
           <MenuRow icon={Sparkles} onClick={() => { close(); openSchema('templates'); }}>{t('行模板', 'Row Templates')}</MenuRow>
-          <Popover className="ax-menu-row" width={280} label={<><Sigma size={14} />{t('列底汇总', 'Column Summaries')}</>}>
-            <div className="ax-control-popover">{fieldOptions(database, config).map(field => <label className="ax-field" key={field.value}>{field.label}<Select
-              value={config.columnSummaries[field.value] ?? 'none'} options={summaryOptions.map(value => ({ value, label: summaryName(value) }))}
-              onChange={value => save({ columnSummaries: { ...config.columnSummaries, [field.value]: value } })} /></label>)}</div>
-          </Popover>
+          <Popover className="ax-menu-row" width={280} label={<><Sigma size={14} />{t('列底汇总', 'Column Summaries')}</>}>{summaryEditor}</Popover>
           <MenuRow icon={Check} selected={config.wrapTableCells} onClick={() => save({ wrapTableCells: !config.wrapTableCells })}>{t('表格单元格换行', 'Wrap Table Cells')}</MenuRow>
           <div className="ax-menu-divider" />
           <MenuRow icon={Copy} onClick={() => { close(); void exportView('markdown', true); }}>{t('复制为 Markdown 表格', 'Copy as Markdown Table')}</MenuRow>
@@ -159,7 +171,7 @@ export function QueryControls({ database, config, query, onQuery, onConfig, onDa
         </>}
       </Popover>
       {(filterCount > 0 || query) && <button className="ax-text-button is-danger" onClick={() => {
-        onQuery(''); save({ filterGroup: emptyFilter(), viewTabs: config.viewTabs.map(tab => tab.id === current?.id ? { ...tab, showCompleted: true } : tab) });
+        search(''); save({ filterGroup: emptyFilter(), viewTabs: config.viewTabs.map(tab => tab.id === current?.id ? { ...tab, showCompleted: true } : tab) });
       }}>{t('重置', 'Reset')}</button>}
     </div>
     {schemaOpen && <SchemaDialog database={database} config={config} initialTab={schemaTab} onClose={() => setSchemaOpen(false)}

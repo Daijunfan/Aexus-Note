@@ -155,8 +155,14 @@ pub(crate) fn cancel_session_lock_for_activity(app: &AppHandle) -> Result<(), St
     if audit_active(app) {
         return Ok(());
     }
-    let effects = update(app, Coordinator::cancel_lock_for_activity)?;
-    apply_effects(app, effects);
+    // Routine keyboard and wheel activity has no barrier to cancel. Check under
+    // the same lock as cancellation so it never rebuilds the focused menu.
+    let effects = update(app, |state| {
+        state.global_pending().then(|| state.cancel_lock_for_activity())
+    })?;
+    if let Some(effects) = effects {
+        apply_effects(app, effects);
+    }
     Ok(())
 }
 

@@ -191,8 +191,11 @@ fn map_item(row: &Row<'_>) -> rusqlite::Result<Value> {
 }
 
 pub(crate) fn items(conn: &Connection, database_id: Option<&str>) -> Result<Vec<Value>> {
-    let mut statement = conn.prepare(&format!("SELECT {ITEM_COLUMNS} FROM workspace_items WHERE (?1 IS NULL OR database_id=?1) ORDER BY sort_order,created_at,id"))?;
-    let rows = statement.query_map([database_id], map_item)?;
+    let predicate = if database_id.is_some() { "WHERE database_id=?1" } else { "" };
+    let mut statement = conn.prepare_cached(&format!(
+        "SELECT {ITEM_COLUMNS} FROM workspace_items {predicate} ORDER BY sort_order,created_at,id"
+    ))?;
+    let rows = statement.query_map(rusqlite::params_from_iter(database_id), map_item)?;
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
@@ -218,7 +221,10 @@ pub(crate) fn save_item(conn: &Connection, input: &Value) -> Result<Value> {
     } else { default_column(&database,completed)? };
     let column_id = required(&column,"id")?;
     let now = crate::util::now();
-    let sort = input.get("sortOrder").and_then(Value::as_i64).unwrap_or(next_sort(conn,database_id,column_id)?);
+    let sort = match input.get("sortOrder").and_then(Value::as_i64) {
+        Some(order) => order,
+        None => next_sort(conn,database_id,column_id)?,
+    };
     let values = wire::property_values(input.get("propertyValues").unwrap_or(&json!({})))?;
     let tags = array(input,"tags");
     let subtasks = array(input,"subtasks");

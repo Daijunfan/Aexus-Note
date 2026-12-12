@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import { enableNativeAuth, request } from '../../api';
+import { enableNativeAuth, request, unlockNoteWithNativeAuth } from '../../api';
 import type { NativeAuthStatus } from '../../api';
+import type { NoteUnlockActions } from './LockedNoteGate';
 import type { RecoverAccess } from './useNoteSession';
 import { withWorkspaceWriteBarrier } from '../../store';
 import { message } from '../common/models';
@@ -41,9 +42,8 @@ export function useNotePassword({ auth, useBiometrics, refresh, onError, recover
     }).catch((failure: unknown) => { if (current === epoch.current) onError(message(failure)); });
   };
 
-  const submitPassword = async (value: string, options: { oldPassword: string; hint: string }) => {
-    if (!password) return;
-    const operation = password;
+  const submitPassword = async (value: string, options: { oldPassword: string; hint: string }, operation = password) => {
+    if (!operation) return;
     if (operation.mode === 'unlock') {
       const recovery = recoverAccess(operation.id, { kind: 'password', password: value });
       if (recovery) return recovery;
@@ -82,8 +82,23 @@ export function useNotePassword({ auth, useBiometrics, refresh, onError, recover
     });
   };
 
+  const unlock: NoteUnlockActions = {
+    passwordHint: master.hint,
+    onUnlock: (id, value) => submitPassword(value, { oldPassword: '', hint: '' }, { mode: 'unlock', id }),
+    nativeAuthLabel: auth?.method === 'windowsHello' ? 'Windows Hello' : 'Touch ID',
+    onNativeUnlock: useBiometrics && auth?.available && auth.enabled ? async id => {
+      const reason = t('在 Aexus-Note 中解锁此笔记', 'Unlock this note in Aexus-Note');
+      const current = epoch.current;
+      await (recoverAccess(id, { kind: 'native', reason }) ?? withWorkspaceWriteBarrier(async () => {
+        if (current !== epoch.current) return;
+        await unlockNoteWithNativeAuth(id, reason);
+        if (current === epoch.current) refresh();
+      }));
+    } : undefined,
+  };
+
   return {
-    password, master, submitPassword,
+    password, master, submitPassword, unlock,
     setPassword: (action: NotePrompt | null) => { if (action) prepare(action); else show(null); },
     openMasterPassword: () => prepare('master'),
   };

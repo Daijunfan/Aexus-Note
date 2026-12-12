@@ -63,90 +63,70 @@ export function parentKey(entry: TreeEntry): string | null {
   return entry.parent ? itemKey(entry.parent.kind, entry.parent.id) : entry.folderId ? itemKey('folder', entry.folderId) : null;
 }
 
-export function projectTree(data: LibraryData, expanded: ReadonlySet<string>, query: string): TreeRow[] {
-  const needle = query.trim().toLocaleLowerCase();
-  const folders = data.folders.filter(folder => folder.id !== data.defaultFolderId);
-  const folderById = new Map(folders.map(folder => [folder.id, folder]));
-  const pageByKey = new Map(data.entries.map(entry => [itemKey(entry.kind, entry.id), entry]));
-  const children = new Map<string | null, TreeEntry[]>();
-  for (const entry of data.entries) {
-    if (entry.isDeleted) continue;
-    const key = entry.parent && pageByKey.has(itemKey(entry.parent.kind, entry.parent.id))
-      ? itemKey(entry.parent.kind, entry.parent.id)
-      : entry.folderId && folderById.has(entry.folderId) ? itemKey('folder', entry.folderId) : null;
-    const group = children.get(key) ?? [];
-    group.push(entry);
-    children.set(key, group);
-  }
-  const folderChildren = new Map<string | null, SidebarFolder[]>();
-  for (const folder of folders) {
-    const key = folder.parentId && folderById.has(folder.parentId) ? itemKey('folder', folder.parentId) : null;
-    const group = folderChildren.get(key) ?? [];
-    group.push(folder);
-    folderChildren.set(key, group);
-  }
-  const compare = (a: { sortOrder: number }, b: { sortOrder: number }) => a.sortOrder - b.sortOrder;
-  children.forEach(group => group.sort(compare));
-  folderChildren.forEach(group => group.sort(compare));
-  const visible = new Set<string>();
-  if (needle) {
-    const addAncestors = (key: string) => {
-      const visited = new Set<string>();
-      let current: string | null = key;
-      while (current && !visited.has(current)) {
-        visible.add(current);
-        visited.add(current);
-        if (current.startsWith('folder:')) {
-          const folder = folderById.get(current.slice(7));
-          current = folder?.parentId ? itemKey('folder', folder.parentId) : null;
-        } else {
-          const entry = pageByKey.get(current);
-          current = entry ? parentKey(entry) : null;
-        }
-      }
-    };
-    for (const folder of folders) if (folder.name.toLocaleLowerCase().includes(needle)) addAncestors(itemKey('folder', folder.id));
-    for (const entry of data.entries) if (!entry.isDeleted && entry.title.toLocaleLowerCase().includes(needle)) addAncestors(itemKey(entry.kind, entry.id));
-  }
-  const result: TreeRow[] = [];
-  const visited = new Set<string>();
-  const appendChildren = (parent: string | null, depth: number) => {
-    for (const folder of folderChildren.get(parent) ?? []) {
-      const key = itemKey('folder', folder.id);
-      if (visited.has(key) || (needle && !visible.has(key))) continue;
-      visited.add(key);
-      const hasChildren = (folderChildren.get(key)?.length ?? 0) + (children.get(key)?.length ?? 0) > 0;
-      result.push({ key, id: folder.id, kind: 'folder', title: folder.name, icon: folder.icon, depth, parentKey: parent, hasChildren, isLocked: false });
-      if (expanded.has(key) || needle) appendChildren(key, depth + 1);
-    }
-    for (const entry of children.get(parent) ?? []) {
-      const key = itemKey(entry.kind, entry.id);
-      if (visited.has(key) || (needle && !visible.has(key))) continue;
-      visited.add(key);
-      const hasChildren = (children.get(key)?.length ?? 0) > 0;
-      result.push({ key, id: entry.id, kind: entry.kind, title: entry.title, icon: entry.icon, depth, parentKey: parent, hasChildren, isLocked: entry.isLocked });
-      if (expanded.has(key) || needle) appendChildren(key, depth + 1);
-    }
+/** Build the ordered sibling lists once per snapshot. Toggling a branch and
+ * filtering reuse the same parent links as reveal and drag/drop. */
+export function indexTree(data: LibraryData) {
+  const folders = new Map(data.folders.filter(f => f.id !== data.defaultFolderId).map(f => [f.id, f]));
+  const entries = new Map(data.entries.filter(e => !e.isDeleted).map(e => [itemKey(e.kind, e.id), e]));
+  const children = new Map<string | null, TreeRow[]>();
+  const parents = new Map<string, string>();
+  const add = (row: TreeRow) => {
+    const group = children.get(row.parentKey);
+    if (group) group.push(row);
+    else children.set(row.parentKey, [row]);
+    if (row.parentKey) parents.set(row.key, row.parentKey);
   };
-  appendChildren(null, 0);
-  return result;
-}
-
-export function canDrop(data: LibraryData, source: TreeRow, target: TreeRow | null): boolean {
-  if (!target) return true;
-  if (source.key === target.key || (source.kind === 'folder' && target.kind !== 'folder')) return false;
-  const seen = new Set<string>();
-  let key: string | null = target.key;
-  while (key && !seen.has(key)) {
-    if (key === source.key) return false;
-    seen.add(key);
-    if (key.startsWith('folder:')) {
-      const folder = data.folders.find(item => itemKey('folder', item.id) === key);
-      key = folder?.parentId ? itemKey('folder', folder.parentId) : null;
-    } else {
-      const entry = data.entries.find(item => itemKey(item.kind, item.id) === key);
-      key = entry ? parentKey(entry) : null;
+  const folderKey = (id: string | null) => id && folders.has(id) ? itemKey('folder', id) : null;
+  const byOrder = (a: { sortOrder: number }, b: { sortOrder: number }) => a.sortOrder - b.sortOrder;
+  for (const folder of [...folders.values()].sort(byOrder)) {
+    add({ key: itemKey('folder', folder.id), id: folder.id, kind: 'folder', title: folder.name,
+      icon: folder.icon, parentKey: folderKey(folder.parentId), isLocked: false, depth: 0, hasChildren: false });
+  }
+  for (const entry of [...entries.values()].sort(byOrder)) {
+    const { id, kind, title, icon, isLocked, parent } = entry;
+    const key = parent && itemKey(parent.kind, parent.id);
+    add({ key: itemKey(kind, id), id, kind, title, icon, isLocked, depth: 0, hasChildren: false,
+      parentKey: key && entries.has(key) ? key : folderKey(entry.folderId) });
+  }
+  const ancestorsOf = (key: string) => {
+    const result = new Set<string>();
+    for (let id = parents.get(key); id && id !== key && !result.has(id); id = parents.get(id)) result.add(id);
+    return result;
+  };
+  // A row has one parent. Cycles have no root, so traversal cannot enter them.
+  const ordered: TreeRow[] = [];
+  function visit(parent: string | null, depth: number) {
+    for (const row of children.get(parent) ?? []) {
+      row.depth = depth;
+      row.hasChildren = children.has(row.key);
+      ordered.push(row);
+      if (row.hasChildren) visit(row.key, depth + 1);
     }
   }
-  return true;
+  visit(null, 0);
+  function project(expanded: ReadonlySet<string>, query: string) {
+    const needle = query.trim().toLocaleLowerCase();
+    if (needle) {
+      const visible = new Set<string>();
+      for (const row of ordered) {
+        if (!row.title.toLocaleLowerCase().includes(needle)) continue;
+        visible.add(row.key);
+        for (const key of ancestorsOf(row.key)) visible.add(key);
+      }
+      return ordered.filter(row => visible.has(row.key));
+    }
+    if (!parents.size) return ordered;
+    let depth = 0;
+    return ordered.filter(row => {
+      if (row.depth > depth) return false;
+      depth = row.depth + Number(row.hasChildren && expanded.has(row.key));
+      return true;
+    });
+  }
+  function canDrop(source: TreeRow, target: TreeRow | null) {
+    if (!target) return true;
+    return source.key !== target.key && (source.kind !== 'folder' || target.kind === 'folder')
+      && !ancestorsOf(target.key).has(source.key);
+  }
+  return { entries, folders, ancestorsOf, canDrop, hasChildren: (key: string) => children.has(key), project };
 }

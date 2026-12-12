@@ -106,7 +106,7 @@ export function useAttachmentViewData(revision: number) {
     const ticket = ++sequence.current;
     verified.current = null;
     setSnapshot(previous => ({ rows: previous.rows, pending: true }));
-    void Promise.all([request('attachment.list'), request('catalog.snapshot')]).then(([files, catalog]) => {
+    void Promise.all([request('attachment.list'), request('catalog.snapshot', { projection: 'sidebar' })]).then(([files, catalog]) => {
       if (!live.current || sequence.current !== ticket) return;
       current.current = project(files, catalog, current.current, () => ++nextToken.current);
       verified.current = revision;

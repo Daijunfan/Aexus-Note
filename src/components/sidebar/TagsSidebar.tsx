@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { FolderCog, Hash, MoreHorizontal, Pencil, Plus, Search, Tag, Trash2, X } from 'lucide-react';
+import { CirclePlus, FolderCog, Hash, MoreHorizontal, Pencil, Plus, Search, Trash2, X } from 'lucide-react';
 import { request } from '../../api';
 import { formatForDisplay } from '../common/formulaDisplay';
 import type { SidebarProps } from './props';
@@ -21,14 +21,13 @@ export function TagsSidebar({ selectedId, revision, defaultSort = 'dateEdited', 
   const [selectedTags, setSelectedTags] = useState<Set<string>>(() => new Set(viewState?.selectedTags ?? []));
   const [selectedFolderId, setSelectedFolderId] = useState<string | null>(viewState?.selectedFolderId ?? null);
   const [query, setQuery] = useState(viewState?.query ?? '');
-  const viewCallback = useRef(onViewStateChange); viewCallback.current = onViewStateChange;
-  const viewKey = JSON.stringify({ selectedTags: [...selectedTags], selectedFolderId, query });
-  useEffect(() => { viewCallback.current?.(JSON.parse(viewKey) as TagsSidebarViewState); }, [viewKey]);
+  useEffect(() => {
+    onViewStateChange?.({ selectedTags: [...selectedTags], selectedFolderId, query });
+  }, [selectedTags, selectedFolderId, query, onViewStateChange]);
   const [epoch, setEpoch] = useState(0);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
-  const visibleCallback = useRef(onVisibleNotesChange); visibleCallback.current = onVisibleNotesChange;
   const selectCallback = useRef(onSelect); selectCallback.current = onSelect;
   const [error, setError] = useState<string | null>(null);
   const [menu, setMenu] = useState<{ anchor: MenuAnchor; items: SidebarMenuItem[] } | null>(null);
@@ -53,7 +52,7 @@ export function TagsSidebar({ selectedId, revision, defaultSort = 'dateEdited', 
   useEffect(() => {
     let active = true;
     setLoading(true);
-    void Promise.all([sidebarApi.loadTags(), sidebarApi.loadSmartFolders(), sidebarApi.loadNotes({ sort: defaultSort, direction: sortDirection })])
+    void Promise.all([sidebarApi.loadTags(), sidebarApi.loadSmartFolders(), sidebarApi.loadNotes({ projection: 'sidebar', sort: defaultSort, direction: sortDirection })])
       .then(async ([nextTags, nextFolders, nextNotes]) => {
         if (!active || !isCurrent()) return;
         const results = await Promise.allSettled(nextFolders.map(async folder => [folder.id, await sidebarApi.evaluateSmartFolder(folder.id)] as const));
@@ -106,10 +105,9 @@ export function TagsSidebar({ selectedId, revision, defaultSort = 'dateEdited', 
     else if (selectedId !== null) selectCallback.current('', 'none');
   }, [hasFilters, loading, matches, selectedFolderId, filteredNotes, selectedId, error, isCurrent]);
 
-  const visibleIdsKey = JSON.stringify(filteredNotes.map(note => note.id));
   useEffect(() => {
-    if (isCurrent() && !loading && !error && (!selectedFolderId || matches.has(selectedFolderId))) visibleCallback.current?.(JSON.parse(visibleIdsKey) as string[]);
-  }, [loading, error, selectedFolderId, matches, visibleIdsKey]);
+    if (isCurrent() && !loading && !error && (!selectedFolderId || matches.has(selectedFolderId))) onVisibleNotesChange?.(filteredNotes.map(note => note.id));
+  }, [loading, error, selectedFolderId, matches, filteredNotes, isCurrent, onVisibleNotesChange]);
 
   const transaction = async (action: () => Promise<void>) => {
     if (!isCurrent()) return;
@@ -147,23 +145,23 @@ export function TagsSidebar({ selectedId, revision, defaultSort = 'dateEdited', 
     }).catch(report); } },
   ];
   const filterTitle = [selectedFolder?.name, ...[...selectedTags].sort().map(tag => '#' + tag)].filter(Boolean).join(' · ');
-  return <section className="ax-sidebar-panel ax-tags-sidebar" aria-label={l('标签与智能文件夹', 'Tags & Smart Folders')}>
+  return <section className="ax-sidebar-panel ax-tags-sidebar" data-tag-filter={selectedTags.size > 0 || undefined} aria-label={l('标签与智能文件夹', 'Tags & Smart Folders')}>
     <header className="ax-sidebar-header ax-sidebar-tall-header"><h2>{l('标签与智能文件夹', 'Tags & Smart Folders')}</h2>
       <button type="button" className="ax-sidebar-icon-button" disabled={busy} aria-label={l('新建智能文件夹', 'New Smart Folder')} onClick={() => setSmartEditor({})}><Plus size={16} /></button></header>
     <div className="ax-sidebar-hairline" />
     {error && <div className="ax-sidebar-error" role="alert"><span>{error}</span><button type="button" onClick={() => setEpoch(value => value + 1)}>{l('重试', 'Retry')}</button></div>}
     <div className="ax-tag-scroll"><h3>{l('智能文件夹', 'Smart Folders')}</h3>
-      {!loading && folders.length === 0 && <button type="button" className="ax-tag-create" onClick={() => setSmartEditor({})}><Plus size={13} />{l('新建智能文件夹…', 'New Smart Folder…')}</button>}
+      {!loading && folders.length === 0 && <button type="button" className="ax-tag-create" onClick={() => setSmartEditor({})}><CirclePlus size={14} />{l('新建智能文件夹…', 'New Smart Folder…')}</button>}
       {folders.map(folder => <div className="ax-tag-row" key={folder.id}><button type="button" className={selectedFolderId === folder.id ? 'is-selected' : undefined} onClick={() => toggleFolder(folder.id)}><FolderCog size={15} /><span>{folder.name}</span>{matches.has(folder.id) && <span className="ax-sidebar-count">{matches.get(folder.id)?.length}</span>}</button>
         <button type="button" className="ax-tag-more" aria-label={l('智能文件夹操作：', 'Smart folder actions: ') + folder.name} onClick={event => setMenu({ anchor: anchorAt(event.currentTarget, true), items: folderMenu(folder) })}><MoreHorizontal size={13} /></button></div>)}
       <h3 className="ax-tag-section-title">{l('标签', 'Tags')}</h3>
       {tags.length > 0 ? <><label className="ax-sidebar-search ax-tag-search"><Search size={13} /><input placeholder={l('查找标签', 'Find tags')} aria-label={l('查找标签', 'Find tags')} value={query} onChange={event => setQuery(event.currentTarget.value)}
-        onKeyDown={event => { if (event.nativeEvent.isComposing) return; if (event.key === 'Escape' && query) { event.preventDefault(); setQuery(''); } else if (event.key === 'Enter' && matchingTags[0]) { event.preventDefault(); toggleTag(matchingTags[0].tag); } }} />
+        onKeyDown={event => { if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return; if (event.key === 'Escape' && query) { event.preventDefault(); setQuery(''); } else if (event.key === 'Enter' && matchingTags[0]) { event.preventDefault(); toggleTag(matchingTags[0].tag); } }} />
         {query && <button type="button" aria-label={l('清除标签搜索', 'Clear tag search')} onClick={() => setQuery('')}><X size={12} /></button>}</label>
         {matchingTags.map(tag => <div className="ax-tag-row" key={tag.tag}><button type="button" className={selectedTags.has(tag.tag) ? 'is-selected' : undefined} aria-pressed={selectedTags.has(tag.tag)} onClick={() => toggleTag(tag.tag)}><Hash size={15} /><span>{tag.tag}</span><span className="ax-sidebar-count">{tag.count}</span></button>
           <button type="button" className="ax-tag-more" aria-label={l('标签操作：#', 'Tag actions: #') + tag.tag} onClick={event => setMenu({ anchor: anchorAt(event.currentTarget, true), items: tagMenu(tag.tag) })}><MoreHorizontal size={13} /></button></div>)}
         {matchingTags.length === 0 && <p className="ax-sidebar-hint">{l('没有匹配的标签。', 'No matching tags.')}</p>}</>
-        : !loading && <p className="ax-sidebar-hint"><Tag size={14} />{l('在笔记中添加 #标签，即可在这里筛选。', 'Add #tags in your notes to filter them here.')}</p>}
+        : !loading && <p className="ax-sidebar-hint">{l('在笔记中添加 #标签，即可在这里筛选。', 'Add #tags in your notes to filter them here.')}</p>}
     </div>
     {hasFilters && <><div className="ax-sidebar-hairline" /><div className="ax-tag-results"><header><div><strong>{l(filteredNotes.length + ' 条匹配笔记', filteredNotes.length + ' Matching Notes')}</strong><span title={filterTitle}>{filterTitle}</span></div><button type="button" onClick={() => { setSelectedTags(new Set()); setSelectedFolderId(null); setQuery(''); }}>{l('清除', 'Clear')}</button></header>
       <div className="ax-tag-result-list">{filteredNotes.map(note => <button type="button" key={note.id} className={note.id === selectedId ? 'is-selected' : undefined} onClick={() => onSelect(note.id, 'notes')}><NoteTextSymbol size={14} /><span>{formatForDisplay(note.title) || l('未命名笔记', 'Untitled Note')}</span></button>)}

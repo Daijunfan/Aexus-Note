@@ -7,6 +7,8 @@ struct DataChanged<'a> {
     operation: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source_window: Option<&'a str>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     revoked_note_ids: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -41,8 +43,9 @@ fn take_revocations(app: &AppHandle) -> Vec<String> {
     core.take_revoked_note_ids()
 }
 
-fn emit_change(app: &AppHandle, change: DataChanged<'_>) {
-    if let Err(error) = app.emit("aexus://data-changed", change) {
+fn emit_change(app: &AppHandle, change: DataChanged<'_>) -> bool {
+    let delivery = app.emit("aexus://data-changed", change);
+    if let Err(error) = &delivery {
         // Persistence has already committed. Never turn notification failure into a retryable write.
         eprintln!("Unable to deliver workspace invalidation: {error}");
     }
@@ -51,6 +54,19 @@ fn emit_change(app: &AppHandle, change: DataChanged<'_>) {
         app.try_state::<crate::routing::Store>(),
     ) {
         speech.cancel_invalid(&store);
+    }
+    delivery.is_ok()
+}
+
+pub(crate) fn note_updated(app: &AppHandle, id: &str, source_window: &str, projection: crate::routing::Projection) {
+    let revoked_note_ids = take_revocations(app);
+    let isolated = revoked_note_ids.is_empty();
+    let delivered = emit_change(app, DataChanged {
+        operation: "note.update", id: Some(id), source_window: Some(source_window),
+        revoked_note_ids, purged_note_ids: None,
+    });
+    if delivered && isolated {
+        app.state::<crate::session_monitor::SessionMonitor>().note_published(projection);
     }
 }
 
@@ -65,7 +81,9 @@ pub(crate) fn changed_with_purged(
     purged_note_ids: Option<Vec<String>>,
 ) {
     let purged_note_ids = if is_purge_operation(operation) { purged_note_ids } else { None };
-    emit_change(app, DataChanged { operation, id, revoked_note_ids: take_revocations(app), purged_note_ids });
+    emit_change(app, DataChanged {
+        operation, id, source_window: None, revoked_note_ids: take_revocations(app), purged_note_ids,
+    });
 }
 
 /// Cover requests that failed before a revision bump and native services that
@@ -73,12 +91,16 @@ pub(crate) fn changed_with_purged(
 pub(crate) fn pending_revocations(app: &AppHandle) {
     let revoked_note_ids = take_revocations(app);
     if !revoked_note_ids.is_empty() {
-        emit_change(app, DataChanged { operation: "session.refresh", id: None, revoked_note_ids, purged_note_ids: None });
+        emit_change(app, DataChanged {
+            operation: "session.refresh", id: None, source_window: None, revoked_note_ids, purged_note_ids: None,
+        });
     }
 }
 
 pub(crate) fn store_replaced(app: &AppHandle, operation: &str) {
-    let change = DataChanged { operation, id: None, revoked_note_ids: Vec::new(), purged_note_ids: None };
+    let change = DataChanged {
+        operation, id: None, source_window: None, revoked_note_ids: Vec::new(), purged_note_ids: None,
+    };
     if let Err(error) = app.emit("aexus://store-replaced", change) {
         eprintln!("Unable to deliver workspace replacement: {error}");
     }

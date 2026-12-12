@@ -33,7 +33,7 @@
 .ax-file-tabs button:active,.ax-file-empty button:active { transform:scale(.97); }
 .ax-file-empty { flex:1; min-height:0; overflow:auto; display:grid; place-items:center; padding:20px; }
 .ax-file-empty .ax-empty-state {
-  height:auto; padding:34px; background:var(--aexus-card); border-radius:18px;
+  height:auto; min-height:0; width:min(408px,100%); padding:34px; background:var(--aexus-card); border-radius:18px;
   box-shadow:0 5px 14px #0000000f,inset 0 0 0 .85px var(--aexus-hairline);
 }
 .ax-file-empty .ax-empty-icon {

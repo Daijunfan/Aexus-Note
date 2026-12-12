@@ -243,7 +243,7 @@ export const padCases = [
         t.assert(bounds?.width > 0 && bounds.height > 0, 'Bound Draw.io vertex has no rendered hit area');
         await fresh.mouse.click(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
       } finally { await shape.dispose(); }
-      const pill = fresh.locator('.pad-binding-title');
+      const pill = fresh.locator('.pad-binding-label');
       await pill.waitFor();
       const selected = await frame.evaluate(() => {
         const bridge = window.AexusDrawioBridge, cell = bridge.ui.editor.graph.getSelectionCell();
@@ -253,12 +253,12 @@ export const padCases = [
         'Click did not select the original bound Draw.io vertex');
       await frame.locator('.geDiagramContainer').getByText('Locked Note', { exact: true }).first().waitFor();
       t.evidence('masked_vertex_selection', { ...selected, pageId: binding.pageId, projectedLabel: projected.value });
-      await pill.click();
+      await fresh.locator('.pad-binding-pill').getByRole('button', { name: '编辑笔记', exact: true }).click();
     });
-    const split = fresh.locator('.pad-split-pane'), gate = split.locator('form.pad-note-unlock-card');
+    const split = fresh.locator('.pad-split-pane'), gate = split.locator('form.ax-note-unlock-card');
     await gate.getByRole('heading', { name: '已锁定笔记', exact: true }).waitFor();
     await gate.locator('input[type="password"][aria-label="笔记密码"]').waitFor();
-    const visible = [await split.innerText(), await frame.locator('body').innerText(), await fresh.locator('.pad-binding-title').innerText()];
+    const visible = [await split.innerText(), await frame.locator('body').innerText(), await fresh.locator('.pad-binding-label').innerText()];
     t.assert(visible.every(text => !text.includes(note.title) && !text.includes(secret)) &&
       !JSON.stringify(await t.rpc('note.get', { id: note.id })).includes(secret), 'Locked linked title/body leaked in Pad, or the body leaked through RPC');
     t.assert(await split.locator('.ax-editor-prosemirror').count() === 0, 'Locked Pad note retained an active editor');
@@ -271,5 +271,83 @@ export const padCases = [
     t.assert(retained.id === note.id && !retained.isDeleted && retained.isLocked, 'Unbinding ordinary Notes note deleted or unlocked it');
     t.evidence('binding_and_retained_note', { originalBindings: bindings, retainedNote: retained });
     t.result.scope = 'Existing Notes binding, real split editor persistence, password lock Pad mask, non-destructive unbind. No biometric or detached-note deletion claim.';
+  }},
+  { id: 'P07', title: 'New draft survives an older XML to DSL projection finishing late', async run(t) {
+    const { page, id } = await newPad(t);
+    const editor = await codePanel(t, page);
+    const before = await canvas(t, id);
+    const draft = source(t, '新输入');
+    const refresh = page.getByRole('button', { name: '刷新画布代码', exact: true });
+    await t.until(() => refresh.isEnabled(), Boolean, 'Initial projection never settled');
+    let release, held = false, returned = false;
+    const resumed = new Promise(resolve => { release = resolve; });
+    const holdFormat = async route => {
+      const req = route.request();
+      if (req.method() !== 'POST' || req.postDataJSON().operation !== 'canvas.dsl.format') {
+        await route.continue(); return;
+      }
+      // Delay the real response. Never manufacture a successful projection.
+      const response = await route.fetch();
+      held = true;
+      await resumed;
+      await route.fulfill({ response });
+      returned = true;
+    };
+    await page.route('**/__aexus_rpc', holdFormat);
+    try {
+      await t.action('Edit the source while the previous canvas formatting response is pending', async () => {
+        await refresh.click();
+        await t.until(async () => held, Boolean, 'The real formatter was never called');
+        await editor.fill(draft);
+        release();
+        await t.until(async () => returned, Boolean, 'The real formatting result never reached the browser');
+        await t.until(() => page.getByRole('button', { name: '应用到画布', exact: true }).isEnabled(),
+          Boolean, 'The new draft was lost or not validated');
+        t.assert(await editor.inputValue() === draft, 'Late formatter overwrote the user draft');
+        t.assert(await page.locator('.pad-dirty-dot').isVisible(), 'Late formatter cleared the dirty flag');
+        const after = await canvas(t, id);
+        t.assert(before.xmlContent === after.xmlContent, 'An unapplied draft mutated the canvas');
+        t.evidence('delayed_real_projection', { held, returned, retained: true });
+      });
+    } finally {
+      release();
+      await page.unroute('**/__aexus_rpc', holdFormat);
+    }
+  }},
+  { id: 'P08', title: 'Create in a Pad folder, switch tools and convert the current note', async run(t) {
+    const title = t.prefix + '-source';
+    const note = await t.rpc('note.create', { title, text: title + '\nSource content' });
+    const page = await t.reloadNote(note.id, title);
+    await page.locator('.ax-activity-rail').getByRole('button', { name: /^Pad ·/ }).click();
+    const library = page.locator('.pad-library');
+    const rename = async value => {
+      const field = library.getByRole('textbox', { name: '名称' });
+      await field.fill(value);
+      t.assert(await field.inputValue() === value, 'Pad initialization interrupted the inline edit');
+      await field.press('Enter'); await field.waitFor({ state: 'hidden' });
+    };
+    await t.action('Create a folder and a blank Pad with the two direct sidebar buttons', async () => {
+      await t.clickVisibleCenter(page, library.getByRole('button', { name: '新建文件夹', exact: true }));
+      await rename(t.prefix);
+      await t.clickVisibleCenter(page, library.getByRole('button', { name: '新建画板', exact: true }));
+      await rename(t.prefix + '-canvas');
+    });
+    const folder = (await t.rpc('canvas.folder.list')).find(value => value.name === t.prefix);
+    const created = await canvas(t, await t.selected(page));
+    t.assert(folder && created.padFolderId === folder.id && created.title === t.prefix + '-canvas', 'Inline rename or parent folder was not persisted');
+    await padReady(t, page, created.title);
+    const tools = page.getByRole('toolbar', { name: '画布工具' });
+    await tools.getByRole('button', { name: '平移', exact: true }).click();
+    await t.until(() => tools.locator('.pad-dock-modes').getAttribute('data-tool'), value => value === 'pan', 'Pan mode was not selected');
+    await tools.getByRole('button', { name: '选择', exact: true }).click();
+    await t.until(() => tools.locator('.pad-dock-modes').getAttribute('data-tool'), value => value === 'select', 'Select mode was not restored');
+    await t.action('Convert the previously selected Note using Pad Options', async () => {
+      await library.getByRole('button', { name: '画板选项' }).click();
+      await page.getByRole('menuitem', { name: '将「' + title + '」转为画板', exact: true }).click();
+    });
+    const compiled = await t.until(() => t.selected(page), id => id && id !== created.id, 'Converted diagram did not open');
+    const bindings = await t.rpc('canvas.binding.list', { diagramId: compiled });
+    t.assert(bindings.some(value => value.noteId === note.id), 'New Pad did not preserve its source note binding');
+    t.evidence('pad_sidebar', { folder: folder.id, created: created.id, compiled });
   }},
 ];

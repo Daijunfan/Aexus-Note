@@ -107,7 +107,7 @@ export function HistorySection({ noteId, revision, currentText, language, t, onC
         : history.value.slice(0, 12).map((version) => {
           const isExpanded = expanded.has(version.id);
           const state = diffs[version.id];
-          const difference = state?.result && state.text !== currentText ? textDiff(version.plainText, currentText) : state?.result;
+          const difference = isExpanded && state?.result && state.text !== currentText ? textDiff(version.plainText, currentText) : state?.result;
           return <article className="ax-inspector-version" key={version.id}>
             <div className="ax-inspector-version-toolbar">
               <time dateTime={new Date(version.createdAt * 1000).toISOString()}

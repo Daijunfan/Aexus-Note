@@ -1,3 +1,5 @@
+import type { Dispatch, SetStateAction } from 'react';
+import type { LibraryData } from './model';
 import type { WorkspaceSection } from '../../types';
 
 export interface SidebarFilter {
@@ -6,6 +8,8 @@ export interface SidebarFilter {
 }
 export interface SidebarCreationDestination { folderId?: string; parent?: { kind: 'notes' | 'notion'; id: string } | null }
 export interface SidebarProps {
+  library: LibraryData;
+  onLibraryChange: Dispatch<SetStateAction<LibraryData>>;
   section: WorkspaceSection;
   selectedId: string | null;
   attachmentKind?: string | null;

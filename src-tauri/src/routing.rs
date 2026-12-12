@@ -9,9 +9,16 @@ pub(crate) struct Store(
     Option<u64>,
 );
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Projection {
+    pub(crate) generation: u64,
+    pub(crate) revision: u64,
+}
+
 pub(crate) struct Execution {
     pub(crate) result: Result<Value, String>,
     pub(crate) projection_changed: bool,
+    pub(crate) note_update: Option<Projection>,
 }
 
 impl Store {
@@ -46,6 +53,7 @@ impl Store {
             return Execution {
                 result: aexus_note_canvas::execute(operation, payload),
                 projection_changed: false,
+                note_update: None,
             };
         }
         if matches!(operation, "attachment.reindex" | "attachment.ocr.index") {
@@ -63,7 +71,7 @@ impl Store {
             let after = self.projection_revision();
             let projection_changed = before.zip(after).is_some_and(|(before, after)| before != after)
                 || (result.is_ok() && aexus_note_core::operation_changes_projection(operation));
-            return Execution { result, projection_changed };
+            return Execution { result, projection_changed, note_update: None };
         }
         self.execute_core_observed(operation, payload)
     }
@@ -82,12 +90,13 @@ impl Store {
             Err(_) => return Execution {
                 result: Err("The workspace session is unavailable after a failed operation.".to_owned()),
                 projection_changed: false,
+                note_update: None,
             },
         };
         // Checking after taking the same mutex as activation closes the race
         // between queueing a worker and its eventual write to a reused ID.
         if let Err(error) = self.require_current() {
-            return Execution { result: Err(error), projection_changed: false };
+            return Execution { result: Err(error), projection_changed: false, note_update: None };
         }
         let before = store.projection_revision();
         let result = store.execute(operation, payload).map_err(|error| {
@@ -102,8 +111,14 @@ impl Store {
         if result.is_ok() && matches!(operation, "backup.restore" | "database.import") {
             self.advance_generation();
         }
-        let projection_changed = store.projection_revision() != before
+        let revision = store.projection_revision();
+        let projection_changed = revision != before
             || (result.is_ok() && aexus_note_core::operation_changes_projection(operation));
-        Execution { result, projection_changed }
+        // Capture both numbers under the core lock. A separate session or external
+        // change observed by execute advances the revision an additional time.
+        let note_update = (operation == "note.update" && result.is_ok()
+            && before.checked_add(1) == Some(revision))
+            .then(|| Projection { generation: self.generation(), revision });
+        Execution { result, projection_changed, note_update }
     }
 }

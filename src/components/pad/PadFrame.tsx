@@ -3,7 +3,7 @@ import { createDrawioBridge, getDrawioEntryUrl } from '../../api/drawio';
 import type { PadController } from './PadController';
 import { useWorkspaceStore } from '../../store';
 
-export function PadFrame({ controller }: { controller: PadController }) {
+export function PadFrame({ controller, ready }: { controller: PadController; ready: boolean }) {
   const frame = useRef<HTMLIFrameElement>(null);
   const [source] = useState(() => getDrawioEntryUrl({ language: controller.options.language, dark: controller.options.dark }));
   useLayoutEffect(() => {
@@ -27,5 +27,5 @@ export function PadFrame({ controller }: { controller: PadController }) {
       bridge.dispose();
     };
   }, [controller]);
-  return <iframe ref={frame} className="pad-drawio-frame" data-workspace-focus="canvas" src={source} title={controller.options.language === 'zh' ? 'Pad 离线画布' : 'Pad offline canvas'} allow="clipboard-read; clipboard-write" onError={() => controller.report('The offline canvas frame failed to load.')} />;
+  return <iframe ref={frame} className="pad-drawio-frame" inert={!ready} data-workspace-focus="canvas" src={source} title={controller.options.language === 'zh' ? 'Pad 离线画布' : 'Pad offline canvas'} allow="clipboard-read; clipboard-write" onError={() => controller.report('The offline canvas frame failed to load.')} />;
 }

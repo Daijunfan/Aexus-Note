@@ -31,15 +31,20 @@ pub(super) fn evaluate(node:&Expr,now:f64,lookup:&mut dyn FnMut(&str)->ResultVal
             if matches!(condition,ResultValue::Error(_)){return condition;}
             evaluate(if condition.truthy(){positive}else{negative},now,lookup,depth+1)
         }
-        Expr::Binary(operator,left,right)=>{
-            let left=evaluate(left,now,lookup,depth+1);
-            if matches!(left,ResultValue::Error(_)){return left;}
-            if operator=="&&"&&!left.truthy(){return ResultValue::Boolean(false);}
-            if operator=="||"&&left.truthy(){return ResultValue::Boolean(true);}
-            let right=evaluate(right,now,lookup,depth+1);
-            if matches!(right,ResultValue::Error(_)){return right;}
-            if operator=="&&"||operator=="||"{return ResultValue::Boolean(right.truthy());}
-            binary(operator,&left,&right)
+        Expr::Binary(left,tail)=>{
+            // Preserve the depth budget and evaluation order of the original
+            // left-associated tree without recursively walking its left spine.
+            let mut value=evaluate(left,now,lookup,depth+tail.len());
+            for (index,(operator,right)) in tail.iter().enumerate(){
+                if matches!(value,ResultValue::Error(_)){return value;}
+                if operator=="&&"&&!value.truthy(){return ResultValue::Boolean(false);}
+                if operator=="||"&&value.truthy(){return ResultValue::Boolean(true);}
+                let rhs=evaluate(right,now,lookup,depth+tail.len()-index);
+                if matches!(rhs,ResultValue::Error(_)){return rhs;}
+                value=if operator=="&&"||operator=="||"{ResultValue::Boolean(rhs.truthy())}
+                    else{binary(operator,&value,&rhs)};
+            }
+            value
         }
         Expr::Call(name,args)=>call(name,args,now,lookup,depth+1)
     }

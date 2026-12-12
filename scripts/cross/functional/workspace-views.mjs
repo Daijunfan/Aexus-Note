@@ -22,7 +22,7 @@ export const workspaceViewCases = [
     await t.until(() => database(t, id), value => value.advancedConfig.timelineScale === 'day', 'Timeline day scale was not saved');
     const bar = page.locator('.ax-timeline-bar').filter({ hasText: title });
     const dayScale = page.locator('.ax-timeline-scale-tabs').getByRole('button', { name: '天', exact: true, pressed: true });
-    await dayScale.click({ trial: true }); await bar.click({ trial: true });
+    await dayScale.waitFor({ state: 'visible' }); await bar.waitFor({ state: 'visible' });
     const column = await page.locator('.ax-timeline-column').first().boundingBox();
     t.assert(column && column.width > 0, 'Actual Timeline date column has no width');
     const move = await t.action('Drag actual Timeline bar by two rendered date columns', () => dragPointer(page, bar, 2 * column.width));
@@ -86,9 +86,9 @@ export const workspaceViewCases = [
   { id: 'W09', title: 'Pages block edits and Convert to Note', async run(t) {
     const page = await t.newPage(); await t.navigate(page, 'pages', null);
     const before = new Set(array(await t.rpc('pages.list', { includeTemplates: false })).map(value => value.id));
-    await t.action('Create actual block Page from the Pages home create menu', async () => {
-      await page.getByRole('button', { name: '创建页面或数据库', exact: true }).click();
-      await page.getByRole('menuitem', { name: '新建页面', exact: true }).click();
+    await t.action('Create actual block Page from the Page Tools menu', async () => {
+      await t.clickVisibleCenter(page, page.getByRole('button', { name: '页面工具', exact: true }));
+      await t.clickVisibleCenter(page, page.getByRole('menuitem', { name: '新建页面', exact: true }));
     });
     const id = await t.until(() => t.selected(page), value => typeof value === 'string' && !before.has(value), 'New Page UI did not select new record');
     t.h.created.push({ case: t.result.id, engine: t.engine, kind: 'page', id });
@@ -100,10 +100,10 @@ export const workspaceViewCases = [
     };
     await t.action('Use actual Page slash commands to create heading, checked todo, and nested columns', async () => {
       await command('h1', '一级标题'); await editor().fill('页面章节中文');
-      await page.getByRole('button', { name: '在页面末尾添加块', exact: true }).click();
+      await page.locator('.ax-block-page .ax-page-bottom-insert').click();
       await command('todo', '待办事项'); await editor().fill('页面待办验收');
       await page.getByRole('button', { name: '切换待办状态', exact: true }).click();
-      await page.getByRole('button', { name: '在页面末尾添加块', exact: true }).click();
+      await page.locator('.ax-block-page .ax-page-bottom-insert').click();
       await command('columns', '两栏布局');
       const columns = page.locator('.ax-block-columns > .ax-block-column');
       await columns.nth(1).waitFor({ state: 'visible' });
@@ -242,5 +242,19 @@ export const workspaceViewCases = [
       await page.locator('.ax-block-row.block-inlineDatabase').waitFor();
       t.assert(await t.selected(page) === source.id, 'Embedding the database switched away from its parent');
     });
+  }},
+  { id: 'W13', title: 'Folder home lists direct mixed children and opens the right page', async run(t) {
+    const folder = await t.rpc('folder.create', { name: t.prefix });
+    const note = await t.rpc('note.create', { folderId: folder.id, title: t.prefix + '-note' });
+    const root = await t.rpc('pages.create', { folderId: folder.id, title: t.prefix + '-root' });
+    const child = await t.rpc('pages.create', { folderId: folder.id, parentPageId: root.id, title: t.prefix + '-child' });
+    const page = await t.newPage();
+    await t.navigate(page, 'pages', folder.id);
+    const rows = page.locator('.ax-pages-overview .ax-pages-recent-row');
+    await rows.filter({ hasText: note.title }).waitFor();
+    t.assert(await rows.count() === 2 && !await rows.filter({ hasText: child.title }).count(), 'A nested page leaked into its grandparent folder');
+    await rows.filter({ hasText: root.title }).click();
+    await t.until(() => t.selected(page), value => value === root.id, 'The folder did not open its direct child');
+    await page.getByRole('textbox', { name: '页面标题', exact: true }).waitFor();
   }},
 ];

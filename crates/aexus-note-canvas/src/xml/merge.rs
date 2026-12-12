@@ -3,19 +3,13 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
 fn replace_child(parent: &mut Element, name: &str, replacement: Element) {
-    let mut found = false;
-    let children = parent.children.iter().map(|child| {
-        if !found && child.element().is_some_and(|element| element.name == name) {
-            found = true;
-            Node::Element(replacement.clone())
-        } else { child.clone() }
-    }).collect::<Vec<_>>();
-    parent.set_children(children);
-    if !found {
-        let mut children = parent.children.clone();
+    let mut children = std::mem::take(&mut parent.children);
+    if let Some(child) = children.iter_mut().find(|child| child.element().is_some_and(|e| e.name == name)) {
+        *child = Node::Element(replacement);
+    } else {
         children.push(Node::Element(replacement));
-        parent.set_children(children);
     }
+    parent.set_children(children);
 }
 
 fn patch_attributes(original: &mut Element, before: &Element, after: &Element) {
@@ -30,24 +24,6 @@ fn patch_attributes(original: &mut Element, before: &Element, after: &Element) {
 
 /// Three-way patching retains attributes and geometry children not represented by the DSL.
 fn patch_element(original: &Element, before: &Element, after: &Element) -> Element {
-    if before.xml() == after.xml() { return original.clone(); }
-    if before.name == "mxCell" && after.name == "mxCell" && original.name != "mxCell" {
-        if let Some((original_cell, _)) = dom::cell(original) {
-            let mut inner = patch_element(original_cell, before, after);
-            let mut wrapper = original.clone();
-            if before.attr("value") != after.attr("value") {
-                if let Some(value) = after.attr("value") { wrapper.set_attr("label", value); }
-            }
-            if let Some(id) = after.attr("id") { wrapper.set_attr("id", id); }
-            inner.remove_attr("id");
-            inner.remove_attr("value");
-            replace_child(&mut wrapper, "mxCell", inner);
-            return wrapper;
-        }
-    }
-    if before.name != after.name {
-        return patch_wrapper(original, before, after);
-    }
     let mut output = original.clone();
     patch_attributes(&mut output, before, after);
     for previous in before.children.iter().filter_map(Node::element) {
@@ -76,40 +52,67 @@ fn patch_element(original: &Element, before: &Element, after: &Element) -> Eleme
     output
 }
 
-fn patch_wrapper(original: &Element, before: &Element, after: &Element) -> Element {
-    let Some((original_cell, _)) = dom::cell(original) else { return after.clone(); };
-    let Some((before_cell, _)) = dom::cell(before) else { return after.clone(); };
-    let Some((after_cell, _)) = dom::cell(after) else { return after.clone(); };
-    let mut cell = patch_element(original_cell, before_cell, after_cell);
-    if after.name != "mxCell" {
-        let mut wrapper = if original.name == "mxCell" { Element::new(&after.name) } else { original.clone() };
-        for (key, value) in &after.attrs { wrapper.set_attr(key, value); }
-        cell.remove_attr("id"); cell.remove_attr("value");
-        cell.remove_attr("aexusNoteId"); cell.remove_attr("aexusNoteTitle");
-        replace_child(&mut wrapper, "mxCell", cell);
-        wrapper
-    } else if original.name != "mxCell" {
-        let mut wrapper = original.clone();
-        wrapper.remove_attr("aexusNoteId");
-        wrapper.remove_attr("aexusNoteTitle");
-        wrapper.remove_attr("aexusLinkedNoteTitle");
-        wrapper.remove_attr("data-aexus-note-title");
-        if let Some(id) = after.attr("id") { wrapper.set_attr("id",id); }
-        if before.attr("label") != after.attr("value") {
-            if let Some(label) = after.attr("value") { wrapper.set_attr("label",label); }
-        }
-        cell.remove_attr("id"); cell.remove_attr("value");
-        cell.remove_attr("aexusNoteId"); cell.remove_attr("aexusNoteTitle");
-        replace_child(&mut wrapper,"mxCell",cell);
-        wrapper
-    } else { cell }
+fn clear_binding(element: &mut Element) {
+    for key in ["aexusNoteId", "aexusNoteTitle", "aexusLinkedNoteTitle", "data-aexus-note-title"] {
+        element.remove_attr(key);
+    }
 }
 
-fn index_cells(root: &Element) -> Result<BTreeMap<String, Element>, String> {
+fn sync_latex(element: &mut Element, before: &str, after: &str) {
+    // Explicit legacy metadata takes precedence over the rendered equation on decode.
+    if before == after || element.attr("aexusLatex").is_none() { return; }
+    let latex = super::style::latex(after);
+    if super::style::latex(before) != latex {
+        if let Some(value) = latex { element.set_attr("aexusLatex", &value); }
+        else { element.remove_attr("aexusLatex"); }
+    }
+}
+
+fn patch_cell(original: &Element, before: &Element, after: &Element) -> Element {
+    if before.xml() == after.xml() { return original.clone(); }
+    // Decode accepts bindings directly on mxCell and on custom wrappers. The
+    // generated baseline always uses UserObject for links, so match inner cells
+    // independently of the shape of the imported object.
+    let Some((original_cell, _)) = dom::cell(original) else { return after.clone(); };
+    let Some((before_cell, _)) = dom::cell(before) else { return after.clone(); };
+    let Some((after_cell, id)) = dom::cell(after) else { return after.clone(); };
+    let old = before.attr("label").or_else(|| before_cell.attr("value")).unwrap_or("");
+    let new = after.attr("label").or_else(|| after_cell.attr("value")).unwrap_or("");
+    let label = if old == new {
+        original.attr("label").or_else(|| original_cell.attr("value")).unwrap_or(new)
+    } else { new };
+    let mut cell = patch_element(original_cell, before_cell, after_cell);
+    sync_latex(&mut cell, old, new);
+    let linked = before.name != "mxCell" || after.name != "mxCell";
+    if linked { clear_binding(&mut cell); }
+    if original.name == "mxCell" && after.name == "mxCell" {
+        if before.name != "mxCell" || old != new {
+            cell.set_attr("value", label);
+            if cell.attr("label").is_some() { cell.set_attr("label", label); }
+        }
+        return cell;
+    }
+    let mut wrapper = if original.name == "mxCell" { Element::new(&after.name) } else { original.clone() };
+    sync_latex(&mut wrapper, old, new);
+    if linked {
+        clear_binding(&mut wrapper);
+        for key in ["aexusNoteId", "aexusNoteTitle"] {
+            if let Some(value) = after.attr(key) { wrapper.set_attr(key, value); }
+        }
+    }
+    wrapper.set_attr("id", id);
+    wrapper.set_attr("label", label);
+    cell.remove_attr("id");
+    cell.remove_attr("value");
+    replace_child(&mut wrapper, "mxCell", cell);
+    wrapper
+}
+
+fn index_cells(root: &Element) -> Result<BTreeMap<&str, &Element>, String> {
     let mut result = BTreeMap::new();
     for element in root.children.iter().filter_map(Node::element) {
         if let Some((_, id)) = dom::cell(element) {
-            if result.insert(id.to_owned(),element.clone()).is_some() {
+            if result.insert(id, element).is_some() {
                 return Err(format!("Duplicate Aexus Pad cell ID '{id}' on the same page."));
             }
         }
@@ -132,7 +135,7 @@ fn merge_page(original: &Page, before: &Page, after: &Page) -> Result<Element,St
     let previous = index_cells(previous_root)?;
     let desired = index_cells(desired_root)?;
     let original_cells = index_cells(&old_root)?;
-    for id in desired.keys() {
+    for &id in desired.keys() {
         if original_cells.contains_key(id) && !previous.contains_key(id) {
             return Err(format!("Aexus Pad cell ID '{id}' already exists on page '{}'.",after.id));
         }
@@ -141,9 +144,9 @@ fn merge_page(original: &Page, before: &Page, after: &Page) -> Result<Element,St
     for child in &old_root.children {
         if let Some(element) = child.element() {
             if let Some((_, id)) = dom::cell(element) {
-                if let Some(previous) = previous.get(id) {
-                    if let Some(desired) = desired.get(id) {
-                        children.push(Node::Element(patch_element(element,previous,desired)));
+                if let Some(&previous) = previous.get(id) {
+                    if let Some(&desired) = desired.get(id) {
+                        children.push(Node::Element(patch_cell(element, previous, desired)));
                     }
                     continue;
                 }

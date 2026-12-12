@@ -117,7 +117,7 @@
   color: var(--ws-ink); font-size: 10.5px; line-height: 14px; font-weight: 500;
 }
 .ax-workspace .ax-calendar-task.is-complete .ax-calendar-task-title,
-.ax-workspace .ax-calendar-unscheduled-row.is-complete .ax-calendar-unscheduled-title { text-decoration: line-through; color: var(--ws-muted); }
+.ax-workspace .ax-calendar-unscheduled-row.is-complete .ax-calendar-unscheduled-title > span:first-child { text-decoration: line-through; color: var(--ws-muted); }
 .ax-workspace .ax-calendar-overflow { align-self: flex-start; padding: 0 4px; border: 0; background: transparent; color: var(--ws-accent); font-size: 10px; font-weight: 600; }
 .ax-workspace .ax-calendar-overflow-list { display: flex; flex-direction: column; gap: 6px; padding: 5px; }
 .ax-workspace .ax-calendar-overflow-list > p { margin: 0 0 2px; color: var(--ws-muted); font-size: 12px; font-weight: 600; }
@@ -137,7 +137,8 @@
 .ax-workspace .ax-calendar-unscheduled-heading > svg { width: 10px; height: 10px; color: var(--ws-muted); stroke-width: 2.5; }
 .ax-workspace .ax-calendar-unscheduled-heading > small { margin-left: auto; color: var(--ws-muted); font-size: 12px; font-weight: 400; }
 .ax-workspace .ax-calendar-unscheduled-row { display: flex; align-items: center; gap: 10px; padding: 8px 18px; border-bottom: .5px solid var(--ws-border); }
-.ax-workspace .ax-calendar-unscheduled-title { flex: 1; min-width: 0; padding: 0; border: 0; background: transparent; color: var(--ws-ink); text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; font-weight: 500; }
+.ax-workspace .ax-calendar-unscheduled-title { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; padding: 0; border: 0; background: transparent; color: var(--ws-ink); text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; font-weight: 500; }
+.ax-workspace .ax-calendar-unscheduled-title > span:first-child { overflow: hidden; text-overflow: ellipsis; }
 .ax-workspace .ax-calendar-schedule {
   display: inline-flex; align-items: center; gap: 4px; flex: none; padding: 4px 8px; border: 0; border-radius: 6px;
   background: color-mix(in srgb, var(--ws-accent) 11%, transparent); color: var(--ws-accent); font-size: 11px; font-weight: 500;
@@ -170,7 +171,7 @@
 .ax-workspace .ax-timeline-scale-menu svg { width: 8px; height: 8px; }
 .ax-workspace .ax-timeline-scheduled-short { display: none; }
 .ax-workspace .ax-timeline-scroll { position: relative; flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; }
-.ax-workspace .ax-timeline-body { display: flex; align-items: stretch; min-width: 0; min-height: 100%; }
+.ax-workspace .ax-timeline-body { display: flex; min-width: 0; min-height: 100%; }
 .ax-workspace .ax-timeline-names { flex: 0 0 var(--ax-name-width); width: var(--ax-name-width); min-height: var(--ax-timeline-height); padding-bottom: 12px; background: var(--ws-panel); border-right: .75px solid var(--ws-border); }
 .ax-workspace .ax-timeline-name-heading { display: flex; align-items: center; justify-content: space-between; height: 46px; padding: 0 12px; border-bottom: .75px solid var(--ws-border); color: var(--ws-muted); font-size: 10.5px; letter-spacing: .5px; font-weight: 700; }
 .ax-workspace .ax-timeline-name-heading > span:last-child { opacity: .6; }
@@ -189,7 +190,7 @@
 .ax-workspace .ax-timeline-horizontal { display: flex; flex-direction: column; flex: 1; min-width: 0; overflow-x: auto; overflow-y: hidden; }
 .ax-workspace .ax-timeline-grid { position: relative; flex: 1; min-width: 100%; min-height: var(--ax-timeline-height); isolation: isolate; }
 .ax-workspace .ax-timeline-columns { position: absolute; inset: 0; display: flex; pointer-events: none; }
-.ax-workspace .ax-timeline-column { flex: none; height: 100%; border-right: .5px solid var(--workspace-hairline, var(--ws-border)); }
+.ax-workspace .ax-timeline-column { flex: none; height: 100%; box-shadow: inset -.5px 0 color-mix(in srgb, var(--workspace-hairline, var(--ws-border)) 75%, transparent); }
 .ax-workspace .ax-timeline-column.is-weekend { background: color-mix(in srgb, var(--ws-subtle) 45%, transparent); }
 .ax-workspace .ax-timeline-date-heading { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; height: 46px; background: var(--ws-panel); border-bottom: .75px solid var(--ws-border); overflow: hidden; }
 .ax-workspace .ax-timeline-column.is-weekend .ax-timeline-date-heading { background: color-mix(in srgb, var(--ws-subtle) 60%, var(--ws-panel)); }

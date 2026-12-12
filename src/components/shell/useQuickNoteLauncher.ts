@@ -7,15 +7,16 @@ import { record, text } from '../common/models';
 import type { AppPreferences } from '../common/models';
 import { useLanguage } from '../common/useLanguage';
 
-export async function ensureQuickNote(preferences: AppPreferences, onChanged: () => void): Promise<string> {
+export async function findQuickNote() {
   const owner = (await currentQuickNoteOwner())?.toLowerCase();
-  const catalog = record(await request('catalog.snapshot'));
-  const notes = Array.isArray(catalog.notes) ? catalog.notes.map(record) : [];
-  const eligible = notes.filter((note) => note.isQuickNote === true && note.isDeleted !== true && note.isLocked !== true);
-  const existing = eligible.find((note) => text(note.id).toLowerCase() === owner) ?? eligible[0];
-  if (existing) return text(existing.id);
+  const notes = await request<{ id: string }[]>('note.list', { isQuickNote: true, isLocked: false, projection: 'sidebar' });
+  return notes.find(note => note.id.toLowerCase() === owner)?.id ?? notes[0]?.id;
+}
+
+export async function ensureQuickNote(preferences: AppPreferences, onChanged: () => void): Promise<string> {
+  const existing = await findQuickNote();
+  if (existing) return existing;
   const created = record(await request('note.create', {
-    folderId: text(catalog.defaultFolderId) || undefined,
     isQuickNote: true,
     document: { schemaVersion: 1, segments: [makeRichText('', preferences.newNoteStartsWith)] },
   }));

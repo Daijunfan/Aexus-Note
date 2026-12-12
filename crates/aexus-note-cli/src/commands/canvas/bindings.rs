@@ -22,23 +22,23 @@ pub fn run(verb: &str, rest: &[String], session: &mut Session) -> Result<Output>
             Ok(presentation::bindings(bindings))
         }
         "bindings" => {
-            let loaded = codec::load_stored(&entity_id, session)?;
-            if loaded.kind == "diagram" {
-                let mut bindings = session.request("canvas.binding.list", json!({ "diagramId": entity_id }))?;
+            let (kind, mut entity) = codec::load_entity(&entity_id, session)?;
+            if kind == "diagram" {
+                let mut bindings = entity["bindings"].take();
                 if let Some(items) = bindings.as_array_mut() {
                     for binding in items {
                         binding["canvasId"] = json!(entity_id);
-                        binding["canvasTitle"] = loaded.entity["title"].clone();
+                        binding["canvasTitle"] = entity["title"].clone();
                         binding["kind"] = json!("diagram");
                         binding["itemTitle"] = binding["cellLabel"].clone();
                     }
                 }
                 Ok(presentation::bindings(bindings))
             } else {
-                let bindings: Vec<_> = loaded.entity["nodes"].as_array().into_iter().flatten().filter_map(|node| {
+                let bindings: Vec<_> = entity["nodes"].as_array().into_iter().flatten().filter_map(|node| {
                     node["linkedNoteId"].as_str().map(|note_id| {
                         let title = node["title"].as_str().unwrap_or("").trim();
-                        json!({ "canvasId": entity_id, "canvasTitle": loaded.entity["title"], "kind": "mindmap",
+                        json!({ "canvasId": entity_id, "canvasTitle": entity["title"], "kind": "mindmap",
                             "itemTitle": if title.is_empty() { "Untitled Topic" } else { title },
                             "noteId": note_id, "topicId": node["id"] })
                     })

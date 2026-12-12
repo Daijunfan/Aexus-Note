@@ -12,6 +12,7 @@ use unicode_normalization::UnicodeNormalization;
 use unicode_segmentation::UnicodeSegmentation;
 
 pub(crate) fn fold(text: &str) -> String {
+    if text.is_ascii() { return text.to_ascii_lowercase(); }
     text.nfc().flat_map(char::to_lowercase).collect::<String>().nfc().collect()
 }
 
@@ -88,11 +89,17 @@ pub fn execute(conn: &Connection, p: &Value) -> Result<Value> {
     if filter.tags.iter().any(|tag| crate::tags::clean(tag).is_empty()) { return Ok(empty()); }
     let terms: Vec<String> = query.split(|c: char| !c.is_alphanumeric()).filter(|s| !s.is_empty()).map(str::to_owned).collect();
     let display_terms = if terms.is_empty() && !query.is_empty() { vec![query.to_owned()] } else { terms.clone() };
-    let substring = !query.is_empty() && (terms.is_empty() || !query.is_ascii());
+    let ids_only = scope == "notes" && p["projection"] == "ids";
     let (mut note_results,total_notes) = if matches!(scope,"all"|"notes") {
-        let fts_matches = fts(conn,&filter,&terms)?;
-        note_results(conn,query,&filter,&fts_matches,&display_terms,substring,limit)?
+        let expression = terms.iter().map(|term| format!("\"{}\"*",term.replace('"',"\"\""))).collect::<Vec<_>>().join(" ");
+        note_results(conn,query,&filter,&expression,&display_terms,ids_only,limit)?
     } else { (Vec::new(),0) };
+    if ids_only {
+        let mut response = empty();
+        response["total"] = json!(total_notes);
+        response["results"] = Value::Array(note_results);
+        return Ok(response);
+    }
     let attachments = if query.is_empty() || filter.names.contains("locked") || !matches!(scope,"all"|"attachments") {
         Vec::new()
     } else {
@@ -127,105 +134,260 @@ pub fn execute(conn: &Connection, p: &Value) -> Result<Value> {
             "score":1.0,"attachment":record,"noteTitle":attachment["noteTitle"]}));
     }
     results.sort_by(|a,b| b["score"].as_f64().unwrap_or(0.0).total_cmp(&a["score"].as_f64().unwrap_or(0.0)));
-    Ok(json!({"query":query,"total":total_notes.saturating_sub(before_dedup-note_results.len())+attachments.len(),"results":results,
-        "notes":note_results,"attachments":attachments,"pages":[],"databases":[],"items":[],"canvases":[],"topology":[]}))
+    let mut response = empty();
+    response["total"] = json!(total_notes.saturating_sub(before_dedup-note_results.len())+attachments.len());
+    response["results"] = Value::Array(results);
+    response["notes"] = Value::Array(note_results);
+    response["attachments"] = Value::Array(attachments);
+    Ok(response)
 }
 
-fn fts(conn: &Connection, filters: &Filters, terms: &[String]) -> Result<HashMap<String,(f64,String)>> {
-    if terms.is_empty() { return Ok(HashMap::new()); }
-    let query = terms.iter().map(|term| format!("\"{}\"*",term.replace('"',"\"\""))).collect::<Vec<_>>().join(" ");
-    let mut values = vec![SqlValue::Text(query)];
-    values.extend(filters.values.clone());
-    let sql = format!(
-        "SELECT n.id,bm25(notes_fts),snippet(notes_fts,2,char(30),char(31),'…',18)
-         FROM notes_fts JOIN notes n ON n.id=notes_fts.note_id
-         WHERE notes_fts MATCH ? AND {} ORDER BY bm25(notes_fts)",filters.predicate);
-    let mut statement = conn.prepare(&sql)?;
-    let rows = statement.query_map(params_from_iter(values),|row| Ok((row.get::<_,String>(0)?,row.get::<_,f64>(1)?,row.get::<_,String>(2)?)))?;
-    let mut result = HashMap::new();
-    for row in rows {
-        let (id,rank,snippet) = row?;
-        result.insert(id,(rank,escape_html(&snippet).replace('\u{1e}',"<mark>").replace('\u{1f}',"</mark>")));
+#[derive(Clone, Copy)]
+struct FtsHit {
+    rank: f64,
+    rowid: i64,
+}
+
+impl FtsHit {
+    // Legacy duplicate rows used the last hit in ascending bm25 order.
+    fn replaces(self, old: Self) -> bool {
+        self.rank.total_cmp(&old.rank).then_with(|| self.rowid.cmp(&old.rowid)).is_gt()
     }
-    Ok(result)
+}
+
+fn snippets(conn: &Connection, expression: &str, ranked: &[RankedNote]) -> Result<HashMap<i64,String>> {
+    let ids: Vec<_> = ranked.iter().filter_map(|note| note.hit.map(|hit| hit.rowid)).collect();
+    if ids.is_empty() { return Ok(HashMap::new()); }
+    // Unary + keeps SQLite from re-running the prefix scan for every rowid
+    // in the IN list. Only the winners in this read transaction need snippets.
+    let mut statement = conn.prepare_cached(
+        "SELECT notes_fts.rowid,snippet(notes_fts,2,char(30),char(31),'…',18)
+         FROM notes_fts JOIN notes n ON n.id=notes_fts.note_id
+         WHERE notes_fts MATCH ? AND +notes_fts.rowid IN (SELECT value FROM json_each(?))
+           AND n.is_locked=0 AND n.is_deleted=0"
+    )?;
+    let mut rows = statement.query([expression,&serde_json::to_string(&ids)?])?;
+    let mut snippets = HashMap::with_capacity(ids.len());
+    while let Some(row) = rows.next()? {
+        let text = escape_html(row_text(row,1)?).replace('\u{1e}',"<mark>").replace('\u{1f}',"</mark>");
+        snippets.insert(row.get(0)?,text);
+    }
+    Ok(snippets)
+}
+
+// Only the Unicode fallback also needs rows outside the FTS result set.
+fn substring_ranks(conn: &Connection, filters: &Filters, expression: &str) -> Result<HashMap<String,FtsHit>> {
+    let mut hits = HashMap::new();
+    if expression.is_empty() { return Ok(hits); }
+    let sql = format!(
+        "SELECT n.id,bm25(notes_fts),notes_fts.rowid
+         FROM notes_fts JOIN notes n ON n.id=notes_fts.note_id
+         WHERE notes_fts MATCH ? AND {}",filters.predicate);
+    let mut statement = conn.prepare_cached(&sql)?;
+    let values = std::iter::once(SqlValue::Text(expression.to_owned())).chain(filters.values.iter().cloned());
+    let mut rows = statement.query(params_from_iter(values))?;
+    while let Some(row) = rows.next()? {
+        let hit = FtsHit { rank: row.get(1)?, rowid: row.get(2)? };
+        hits.entry(row.get::<_,String>(0)?)
+            .and_modify(|old| { if hit.replaces(*old) { *old = hit; } })
+            .or_insert(hit);
+    }
+    Ok(hits)
+}
+
+struct RankedNote {
+    id: std::ops::Range<usize>,
+    score: f64,
+    updated: f64,
+    locked: bool,
+    hit: Option<FtsHit>,
+}
+
+fn row_text<'a>(row: &'a rusqlite::Row<'_>, index: usize) -> Result<&'a str> {
+    row.get_ref(index)?.as_str().map_err(|err| Error::Message(err.to_string()))
+}
+
+fn basic_han(ch: char) -> bool {
+    matches!(ch, '\u{4e00}'..='\u{9fff}')
+}
+
+// For an ASCII or basic-Han needle, only ASCII case can affect a
+// match in these ranges. Other text (including combining marks and
+// compatibility ideographs) goes through the full NFC case fold.
+fn simple_text(text: &str) -> bool {
+    text.is_ascii() || text.chars().all(|ch|
+        ch.is_ascii() || basic_han(ch) || matches!(ch,
+            '\u{00b7}' | '\u{2010}'..='\u{2027}' | '\u{3000}'..='\u{303f}' | '\u{ff01}'..='\u{ff60}')
+    )
+}
+
+fn search_text(text: &str, han_only: bool) -> std::borrow::Cow<'_, str> {
+    if han_only && simple_text(text) {
+        std::borrow::Cow::Borrowed(text)
+    } else {
+        std::borrow::Cow::Owned(fold(text))
+    }
 }
 
 fn note_results(
-    conn: &Connection, query: &str, filters: &Filters, fts: &HashMap<String,(f64,String)>,
-    terms: &[String], substring: bool, limit: usize,
+    conn: &Connection, query: &str, filters: &Filters, expression: &str,
+    terms: &[String], ids_only: bool, limit: usize,
 ) -> Result<(Vec<Value>,usize)> {
-    let mut values = filters.values.clone();
-    let restriction = if !query.is_empty() && !substring {
-        let ids: Vec<_> = fts.keys().collect();
-        if ids.is_empty() { return Ok((Vec::new(),0)); }
-        values.push(SqlValue::Text(serde_json::to_string(&ids)?));
-        " AND n.id IN(SELECT value FROM json_each(?))"
-    } else { "" };
-    let body = if substring { "n.plain_text" } else { "''" };
-    let sql = format!("SELECT {},{body} FROM notes n WHERE {}{restriction}",crate::notes::SUMMARY_COLUMNS,filters.predicate);
-    let mut statement = conn.prepare(&sql)?;
-    let rows = statement.query_map(params_from_iter(values),|row| Ok((crate::notes::summary_from_row(row)?,row.get::<_,String>(25)?)))?;
+    let substring = !query.is_empty() && (expression.is_empty() || !query.is_ascii());
+    let direct = !substring && !expression.is_empty();
+    let hits = if substring { substring_ranks(conn,filters,expression)? } else { HashMap::new() };
+    let mut values = Vec::new();
+    // Prefix-only searches use the filtered FTS join directly, avoiding a
+    // round trip through a JSON array of every matching note ID.
+    let (source,extra) = if direct {
+        values.push(SqlValue::Text(expression.to_owned()));
+        ("notes_fts JOIN notes n ON n.id=notes_fts.note_id WHERE notes_fts MATCH ? AND", "bm25(notes_fts),notes_fts.rowid,n.rowid")
+    } else if substring {
+        ("notes n WHERE", "n.plain_text,CASE WHEN EXISTS(SELECT 1 FROM attachments)
+            THEN coalesce((SELECT group_concat(a.ocr_text,char(10)) FROM attachments a WHERE a.note_id=n.id),'') ELSE '' END")
+    } else {
+        ("notes n WHERE", "NULL,NULL")
+    };
+    values.extend(filters.values.iter().cloned());
+    let tag_column = if substring || !filters.tags.is_empty() { "n.tags_json" } else { "NULL" };
+    let sql = format!(
+        "SELECT n.id,n.title,n.updated_at,n.is_pinned,n.is_locked,{tag_column},{extra}
+         FROM {source} {}",filters.predicate
+    );
+    let mut statement = conn.prepare_cached(&sql)?;
+    let mut rows = statement.query(params_from_iter(values))?;
     let reference = now();
-    let chunks: Vec<_> = query.split_whitespace().collect();
-    let mut ranked = Vec::new();
-    for row in rows {
-        let (summary,plain_text) = row?;
-        if !filters.tags.iter().all(|tag| crate::tags::matches(&summary["tags"],tag)) { continue; }
-        let id = summary["id"].as_str().unwrap_or("");
-        if substring && !(fts.contains_key(id) && terms.len()==chunks.len()) {
-            let ocr = {
-                let mut statement = conn.prepare("SELECT ocr_text FROM attachments WHERE note_id=? AND ocr_text IS NOT NULL")?;
-                let rows = statement.query_map([id],|row| row.get::<_,String>(0))?;
-                rows.collect::<rusqlite::Result<Vec<_>>>()?.join("\n")
-            };
+    let chunks: Vec<_> = query.split_whitespace().map(fold).collect();
+    let folded_terms: Vec<_> = terms.iter().map(|term| fold(term)).collect();
+    let han_only = substring && query.chars().all(|ch| basic_han(ch) || ch.is_whitespace());
+    // Store the IDs in one buffer for the lifetime of this query. Only the
+    // FTS join can repeat a note, so the fallback scan needs no dedup table.
+    let mut ids = String::new();
+    let mut ranked: Vec<RankedNote> = Vec::new();
+    let mut positions: HashMap<i64,usize> = HashMap::new();
+    let mut title_buffer = String::new();
+    while let Some(row) = rows.next()? {
+        let id = row_text(row,0)?;
+        let locked: bool = row.get(4)?;
+        let raw_tags = if substring || !filters.tags.is_empty() { row_text(row,5)? } else { "[]" };
+        let tag_cache = std::cell::OnceCell::new();
+        let tags = || tag_cache.get_or_init(|| {
+            if locked || raw_tags == "[]" { return Value::Null; }
+            serde_json::from_str::<Value>(raw_tags).unwrap_or(Value::Null)
+        });
+        if !filters.tags.iter().all(|tag| crate::tags::matches(tags(),tag)) { continue; }
+        let hit = if direct {
+            Some(FtsHit { rank: row.get(6)?, rowid: row.get(7)? })
+        } else { hits.get(id).copied() };
+        let raw_title = row_text(row,1)?;
+        let title = if folded_terms.is_empty() {
+            std::borrow::Cow::Borrowed("")
+        } else if direct && simple_text(raw_title) {
+            // Prefix-only queries are ASCII. Reuse one buffer even for mixed
+            // English/Chinese titles, leaving the original row untouched.
+            title_buffer.clear();
+            title_buffer.push_str(raw_title);
+            title_buffer.make_ascii_lowercase();
+            std::borrow::Cow::Borrowed(title_buffer.as_str())
+        } else {
+            search_text(raw_title,han_only)
+        };
+        if substring && !(hit.is_some() && terms.len()==chunks.len()) {
+            let plain_text = row_text(row,6)?;
+            let ocr = row_text(row,7)?;
+            let body_fold = std::cell::OnceCell::new();
+            let ocr_fold = std::cell::OnceCell::new();
             if !chunks.iter().all(|term| {
-                contains(summary["title"].as_str().unwrap_or(""),term) || contains(&plain_text,term) || contains(&ocr,term)
-                    || summary["tags"].as_array().into_iter().flatten().filter_map(Value::as_str).any(|tag| contains(tag,term))
+                title.contains(term) || (plain_text != raw_title && body_fold.get_or_init(|| search_text(plain_text,han_only)).contains(term))
+                    || ocr_fold.get_or_init(|| search_text(ocr,han_only)).contains(term)
+                    || tags().as_array().into_iter().flatten().filter_map(Value::as_str)
+                        .any(|tag| search_text(tag,han_only).contains(term))
             }) { continue; }
         }
-        let fts_score = fts.get(id).map(|(rank,_)| (-rank).max(0.1)).unwrap_or(if query.is_empty() {0.0} else {1.0});
-        let title_boost = if terms.iter().any(|term| contains(summary["title"].as_str().unwrap_or(""),term)) {5.0} else {0.0};
-        let updated = summary["updatedAt"].as_f64().unwrap_or(0.0);
+        let fts_score = hit.map(|hit| (-hit.rank).max(0.1)).unwrap_or(if query.is_empty() {0.0} else {1.0});
+        let title_boost = if folded_terms.iter().any(|term| title.contains(term)) {5.0} else {0.0};
+        let updated: f64 = row.get(2)?;
         let recency = 1.0/(1.0+(reference-updated).max(0.0)/86_400.0);
         let score = fts_score+title_boost+if recency.is_finite() {recency} else {0.0}
-            +if summary["isPinned"].as_bool()==Some(true) {0.5} else {0.0};
-        ranked.push((summary,score));
+            +if row.get::<_,bool>(3)? {0.5} else {0.0};
+        if direct {
+            use std::collections::hash_map::Entry;
+            match positions.entry(row.get::<_,i64>(8)?) {
+                Entry::Occupied(position) => {
+                    let old = &mut ranked[*position.get()];
+                    if hit.zip(old.hit).is_some_and(|(new,prev)| new.replaces(prev)) {
+                        old.hit = hit;
+                        old.score = score;
+                    }
+                    continue;
+                }
+                Entry::Vacant(position) => { position.insert(ranked.len()); }
+            }
+        }
+        let start = ids.len();
+        ids.push_str(id);
+        ranked.push(RankedNote { id:start..ids.len(),score,updated,locked,hit });
     }
-    ranked.sort_by(|(a,score_a),(b,score_b)| score_b.total_cmp(score_a)
-        .then_with(|| b["updatedAt"].as_f64().unwrap_or(0.0).total_cmp(&a["updatedAt"].as_f64().unwrap_or(0.0)))
-        .then_with(|| a["id"].as_str().cmp(&b["id"].as_str())));
     let total = ranked.len();
-    let mut results = Vec::new();
-    for (summary,score) in ranked.into_iter().take(limit) {
-        let id = summary["id"].as_str().unwrap_or("");
-        let note = if summary["isLocked"].as_bool()==Some(true) {summary.clone()} else {crate::notes::load(conn,id)?};
+    let order = |a: &RankedNote, b: &RankedNote| {
+        b.score.total_cmp(&a.score)
+            .then_with(|| b.updated.total_cmp(&a.updated))
+            .then_with(|| ids[a.id.clone()].cmp(&ids[b.id.clone()]))
+    };
+    // Apply the cap only after all filters and the final weighted score.
+    if limit < total {
+        ranked.select_nth_unstable_by(limit,order);
+        ranked.truncate(limit);
+    }
+    ranked.sort_unstable_by(order);
+    if ids_only {
+        // The sidebar already owns the summaries. Avoid reading, decoding and
+        // sending entire documents on each keystroke just to filter its rows.
+        let results = ranked.into_iter().map(|note| json!({"id":&ids[note.id]})).collect();
+        return Ok((results,total));
+    }
+    let mut snippets = snippets(conn,expression,&ranked)?;
+    let mut results = Vec::with_capacity(ranked.len());
+    for RankedNote { id, score, locked, hit, .. } in ranked {
+        let id = &ids[id];
+        let note = if locked {crate::notes::summary(conn,id)?} else {crate::notes::load(conn,id)?};
         let text = note["snippet"].as_str().filter(|text| !text.is_empty()).unwrap_or_else(|| note["plainText"].as_str().unwrap_or(""));
-        let snippet = fts.get(id).map(|(_,snippet)| snippet.clone()).filter(|s| !s.is_empty()).unwrap_or_else(|| highlight(text,terms));
-        results.push(json!({"note":note,"highlightedSnippet":snippet,"matchedTerms":terms,"score":score}));
+        let snippet = hit.and_then(|hit| snippets.remove(&hit.rowid))
+            .filter(|s| !s.is_empty()).unwrap_or_else(|| highlight(text,terms));
+        let mut result = json!({"highlightedSnippet":snippet,"matchedTerms":terms,"score":score});
+        result["note"] = note;
+        results.push(result);
     }
     Ok((results,total))
 }
 
 fn attachment_results(conn: &Connection, query: &str, filters: &Filters, limit: usize) -> Result<Vec<Value>> {
+    // Drive the join from attachments. Starting from the owner index probes
+    // every note in the library even when there are no attachments.
     let sql = format!(
         "SELECT a.id,a.note_id,a.kind,a.filename,a.mime_type,a.ut_type_identifier,a.byte_size,a.relative_path,a.ocr_text,a.created_at,n.title,n.tags_json
-         FROM attachments a JOIN notes n ON n.id=a.note_id WHERE {} AND n.is_locked=0 ORDER BY a.created_at DESC,a.id",filters.predicate);
-    let mut statement = conn.prepare(&sql)?;
-    let rows = statement.query_map(params_from_iter(filters.values.clone()),|row| Ok((
-        json!({"id":row.get::<_,String>(0)?,"noteId":row.get::<_,String>(1)?,"kind":row.get::<_,String>(2)?,
-            "filename":row.get::<_,String>(3)?,"mimeType":row.get::<_,String>(4)?,"utTypeIdentifier":row.get::<_,Option<String>>(5)?,
-            "byteSize":row.get::<_,i64>(6)?,"relativePath":row.get::<_,String>(7)?,"ocrText":row.get::<_,Option<String>>(8)?,
-            "createdAt":row.get::<_,f64>(9)?}),
-        row.get::<_,String>(10)?,row.get::<_,String>(11)?
-    )))?;
+         FROM attachments a CROSS JOIN notes n ON n.id=a.note_id WHERE {} ORDER BY a.created_at DESC,a.id",filters.predicate);
+    let mut statement = conn.prepare_cached(&sql)?;
+    let mut rows = statement.query(params_from_iter(&filters.values))?;
     let mut results = Vec::new();
-    for row in rows {
-        let (attachment,note_title,tags) = row?;
-        if !["filename","mimeType","ocrText"].iter().any(|key| contains(attachment[*key].as_str().unwrap_or(""),query)) { continue; }
-        let tags: Value = serde_json::from_str(&tags).unwrap_or_else(|_| json!([]));
-        if !filters.tags.iter().all(|filter| crate::tags::matches(&tags,filter)) { continue; }
-        let text = attachment["ocrText"].as_str().filter(|s| !s.is_empty()).unwrap_or_else(|| attachment["mimeType"].as_str().unwrap_or(""));
-        results.push(json!({"attachment":attachment,"noteTitle":note_title,"highlightedSnippet":highlight(text,&[query.to_owned()])}));
+    let needle = fold(query);
+    let han_only = needle.chars().all(basic_han);
+    while let Some(row) = rows.next()? {
+        let filename = row_text(row,3)?;
+        let mime_type = row_text(row,4)?;
+        let ocr = row.get_ref(8)?.as_str_or_null().map_err(|e| Error::Message(e.to_string()))?;
+        if ![filename,mime_type,ocr.unwrap_or("")].iter().any(|s| search_text(s,han_only).contains(&needle)) { continue; }
+        if !filters.tags.is_empty() {
+            let tags = serde_json::from_str(row_text(row,11)?).unwrap_or(Value::Null);
+            if !filters.tags.iter().all(|filter| crate::tags::matches(&tags,filter)) { continue; }
+        }
+        let text = ocr.filter(|s| !s.is_empty()).unwrap_or(mime_type);
+        results.push(json!({"attachment":{
+            "id":row_text(row,0)?,"noteId":row_text(row,1)?,"kind":row_text(row,2)?,
+            "filename":filename,"mimeType":mime_type,"utTypeIdentifier":row.get::<_,Option<String>>(5)?,
+            "byteSize":row.get::<_,i64>(6)?,"relativePath":row_text(row,7)?,"ocrText":ocr,
+            "createdAt":row.get::<_,f64>(9)?},
+            "noteTitle":row_text(row,10)?,"highlightedSnippet":highlight(text,std::slice::from_ref(&needle))}));
         if results.len()>=limit { break; }
     }
     Ok(results)
@@ -251,7 +413,11 @@ pub(crate) fn highlight(text: &str, terms: &[String]) -> String {
         if term.is_empty() { continue; }
         for (start,_) in folded.match_indices(&term) {
             let end = start+term.len();
-            if let (Some(a),Some(b)) = (ranges.iter().find(|r| r.1>start),ranges.iter().rev().find(|r| r.0<end)) {
+            // Folded byte offsets are monotonic, even when case folding
+            // changes length. Avoid scanning the whole OCR text for every hit.
+            let first = ranges.partition_point(|r| r.1 <= start);
+            let after = ranges.partition_point(|r| r.0 < end);
+            if let (Some(a),Some(b)) = (ranges.get(first),ranges[..after].last()) {
                 matches.push((a.2,b.3));
             }
         }

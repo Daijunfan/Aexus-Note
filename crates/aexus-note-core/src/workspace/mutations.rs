@@ -2,7 +2,7 @@ use super::{array, boolean, database_id, merge, number, required, store, string}
 use crate::{Error, Result};
 use rusqlite::{params, Connection};
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 pub(super) fn execute(conn: &Connection, operation: &str, payload: &Value) -> Result<Value> {
     super::wire::fields(payload,&["title"],&["isCompleted","checked","isFlagged","hasTime"],
@@ -103,30 +103,50 @@ fn reorder(conn: &Connection, payload: &Value) -> Result<Value> {
     let ids = payload.get("ids").or_else(||payload.get("orderedItemIds"))
         .and_then(Value::as_array).ok_or_else(||Error::Message("Missing orderedItemIds".into()))?;
     let existing = store::items(conn,Some(database_id))?;
+    let by_id: HashMap<_,_> = existing.iter().filter_map(|item| {
+        string(item,"id").map(|id| (id,item))
+    }).collect();
+    let column = string(payload,"columnId");
     let mut seen = HashSet::new();
-    let mut saved = Vec::new();
+    let mut order = Vec::new();
     for id in ids.iter().filter_map(Value::as_str) {
-        if !seen.insert(id.to_owned()) { continue; }
-        if existing.iter().any(|item|string(item,"id")==Some(id)) {
-            let index = saved.len();
-            let updated = if let Some(column_id) = string(payload,"columnId") {
-                move_item(conn,&json!({"id":id,"columnId":column_id,"sortOrder":index}))?
-            } else {
-                conn.execute("UPDATE workspace_items SET sort_order=?1,updated_at=MAX(?2,updated_at+0.000001) WHERE id=?3",
-                    params![index as i64,crate::util::now(),id])?;
-                store::item(conn,id)?
-            };
-            saved.push(updated);
-        }
+        if by_id.contains_key(id) && seen.insert(id) { order.push(id); }
     }
-    if string(payload,"columnId").is_none() && !saved.is_empty() {
+    if column.is_none() && !order.is_empty() {
         for item in &existing {
             let id = required(item,"id")?;
-            if !seen.contains(id) && !boolean(item,"isCompleted",false) {
-                conn.execute("UPDATE workspace_items SET sort_order=?1,updated_at=MAX(?2,updated_at+0.000001) WHERE id=?3",
-                    params![saved.len() as i64,crate::util::now(),id])?;
-                saved.push(store::item(conn,id)?);
-            }
+            if !boolean(item,"isCompleted",false) && seen.insert(id) { order.push(id); }
+        }
+    }
+    // Validate the entire batch (including implicitly appended rows) before
+    // writing. The outer transaction owns this snapshot until commit.
+    if let Some(tokens) = payload.get("expectedUpdatedAts") {
+        let tokens = tokens.as_object().ok_or_else(||Error::Message("expectedUpdatedAts must be an object".into()))?;
+        for (id,token) in tokens {
+            let item = by_id.get(id.as_str()).filter(|item| {
+                // An empty global reorder is a no-op. The original API still
+                // checks tokens for incomplete rows in that case.
+                seen.contains(id.as_str()) || (order.is_empty() && column.is_none() && !boolean(item,"isCompleted",false))
+            }).ok_or_else(||Error::Message(format!("Version token does not identify a reordered item: {id}")))?;
+            let actual = item["updatedAt"].as_f64().ok_or_else(||Error::Message(format!("Missing item timestamp: {id}")))?;
+            crate::util::check_expected(&json!({"expectedUpdatedAt":token}),"item",id,actual)?;
+        }
+    }
+    let mut saved = Vec::with_capacity(order.len());
+    if let Some(column_id) = column {
+        for (index,id) in order.into_iter().enumerate() {
+            saved.push(move_item(conn,&json!({"id":id,"columnId":column_id,"sortOrder":index}))?);
+        }
+    } else {
+        let mut update = conn.prepare_cached(
+            "UPDATE workspace_items SET sort_order=?1,updated_at=MAX(?2,updated_at+0.000001) WHERE id=?3 RETURNING updated_at"
+        )?;
+        for (index,id) in order.into_iter().enumerate() {
+            let updated: f64 = update.query_row(params![index as i64,crate::util::now(),id], |row| row.get(0))?;
+            let mut item = (*by_id[id]).clone();
+            item["sortOrder"] = json!(index);
+            item["updatedAt"] = json!(updated);
+            saved.push(item);
         }
     }
     Ok(Value::Array(saved))
@@ -332,7 +352,7 @@ fn apply_template(conn: &Connection, payload: &Value) -> Result<Value> {
     if let Some(days) = template.get("dueDateOffsetDays").and_then(Value::as_i64) {
         use chrono::{Duration, Local, TimeZone};
         let today = Local::now().date_naive();
-        let date = today.checked_add_signed(Duration::days(days)).ok_or_else(||Error::Message("Date offset out of range".into()))?;
+        let date = Duration::try_days(days).and_then(|delta| today.checked_add_signed(delta)).ok_or_else(||Error::Message("Date offset out of range".into()))?;
         let midnight = date.and_hms_opt(0,0,0).and_then(|d|Local.from_local_datetime(&d).earliest())
             .ok_or_else(||Error::Message("Date cannot be represented".into()))?;
         let due = midnight.timestamp() as f64;

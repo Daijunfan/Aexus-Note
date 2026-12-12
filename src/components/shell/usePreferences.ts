@@ -76,10 +76,13 @@ export function usePreferences() {
     const percent = step === 0 || (previous - 100) * (proposed - 100) < 0 ? 100 : proposed;
     return percent === previous ? Promise.resolve() : update({ zoomScale: percent / 100 });
   }, [update]);
-  useEffect(() => registerWorkspaceFlush(async () => {
-    if (loadWork.current) await loadWork.current;
-    if (work.current) await work.current;
-    if (Object.keys(pending.current).length > 0) await update({});
+  useEffect(() => registerWorkspaceFlush(() => {
+    if (!loadWork.current && !work.current && Object.keys(pending.current).length === 0) return;
+    return (async () => {
+      if (loadWork.current) await loadWork.current;
+      if (work.current) await work.current;
+      if (Object.keys(pending.current).length > 0) await update({});
+    })();
   }), [update]);
   useEffect(() => {
     const root = document.documentElement;

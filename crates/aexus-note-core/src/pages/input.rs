@@ -99,12 +99,12 @@ pub(super) fn validate(value: &Value) -> Result<()> {
 pub(super) fn decorate(mut page: Value) -> Value {
     let blocks = page.get("blocks").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
     let text = super::blocks::plain_text(blocks);
-    let stats = super::blocks::stats(blocks);
+    let stats = super::blocks::stats(blocks, &text);
     let headings = super::blocks::headings(blocks);
     let title = string(&page, "title").unwrap_or("").trim();
     let display_title = if title.is_empty() { "Untitled" } else { title }.to_owned();
     page["displayTitle"] = json!(display_title);
-    page["plainText"] = json!(text);
+    page["plainText"] = Value::String(text);
     page["stats"] = stats;
     page["headings"] = headings;
     page["fontStyle"] = json!(page["properties"]["_fontStyle"].as_str().filter(|font| ["serif", "mono"].contains(font)).unwrap_or("default"));

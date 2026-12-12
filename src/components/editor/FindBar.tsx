@@ -68,14 +68,14 @@ export function FindBar({ editors, segments, focusRequest, readOnly, onClose }: 
     <div className="ax-editor-collapse-clip">
       <div className="ax-editor-findbar" role="search" aria-label={t("查找与替换", "Find and Replace")}
         onKeyDown={event => {
-          if (event.key === "Escape" && !event.nativeEvent.isComposing) { event.preventDefault(); event.stopPropagation(); onClose(); }
+          if (event.key === "Escape" && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) { event.preventDefault(); event.stopPropagation(); onClose(); }
         }}>
         <div className="ax-editor-find-row">
           <button className="ax-editor-find-toggle" type="button" disabled={readOnly} aria-label={t("展开/收起替换", "Toggle Replace")} aria-expanded={expanded}
             onClick={() => setShowReplace(value => !value)}><ChevronRight size={13} /></button>
           <div className="ax-editor-search-field"><Search size={13} /><input ref={input} value={query} placeholder={t("在笔记中查找…", "Find in note…")} aria-label={t("查找内容", "Find Text")}
             onChange={event => setQuery(event.target.value)} onKeyDown={event => {
-              if (event.nativeEvent.isComposing) return;
+              if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
               if (event.key === "Enter") { event.preventDefault(); move(event.shiftKey ? -1 : 1); }
             }} /><span className="ax-editor-find-count" aria-live="polite">{query && (matches.length
               ? t(`第 ${selected + 1} / ${matches.length} 项`, `${selected + 1} of ${matches.length}`)
@@ -92,7 +92,7 @@ export function FindBar({ editors, segments, focusRequest, readOnly, onClose }: 
               <div className="ax-editor-search-field"><RefreshCw size={13} />
                 <input value={replacement} aria-label={t("替换内容", "Replace With")} placeholder={t("替换为…", "Replace with…")}
                   onChange={event => setReplacement(event.target.value)} onKeyDown={event => {
-                    if (event.key === "Enter" && !event.nativeEvent.isComposing) { event.preventDefault(); replace(false); }
+                    if (event.key === "Enter" && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) { event.preventDefault(); replace(false); }
                   }} />
               </div>
               <button className="ax-editor-find-action" type="button" disabled={!matches.length} onClick={() => replace(false)}>{t("替换", "Replace")}</button>

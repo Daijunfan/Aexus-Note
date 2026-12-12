@@ -11,23 +11,24 @@ import { IconButton, t } from './ui';
 import { GroupCreator, GroupHeader } from './TableView';
 import './listParity.css';
 
-export function ListView(props: DatabaseViewProps) {
+export function ListView(props: DatabaseViewProps & { searching?: boolean }) {
   const { database, items, config, onSave, onCreate, onOpen, onDelete, onError } = props;
   const columns = [...database.columns].sort((a, b) => a.sortOrder - b.sortOrder);
   const tint = database.colorHex.toUpperCase() === '#007AFF' ? 'var(--ws-accent)' : database.colorHex;
-  const [selected, setSelected] = useState<string | null>(null), [editing, setEditing] = useState<string | null>(null), [editTitle, setEditTitle] = useState('');
+  const [selected, setSelected] = useState<string | null>(null), [editing, setEditing] = useState<string | null>(null);
+  const editTitle = useRef('');
   const [completedOpen, setCompletedOpen] = useState(true), [expanded, setExpanded] = useState<string[]>([]);
   const root = useRef<HTMLDivElement>(null);
   const editSession = useRef<string | null>(null);
-  const advanced = config.groupBy.field !== 'none' || config.filterGroup.rules.length > 0 || config.filterGroup.subgroups.length > 0
+  const advanced = props.searching || config.groupBy.field !== 'none' || config.filterGroup.rules.length > 0 || config.filterGroup.subgroups.length > 0
     || config.sortRules.length > 0 || config.formulas.length > 0 || config.relations.length > 0 || config.rollups.length > 0;
   const commitEdit = () => {
     const id = editSession.current; if (!id) return; editSession.current = null;
-    const item = items.find(value => value.id === id), next = editTitle.trim();
+    const item = items.find(value => value.id === id), next = editTitle.current.trim();
     setEditing(null);
     if (item && next && next !== item.title) void onSave({ ...item, title: next }).catch(onError);
   };
-  const beginEdit = (item: WorkspaceItem) => { if (editing && editing !== item.id) commitEdit(); setSelected(item.id); setEditTitle(item.title); editSession.current = item.id; setEditing(item.id); };
+  const beginEdit = (item: WorkspaceItem) => { if (editing && editing !== item.id) commitEdit(); setSelected(item.id); editTitle.current = item.title; editSession.current = item.id; setEditing(item.id); };
   const visible = advanced ? (props.groups ?? groupItems(items, database, config)).filter(group => !group.collapsed).flatMap(group => group.items)
     : [...items.filter(item => !item.isCompleted), ...(completedOpen ? items.filter(item => item.isCompleted) : [])];
   const keyboard = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -65,9 +66,9 @@ export function ListView(props: DatabaseViewProps) {
         onClick={event => { event.stopPropagation(); void onSave({ ...item, isCompleted: !item.isCompleted }).catch(onError); }}>{item.isCompleted && <Check size={props.compact ? 11 : 12} strokeWidth={3.3} />}</button>
         <div className="ax-list-copy"><div className="ax-list-title">
           {!advanced && item.priority > 0 && <span style={{ color: priorityColors[item.priority] }}>{'!'.repeat(item.priority)}</span>}
-          {editing === item.id ? <input autoFocus value={editTitle} onChange={event => setEditTitle(event.target.value)} onBlur={commitEdit}
+          {editing === item.id ? <input autoFocus defaultValue={editTitle.current} onChange={event => { editTitle.current = event.currentTarget.value; }} onBlur={commitEdit}
             onClick={event => event.stopPropagation()} onKeyDown={event => {
-              if (event.nativeEvent.isComposing) return;
+              if (event.nativeEvent.isComposing || event.keyCode === 229) return;
               if (event.key === 'Enter') { event.preventDefault(); commitEdit(); root.current?.focus(); }
               if (event.key === 'Escape') { event.preventDefault(); editSession.current = null; setEditing(null); root.current?.focus(); }
             }} /> : <button onClick={event => { event.stopPropagation(); if (advanced || props.compact) onOpen(item);

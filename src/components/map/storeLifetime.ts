@@ -11,9 +11,12 @@ export function trackMapOperation<T>(operation: Promise<T>): Promise<T> {
   void operation.then(() => pending.delete(operation), () => pending.delete(operation));
   return operation;
 }
-registerWorkspaceFlush(async () => {
+registerWorkspaceFlush(() => {
+  if (pending.size === 0) return;
   const expected = generation;
-  while (expected === generation && pending.size > 0) await Promise.all([...pending]);
+  return (async () => {
+    while (expected === generation && pending.size > 0) await Promise.all([...pending]);
+  })();
 }, { priority: -100 });
 if (typeof window !== 'undefined') window.addEventListener('aexus:store-replaced', () => {
   generation += 1; pending.clear();

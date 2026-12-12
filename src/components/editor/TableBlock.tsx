@@ -1,4 +1,4 @@
-import { useRef } from "react";
+import { useLayoutEffect, useRef } from "react";
 import { Columns3, Rows3, Table2, Trash2 } from "lucide-react";
 import { array, number, record, text } from "./model";
 import type { JsonRecord } from "./types";
@@ -7,26 +7,46 @@ import { useLanguage } from "../common/useLanguage";
 export function TableBlock({ data, readOnly, onChange }: { data: JsonRecord; readOnly: boolean; onChange: (data: JsonRecord) => void }) {
   const t = useLanguage();
   const root = useRef<HTMLDivElement>(null);
+  const pendingCell = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    const cell = pendingCell.current;
+    if (!cell) return;
+    pendingCell.current = null;
+    root.current?.querySelector<HTMLTextAreaElement>(`[data-cell="${cell}"]`)?.focus();
+  }, [data.rows]);
   const rows = array(data.rows).map(row => array(row));
   const columns = Math.max(1, ...rows.map(row => row.length));
   const patchRows = (next: unknown[][]) => onChange({ ...data, rows: next });
   const edit = (row: number, column: number, value: string) => {
-    const next = rows.map(cells => [...cells]);
+    const next = rows.slice();
+    next[row] = [...rows[row]];
     while (next[row].length < columns) next[row].push("");
     next[row][column] = value;
     patchRows(next);
   };
-  const addRow = () => patchRows([...rows, Array.from({ length: columns }, () => "")]);
-  const addColumn = () => patchRows((rows.length ? rows : [[]]).map(row => [...row, ""]));
+  const addRow = (column = 0) => {
+    pendingCell.current = rows.length + ":" + column;
+    patchRows([...rows, Array.from({ length: columns }, () => "")]);
+  };
+  const removeRow = (row: number) => {
+    if (rows.length <= 1) return;
+    pendingCell.current = Math.min(row, rows.length - 2) + ":0";
+    patchRows(rows.filter((_cells, index) => index !== row));
+  };
+  const addColumn = () => {
+    pendingCell.current = "0:" + columns;
+    patchRows((rows.length ? rows : [[]]).map(row => [...row, ...Array<string>(columns + 1 - row.length).fill("")]));
+  };
   const removeColumn = (column: number) => {
     if (columns <= 1) return;
+    pendingCell.current = "0:" + Math.min(column, columns - 2);
     const widths = array(data.columnWidths);
     onChange({ ...data, rows: rows.map(row => row.filter((_cell, index) => index !== column)),
       ...(widths.length ? { columnWidths: widths.filter((_value, index) => index !== column) } : {}) });
   };
   return <div className="ax-editor-table-block" ref={root}>
     {!readOnly && <div className="ax-editor-block-tools">
-      <button type="button" onClick={addRow}><Rows3 size={13} />{t("添加行", "Add Row")}</button>
+      <button type="button" onClick={() => addRow()}><Rows3 size={13} />{t("添加行", "Add Row")}</button>
       <button type="button" onClick={addColumn}><Columns3 size={13} />{t("添加列", "Add Column")}</button>
       <button type="button" aria-pressed={data.hasHeaderRow === true}
         onClick={() => onChange({ ...data, hasHeaderRow: data.hasHeaderRow !== true })}><Table2 size={13} />{t("表头", "Header")}</button>
@@ -52,17 +72,17 @@ export function TableBlock({ data, readOnly, onChange }: { data: JsonRecord; rea
                   : rowIndex * columns + column + (event.shiftKey ? -1 : 1);
                 if (next < 0) return;
                 event.preventDefault(); event.stopPropagation();
-                if (next >= rows.length * columns) addRow();
-                requestAnimationFrame(() => root.current?.querySelector<HTMLTextAreaElement>("[data-cell='" + Math.floor(next / columns) + ":" + next % columns + "']")?.focus());
+                if (next >= rows.length * columns) addRow(next % columns);
+                else root.current?.querySelector<HTMLTextAreaElement>("[data-cell='" + Math.floor(next / columns) + ":" + next % columns + "']")?.focus();
               }} />
             {!readOnly && rowIndex === 0 && columns > 1 && <button type="button" className="ax-editor-cell-remove"
               aria-label={t("删除第" + (column + 1) + "列", "Delete Column " + (column + 1))} title={t("删除列", "Delete Column")} onClick={() => removeColumn(column)}><Trash2 size={10} /></button>}
           </td>)}
           {!readOnly && <td className="ax-editor-row-tools"><button type="button" aria-label={t("删除第" + (rowIndex + 1) + "行", "Delete Row " + (rowIndex + 1))}
-            onClick={() => patchRows(rows.filter((_cells, index) => index !== rowIndex))}><Trash2 size={12} /></button></td>}
+            disabled={rows.length <= 1} onClick={() => removeRow(rowIndex)}><Trash2 size={12} /></button></td>}
         </tr>)}</tbody>
       </table>
-      {!rows.length && <button type="button" className="ax-editor-add-row" disabled={readOnly} onClick={addRow}>{t("添加第一行", "Add First Row")}</button>}
+      {!rows.length && <button type="button" className="ax-editor-add-row" disabled={readOnly} onClick={() => addRow()}>{t("添加第一行", "Add First Row")}</button>}
     </div>
   </div>;
 }

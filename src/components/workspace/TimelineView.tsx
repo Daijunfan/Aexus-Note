@@ -80,7 +80,8 @@ export function TimelineView(props: DatabaseViewProps) {
   const { width: dayWidth, days: dayCount, step } = scaleMetrics[scale];
   const rowHeight = compact ? 38 : 44, barHeight = compact ? 24 : 28, nameWidth = compact ? 186 : 242;
   const gridWidth = dayWidth * dayCount;
-  const [newTitle, setNewTitle] = useState('');
+  const titleInput = useRef<HTMLInputElement>(null);
+  const composing = useRef(false);
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
   const [drag, setDrag] = useState<BarDrag | null>(null);
@@ -111,7 +112,17 @@ export function TimelineView(props: DatabaseViewProps) {
   }, [grouped, groups, items, rowHeight]);
   const timelineHeight = (rows.length ? rows[rows.length - 1].top + (rows[rows.length - 1].kind === 'group' ? 34 : rowHeight) : 46) + 12;
   const days = useMemo(() => Array.from({ length: dayCount }, (_, index) => addDays(anchor, index)), [anchor, dayCount]);
-  const scheduled = items.filter(item => resolvedTimelineSpan(item, config) !== null).length;
+  const bars = useMemo(() => {
+    const result = new Map<string, ReturnType<typeof barLayout>>();
+    for (const item of items) {
+      const span = resolvedTimelineSpan(item, config);
+      if (span) result.set(item.id, barLayout(span));
+    }
+    return result;
+  }, [items, config, anchor, dayWidth, gridWidth, document.documentElement.lang]);
+  const scheduled = bars.size;
+  const preview = drag && drag.started ? barLayout(dragSpan(drag)) : null;
+  const layoutFor = (item: WorkspaceItem) => preview && drag?.itemId === item.id ? preview : bars.get(item.id);
   const dateProperties = database.properties.filter(property => property.type === 'date');
   const todayOffset = dayDistance(anchor, today);
   const lastDay = days[days.length - 1];
@@ -119,7 +130,8 @@ export function TimelineView(props: DatabaseViewProps) {
   const periodTitle = sameMonth ? formatMonth(anchor) : formatMonth(anchor, true) + ' – ' + formatMonth(lastDay, true);
 
   useEffect(() => {
-    setExplicitAnchor(null); setNewTitle(''); setContext(null); setHoveredItem(null);
+    setExplicitAnchor(null); setContext(null); setHoveredItem(null);
+    if (titleInput.current) titleInput.current.value = '';
     dragRef.current = null; setDrag(null);
   }, [database.id]);
   useEffect(() => {
@@ -154,7 +166,10 @@ export function TimelineView(props: DatabaseViewProps) {
     void mutate(async () => {
       const endDate = addDays(today, 3);
       const created = await onCreate({ title: trimmed, dueDate: endDate, hasTime: false });
-      if (created) { await persistSpan(created, { startDate: today, endDate }); setNewTitle(''); }
+      if (created) {
+        await persistSpan(created, { startDate: today, endDate });
+        if (titleInput.current?.value === title) titleInput.current.value = '';
+      }
     });
   }
   function toggleCompleted(item: WorkspaceItem) {
@@ -165,13 +180,12 @@ export function TimelineView(props: DatabaseViewProps) {
     const collapsedGroupKeys = previous.includes(key) ? previous.filter(value => value !== key) : [...previous, key];
     void mutate(() => onConfig({ ...config, groupBy: { ...config.groupBy, collapsedGroupKeys } }));
   }
-  function spanFor(item: WorkspaceItem): TimelineSpan | null {
-    return drag?.itemId === item.id ? dragSpan(drag) : resolvedTimelineSpan(item, config);
-  }
-  function geometry(span: TimelineSpan): { left: number; width: number } | null {
+  function barLayout(span: TimelineSpan) {
     const offset = dayDistance(anchor, span.startDate), length = dayDistance(span.startDate, span.endDate) + 1;
     const left = Math.max(0, offset * dayWidth + 2), right = Math.min(gridWidth, (offset + length) * dayWidth - 2);
-    return right > left ? { left, width: Math.max(18, right - left) } : null;
+    const box = right > left ? { left, width: Math.max(18, right - left) } : null;
+    return { span, box, duration: t(length + '天', length + 'd'),
+      startLabel: formatShortDate(span.startDate), endLabel: formatShortDate(span.endDate) };
   }
   function beginDrag(event: ReactPointerEvent<HTMLButtonElement>, item: WorkspaceItem, span: TimelineSpan, mode: BarDrag['mode']) {
     if (event.button !== 0 || busyRef.current) return;
@@ -187,7 +201,9 @@ export function TimelineView(props: DatabaseViewProps) {
     const started = current.started || Math.abs(distance) >= (current.mode === 'move' ? 3 : 2);
     if (!started) return;
     event.preventDefault();
-    const next = { ...current, started, delta: snapDays(distance, dayWidth) };
+    const delta = snapDays(distance, dayWidth);
+    if (current.started && delta === current.delta) return;
+    const next = { ...current, started, delta };
     dragRef.current = next; setDrag(next);
   }
   function finishDrag(event: ReactPointerEvent<HTMLButtonElement>, cancel = false) {
@@ -225,8 +241,8 @@ export function TimelineView(props: DatabaseViewProps) {
   }
 
   const coordinates = new Map<string, { left: number; right: number; midY: number }>();
-  for (const row of rows) if (row.kind === 'item') {
-    const span = spanFor(row.item), box = span ? geometry(span) : null;
+  if (config.dependencies.length) for (const row of rows) if (row.kind === 'item') {
+    const box = layoutFor(row.item)?.box;
     if (box) coordinates.set(row.item.id, { left: box.left, right: box.left + box.width, midY: row.top + rowHeight / 2 });
   }
 
@@ -279,9 +295,7 @@ export function TimelineView(props: DatabaseViewProps) {
             <DateCompletionButton item={row.item} disabled={busy} onToggle={() => toggleCompleted(row.item)} />
             <button type="button" className="ax-timeline-name" onClick={() => onOpen(row.item)}
               onContextMenu={event => openContext(row.item, event)} onKeyDown={event => keyboardContext(row.item, event)}>{row.item.title}</button>
-            {spanFor(row.item) ? <span className="ax-timeline-duration">{t(
-              `${dayDistance(spanFor(row.item)!.startDate, spanFor(row.item)!.endDate) + 1}天`,
-              `${dayDistance(spanFor(row.item)!.startDate, spanFor(row.item)!.endDate) + 1}d`)}</span>
+            {layoutFor(row.item) ? <span className="ax-timeline-duration">{layoutFor(row.item)?.duration}</span>
               : <button type="button" className="ax-timeline-set" disabled={busy} onClick={() => schedule(row.item, today)}
                 title={t('从今天开始排期（3 天）', 'Schedule starting today (3 days)')}>{t('+ 排期', '+ Set')}</button>}
           </div>)}
@@ -304,7 +318,7 @@ export function TimelineView(props: DatabaseViewProps) {
             {todayOffset >= 0 && todayOffset < dayCount && <div className="ax-timeline-today-line" style={{ left: (todayOffset + .5) * dayWidth }} />}
             {rows.map(row => {
               if (row.kind === 'group') return <div key={row.key} className="ax-timeline-group-lane" style={{ top: row.top, height: 34 }} />;
-              const span = spanFor(row.item), box = span ? geometry(span) : null;
+              const layout = layoutFor(row.item), span = layout?.span, box = layout?.box;
               const color = database.columns.find(column => column.id === row.item.columnId)?.colorHex ?? database.colorHex;
               const dragging = drag?.itemId === row.item.id && drag.started;
               return <div key={row.key} className={`ax-timeline-lane${hoveredItem === row.item.id ? ' is-hovered' : ''}`}
@@ -314,20 +328,21 @@ export function TimelineView(props: DatabaseViewProps) {
                   const index = Math.floor((event.clientX - event.currentTarget.getBoundingClientRect().left) / dayWidth);
                   if (index >= 0 && index < dayCount) schedule(row.item, days[index]);
                 }} title={!span ? t('双击空白行即可排期', 'Double-click an empty lane to schedule') : undefined}>
-                {span && box && <div className={`ax-timeline-bar-wrap${dragging ? ' is-dragging' : ''}${row.item.isCompleted ? ' is-complete' : ''}`}
-                  style={{ left: box.left, width: box.width, height: barHeight, '--ax-task-color': color } as CSSProperties}>
+                {layout && span && (box || dragging) && <div className={`ax-timeline-bar-wrap${dragging ? ' is-dragging' : ''}${row.item.isCompleted ? ' is-complete' : ''}`}
+                  style={{ left: box?.left ?? 0, width: box?.width ?? 18, height: barHeight, visibility: box ? undefined : 'hidden',
+                    '--ax-task-color': color } as CSSProperties}>
                   <button type="button" className="ax-timeline-bar" disabled={busy}
                     onPointerDown={event => beginDrag(event, row.item, span, 'move')} onPointerMove={moveDrag}
                     onPointerUp={event => finishDrag(event)} onPointerCancel={event => finishDrag(event, true)}
                     onLostPointerCapture={event => finishDrag(event, true)}
                     onClick={event => { if (event.detail === 0 || Date.now() >= suppressClickUntil.current) onOpen(row.item); }}
                     onContextMenu={event => openContext(row.item, event)} onKeyDown={event => keyboardContext(row.item, event)}
-                    aria-label={row.item.title + ', ' + formatShortDate(span.startDate) + ' – ' + formatShortDate(span.endDate)}>
+                    aria-label={row.item.title + ', ' + layout.startLabel + ' – ' + layout.endLabel}>
                     {row.item.priority > 0 && <b>{'!'.repeat(Math.max(1, Math.min(3, row.item.priority)))}</b>}
                     <span>{row.item.title}</span>
                   </button>
                   <button type="button" className="ax-timeline-resize" disabled={busy}
-                    aria-label={t('调整截止日期', 'Adjust end date') + ': ' + formatShortDate(span.endDate)}
+                    aria-label={t('调整截止日期', 'Adjust end date') + ': ' + layout.endLabel}
                     title={t('拖动或使用方向键调整截止日期', 'Drag or use arrow keys to adjust end date')}
                     onPointerDown={event => beginDrag(event, row.item, span, 'resizeEnd')} onPointerMove={moveDrag}
                     onPointerUp={event => finishDrag(event)} onPointerCancel={event => finishDrag(event, true)}
@@ -337,8 +352,7 @@ export function TimelineView(props: DatabaseViewProps) {
                         event.preventDefault(); event.stopPropagation(); shiftSpan(row.item, span, 0, event.key === 'ArrowLeft' ? -1 : 1);
                       }
                     }}><span /></button>
-                  {dragging && <span className="ax-timeline-drag-label">{formatShortDate(span.startDate)} → {formatShortDate(span.endDate)}
-                    {' · '}{t(`${dayDistance(span.startDate, span.endDate) + 1}天`, `${dayDistance(span.startDate, span.endDate) + 1}d`)}</span>}
+                  {dragging && <span className="ax-timeline-drag-label">{layout.startLabel} → {layout.endLabel} · {layout.duration}</span>}
                 </div>}
               </div>;
             })}
@@ -362,10 +376,13 @@ export function TimelineView(props: DatabaseViewProps) {
         </button>
       </div>}
     </div>
-    {!compact && <form className="ax-timeline-composer" onSubmit={event => { event.preventDefault(); createItem(newTitle); }}>
+    {!compact && <form className="ax-timeline-composer" onSubmit={event => {
+      event.preventDefault();
+      if (!composing.current && titleInput.current) createItem(titleInput.current.value);
+    }}>
       <Plus /><input aria-label={t('新建时间轴项目', 'New timeline item')} placeholder={t('新建时间轴项目…', 'New timeline item…')}
-        value={newTitle} onChange={event => setNewTitle(event.target.value)} disabled={busy}
-        onKeyDown={event => { if (event.key === 'Enter' && event.nativeEvent.isComposing) event.preventDefault(); }} />
+        ref={titleInput} disabled={busy}
+        onCompositionStart={() => { composing.current = true; }} onCompositionEnd={() => { composing.current = false; }} />
       <span>{t('拖动以移动或调整周期 · 双击空白行即可排期', 'Drag to move or resize · Double-click an empty lane to schedule')}</span>
     </form>}
     {context && contextItem && <WorkspaceContextMenu key={context.dependencies ? 'dependencies' : 'actions'}

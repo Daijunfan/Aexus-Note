@@ -61,14 +61,19 @@ pub(crate) async fn request(
         if outcome.projection_changed {
             if let Ok(value) = &outcome.result {
                 let id = value.get("id").and_then(Value::as_str).or(requested_id.as_deref());
-                events::changed_with_purged(&app, &operation, id, events::purged_note_ids(&operation, value));
+                if let (Some(projection), Some(note_id)) = (outcome.note_update, id) {
+                    events::note_updated(&app, note_id, window.label(), projection);
+                } else {
+                    events::changed_with_purged(&app, &operation, id, events::purged_note_ids(&operation, value));
+                }
             } else {
                 // A rejected lock or password change is not a committed transition.
                 // Preserve the projection refresh without falsely announcing success.
                 events::changed(&app, "session.refresh", None);
             }
-        } else {
-            // A refresh can revoke access before returning an error or bumping a revision.
+        } else if !aexus_note_canvas::is_pure_operation(&operation) {
+            // A core refresh can revoke access even on failure. Pure canvas work
+            // never touches a session and must not queue behind the SQL mutex.
             events::pending_revocations(&app);
         }
         let result = outcome.result?;

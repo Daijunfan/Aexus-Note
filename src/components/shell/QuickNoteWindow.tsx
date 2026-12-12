@@ -3,24 +3,25 @@ import { invoke, isTauri } from '@tauri-apps/api/core';
 import { emitTo } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { MoveDiagonal, Link, ListChecks, Pin, SquarePen, Table2, X, Zap } from 'lucide-react';
-import { enableNativeAuth, request, unlockNoteWithNativeAuth } from '../../api';
-import { completeQuickNoteOpen, currentQuickNoteOwner, openNoteWindow, openQuickNoteWindow, printNote } from '../../api/note-output';
+import { request } from '../../api';
+import { completeQuickNoteOpen, openNoteWindow, openQuickNoteWindow, printNote } from '../../api/note-output';
 import { flushWorkspaceChanges, registerWorkspaceFlush, useWorkspaceStore, withWorkspaceWriteBarrier } from '../../store';
 import { NotePane } from '../notes/NotePane';
-import { PasswordDialog } from '../notes/PasswordDialog';
+import { useNotePassword } from '../notes/useNotePassword';
 import { useNoteSession } from '../notes/useNoteSession';
 import { ConfirmDialog } from '../common/Dialog';
 import { IconButton } from '../common/IconButton';
 import { documentCounts } from '../common/documentMetrics';
 import { exportNote, saveNotePdf } from '../common/files';
 import type { NoteExportFormat } from '../common/files';
-import { dateLabel, isTextInput, items, message, modifierLabel, primaryKey, record, text } from '../common/models';
+import { dateLabel, isTextInput, message, modifierLabel, primaryKey, record, text } from '../common/models';
 import { useLanguage } from '../common/useLanguage';
 import { makeRichText, TEXT_COLORS } from '../editor/model';
 import type { EditorCommandName } from '../editor/types';
 import { useIdleLock } from './useIdleLock';
 import { useNativeAuthentication } from './useNativeAuthentication';
 import { usePreferences } from './usePreferences';
+import { findQuickNote } from './useQuickNoteLauncher';
 import { useQuickNoteOpening } from './useQuickNoteOpening';
 import type { QuickNoteTransition } from './useQuickNoteOpening';
 import { useShellCommands } from './useShellCommands';
@@ -57,9 +58,11 @@ export function QuickNoteWindow({ noteId: initialId }: QuickNoteWindowProps) {
   const opening = useQuickNoteOpening(initialId, onError), noteId = opening.noteId;
   const preferences = usePreferences(), authentication = useNativeAuthentication();
   const session = useNoteSession(noteId, revision, refresh);
-  const [password, setPassword] = useState<'unlock' | null>(null), [discardDraft, setDiscardDraft] = useState(false), [deleting, setDeleting] = useState(false);
-  const [floating, setFloating] = useState<boolean | null>(null), [busy, setBusy] = useState(false), [nativeUnlockBusy, setNativeUnlockBusy] = useState(false);
-  const actionPending = useRef(false), authPending = useRef(false), mounted = useRef(true), focusOwner = useRef<string | null>(null);
+  const { unlock } = useNotePassword({ recoverAccess: session.recoverAccess, auth: authentication.status,
+    useBiometrics: preferences.value.useBiometricsForLockedNotes, refresh, onError });
+  const [discardDraft, setDiscardDraft] = useState(false), [deleting, setDeleting] = useState(false);
+  const [floating, setFloating] = useState<boolean | null>(null), [busy, setBusy] = useState(false);
+  const actionPending = useRef(false), mounted = useRef(true), focusOwner = useRef<string | null>(null);
   const floatBootstrap = useRef<Promise<void> | null>(null);
   const note = session.note, readable = !!note && (!note.isLocked || note.isUnlocked), canEdit = readable && !note?.isDeleted;
   const counts = useMemo(() => documentCounts(note?.document), [note?.document]);
@@ -73,7 +76,7 @@ export function QuickNoteWindow({ noteId: initialId }: QuickNoteWindowProps) {
   }, { priority: 50 }), [flush]);
   useIdleLock(preferences.value.autoLockMinutes, onError);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
-  useEffect(() => { setPassword(null); setDiscardDraft(false); setDeleting(false); }, [noteId]);
+  useEffect(() => { setDiscardDraft(false); setDeleting(false); }, [noteId]);
   useEffect(() => {
     if (!notice || notice.error) return;
     const timer = window.setTimeout(() => setNotice(null), 4500);
@@ -106,10 +109,9 @@ export function QuickNoteWindow({ noteId: initialId }: QuickNoteWindowProps) {
     return true;
   };
   const createQuickNote = async (scope: QuickNoteTransition): Promise<string> => {
-    const catalog = record(await request('catalog.snapshot'));
     scope.assertCurrent();
     const created = record(await request('note.create', {
-      folderId: text(catalog.defaultFolderId) || undefined, isQuickNote: true,
+      isQuickNote: true,
       document: { schemaVersion: 1, segments: [makeRichText('', preferences.value.newNoteStartsWith)] },
     }));
     scope.assertCurrent();
@@ -121,16 +123,7 @@ export function QuickNoteWindow({ noteId: initialId }: QuickNoteWindowProps) {
   const showQuickNote = async (createNew: boolean) => {
     if (!isTauri()) throw new Error(t('快速笔记窗口需要桌面应用。', 'Quick Note windows require the desktop application.'));
     await opening.transition(async scope => {
-      let target = '';
-      if (!createNew) {
-        const confirmed = await currentQuickNoteOwner();
-        scope.assertCurrent();
-        const catalog = record(await request('catalog.snapshot'));
-        scope.assertCurrent();
-        const candidates = items(catalog.notes).map(record).filter(item => item.isQuickNote === true && item.isDeleted === false && item.isLocked === false);
-        target = text(candidates.find(item => text(item.id).toLowerCase() === confirmed)?.id) || text(candidates[0]?.id);
-      }
-      if (!target) target = await createQuickNote(scope);
+      const target = (!createNew && await findQuickNote()) || await createQuickNote(scope);
       scope.assertCurrent();
       // Native calls from quick-note return directly. Waiting for our own event would deadlock this barrier.
       const opened = await openQuickNoteWindow(target);
@@ -189,24 +182,6 @@ export function QuickNoteWindow({ noteId: initialId }: QuickNoteWindowProps) {
     return () => window.removeEventListener('keydown', keydown);
   }, [onError]);
 
-  const unlock = async (value: string) => {
-    const recovery = session.recoverAccess(noteId, { kind: 'password', password: value });
-    if (recovery) return recovery;
-    await withWorkspaceWriteBarrier(async () => { await request('note.unlock', { id: noteId, password: value }); refresh(); });
-    if (preferences.value.useBiometricsForLockedNotes && authentication.status?.available && !authentication.status.enabled) {
-      try { await enableNativeAuth(value); window.dispatchEvent(new Event('aexus:auth-changed')); window.dispatchEvent(new Event('aexus:settings-changed')); }
-      catch (failure) { onError(t('笔记已解锁，但系统认证未启用：', 'The note was unlocked, but system authentication was not enabled: ') + message(failure)); }
-    }
-  };
-  const unlockWithNativeAuth = async () => {
-    if (authPending.current || !authentication.status?.available || !authentication.status.enabled) return;
-    authPending.current = true; setNativeUnlockBusy(true);
-    try {
-      const reason = t('在 Aexus-Note 中解锁此笔记', 'Unlock this note in Aexus-Note');
-      await (session.recoverAccess(noteId, { kind: 'native', reason })
-        ?? withWorkspaceWriteBarrier(async () => { await unlockNoteWithNativeAuth(noteId, reason); refresh(); }));
-    } finally { authPending.current = false; if (mounted.current) setNativeUnlockBusy(false); }
-  };
   const exportCurrent = async (format: NoteExportFormat) => {
     if (!note || !canEdit) return false;
     await withWorkspaceWriteBarrier(async () => { if (await exportNote(noteId, note.title, format)) setNotice({ text: t('笔记已导出', 'Note exported'), error: false }); });
@@ -282,8 +257,7 @@ export function QuickNoteWindow({ noteId: initialId }: QuickNoteWindowProps) {
       <NotePane note={note} selectedId={noteId} loading={session.loading} revalidatingMask={session.revalidatingMask} error={session.error} saveState={session.saveState} saveError={session.saveError} saveConflict={session.saveConflict} revision={revision} preferences={{ ...preferences.value, showWordCountBar: false }}
         onChange={session.updateDocument} onRetry={session.reload} onRetrySave={() => run(session.retrySave)} onDiscardDraft={() => setDiscardDraft(true)} onSaveDraftAsNew={() => run(recoverAsNew)}
         onNew={() => run(() => showQuickNote(true))} onSelectTag={tag => run(() => sendToMain({ id: noteId, kind: 'notes', tag }))}
-        onUnlock={() => setPassword('unlock')} nativeAuthLabel={authentication.status?.method === 'touchId' ? 'Touch ID' : 'Windows Hello'} nativeUnlockBusy={nativeUnlockBusy}
-        onNativeUnlock={authentication.status?.available && authentication.status.enabled && preferences.value.useBiometricsForLockedNotes ? () => run(unlockWithNativeAuth) : undefined}
+        unlock={unlock}
         onRestore={() => run(() => mutate('note.restore'))} onOpen={openEntity} onError={onError} onChanged={refresh} />
     </main>
     {preferences.value.showWordCountBar && note && readable && !session.revalidatingMask && <footer className="ax-quick-footer">
@@ -292,7 +266,6 @@ export function QuickNoteWindow({ noteId: initialId }: QuickNoteWindowProps) {
       <span className="ax-quick-footer-spacer" />{floating && <span className="ax-quick-floating"><Pin size={9.5} />{t('已置顶', 'Floating')}</span>}
     </footer>}
     <span className="ax-visually-hidden" role="status">{session.saveState === 'saving' ? t('正在保存…', 'Saving…') : session.saveState === 'pending' ? t('待保存', 'Unsaved') : session.saveState === 'error' ? t('保存失败', 'Save failed') : ''}</span>
-    {password && <PasswordDialog mode="unlock" onClose={() => setPassword(null)} onSubmit={unlock} />}
     {discardDraft && <ConfirmDialog title={t('重新载入已保存版本？', 'Reload the Saved Version?')} description={t('当前未保存的草稿会被后端最新版本替换。若要保留内容，请先保存为新笔记。', 'The unsaved draft will be replaced with the latest saved version. Save it as a new note first to keep your changes.')} confirmLabel={t('重新载入', 'Reload')} destructive onClose={() => setDiscardDraft(false)} onConfirm={session.discardDraft} />}
     {deleting && <ConfirmDialog title={t('移到最近删除？', 'Move to Recently Deleted?')} description={t('这篇笔记及其子页面将移到最近删除。', 'This note and its subpages will move to Recently Deleted.')} confirmLabel={t('移到最近删除', 'Move to Recently Deleted')} destructive onClose={() => setDeleting(false)} onConfirm={() => mutate('note.delete')} />}
     {(notice || preferences.error) && <div className={'ax-quick-notice' + (notice?.error || preferences.error ? ' is-error' : '')} role={notice?.error || preferences.error ? 'alert' : 'status'}><span>{notice?.text ?? preferences.error}</span>{!notice && preferences.error ? <button type="button" onClick={() => { void preferences.reload(); }}>{t('重试', 'Retry')}</button> : <button type="button" aria-label={t('关闭', 'Dismiss')} onClick={() => setNotice(null)}><X size={14} /></button>}</div>}

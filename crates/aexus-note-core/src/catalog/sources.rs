@@ -7,36 +7,42 @@ use crate::util::required_str;
 use crate::Result;
 use rusqlite::{params, Connection};
 use serde_json::Value;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 pub(super) struct Visibility {
-    notes: HashSet<String>,
     private_notes: Vec<String>,
     readable_notes: HashMap<String,(String,String)>,
 }
 
 impl Visibility {
     fn linked_note(&self, id: Option<&str>) -> bool {
-        id.is_none_or(|id| self.notes.contains(&id.to_ascii_uppercase()))
+        id.is_none_or(|id| self.readable_notes.contains_key(&id.to_ascii_uppercase()))
     }
 }
 
 pub(super) fn populate(conn: &Connection) -> Result<()> {
+    // In notes-only libraries there are no cross-studio links to resolve.
+    // Avoid copying every note preview to populate an empty catalog.
+    let has_sources: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM block_pages)
+             OR EXISTS(SELECT 1 FROM workspace_databases)
+             OR EXISTS(SELECT 1 FROM drawio_diagrams)
+             OR EXISTS(SELECT 1 FROM mindmap_documents)
+             OR EXISTS(SELECT 1 FROM topology_maps)", [], |row| row.get(0),
+    )?;
+    if !has_sources { return Ok(()); }
     let visibility = {
         let mut statement = conn.prepare("SELECT id,is_locked,is_deleted,title,snippet FROM notes")?;
         let rows = statement.query_map([],|row| Ok((row.get::<_,String>(0)?,row.get::<_,bool>(1)?,row.get::<_,bool>(2)?,row.get::<_,String>(3)?,row.get::<_,String>(4)?)))?;
-        let mut notes = HashSet::new();
         let mut private_notes = Vec::new();
         let mut readable_notes = HashMap::new();
         for row in rows {
             let (id,locked,deleted,title,snippet) = row?;
             if locked || deleted { private_notes.push(id); } else {
-                let key = id.to_ascii_uppercase();
-                notes.insert(key.clone());
-                readable_notes.insert(key,(title,snippet));
+                readable_notes.insert(id.to_ascii_uppercase(),(title,snippet));
             }
         }
-        Visibility {notes,private_notes,readable_notes}
+        Visibility {private_notes,readable_notes}
     };
     pages_workspace::populate(conn,&visibility)?;
     studios::populate(conn,&visibility)

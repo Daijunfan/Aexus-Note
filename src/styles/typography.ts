@@ -27,11 +27,14 @@ export interface EditorTypography {
   monoLineSpacing: number;
 }
 
-export function resolveTypography(settings: TypographySettings = {}): EditorTypography {
-  const rawZoom = settings.zoomScale ?? 1;
-  const zoomScale = Number.isFinite(rawZoom)
+function normalizedZoom(rawZoom = 1): number {
+  return Number.isFinite(rawZoom)
     ? Math.round(Math.min(2, Math.max(0.7, rawZoom)) * 100) / 100
     : 1;
+}
+
+export function resolveTypography(settings: TypographySettings = {}): EditorTypography {
+  const zoomScale = normalizedZoom(settings.zoomScale);
   const preferredBody = settings.defaultFontSize ?? 15.5;
   const bodyBase = Math.max(11, Number.isFinite(preferredBody) && preferredBody > 0 ? preferredBody : 15.5);
   const fontScale = (bodyBase / 15.5) * zoomScale;
@@ -82,11 +85,11 @@ export function applyTypography(settings: TypographySettings = {}, root?: HTMLEl
   target.style.setProperty('--sidebar-width-factor', String(sidebarWidthFactor(uiScale)));
   const sizes: Record<string, number> = {
     '--rail-width': Math.round(62 * railScale),
-    '--rail-item-width': 50 * railScale,
-    '--rail-item-height': 48 * railScale,
-    '--rail-row-height': 52 * railScale,
+    '--rail-item-width': Math.round(50 * railScale),
+    '--rail-item-height': Math.round(48 * railScale),
+    '--rail-row-height': Math.round(52 * railScale),
     '--rail-icon-size': 17 * railScale,
-    '--rail-label-size': 10.5 * railScale,
+    '--rail-label-size': Math.max(10, Math.min(12, Math.round(10.5 * railScale * 2) / 2)),
     '--tree-row-height': Math.round(30 * Math.min(1.3, Math.max(0.86, uiScale))) + 1,
     '--tree-indent-step': Math.round(14 * Math.min(1.2, Math.max(0.88, uiScale))),
     '--tree-disclosure-width': Math.round(16 * Math.min(1.2, Math.max(0.88, uiScale))),
@@ -118,7 +121,6 @@ export interface SidebarMetricOptions {
   availableWidth?: number;
   isCanvas?: boolean;
   persistedWidth?: number;
-  liveWidth?: number;
 }
 
 export interface SidebarMetrics {
@@ -131,7 +133,7 @@ export interface SidebarMetrics {
 
 /** SidebarView.swift/ActivityRailView.swift, including the narrow Pad/Map rule. */
 export function resolveSidebarMetrics(options: SidebarMetricOptions = {}): SidebarMetrics {
-  const zoom = interfaceScale(resolveTypography({ zoomScale: options.zoomScale }).zoomScale);
+  const zoom = interfaceScale(normalizedZoom(options.zoomScale));
   const railWidth = Math.round(62 * Math.min(1.18, Math.max(0.88, zoom)));
   const widthFactor = sidebarWidthFactor(zoom);
   const availableWidth = options.availableWidth;
@@ -149,8 +151,6 @@ export function resolveSidebarMetrics(options: SidebarMetricOptions = {}): Sideb
   const maxWidth = Math.max(minWidth, Math.min(zoomedMax, Math.floor(roomForPanel)));
   const preferred = options.persistedWidth ?? 286;
   const savedWidth = Number.isFinite(preferred) && preferred > 0 ? preferred : 286;
-  const liveWidth = options.liveWidth;
-  const rawWidth = liveWidth !== undefined && Number.isFinite(liveWidth)
-    ? liveWidth : Math.round(savedWidth * widthFactor);
+  const rawWidth = Math.round(savedWidth * widthFactor);
   return { railWidth, widthFactor, minWidth, maxWidth, width: Math.min(Math.max(rawWidth, minWidth), maxWidth) };
 }

@@ -30,13 +30,21 @@ export const mapCases = [
     t.evidence('independent_cursor_anchor_measurement', { before, after, anchor, world, projected, cssPixelError: error,
       numericalRoundingAllowanceCSSPixels: 0.02, oracle: 'Rendered card center and width relative to its layout width, plus independently persisted world coordinates.' });
     t.assert(error <= 0.02, 'Cursor-anchored zoom failed; world point moved ' + error + ' CSS px under the stationary off-center pointer');
+    await t.action('Option-wheel at the same pointer zooms around the canvas center', async () => {
+      await page.keyboard.down('Alt'); await page.mouse.wheel(0, 25); await page.keyboard.up('Alt');
+    });
+    const centered = await t.until(() => observedTransform(page, nodes[0]), value => value.zoom < after.zoom, 'Option-wheel did not zoom out');
+    const cx = after.canvas.width / 2, cy = after.canvas.height / 2;
+    const ratio = centered.zoom / after.zoom;
+    t.assert(Math.hypot(centered.left - cx - (after.left - cx) * ratio, centered.top - cy - (after.top - cy) * ratio) <= .02,
+      'Option-wheel moved the world point at the canvas center');
     const saved = await topology(t, id);
     t.evidence('actual_world_graph_before_and_after_zoom', { before: persisted, after: saved });
     t.assert(same(positions(saved), positions(persisted)) && same(saved.nodes, persisted.nodes) &&
       same(saved.edges, persisted.edges) && saved.updatedAt === persisted.updatedAt,
       'Viewport zoom modified the saved world graph or revision');
     await reloadMap(t, id);
-    t.result.scope = 'Cursor anchoring and persistence only. No frame-rate, trackpad hardware or pixel-parity claim.';
+    t.result.scope = 'Cursor and center anchoring and persistence only. No frame-rate, trackpad hardware or pixel-parity claim.';
   }},
   { id: 'G02', title: 'Actual wheel/pointer pan, zoom bounds and Fit preserve graph data', async run(t) {
     const { page, id, value, nodes } = await mapFixture(t, { edge: true });
@@ -102,6 +110,8 @@ export const mapCases = [
       await page.getByRole('textbox', { name: '节点标题', exact: true }).press('Enter');
     });
     await t.until(() => topology(t, id), value => value.nodes.some(node => node.id === nodes[0].id && node.title === title), 'Actual inline Map title did not persist');
+    const handles = mapNode(page, nodes[0].id).locator('.map-node-connector');
+    t.assert(await handles.count() === 1, 'Expected the single trailing Swift connector');
     await connect(t, page, nodes[0].id, nodes[1].id);
     saved = await t.until(() => topology(t, id), value => value.edges.some(edge => edge.sourceNodeId === nodes[0].id && edge.targetNodeId === nodes[1].id), 'Actual connector drag did not persist edge');
     t.assert(saved.edges.length === 1, 'First connector drag created extra edges');
@@ -164,8 +174,11 @@ export const mapCases = [
       'Notes did not reveal the selected bound note in its actual sidebar');
     t.evidence('bound_note_navigation_complete', { id: note.id, arrival });
     await t.navigate(page, 'map', id);
-    await mapNode(page, nodes[0].id).locator('.map-node-binding').click();
+    // Returning from Notes to the same map must preserve the open split.
+    await badge.waitFor({ state: 'visible' });
+    t.assert(await badge.getAttribute('aria-expanded') === 'true', 'The bound pane was lost on return from Notes');
     await boundEditor.waitFor({ state: 'visible' });
+    t.assert((await boundEditor.innerText()).includes(t.prefix + '-PRIVATE-MAP-BODY'), 'Wrong bound note after returning from Notes');
     await t.action('Password-lock the exact linked note through the Map toolbar More Actions', async () => {
       await page.locator('.ax-toolbar').getByRole('button', { name: '更多操作', exact: true }).click();
       await page.getByRole('menuitem', { name: /^锁定笔记/ }).click(); await passwordSubmit(page, t.h.password);

@@ -119,6 +119,31 @@ function CalendarTask({ item, database, today, disabled, onOpen, onToggle, onCon
   </div>;
 }
 
+function DayComposer({ day, busy, close, add }: {
+  day: number; busy: boolean; close: () => void; add: (title: string) => void;
+}) {
+  const [title, setTitle] = useState('');
+  const composing = useRef(false);
+  return <form className="ax-date-quick-add" onSubmit={event => {
+    event.preventDefault();
+    if (!composing.current && title.trim()) add(title.trim());
+  }}>
+    <p>{t(`为 ${formatCardDate(day)} 添加任务`, `Add Task for ${formatCardDate(day)}`)}</p>
+    <input autoFocus value={title} onChange={event => setTitle(event.target.value)}
+      placeholder={t('任务标题…', 'Task title…')} aria-label={t('任务标题', 'Task title')} disabled={busy}
+      onCompositionStart={() => { composing.current = true; }}
+      onCompositionEnd={() => { composing.current = false; }}
+      onKeyDown={event => {
+        if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+        if (event.key === 'Escape') { event.stopPropagation(); close(); }
+      }} />
+    <div className="ax-date-form-actions">
+      <button type="button" onClick={close}>{t('取消', 'Cancel')}</button>
+      <button type="submit" className="ax-date-primary" disabled={busy || !title.trim()}>{t('添加', 'Add')}</button>
+    </div>
+  </form>;
+}
+
 export function CalendarView(props: DatabaseViewProps) {
   const { database, items, compact = false, onOpen, onSave, onCreate, onDelete, onError } = props;
   const today = useLocalToday();
@@ -126,7 +151,6 @@ export function CalendarView(props: DatabaseViewProps) {
   const [unscheduledExpanded, setUnscheduledExpanded] = useState(!compact);
   const [addDay, setAddDay] = useState<number | null>(null);
   const [overflowDay, setOverflowDay] = useState<number | null>(null);
-  const [title, setTitle] = useState('');
   const activeAdd = useRef<number | null>(null);
   activeAdd.current = addDay;
   const [busy, setBusy] = useState(false);
@@ -144,7 +168,7 @@ export function CalendarView(props: DatabaseViewProps) {
     }
     return result;
   }, [items]);
-  const unscheduled = items.filter(item => item.dueDate == null);
+  const unscheduled = useMemo(() => items.filter(item => item.dueDate == null), [items]);
   const first = firstWeekday();
   const days = monthGrid(displayedMonth, first);
   const weekdays = weekdayLabels(first);
@@ -155,7 +179,6 @@ export function CalendarView(props: DatabaseViewProps) {
     setAddDay(null);
     setOverflowDay(null);
     setContext(null);
-    setTitle('');
   }, [database.id]);
 
   async function mutate(action: () => Promise<unknown>) {
@@ -203,28 +226,13 @@ export function CalendarView(props: DatabaseViewProps) {
               <span className="ax-calendar-day-number">{asDate(day).getDate()}</span>
               <Popover label={<Plus aria-hidden="true" />} title={t('添加此日到期的任务', 'Add task due on this day')}
                 className="ax-calendar-add" width={236} align="end" disabled={busy && addDay !== day}
-                open={addDay === day} onOpenChange={open => { setAddDay(open ? day : null); setTitle(''); }}>
-                {close => <form className="ax-date-quick-add" onSubmit={event => {
-                  event.preventDefault();
-                  const trimmed = title.trim();
-                  if (!trimmed) return;
+                open={addDay === day} onOpenChange={open => setAddDay(open ? day : null)}>
+                {close => <DayComposer day={day} busy={busy} close={close} add={title => {
                   void mutate(async () => {
-                    const created = await onCreate({ title: trimmed, dueDate: day, hasTime: false });
-                    if (created && activeAdd.current === day) { setTitle(''); close(); }
+                    const created = await onCreate({ title, dueDate: day, hasTime: false });
+                    if (created && activeAdd.current === day) close();
                   });
-                }}>
-                  <p>{t(`为 ${formatCardDate(day)} 添加任务`, `Add Task for ${formatCardDate(day)}`)}</p>
-                  <input autoFocus value={title} onChange={event => setTitle(event.target.value)}
-                    placeholder={t('任务标题…', 'Task title…')} aria-label={t('任务标题', 'Task title')} disabled={busy}
-                    onKeyDown={event => {
-                      if (event.key === 'Enter' && event.nativeEvent.isComposing) event.preventDefault();
-                      if (event.key === 'Escape') { event.stopPropagation(); close(); }
-                    }} />
-                  <div className="ax-date-form-actions">
-                    <button type="button" onClick={close}>{t('取消', 'Cancel')}</button>
-                    <button type="submit" className="ax-date-primary" disabled={busy || !title.trim()}>{t('添加', 'Add')}</button>
-                  </div>
-                </form>}
+                }} />}
               </Popover>
             </div>
             {records.slice(0, visibleCount).map(task)}
@@ -251,8 +259,10 @@ export function CalendarView(props: DatabaseViewProps) {
             const column = database.columns.find(value => value.id === item.columnId);
             return <div key={item.id} className={`ax-calendar-unscheduled-row${item.isCompleted ? ' is-complete' : ''}`}>
               <DateCompletionButton item={item} disabled={busy} onToggle={() => toggle(item)} />
-              <button type="button" className="ax-calendar-unscheduled-title" onClick={() => onOpen(item)}>{item.title}</button>
-              {column && <span className="ax-date-stage" style={{ '--ax-task-color': column.colorHex } as CSSProperties}>{stageName(column.name)}</span>}
+              <button type="button" className="ax-calendar-unscheduled-title" onClick={() => onOpen(item)} aria-label={item.title}>
+                <span>{item.title}</span>
+                {column && <span className="ax-date-stage" style={{ '--ax-task-color': column.colorHex } as CSSProperties}>{stageName(column.name)}</span>}
+              </button>
               <button type="button" className="ax-calendar-schedule" disabled={busy}
                 onClick={() => { void mutate(() => onSave({ ...item, dueDate: today, hasTime: false })); }}>
                 <CalendarPlus /><span>{t('排到今天', 'Schedule Today')}</span>

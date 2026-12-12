@@ -7,6 +7,9 @@ pub(crate) fn unwrap_entity(payload:&Value,key:&str)->Result<Value>{
     if !payload.is_object(){return Err(Error::Message("Expected an object payload".into()));}
     let Some(inner)=payload.get(key) else{return Ok(payload.clone());};
     if !inner.is_object(){return Err(Error::Message(format!("{key} must be an object")));}
+    if matches!(key,"item"|"database") && inner.get(key).is_some() {
+        return Err(Error::Message(format!("Unexpected nested {key} wrapper")));
+    }
     let mut value=inner.clone();
     for field in ["id","databaseId","pageId","itemId","viewId","tabId","activate","expectedUpdatedAts"]{
         if value.get(field).is_none(){
@@ -44,7 +47,9 @@ pub(super) fn workspace(conn:&Connection,operation:&str,payload:&Value)->Result<
         if payload.get("expectedUpdatedAt").is_some(){
             return Err(Error::Message("A multi-item reorder uses expectedUpdatedAts keyed by item id".into()));
         }
-        return check_items(conn,payload);
+        // The reorder validates every supplied token against the single
+        // snapshot used to build its write order, before the first UPDATE.
+        return Ok(());
     }
     if payload.get("expectedUpdatedAt").is_none(){return Ok(());}
     let suffix=operation.rsplit('.').next().unwrap_or("");
@@ -53,28 +58,18 @@ pub(super) fn workspace(conn:&Connection,operation:&str,payload:&Value)->Result<
     if matches!(operation,"workspace.database.create"|"workspace.item.create"){
         return Err(Error::Message("expectedUpdatedAt applies to existing entities, not creation".into()));
     }
-    if operation.starts_with("workspace.item.")||operation.starts_with("workspace.subtask.")||operation=="workspace.timeline.update"{
+    // Match each handler's write target. Subtasks and timelines use itemId,
+    // while editing/deleting an item or database uses its own id.
+    if matches!(operation,"workspace.item.update"|"workspace.item.move"|"workspace.item.complete"|"workspace.item.delete"){
+        check(conn,payload,"item",required(payload,"id")?)
+    }else if operation.starts_with("workspace.item.subtask.")||operation.starts_with("workspace.subtask.")||operation=="workspace.timeline.update"{
         let id=string(payload,"itemId").or_else(||string(payload,"id")).ok_or_else(||Error::Message("Missing itemId".into()))?;
         check(conn,payload,"item",id)
+    }else if matches!(operation,"workspace.database.update"|"workspace.database.delete"){
+        check(conn,payload,"database",required(payload,"id")?)
     }else if operation.starts_with("workspace."){
         check(conn,payload,"database",super::database_id(payload)?)
     }else{Ok(())}
-}
-
-fn check_items(conn:&Connection,payload:&Value)->Result<()>{
-    let Some(tokens)=payload.get("expectedUpdatedAts")else{return Ok(());};
-    let tokens=tokens.as_object().ok_or_else(||Error::Message("expectedUpdatedAts must be an object".into()))?;
-    let ids=payload.get("ids").or_else(||payload.get("orderedItemIds")).and_then(Value::as_array)
-        .ok_or_else(||Error::Message("Missing orderedItemIds".into()))?;
-    let existing=store::items(conn,Some(super::database_id(payload)?))?;
-    for (id,token) in tokens{
-        let affected=existing.iter().any(|item|string(item,"id")==Some(id)&&
-            (ids.iter().any(|value|value.as_str()==Some(id))||
-                string(payload,"columnId").is_none()&&!super::boolean(item,"isCompleted",false)));
-        if !affected{return Err(Error::Message(format!("Version token does not identify a reordered item: {id}")));}
-        check(conn,&json!({"expectedUpdatedAt":token}),"item",id)?;
-    }
-    Ok(())
 }
 
 pub(crate) fn pages(conn:&Connection,operation:&str,payload:&Value)->Result<()>{
@@ -89,8 +84,13 @@ pub(crate) fn pages(conn:&Connection,operation:&str,payload:&Value)->Result<()>{
         return check(conn,payload,"note",id);
     }else if operation=="pages.create"{
         return Err(Error::Message("expectedUpdatedAt applies to an existing page".into()));
+    }else if matches!(operation,"pages.update"|"blocks.update"|"pages.convertToNote"|"pages.toMindmap"){
+        required(payload,"id")?
+    }else if operation=="blocks.synced.link"{
+        string(payload,"pageId").or_else(||string(payload,"targetPageId"))
+            .ok_or_else(||Error::Message("Missing pageId".into()))?
     }else{
-        string(payload,"pageId").or_else(||string(payload,"targetPageId")).or_else(||string(payload,"id"))
+        string(payload,"pageId").or_else(||string(payload,"id"))
             .ok_or_else(||Error::Message("Missing pageId".into()))?
     };
     check(conn,payload,"page",id)

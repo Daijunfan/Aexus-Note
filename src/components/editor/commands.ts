@@ -202,7 +202,7 @@ export function adjustEditorFontSize(editor: Editor, step: -1 | 0 | 1, defaultFo
     tr.addMark(start, end, type.create({ ...current?.attrs, fontSizeDelta: delta }));
   });
   if (!tr.docChanged) return false;
-  editor.view.dispatch(tr);
+  editor.view.dispatch(tr.setMeta(BREAK_HISTORY_META, true));
   return true;
 }
 

@@ -20,6 +20,40 @@ fn search(store: &mut AexusStore, mut input: Value) -> Result<Vec<Value>> {
 }
 
 #[test]
+fn sidebar_ids_follow_full_ranking_and_preserve_total_before_limit() -> Result<()> {
+    let mut store = AexusStore::open(":memory:")?;
+    for i in 0..6 {
+        store.execute("note.create", json!({
+            "title":format!("Entry {i}"), "text":format!("Rocket <{i}> 项目规划"),
+            "isPinned": i == 0, "tags": ["work/plan"]
+        }))?;
+    }
+    store.execute("note.create", json!({"title":"Rocket 项目规划"}))?;
+    for query in ["Rock", "目规", "Rocket 项目", "<", "missing"] {
+        let mut options = json!({"scope":"notes", "query":query, "tags":["work"], "limit":3});
+        let full = store.execute("search", options.clone())?;
+        options["projection"] = json!("ids");
+        let compact = store.execute("search", options)?;
+        let ids: Vec<_> = full["results"].as_array().unwrap().iter()
+            .map(|hit| json!({"id":hit["id"]})).collect();
+        assert_eq!(full["total"], if query == "missing" {0} else {6}, "{query}");
+        assert_eq!(compact["total"], full["total"]);
+        assert_eq!(compact["results"], Value::Array(ids));
+        assert_eq!(compact["notes"], json!([]));
+        if query == "Rock" {
+            assert_eq!(full["results"][0]["title"], "Entry 0");
+            for hit in full["results"].as_array().unwrap() {
+                let title = hit["title"].as_str().unwrap();
+                let index = title.strip_prefix("Entry ").unwrap();
+                let snippet = hit["snippet"].as_str().unwrap();
+                assert!(snippet.contains(&format!("<mark>Rocket</mark> &lt;{index}&gt;")), "{snippet}");
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn node_text_remains_searchable_without_adding_a_map_to_the_toolbar() -> Result<()> {
     let dir = TempDir::new()?;
     let mut store = AexusStore::open(dir.path().join("scope.sqlite"))?;

@@ -95,13 +95,15 @@ pub(crate) fn summary_from_row(row: &Row<'_>) -> rusqlite::Result<Value> {
 }
 
 pub(crate) fn summary(conn: &Connection, id: &str) -> Result<Value> {
-    conn.query_row(&format!("SELECT {SUMMARY_COLUMNS} FROM notes n WHERE n.id=?"), [id], summary_from_row)
+    conn.prepare_cached(&format!("SELECT {SUMMARY_COLUMNS} FROM notes n WHERE n.id=?"))?
+        .query_row([id], summary_from_row)
         .optional()?.ok_or_else(|| Error::Message(format!("Note not found: {id}")))
 }
 
 pub(crate) fn load(conn: &Connection, id: &str) -> Result<Value> {
-    let result = conn.query_row(
-        &format!("SELECT {SUMMARY_COLUMNS},n.document_json,n.plain_text FROM notes n WHERE n.id=?"),
+    let result = conn.prepare_cached(
+        &format!("SELECT {SUMMARY_COLUMNS},n.document_json,n.plain_text FROM notes n WHERE n.id=?")
+    )?.query_row(
         [id],
         |row| Ok((summary_from_row(row)?, blob_column(row, 25)?, row.get::<_,String>(26)?)),
     ).optional()?.ok_or_else(|| Error::Message(format!("Note not found: {id}")))?;
@@ -130,6 +132,24 @@ pub fn get(conn: &Connection, id: &str) -> Result<Value> {
     Ok(note)
 }
 
+const SIDEBAR_COLUMNS: &str = "n.id,n.folder_id,n.title,n.snippet,n.is_pinned,n.is_locked,n.is_quick_note,n.is_deleted,n.tags_json";
+
+fn sidebar_from_row(row: &Row<'_>) -> rusqlite::Result<Value> {
+    let locked: bool = row.get(5)?;
+    let tags = if locked {
+        Value::Array(Vec::new())
+    } else {
+        let raw: String = row.get(8)?;
+        serde_json::from_str::<Value>(&raw).ok().filter(Value::is_array).unwrap_or_else(|| json!([]))
+    };
+    Ok(json!({
+        "id": row.get::<_,String>(0)?, "folderId": row.get::<_,String>(1)?,
+        "title": row.get::<_,String>(2)?, "snippet": if locked { String::new() } else { row.get::<_,String>(3)? },
+        "isPinned": row.get::<_,bool>(4)?, "isLocked": locked,
+        "isQuickNote": row.get::<_,bool>(6)?, "isDeleted": row.get::<_,bool>(7)?, "tags": tags
+    }))
+}
+
 pub(crate) fn list(conn: &Connection, p: &Value) -> Result<Value> {
     let mut clauses = Vec::new();
     let mut values = Vec::<SqlValue>::new();
@@ -141,6 +161,10 @@ pub(crate) fn list(conn: &Connection, p: &Value) -> Result<Value> {
     if let Some(folder) = optional_str(p, "folderId") {
         clauses.push("n.folder_id=?");
         values.push(folder.to_owned().into());
+    }
+    if let Some(id) = optional_str(p, "matchingId") {
+        clauses.push("UPPER(n.id)=UPPER(?)");
+        values.push(id.to_owned().into());
     }
     for (key, column) in [("isPinned", "n.is_pinned=?"), ("isQuickNote", "n.is_quick_note=?"), ("isLocked", "n.is_locked=?")] {
         if let Some(flag) = p.get(key).and_then(Value::as_bool) {
@@ -157,28 +181,41 @@ pub(crate) fn list(conn: &Connection, p: &Value) -> Result<Value> {
         match sort {
             "manual" => "n.sort_order ASC,n.updated_at DESC,n.id".to_owned(),
             "dateCreated" | "createdAt" => format!("n.is_pinned DESC,n.created_at {direction},n.id"),
-            "dateEdited" | "updatedAt" | "title" => format!("n.is_pinned DESC,n.updated_at {direction},n.id"),
+            "dateEdited" | "updatedAt" => format!("n.is_pinned DESC,n.updated_at {direction},n.id"),
+            // Stable title sorting below retains newest-first ties, then id.
+            "title" => "n.is_pinned DESC,n.updated_at DESC,n.id".to_owned(),
             _ => return Err(Error::Message(format!("Unsupported note sort: {sort}"))),
         }
     };
     let predicate = if clauses.is_empty() { "1".into() } else { clauses.join(" AND ") };
-    let sql = format!("SELECT {SUMMARY_COLUMNS} FROM notes n WHERE {predicate} ORDER BY {order}");
-    let mut statement = conn.prepare(&sql)?;
-    let rows = statement.query_map(params_from_iter(values), summary_from_row)?;
-    let mut notes = rows.collect::<rusqlite::Result<Vec<_>>>()?;
-    if sort == "title" && !bool_or(p, "deletedOnly", false) {
-        notes.sort_by(|left, right| {
-            let pinned = right["isPinned"].as_bool().cmp(&left["isPinned"].as_bool());
-            if !pinned.is_eq() { return pinned; }
-            let comparison = crate::search::fold(left["title"].as_str().unwrap_or(""))
-                .cmp(&crate::search::fold(right["title"].as_str().unwrap_or("")));
-            if comparison.is_eq() {
-                right["updatedAt"].as_f64().unwrap_or(0.0).total_cmp(&left["updatedAt"].as_f64().unwrap_or(0.0))
-            } else if ascending { comparison } else { comparison.reverse() }
-        });
-    }
     let offset = p.get("offset").map(|v| v.as_u64().ok_or_else(|| Error::Message("offset must be nonnegative.".into()))).transpose()?.unwrap_or(0);
     let limit = p.get("limit").map(|v| v.as_u64().ok_or_else(|| Error::Message("limit must be nonnegative.".into()))).transpose()?.unwrap_or(u64::MAX);
+    let title_sort = sort == "title" && !bool_or(p, "deletedOnly", false);
+    let sidebar = optional_str(p,"projection") == Some("sidebar");
+    let columns = if sidebar { SIDEBAR_COLUMNS } else { SUMMARY_COLUMNS };
+    let mut sql = format!("SELECT {columns} FROM notes n WHERE {predicate} ORDER BY {order}");
+    if !title_sort && (limit != u64::MAX || offset != 0) {
+        // All filtering is in SQL. SQLite uses a negative LIMIT for no cap.
+        sql.push_str(" LIMIT ? OFFSET ?");
+        values.push(SqlValue::Integer(i64::try_from(limit).unwrap_or(-1)));
+        values.push(SqlValue::Integer(i64::try_from(offset).unwrap_or(i64::MAX)));
+    }
+    let mut statement = conn.prepare_cached(&sql)?;
+    let rows = statement.query_map(params_from_iter(values), |row| {
+        if sidebar { sidebar_from_row(row) } else { summary_from_row(row) }
+    })?;
+    let mut notes = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+    if !title_sort { return Ok(Value::Array(notes)); }
+
+    // SQLite NOCASE does not implement our Unicode folding. Fold once per
+    // row and apply pagination after the stable, pinned-first title sort.
+    let unpinned = |note: &Value| note["isPinned"].as_bool() != Some(true);
+    let title = |note: &Value| crate::search::fold(note["title"].as_str().unwrap_or(""));
+    if ascending {
+        notes.sort_by_cached_key(|note| (unpinned(note), title(note)));
+    } else {
+        notes.sort_by_cached_key(|note| (unpinned(note), std::cmp::Reverse(title(note))));
+    }
     let offset = usize::try_from(offset).unwrap_or(usize::MAX);
     let limit = usize::try_from(limit).unwrap_or(usize::MAX);
     Ok(Value::Array(notes.into_iter().skip(offset).take(limit).collect()))
@@ -239,7 +276,7 @@ fn update(conn: &Connection, p: &Value) -> Result<Value> {
         if before["isLocked"].as_bool() == Some(true) {
             return Err(Error::Message("A password is required to edit a locked note.".into()));
         }
-        let doc = updated_document(p,load(conn,id)?["document"].clone())?;
+        let doc = updated_document(p,load(conn,id)?["document"].take())?;
         write_content(conn,id,&doc,false)?;
     }
     for (key, sql) in [
@@ -316,7 +353,7 @@ pub(crate) fn write_content(conn: &Connection, id: &str, doc: &Value, allow_dele
             return Err(Error::Message(format!("Refused to overwrite corrupted document data for note {id}.")));
         }
     }
-    conn.execute(
+    let written = conn.execute(
         "UPDATE notes SET title=?,snippet=?,document_json=?,plain_text=?,tags_json=?,has_checklist=?,has_attachments=?,has_tables=?,has_sketches=?,has_links=?,has_math=?,word_count=?,character_count=?,thumbnail_attachment_id=?,updated_at=? WHERE id=? AND is_locked=0",
         params![
             metrics["title"].as_str().unwrap_or("New Note"),metrics["snippet"].as_str().unwrap_or(""),
@@ -328,8 +365,12 @@ pub(crate) fn write_content(conn: &Connection, id: &str, doc: &Value, allow_dele
             thumbnail,next_timestamp(current["updatedAt"].as_f64().unwrap_or(0.0))?,id
         ],
     )?;
-    refresh_indexes(conn, id)?;
-    if current["title"] != metrics["title"] && current["isDeleted"].as_bool() != Some(true) {
+    if written != 1 {
+        return Err(Error::Message(format!("Could not update unlocked note {id}.")));
+    }
+    let deleted = current["isDeleted"].as_bool() == Some(true);
+    indexes::refresh_content(conn, id, doc, &metrics, deleted)?;
+    if !deleted && current["title"] != metrics["title"] {
         indexes::refresh_incoming(conn, id)?;
     }
     Ok(())

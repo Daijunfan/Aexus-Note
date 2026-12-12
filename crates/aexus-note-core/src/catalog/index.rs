@@ -139,7 +139,7 @@ pub(super) fn complete(conn: &Connection, p: &Value, result: &mut Value) -> Resu
     }
     let added = ranked.len();
     let total = result["total"].as_u64().unwrap_or(0).saturating_add(added as u64);
-    let mut combined = result["results"].as_array().cloned().unwrap_or_default();
+    let mut combined = result["results"].as_array_mut().map(std::mem::take).unwrap_or_default();
     combined.append(&mut ranked);
     if p.get("scope").is_some() {
         combined.sort_by_key(scope_order);
@@ -150,16 +150,20 @@ pub(super) fn complete(conn: &Connection, p: &Value, result: &mut Value) -> Resu
             .then_with(|| a["id"].as_str().cmp(&b["id"].as_str())));
     }
     combined.truncate(limit);
-    let old_notes: HashMap<String,Value> = result["notes"].as_array().into_iter().flatten()
-        .filter_map(|entry| entry["note"]["id"].as_str().map(|id| (id.to_owned(),entry.clone()))).collect();
-    let old_attachments: HashMap<String,Value> = result["attachments"].as_array().into_iter().flatten()
-        .filter_map(|entry| entry["attachment"]["id"].as_str().map(|id| (id.to_owned(),entry.clone()))).collect();
+    // Reorder the original payloads without copying every document or OCR body.
+    let mut take_by_id = |key: &str, kind: &str| -> HashMap<String,Value> {
+        result[key].as_array_mut().into_iter().flatten().map(|entry| {
+            (entry[kind]["id"].as_str().unwrap_or_default().to_owned(),entry.take())
+        }).collect()
+    };
+    let mut old_notes = take_by_id("notes","note");
+    let mut old_attachments = take_by_id("attachments","attachment");
     let mut arrays: HashMap<&str,Vec<Value>> = ["notes","attachments","pages","databases","items","canvases","topology","mindmaps"].into_iter().map(|name| (name,Vec::new())).collect();
     for hit in &combined {
         let id = hit["id"].as_str().unwrap_or("");
         let (key,value) = match hit["kind"].as_str() {
-            Some("note") => ("notes",old_notes.get(id).cloned().unwrap_or_else(||hit.clone())),
-            Some("attachment") => ("attachments",old_attachments.get(id).cloned().unwrap_or_else(||hit.clone())),
+            Some("note") => ("notes",old_notes.remove(id).unwrap_or_else(||hit.clone())),
+            Some("attachment") => ("attachments",old_attachments.remove(id).unwrap_or_else(||hit.clone())),
             Some("page"|"blockPageBlock") => ("pages",hit.clone()),Some("database") => ("databases",hit.clone()),
             Some("item") => ("items",hit.clone()),Some("canvas") => ("canvases",hit.clone()),
             Some("topology") => ("topology",hit.clone()),
