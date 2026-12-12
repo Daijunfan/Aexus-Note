@@ -48,7 +48,7 @@ export interface AppPreferences extends RecordValue {
   useBiometricsForLockedNotes: boolean; autoLockMinutes: number;
 }
 export const defaultPreferences: AppPreferences = {
-  appearance: 'light', accentColorHex: '#E5A900', language: 'system',
+  appearance: 'light', accentColorHex: '#E5A900', language: 'en',
   defaultFontSize: 15.5, zoomScale: 1, showWordCountBar: true, newNoteStartsWith: 'body',
   defaultSort: 'dateEdited', sortDirection: 'descending', groupByDate: true,
   sortCheckedItemsToBottom: false, enableMarkdownShortcuts: true, enableMathNotes: true,

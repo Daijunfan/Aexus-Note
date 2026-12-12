@@ -73,6 +73,8 @@ pub fn run() {
         context
     };
 
+    let english = store.execute("settings.resolvedLanguage", serde_json::Value::Null)
+        .map_or(true, |settings| settings["language"] != "zhHans");
     let builder = tauri::Builder::default();
     #[cfg(target_os = "windows")]
     let builder = {
@@ -99,7 +101,7 @@ pub fn run() {
         .manage(pdf::PdfExportState::default())
         .manage(lifecycle::LifecycleState::default())
         .manage(gui_links::Pending::default())
-        .manage(menu::MenuState::default())
+        .manage(menu::MenuState::new(english))
         .manage(note_output::QuickNoteWindowState::default())
         .manage(session_monitor::SessionMonitor::default())
         .manage(speech::SpeechState::default())
@@ -145,10 +147,10 @@ pub fn run() {
     let builder = if audit_configuration.is_some() {
         builder.enable_macos_default_menu(false)
     } else {
-        builder.menu(|app| menu::build(app, menu::system_prefers_english()))
+        builder.menu(move |app| menu::build(app, english))
     };
     #[cfg(not(debug_assertions))]
-    let builder = builder.menu(|app| menu::build(app, menu::system_prefers_english()));
+    let builder = builder.menu(move |app| menu::build(app, english));
     #[cfg(all(debug_assertions, target_os = "macos"))]
     let builder = if audit_configuration.is_some() {
         builder.activate_ignoring_other_apps(false)

@@ -30,7 +30,7 @@ pub(crate) fn defaults() -> Value {
         "sortCheckedItemsToBottom":false, "enableMarkdownShortcuts":true,
         "enableMathNotes":true, "showWordCountBar":true,
         "useBiometricsForLockedNotes":true, "autoLockMinutes":5,
-        "taskCompletionGraceDelay":0.0, "language":"system"
+        "taskCompletionGraceDelay":0.0, "language":"en"
     })
 }
 

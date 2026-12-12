@@ -54,7 +54,7 @@ Run `npm run tauri -- dev` for interactive desktop development.
 - **macOS**:
   ```sh
   ./scripts/build-app.sh --install
-  ./scripts/build-dmg.sh /Applications/Aexus-Note.app /tmp/Aexus-Note-2.0.1-macos-arm64.dmg
+  ./scripts/build-dmg.sh /Applications/Aexus-Note.app /tmp/Aexus-Note-2.0.2-macos-arm64.dmg
   ```
   Produces `Aexus-Note.app` with `Contents/MacOS/aexus` bundled, verifies an ad-hoc signature, installs to `/Applications/Aexus-Note.app` and `~/.local/bin/aexus`, and creates a verified compressed DMG.
 - **Windows** (PowerShell on Windows):

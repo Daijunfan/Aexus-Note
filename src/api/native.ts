@@ -12,7 +12,7 @@ import {
 } from '../store';
 import type { WorkspaceSection } from '../types';
 import { applyPlatform } from '../styles/theme';
-import { getInterfaceLanguage, getPlatform } from './platform';
+import { getPlatform } from './platform';
 import { notifyStoreReplaced } from './store-events';
 import { dispatchNoteEviction, notifyNoteVisibilityInvalidated } from './visibility-events';
 import { createNativeCloseCoordinator } from './native-close';
@@ -343,7 +343,6 @@ export async function initializeDesktopIntegration(
   };
 }
 
-export async function setNativeMenuLanguage(language: 'system' | 'zhHans' | 'en'): Promise<void> {
-  const resolved = language === 'system' ? (getInterfaceLanguage() === 'en' ? 'en' : 'zhHans') : language;
-  if (isTauri()) await invoke('set_menu_language', { language: resolved });
+export async function setNativeMenuLanguage(language: 'zhHans' | 'en'): Promise<void> {
+  if (isTauri()) await invoke('set_menu_language', { language });
 }

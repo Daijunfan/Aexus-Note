@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { request } from '../../api';
+import { getInterfaceLanguage, request } from '../../api';
 import { registerWorkspaceFlush } from '../../store';
 import { defaultPreferences, message, preferences, record } from '../common/models';
 import { applyAccent, applyPlatform, applyTheme, applyTypography, watchSystemTheme } from '../../styles/theme';
@@ -89,13 +89,14 @@ export function usePreferences() {
     root.style.colorScheme = applyTheme(value.appearance);
     applyPlatform(); applyAccent(value.accentColorHex); applyTypography(value);
     const stop = watchSystemTheme((theme) => { root.style.colorScheme = theme; });
-    root.lang = value.language === 'en' ? 'en' : value.language === 'zhHans' || value.language === 'zh' ? 'zh-CN' : navigator.language;
     root.style.setProperty('--ax-ui-scale', String(Math.max(.8, Math.min(1.5, value.zoomScale))));
     return stop;
-  }, [value.appearance, value.accentColorHex, value.language, value.zoomScale, value.defaultFontSize]);
+  }, [value.appearance, value.accentColorHex, value.zoomScale, value.defaultFontSize]);
   useEffect(() => {
-    const language = value.language === 'en' ? 'en' : value.language === 'zhHans' || value.language === 'zh' ? 'zhHans' : 'system';
-    void setNativeMenuLanguage(language).catch((failure: unknown) => setError(message(failure)));
-  }, [value.language]);
+    if (!loaded) return;
+    const english = getInterfaceLanguage(value.language) === 'en';
+    document.documentElement.lang = english ? 'en' : 'zh-CN';
+    void setNativeMenuLanguage(english ? 'en' : 'zhHans').catch((failure: unknown) => setError(message(failure)));
+  }, [loaded, value.language]);
   return { value, error, loaded, update, zoom, reload: load };
 }

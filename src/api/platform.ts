@@ -18,9 +18,9 @@ export function shortcutLabel(key: string, modifiers: { shift?: boolean; alt?: b
   return 'Ctrl+' + (modifiers.alt ? 'Alt+' : '') + (modifiers.shift ? 'Shift+' : '') + key.toUpperCase();
 }
 
-export function getInterfaceLanguage(preference: string = 'system'): 'zh' | 'en' {
+export function getInterfaceLanguage(preference: string = 'en'): 'zh' | 'en' {
   const language = preference === 'system'
-    ? (typeof navigator === 'undefined' ? 'zh' : navigator.language)
+    ? (typeof navigator === 'undefined' ? 'en' : navigator.language)
     : preference;
-  return language.toLowerCase().startsWith('en') ? 'en' : 'zh';
+  return language.toLowerCase().startsWith('zh') ? 'zh' : 'en';
 }

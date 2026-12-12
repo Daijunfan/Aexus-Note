@@ -7,10 +7,15 @@ use tauri::{
     AppHandle, Emitter, Manager, WebviewWindow,
 };
 
-#[derive(Default)]
 pub(crate) struct MenuState {
     contexts: Mutex<BTreeMap<String, EditorMenuContext>>,
-    english: Mutex<Option<bool>>,
+    english: Mutex<bool>,
+}
+
+impl MenuState {
+    pub(crate) fn new(english: bool) -> Self {
+        Self { contexts: Mutex::default(), english: Mutex::new(english) }
+    }
 }
 
 #[derive(Clone, Copy, Default, Deserialize)]
@@ -57,7 +62,7 @@ fn label(english: bool, chinese: &'static str, english_text: &'static str) -> &'
     if english { english_text } else { chinese }
 }
 
-pub(crate) fn system_prefers_english() -> bool {
+fn system_prefers_english() -> bool {
     ["LC_ALL", "LC_MESSAGES", "LANG"].iter()
         .filter_map(|name| std::env::var(name).ok())
         .find(|value| !value.trim().is_empty())
@@ -125,8 +130,8 @@ fn update_focused_menu(app: &AppHandle) -> tauri::Result<()> {
                 // Detached editors forward these commands to the main workspace.
                 let main = editor_context(app, "main");
                 let english = app.try_state::<MenuState>()
-                    .and_then(|state| state.english.lock().ok().and_then(|value| *value))
-                    .unwrap_or_else(system_prefers_english);
+                    .and_then(|state| state.english.lock().ok().map(|value| *value))
+                    .unwrap_or(true);
                 update_view_labels(&submenu, main, english)?;
             }
         }
@@ -454,12 +459,12 @@ pub(crate) fn set_menu_language(app: AppHandle, language: String) -> Result<(), 
     // Every webview reports its preferences. Reuse a menu already installed
     // for this language, and never hold a guard while calling the native UI.
     let state = app.state::<MenuState>();
-    if state.english.lock().is_ok_and(|current| *current == Some(english)) {
+    if state.english.lock().is_ok_and(|current| *current == english) {
         return Ok(());
     }
     let menu = build(&app, english).map_err(|error| error.to_string())?;
     app.set_menu(menu).map_err(|error| error.to_string())?;
-    *state.english.lock().map_err(|error| error.to_string())? = Some(english);
+    *state.english.lock().map_err(|error| error.to_string())? = english;
     update_focused_menu(&app).map_err(|error| error.to_string())
 }
 
