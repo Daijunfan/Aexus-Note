@@ -79,7 +79,10 @@ export function Toolbar({
   const searchHint = t('搜索笔记、画板与图谱', 'Search notes, Pad & Map')
     + ' (' + modifier + 'K / ' + modifier + 'O / ' + shift + modifier + 'F)';
   const clearSearchLabel = t('清除当前搜索与筛选', 'Clear search and filters');
-  return <header ref={toolbar} className="ax-toolbar" data-tauri-drag-region>
+  // The search backdrop starts below this toolbar. Dismiss it before other toolbar actions run.
+  return <header ref={toolbar} className="ax-toolbar" data-tauri-drag-region onPointerDownCapture={event => {
+    if (searchOpen && event.target instanceof Element && !event.target.closest('.ax-toolbar-search-trigger')) onSearch();
+  }}>
     <div ref={navigation} className="ax-toolbar-navigation">
       <IconButton label={(sidebarVisible ? t('隐藏侧边栏', 'Hide Sidebar') : t('显示侧边栏', 'Show Sidebar')) + ' (' + option + modifier + 'S)'}
         active={sidebarVisible} onClick={onSidebar}><SidebarLeftSymbol size={16.5} strokeWidth={sidebarVisible ? 1.7 : 1.45} /></IconButton>

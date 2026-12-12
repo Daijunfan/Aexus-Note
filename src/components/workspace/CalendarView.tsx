@@ -6,7 +6,7 @@ import type { DatabaseViewProps, WorkspaceDatabase, WorkspaceItem } from './doma
 import { priorityColors } from './domain';
 import { stageName } from './query';
 import { Popover, t } from './ui';
-import { addDays, addMonths, asDate, firstWeekday, formatCardDate, formatMonth, monthGrid, nowSeconds, sameDay, startOfDay, startOfMonth, useLocalToday, weekdayLabels } from './dates';
+import { addDays, addMonths, asDate, dayDistance, firstWeekday, formatCardDate, formatMonth, monthGrid, nowSeconds, sameDay, startOfDay, startOfMonth, useLocalToday, weekdayLabels } from './dates';
 import './calendar-timeline.css';
 
 export interface ContextMenuPosition { x: number; y: number }
@@ -91,6 +91,8 @@ export function DateCompletionButton({ item, disabled, onToggle }: {
   </button>;
 }
 
+const calendarMime = 'application/x-aexus-calendar-item';
+
 function CalendarTask({ item, database, today, disabled, onOpen, onToggle, onContext }: {
   item: WorkspaceItem; database: WorkspaceDatabase; today: number; disabled: boolean;
   onOpen: () => void; onToggle: () => void; onContext: (position: ContextMenuPosition) => void;
@@ -109,6 +111,7 @@ function CalendarTask({ item, database, today, disabled, onOpen, onToggle, onCon
     onContext({ x: rect.left + 12, y: rect.bottom });
   };
   return <div className={`ax-calendar-task${item.isCompleted ? ' is-complete' : ''}`}
+    draggable={!disabled} onDragStart={event => { event.dataTransfer.setData(calendarMime, item.id); event.dataTransfer.effectAllowed = 'move'; }}
     style={{ '--ax-task-color': color } as CSSProperties} onContextMenu={openMenu} onKeyDown={keyboardMenu}>
     <span className="ax-calendar-task-bar" />
     <DateCompletionButton item={item} disabled={disabled} onToggle={onToggle} />
@@ -152,6 +155,8 @@ export function CalendarView(props: DatabaseViewProps) {
   const [addDay, setAddDay] = useState<number | null>(null);
   const [overflowDay, setOverflowDay] = useState<number | null>(null);
   const activeAdd = useRef<number | null>(null);
+  const scroll = useRef<HTMLDivElement>(null);
+  const revealToday = () => scroll.current?.querySelector('.ax-calendar-day.is-today')?.scrollIntoView({ block: 'nearest' });
   activeAdd.current = addDay;
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
@@ -197,6 +202,7 @@ export function CalendarView(props: DatabaseViewProps) {
       onContext={position => setContext({ itemId: item.id, position })} />;
   }
   function shiftMonth(delta: number) {
+    scroll.current?.scrollTo({ top: 0 });
     setDisplayedMonth(value => addMonths(value, delta));
     setAddDay(null); setOverflowDay(null);
   }
@@ -209,18 +215,33 @@ export function CalendarView(props: DatabaseViewProps) {
         <button type="button" aria-label={t('上个月', 'Previous month')} title={t('上个月', 'Previous month')} onClick={() => shiftMonth(-1)}><ChevronLeft /></button>
         <button type="button" className="ax-date-today-button" onClick={() => {
           setDisplayedMonth(startOfMonth(today)); setAddDay(null); setOverflowDay(null);
+          requestAnimationFrame(revealToday);
         }}>{t('今天', 'Today')}</button>
         <button type="button" aria-label={t('下个月', 'Next month')} title={t('下个月', 'Next month')} onClick={() => shiftMonth(1)}><ChevronRight /></button>
       </div>
     </header>
     <div className="ax-calendar-weekdays" aria-hidden="true">{weekdays.map((day, index) => <span key={index}>{day}</span>)}</div>
-    <div className="ax-calendar-scroll">
+    <div ref={scroll} className="ax-calendar-scroll">
       <div className="ax-calendar-grid" role="group" aria-label={formatMonth(displayedMonth)}>
         {days.map(day => {
           const records = byDay.get(day) ?? [];
           const inMonth = asDate(day).getMonth() === asDate(displayedMonth).getMonth();
           const isToday = sameDay(day, today);
           return <div key={day} role="group" aria-label={formatCardDate(day)} aria-current={isToday ? 'date' : undefined}
+            onDragOver={event => {
+              if (busy || !event.dataTransfer.types.includes(calendarMime)) return;
+              event.preventDefault(); event.currentTarget.classList.add('is-drop-target');
+            }}
+            onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) event.currentTarget.classList.remove('is-drop-target'); }}
+            onDrop={event => {
+              event.currentTarget.classList.remove('is-drop-target');
+              const id = event.dataTransfer.getData(calendarMime), item = items.find(value => value.id === id);
+              if (!item || busy) return;
+              event.preventDefault();
+              if (item.dueDate != null && sameDay(item.dueDate, day)) return;
+              const dueDate = item.dueDate == null ? day : addDays(item.dueDate, dayDistance(item.dueDate, day));
+              void mutate(() => onSave({ ...item, dueDate }));
+            }}
             className={`ax-calendar-day${inMonth ? '' : ' is-adjacent'}${isToday ? ' is-today' : ''}`}>
             <div className="ax-calendar-day-heading">
               <span className="ax-calendar-day-number">{asDate(day).getDate()}</span>
@@ -257,7 +278,9 @@ export function CalendarView(props: DatabaseViewProps) {
         {unscheduledExpanded && (unscheduled.length ? <div className="ax-calendar-unscheduled-list">
           {unscheduled.map(item => {
             const column = database.columns.find(value => value.id === item.columnId);
-            return <div key={item.id} className={`ax-calendar-unscheduled-row${item.isCompleted ? ' is-complete' : ''}`}>
+            return <div key={item.id} draggable={!busy}
+              onDragStart={event => { event.dataTransfer.setData(calendarMime, item.id); event.dataTransfer.effectAllowed = 'move'; }}
+              className={`ax-calendar-unscheduled-row${item.isCompleted ? ' is-complete' : ''}`}>
               <DateCompletionButton item={item} disabled={busy} onToggle={() => toggle(item)} />
               <button type="button" className="ax-calendar-unscheduled-title" onClick={() => onOpen(item)} aria-label={item.title}>
                 <span>{item.title}</span>

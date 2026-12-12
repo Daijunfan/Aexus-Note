@@ -11,7 +11,7 @@ export function MapInlineField({ value, label, onCommit, onCancel }: InlineField
   const [draft, setDraft] = useState(value);
   const field = useRef<HTMLInputElement>(null);
   const ended = useRef(false);
-  useEffect(() => { field.current?.focus(); field.current?.select(); }, []);
+  useEffect(() => { field.current?.focus({ preventScroll: true }); field.current?.select(); }, []);
   const commit = () => { if (!ended.current) { ended.current = true; onCommit(draft.trim()); } };
   return <input ref={field} className="map-inline-field" value={draft} aria-label={label}
     onChange={event => setDraft(event.target.value)} onBlur={commit}
@@ -19,12 +19,16 @@ export function MapInlineField({ value, label, onCommit, onCancel }: InlineField
     onKeyDown={event => {
       event.stopPropagation();
       if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-      if (event.key === 'Enter') { event.preventDefault(); commit(); }
-      if (event.key === 'Escape') { event.preventDefault(); ended.current = true; onCancel(); }
+      if (event.key !== 'Enter' && event.key !== 'Escape') return;
+      event.preventDefault();
+      const canvas = event.currentTarget.closest<HTMLElement>('.map-canvas');
+      if (event.key === 'Enter') commit();
+      else { ended.current = true; onCancel(); }
+      canvas?.focus({ preventScroll: true });
     }} />;
 }
 interface NodeCardProps {
-  node: MapNode; selected: boolean; target: boolean; connecting: boolean; editing: boolean;
+  node: MapNode; selected: boolean; target: boolean; connecting: boolean; editScale: number | null;
   bindingTitle: string; noteOpen: boolean; translate: Translate;
   onSelect: () => void; onEdit: () => void; onCommit: (title: string) => void; onCancel: () => void;
   onDrag: (event: ReactPointerEvent<HTMLDivElement>) => void;
@@ -34,11 +38,11 @@ interface NodeCardProps {
 export const MapNodeCard = memo(function MapNodeCard(props: NodeCardProps) {
   const { node, translate: t } = props;
   const detached = node.noteBinding.kind === 'detachedMapNote';
-  const editable = canRenameNode(node), editing = editable && props.editing;
+  const editable = canRenameNode(node), editing = editable && props.editScale !== null;
   return <div className={['map-node', props.selected ? 'is-selected' : '', props.target ? 'is-target' : '',
     props.connecting ? 'is-connecting' : '', editing ? 'is-editing' : ''].join(' ')}
     data-node-id={node.id} role="group" aria-label={node.title}
-    style={{ left: node.x, top: node.y, transform: 'translate(-50%, -50%)' }}
+    style={{ left: node.x, top: node.y, transform: editing ? 'translate(-50%, -50%) scale(' + props.editScale + ')' : 'translate(-50%, -50%)' }}
     onPointerDown={props.onDrag}
     onClick={event => { event.stopPropagation(); props.onSelect(); }}
     onDoubleClick={event => { event.stopPropagation(); if (editable) props.onEdit(); }}

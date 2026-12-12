@@ -1,8 +1,9 @@
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { CSSProperties, ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { ChevronLeft, ChevronRight, FileText, Link2, LoaderCircle, LockKeyhole, Plus, RefreshCw, Shapes, Unlink, X } from 'lucide-react';
 import { renderVectorPdf } from '../../api';
+import { useResource } from '../common/useResource';
 import { isDrawioIdentifierDropEvent } from '../../api/drawio';
 import type { NoteVisibilityInvalidation } from '../../api/visibility-events';
 import { assertPadStore, padRequest as request, padStoreVersion } from './padStore';
@@ -12,7 +13,7 @@ import { PadController } from './PadController';
 import { PadFrame } from './PadFrame';
 import { PadHeader } from './PadHeader';
 import { PadToolbar } from './PadToolbar';
-import { PadCodePanel } from './PadCodePanel';
+import { PadCodePanel, type PadCodeDrafts } from './PadCodePanel';
 import { PadNotePane } from './PadNotePane';
 import { PadFloatingNoteWindow } from './PadFloatingNoteWindow';
 import { PadTemplateGallery } from './PadTemplateGallery';
@@ -98,9 +99,15 @@ function PadWorkspaceSession({ selectedId, onSelect, onOpenNote, onSplitVisibili
   }));
   controller.options = { ...controller.options, language, dark, isActive: active, onOpenNote: jumpToNote, onChanged: refresh };
   const state = useSyncExternalStore(controller.subscribe, controller.getSnapshot);
+  const drafts = useRef<PadCodeDrafts>(new Map());
   const [codeVisible, setCodeVisible] = useState(false);
   const [templatesVisible, setTemplatesVisible] = useState(false);
   const [noteVisible, setNoteVisible] = useState(false);
+  const needNotes = Boolean(state.pickCellId || state.floatingNote || (noteVisible && state.noteId));
+  const { data: catalog, invalidate: clearCatalog, error: catalogError, loading: catalogLoading } = useResource<PadNoteSummary[]>(
+    'note.list', { projection: 'sidebar' }, revision, needNotes && !state.privacyPending, active,
+  );
+  const visibleNotes = useMemo(() => (catalog ?? []).filter(note => !isPrivateNote(note)), [catalog]);
   const splitVisible = noteVisible && Boolean(state.diagram) && !isPadUnavailable(state.diagram);
   useEffect(() => { onSplitVisibilityChange?.(splitVisible); }, [onSplitVisibilityChange, splitVisible]);
   const toggleSplit = () => withWorkspaceWriteBarrier(() => {
@@ -148,7 +155,16 @@ function PadWorkspaceSession({ selectedId, onSelect, onOpenNote, onSplitVisibili
   useLayoutEffect(() => {
     const revoke = (event: Event) => {
       visibilityEpoch.current += 1;
+      clearCatalog();
       const ids = (event as CustomEvent<NoteVisibilityInvalidation>).detail?.noteIds;
+      // Closing the code panel must not prevent a later lock from sealing its draft.
+      for (const draft of drafts.current.values()) {
+        if (!ids?.length) draft.revoked = null;
+        else if (draft.revoked !== null) {
+          const revoked = draft.revoked ??= new Set<string>();
+          for (const id of ids) revoked.add(id.toUpperCase());
+        }
+      }
       const diagram = controller.getSnapshot().diagram;
       if (body.current && diagram && !isPadUnavailable(diagram)) {
         body.current.inert = true; body.current.style.opacity = '0';
@@ -158,7 +174,7 @@ function PadWorkspaceSession({ selectedId, onSelect, onOpenNote, onSplitVisibili
     };
     window.addEventListener('aexus:note-visibility-invalidated', revoke);
     return () => window.removeEventListener('aexus:note-visibility-invalidated', revoke);
-  }, [controller]);
+  }, [controller, clearCatalog]);
 
   useLayoutEffect(() => {
     if (body.current && !state.privacyPending) { body.current.inert = false; body.current.style.opacity = ''; }
@@ -167,7 +183,7 @@ function PadWorkspaceSession({ selectedId, onSelect, onOpenNote, onSplitVisibili
   useEffect(() => {
     const unregister = registerWorkspaceFlush(controller.flush);
     const unregisterSession = registerPadSession(controller);
-    const replace = () => controller.invalidate();
+    const replace = () => { drafts.current.clear(); controller.invalidate(); };
     window.addEventListener('aexus:store-replaced', replace);
     return () => { window.removeEventListener('aexus:store-replaced', replace); unregisterSession(); unregister(); void Promise.resolve(controller.flush()).catch(controller.report); };
   }, [controller]);
@@ -468,22 +484,22 @@ function PadWorkspaceSession({ selectedId, onSelect, onOpenNote, onSplitVisibili
             {mainNoteId ? <PadNotePane key={`${mainDetached}:${mainNoteId}`} noteId={mainNoteId} detached={mainDetached} revision={revision} summary={controller.notes.get(mainNoteId)}
               inlineVisible={noteVisible} onActionNoteChange={active ? onActionNoteChange : undefined} renderFloating={floating?.noteId === mainNoteId ? renderFloatingNote : undefined}
               onError={controller.report} onSelectNote={(id, detached) => controller.patch({ noteId: id, noteDetached: detached, ...(floating && floating.noteId === mainNoteId ? { floatingNote: { ...floating, noteId: id } } : {}) })}
-              t={t} availableNotes={controller.notes.visibleNotes} onClose={() => setNoteVisible(false)} onOpenNote={openNote} onOpenNoteInNotes={jumpToNote} onSelectTag={(tag) => selectTag(tag, mainNoteId, mainDetached)} onSaved={refresh}/>
+              t={t} availableNotes={visibleNotes} onClose={() => setNoteVisible(false)} onOpenNote={openNote} onOpenNoteInNotes={jumpToNote} onSelectTag={(tag) => selectTag(tag, mainNoteId, mainDetached)} onSaved={refresh}/>
               : <div className="pad-note-empty"><span className="pad-note-empty-badge" aria-hidden="true"><FileText size={24}/></span><h3>{t('关联笔记分屏', 'Split Note Pane')}</h3><p>{t('在左侧画布中选择一个已绑定笔记的节点，即可在此同步阅读与编辑。', 'Select a bound node on the canvas to read and edit its note side by side.')}</p><button type="button" className="pad-icon-button" aria-label={t('关闭分屏', 'Close split pane')} onClick={() => setNoteVisible(false)}><X size={14}/></button></div>}
           </ResizableSplit>
           {floating && floating.noteId !== mainNoteId && <PadNotePane key={`floating:${floating.noteId}`} noteId={floating.noteId} detached={controller.notes.isDetached(floating.noteId)} revision={revision}
-            summary={controller.notes.get(floating.noteId)} inlineVisible={false} renderFloating={renderFloatingNote} t={t} availableNotes={controller.notes.visibleNotes}
+            summary={controller.notes.get(floating.noteId)} inlineVisible={false} renderFloating={renderFloatingNote} t={t} availableNotes={visibleNotes}
             onError={controller.report} onSelectNote={(id) => controller.patch({ floatingNote: { ...floating, noteId: id } })}
             onClose={() => controller.patch({ floatingNote: null })} onOpenNote={openNote} onSelectTag={(tag) => selectTag(tag, floating.noteId, controller.notes.isDetached(floating.noteId))} onSaved={refresh}/>}
         </>}
       </div>
       {codeVisible && state.diagram && !unavailable && <div className={width < 780 ? 'pad-code-overlay' : 'pad-code-inline'} style={{ '--pad-code-width': inlineCodeWidth + 'px' } as CSSProperties}>
         {width < 780 && <button type="button" className="pad-code-backdrop" aria-label={t('关闭代码面板', 'Close code panel')} onClick={() => setCodeVisible(false)}/>}
-        <PadCodePanel visibilityRevision={state.visibilityRevision} diagramId={state.diagram.id} xml={state.diagram.xmlContent} title={state.diagram.title} disabled={!state.visualReady} t={t} onClose={() => setCodeVisible(false)} onApply={(source) => controller.applySource(source)} onExport={savePadFile} onCopy={copyPadText}/>
+        <PadCodePanel drafts={drafts.current} updatedAt={state.diagram.updatedAt} visibilityRevision={state.visibilityRevision} diagramId={state.diagram.id} xml={state.diagram.xmlContent} title={state.diagram.title} disabled={!state.visualReady} t={t} onClose={() => setCodeVisible(false)} onApply={(source) => controller.applySource(source)} onExport={savePadFile} onCopy={copyPadText}/>
       </div>}
     </div>
     {active && templatesVisible && <PadTemplateGallery t={t} onClose={() => setTemplatesVisible(false)} onSelect={createFromTemplate}/>}
-    {state.pickCellId && <PadNotePicker notes={controller.notes.visibleNotes} t={t} accentHex={state.diagram?.accentHex || '#C68A12'} onClose={() => controller.patch({ pickCellId: null })} onPick={bind} onCreate={createBound}/>}
+    {state.pickCellId && <PadNotePicker loading={catalogLoading} catalogError={catalogError} notes={visibleNotes} t={t} accentHex={state.diagram?.accentHex || '#C68A12'} onClose={() => controller.patch({ pickCellId: null })} onPick={bind} onCreate={createBound}/>}
     {dialog && <PadTextDialog key={`${dialog.title}:${dialog.initialValue ?? ''}`} title={dialog.title} initialValue={dialog.initialValue} description={dialog.description} submitLabel={dialog.submitLabel} danger={dialog.danger} t={t} onClose={() => setDialog(null)} onSubmit={dialog.submit}/>}
   </div>;
 }

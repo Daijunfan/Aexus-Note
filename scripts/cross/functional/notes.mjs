@@ -93,12 +93,17 @@ const N01 = {
     await typeLines(t, first.editor, [text]);
     await t.action('Select actual text and apply platform Bold shortcut', async () => {
       await first.editor.press('ControlOrMeta+A'); await first.editor.press('ControlOrMeta+B');
+      await first.editor.locator('strong').first().waitFor();
+      await first.editor.press('ControlOrMeta+Z');
+      await t.saveNote(page, first.id, n => noteText(n) === text && runs(n).every(r => !r.isBold), 'Undoing Bold removed the typed text');
+      await first.editor.press('ControlOrMeta+Shift+Z');
+      await first.editor.locator('strong').first().waitFor();
       await first.editor.press('ArrowRight'); await first.editor.pressSequentially('!');
     });
     const final = await t.saveNote(page, first.id, value => noteText(value) === text + '!', 'Typed Unicode/bold content did not persist');
     t.assert(runs(final).filter(run => String(run.text ?? '').trim()).every(run => run.isBold === true), 'Bold is absent in persisted runs');
     await t.action('Undo through actual platform keyboard shortcut', () => first.editor.press('ControlOrMeta+Z'));
-    const undone = await t.saveNote(page, first.id, value => noteText(value) !== noteText(final), 'Undo did not change the durable document');
+    const undone = await t.saveNote(page, first.id, value => noteText(value) === text && runs(value).some(r => r.isBold), 'Undo also removed the preceding formatted text');
     t.evidence('undo_before_redo', { document: undone.document });
     await t.action('Redo through actual platform keyboard shortcut', () => first.editor.press('ControlOrMeta+Shift+Z'));
     const redone = await t.saveNote(page, first.id, value => noteText(value) === text + '!', 'Redo did not restore the typed content');
@@ -163,6 +168,16 @@ const N02 = {
     t.assert(noteText(collapsed).includes(hidden) && noteText(collapsed).includes(task), 'Folding deleted hidden content');
     const reopened = await t.reloadNote(created.id, heading);
     await reopened.locator('.ax-editor-folded').first().waitFor({ state: 'hidden' });
+    await t.action('Find hidden text without persisting an expanded heading', async () => {
+      await body(reopened).press('ControlOrMeta+f');
+      const query = reopened.getByRole('textbox', { name: '查找内容', exact: true });
+      await query.fill(hidden);
+      await body(reopened).locator('.ax-editor-find-match.is-current').first().waitFor();
+      await query.press('Escape');
+      await reopened.locator('.ax-editor-folded').first().waitFor({ state: 'hidden' });
+      await t.flush(reopened);
+      t.assert((await t.rpc('note.get', { id: created.id })).updatedAt === collapsed.updatedAt, 'Find changed the saved note');
+    });
     await t.action('Expand the real saved heading in a fresh context', () => t.clickVisibleCenter(reopened,
       reopened.locator('.ax-note-editor [data-aexus-toggle="fold"]').first()));
     await t.until(() => body(reopened).innerText(), value => value.includes(hidden) && value.includes(task), 'Expanded saved content is missing');
@@ -321,7 +336,7 @@ const N07 = {
     t.evidence('wiki_navigation', { primary, before, selected, expected: target.id });
     const reopened = await t.reloadNote(source.id, targetTitle);
     await t.action('Remove the actual wiki run with keyboard editing', async () => {
-      const input = body(reopened); await input.click(); await input.press('ControlOrMeta+A'); await input.press('Backspace');
+      const input = body(reopened); await t.clickVisibleCenter(reopened, input); await input.press('ControlOrMeta+A'); await input.press('Backspace');
       await input.pressSequentially(marker(t, 'link-removed'));
     });
     saved = await t.saveNote(reopened, source.id, value => !runs(value).some(run => run.link?.note?.noteId === target.id), 'Wiki removal did not persist');
@@ -544,13 +559,21 @@ const N13 = {
     });
     await t.action('Expand Replace and apply the replacement to all three stored matches', async () => {
       await find.getByRole('button', { name: '展开/收起替换', exact: true }).click();
-      await find.getByRole('textbox', { name: '替换内容', exact: true }).fill('Changed');
+      const replace = find.getByRole('textbox', { name: '替换内容', exact: true });
+      await replace.fill('Anchor+');
+      await replace.press('Enter'); await replace.press('Enter');
+      await t.saveNote(page, created.id, n => noteText(n) === 'Anchor+ first\nAnchor+ second\nANCHOR third', 'Replace kept targeting its own replacement');
+      await replace.fill('Changed');
       await find.getByRole('button', { name: '全部替换', exact: true }).click();
       await find.getByText('0 项匹配', { exact: true }).waitFor();
       await find.getByRole('button', { name: '完成', exact: true }).click();
     });
-    const expected = 'Changed first\nChanged second\nChanged third';
+    const expected = 'Changed+ first\nChanged+ second\nChanged third';
     await t.saveNote(page, created.id, value => noteText(value) === expected, 'Replacement did not persist all three changed paragraphs');
+    await created.editor.press('ControlOrMeta+z');
+    await t.saveNote(page, created.id, n => noteText(n) === 'Anchor+ first\nAnchor+ second\nANCHOR third', 'Undo All also undid earlier replacements');
+    await created.editor.press('ControlOrMeta+Shift+z');
+    await t.saveNote(page, created.id, n => noteText(n) === expected, 'Redo All missed a match');
     await t.reloadNote(created.id, expected);
   },
 };
@@ -728,4 +751,71 @@ const N17 = {
   },
 };
 
-export const noteCases = [N01, N02, N03, N04, N05, N06, N07, N08, N09, N10, N11, N12, N13, N14, N15, N16, N17];
+const N18 = {
+  id: 'N18', title: 'Multiline rich paste joins the exact caret edges and moving a line preserves its selection',
+  async run(t) {
+    const page = await t.newPage(), { id, editor } = await t.createNote(page);
+    await typeLines(t, editor, ['AB']);
+    await t.action('Replace freshly typed text and undo only that replacement', async () => {
+      await editor.press('ControlOrMeta+a'); await editor.pressSequentially('replacement');
+      await editor.press('ControlOrMeta+z');
+      await t.saveNote(page, id, n => noteText(n) === 'AB', 'Undoing a replacement erased the original typing');
+      await t.until(() => page.evaluate(() => getSelection()?.toString().trim()), v => v === 'AB', 'Undo did not restore the selection');
+      await editor.press('ArrowRight');
+    });
+    await editor.press('ArrowLeft');
+    await t.until(() => page.evaluate(() => getSelection()?.focusOffset), v => v === 1, 'Caret missed the middle of AB');
+    await t.action('Paste two formatted paragraphs and continue typing before the original suffix', async () => {
+      // Deliver the paste shortcut's modifier keydown to synchronize the editor selection.
+      const modifier = await mod(page);
+      await page.keyboard.down(modifier);
+      await editor.evaluate(node => {
+        const data = new DataTransfer();
+        data.setData('text/plain', 'first\nsecond');
+        data.setData('text/html', '<p><strong>first</strong></p><p><em>second</em></p>');
+        node.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+      });
+      await page.keyboard.up(modifier);
+      await editor.pressSequentially('!');
+    });
+    const pasted = n => noteText(n) === 'Afirst\nsecond!B' && runs(n).some(r => r.text === 'first' && r.isBold)
+      && runs(n).some(r => r.text.startsWith('second') && r.isItalic);
+    await t.saveNote(page, id, pasted, 'Rich paste broke the original paragraph edges, caret or marks');
+    await editor.press('Shift+ArrowLeft');
+    await editor.press('ControlOrMeta+Alt+ArrowUp');
+    await t.until(() => page.evaluate(() => getSelection()?.toString()), v => v === '!', 'Moving a line lost its selection');
+    await t.saveNote(page, id, n => noteText(n) === 'second!B\nAfirst', 'Move Up lost content');
+    await editor.press('ControlOrMeta+z');
+    await t.saveNote(page, id, pasted, 'Undoing Move Up also removed recent typing');
+    await t.reloadNote(id, 'Afirst\nsecond!B');
+  },
+};
+
+const N19 = {
+  id: 'N19', title: 'Continuous typing, repeated deletion and changing marks at a caret undo separately',
+  async run(t) {
+    const page = await t.newPage(), { id, editor } = await t.createNote(page);
+    await editor.click();
+    await page.keyboard.type('Alpha');
+    await editor.press('Backspace');
+    await editor.press('Backspace');
+    await page.keyboard.type('ine');
+    const step = async (shortcut, expected) => {
+      await editor.press(shortcut);
+      return t.saveNote(page, id, n => noteText(n) === expected, `Expected ${expected} after ${shortcut}`);
+    };
+    await step('ControlOrMeta+z', 'Alp');
+    await step('ControlOrMeta+z', 'Alpha');
+    await step('ControlOrMeta+Shift+z', 'Alp');
+    await step('ControlOrMeta+Shift+z', 'Alpine');
+    await editor.press('ArrowRight');
+    await page.keyboard.type(' plain');
+    await editor.press('ControlOrMeta+b');
+    await page.keyboard.type('bold');
+    await step('ControlOrMeta+z', 'Alpine plain');
+    const restored = await step('ControlOrMeta+Shift+z', 'Alpine plainbold');
+    t.assert(runs(restored).some(r => r.text === 'bold' && r.isBold), 'Redo changed the bold run');
+  },
+};
+
+export const noteCases = [N01, N02, N03, N04, N05, N06, N07, N08, N09, N10, N11, N12, N13, N14, N15, N16, N17, N18, N19];

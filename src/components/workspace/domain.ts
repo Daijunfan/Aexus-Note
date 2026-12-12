@@ -77,7 +77,7 @@ export interface DatabaseViewProps {
   onSave: (item: WorkspaceItem) => Promise<void>;
   onCreate: (values: Partial<WorkspaceItem>) => Promise<WorkspaceItem | undefined>;
   onDelete: (id: string) => Promise<void>; onConfig: (config: DatabaseConfig) => Promise<void>;
-  onMove: (itemId: string, columnId: string, beforeId?: string) => Promise<void>;
+  onMove: (itemId: string, columnId: string | null, targetId?: string, after?: boolean) => Promise<void>;
   onTimeline: (item: WorkspaceItem, span: { startDate: number; endDate: number }) => Promise<void>;
   onDatabase: (database: WorkspaceDatabase) => Promise<void>; onError: (error: unknown) => void;
 }

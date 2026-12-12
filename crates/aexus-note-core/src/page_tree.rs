@@ -290,10 +290,12 @@ fn move_node(conn:&Connection,payload:&Value)->Result<Value>{
             .map(|r|r.order).max().unwrap_or(-1)+1
     });
     write_location(conn,&reference,parent.as_ref(),Some(&folder),order)?;
-    for descendant in branch(source,&records,false){
-        if descendant.reference==reference{continue;}
-        conn.execute(&format!("UPDATE {} SET folder_id=?1,updated_at=MAX(updated_at+0.000001,?3) WHERE id=?2",descendant.reference.kind.table()),
-            params![folder,descendant.reference.id,crate::util::now()])?;
+    if source.folder.as_deref()!=Some(&folder) {
+        for descendant in branch(source,&records,false){
+            if descendant.reference==reference || descendant.folder.as_deref()==Some(&folder){continue;}
+            conn.execute(&format!("UPDATE {} SET folder_id=?1,updated_at=MAX(updated_at+0.000001,?3) WHERE id=?2",descendant.reference.kind.table()),
+                params![folder,descendant.reference.id,crate::util::now()])?;
+        }
     }
     entity(conn,&reference)
 }
@@ -305,11 +307,15 @@ fn write_location(conn:&Connection,reference:&Reference,parent:Option<&Reference
 }
 
 fn branch<'a>(root:&'a Record,records:&'a [Record],active_only:bool)->Vec<&'a Record>{
+    let mut children:HashMap<_,Vec<_>>=HashMap::new();
+    for record in records.iter().rev().filter(|record|!active_only||!record.deleted){
+        if let Some(parent)=&record.parent{children.entry(parent).or_default().push(record);}
+    }
     let mut result=Vec::new();let mut stack=vec![root];let mut visited=HashSet::new();
     while let Some(record)=stack.pop(){
         if !visited.insert(record.reference.clone()){continue;}
         result.push(record);
-        stack.extend(records.iter().rev().filter(|child|child.parent.as_ref()==Some(&record.reference)&&(!active_only||!child.deleted)));
+        if let Some(next)=children.remove(&record.reference){stack.extend(next);}
     }
     result
 }
@@ -352,25 +358,87 @@ fn set_deleted(conn:&Connection,record:&Record,deleted:bool,root:Option<&str>,no
     Ok(())
 }
 
+// Drag/drop specifies just two observed positions. Resolve all other siblings
+// from the same write transaction so a parallel move cannot be undone here.
+fn reorder_adjacent(conn:&Connection,payload:&Value)->Result<Value>{
+    let current=records(conn)?;
+    let by_ref=index(&current);
+    let fallback=crate::notes::default_folder(conn)?;
+    let observed=|value:&Value| -> Result<&Record> {
+        let reference=Reference::from_value(value)?;
+        let changed=||Error::Message("The page position changed. Reload the sidebar and retry.".into());
+        let row=by_ref.get(&reference).copied().filter(|row|row.visible&&!row.deleted).ok_or_else(changed)?;
+        if row.parent!=destination(value)? || Some(row.order)!=value["sortOrder"].as_i64()
+            || string(value,"folderId")!=Some(folder_of(row,&by_ref).as_deref().unwrap_or(&fallback)){
+            return Err(changed());
+        }
+        Ok(row)
+    };
+    let source=observed(&payload["source"])?;
+    let target=observed(&payload["sibling"])?;
+    if source.reference==target.reference{return Err(Error::Message("A page cannot be positioned beside itself.".into()));}
+    check_versions(conn,payload,std::slice::from_ref(&source.reference))?;
+    let after=match string(payload,"position"){
+        Some("after")=>true,Some("before")=>false,
+        _=>return Err(Error::Message("Expected before or after for page placement.".into())),
+    };
+    let same_parent=|row:&Record| row.parent==target.parent && (target.parent.is_some() ||
+        row.folder.as_ref().unwrap_or(&fallback)==target.folder.as_ref().unwrap_or(&fallback));
+    let mut siblings:Vec<_>=current.iter().filter(|row|row.visible&&!row.deleted&&same_parent(row)).collect();
+    let mut index=siblings.iter().position(|row|row.reference==target.reference)
+        .ok_or_else(||Error::Message("Adjacent page not found.".into()))? + usize::from(after);
+    if let Some(previous)=siblings.iter().position(|row|row.reference==source.reference){
+        if previous<index{index-=1;}
+        if previous==index{return Ok(source.reference.value());}
+        siblings.remove(previous);
+    }
+    siblings.insert(index,source);
+    if !same_parent(source){
+        move_node(conn,&json!({"ref":source.reference.value(),"parent":target.parent.as_ref().map(Reference::value),
+            "folderId":payload["sibling"]["folderId"],"sortOrder":index}))?;
+    }else if source.order!=index as i64{
+        write_location(conn,&source.reference,source.parent.as_ref(),None,index as i64)?;
+    }
+    for (order,row) in siblings.into_iter().enumerate(){
+        // Shifting an adjacent row changes neither its content nor its parent.
+        if order==index || row.order==order as i64 {continue;}
+        conn.prepare_cached(&format!("UPDATE {} SET sort_order=?1 WHERE id=?2",row.reference.kind.table()))?
+            .execute(params![order as i64,row.reference.id])?;
+    }
+    Ok(source.reference.value())
+}
+
 fn reorder(conn:&Connection,payload:&Value)->Result<Value>{
+    if payload.get("sibling").is_some(){return reorder_adjacent(conn,payload);}
     let nodes=if let Some(nodes)=payload.get("nodes").and_then(Value::as_array){nodes.clone()}
         else{array(payload,"ids").into_iter().map(|id|json!({"id":id,"kind":string(payload,"kind").unwrap_or("notes")})).collect()};
     let references=nodes.iter().map(reference).collect::<Result<Vec<_>>>()?;
     check_versions(conn,payload,&references)?;
     let current=records(conn)?;
+    let by_ref=index(&current);
+    let mut location=payload.clone();
+    if let Some(object)=location.as_object_mut(){
+        for key in ["nodes","ids","ref","expectedUpdatedAt","expectedUpdatedAts"]{object.remove(key);}
+    }
+    let explicit=["parent","parentNoteId","parentPageId","folderId","destination"].iter().any(|key|payload.get(*key).is_some());
+    let parent=destination(payload)?;
+    let folder=string(payload,"folderId").or_else(||payload.get("destination").and_then(|d|string(d,"folderId")));
     let mut result=Vec::new();let mut visited=HashSet::new();
     for node in nodes{
         let reference=reference(&node)?;
         if !visited.insert(reference.clone()){continue;}
         crate::workspace::input::check(conn,&node,if reference.kind==Kind::Note{"note"}else{"page"},&reference.id)?;
-        let mut location=payload.clone();
-        if let Some(object)=location.as_object_mut(){object.remove("ref");object.remove("expectedUpdatedAt");}
-        location["id"]=json!(reference.id);location["kind"]=json!(reference.kind.name());
-        if ["parent","parentNoteId","parentPageId","folderId","destination"].iter().all(|key|payload.get(*key).is_none()){
-            let original=current.iter().find(|record|record.reference==reference).ok_or_else(||Error::Message("Reordered page not found".into()))?;
-            location["parent"]=original.parent.as_ref().map(Reference::value).unwrap_or(Value::Null);
+        let original=by_ref.get(&reference).ok_or_else(||Error::Message("Reordered page not found".into()))?;
+        if original.deleted{return Err(Error::Message("Restore the page before moving it".into()));}
+        let same_parent=original.parent==parent && (parent.is_some() || folder.is_none() || folder==original.folder.as_deref());
+        if !explicit || same_parent {
+            let order=result.len() as i64;
+            if original.order!=order {write_location(conn,&reference,original.parent.as_ref(),None,order)?;}
+            result.push(entity(conn,&reference)?);
+        }else{
+            location["id"]=json!(reference.id);location["kind"]=json!(reference.kind.name());
+            location["sortOrder"]=json!(result.len());result.push(move_node(conn,&location)?);
         }
-        location["sortOrder"]=json!(result.len());result.push(move_node(conn,&location)?);
     }
     Ok(Value::Array(result))
 }
@@ -383,10 +451,16 @@ fn check_versions(conn:&Connection,payload:&Value,references:&[Reference])->Resu
     }
     let Some(tokens)=payload.get("expectedUpdatedAts")else{return Ok(());};
     let tokens=tokens.as_object().ok_or_else(||Error::Message("expectedUpdatedAts must be an object".into()))?;
+    let mut aliases=HashMap::new();
+    for reference in references{
+        for key in [reference.id.clone(),format!("{}:{}",reference.kind.name(),reference.id)]{
+            aliases.entry(key).and_modify(|value|*value=None).or_insert(Some(reference));
+        }
+    }
     for (key,token) in tokens{
-        let matches=references.iter().filter(|reference|key==&reference.id||key==&format!("{}:{}",reference.kind.name(),reference.id)).collect::<Vec<_>>();
-        if matches.len()!=1{return Err(Error::Message(format!("Version key must identify exactly one affected page: {key}")));}
-        let reference=matches[0];
+        let Some(Some(reference))=aliases.get(key) else{
+            return Err(Error::Message(format!("Version key must identify exactly one affected page: {key}")));
+        };
         crate::workspace::input::check(conn,&json!({"expectedUpdatedAt":token}),if reference.kind==Kind::Note{"note"}else{"page"},&reference.id)?;
     }
     Ok(())

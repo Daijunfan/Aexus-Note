@@ -22,16 +22,29 @@ pub(super) fn element(name: &str, attrs: &[(&str, String)], children: Vec<Node>)
     element
 }
 
-fn geometry(value: Option<&Value>, defaults: [f64; 4]) -> Element {
+fn geometry(value: Option<&Value>, defaults: [f64; 4], nested: bool) -> Element {
+    let relative = value.is_some_and(|frame| frame["relative"] == true);
     let keys = ["x", "y", "width", "height"];
     let mut attrs: Vec<(&str, String)> = keys.iter().zip(defaults).map(|(&key, fallback)| {
         let number = value.and_then(|value| value.get(key)).and_then(Value::as_f64).filter(|number| number.is_finite()).unwrap_or(fallback);
-        let number = if matches!(key, "width" | "height") && number <= 0.0 { fallback } else { number };
-        let rounded = number.round();
+        let number = if !relative && matches!(key, "width" | "height") && number <= 0.0 { fallback } else { number };
+        let rounded = if relative || nested { number } else { number.round() };
         (key, if rounded == 0.0 { "0".to_owned() } else { rounded.to_string() })
     }).collect();
     attrs.push(("as", "geometry".to_owned()));
-    element("mxGeometry", &attrs, Vec::new())
+    let mut children = Vec::new();
+    if let Some(frame) = value.filter(|_| relative) {
+        attrs.push(("relative", "1".to_owned()));
+        let mut offset = Vec::new();
+        for (key, field) in [("x","offsetX"),("y","offsetY")] {
+            if let Some(number) = frame[field].as_f64() { offset.push((key,number.to_string())); }
+        }
+        if !offset.is_empty() {
+            offset.push(("as", "offset".to_owned()));
+            children.push(Node::Element(element("mxPoint",&offset,Vec::new())));
+        }
+    }
+    element("mxGeometry", &attrs, children)
 }
 
 pub(crate) fn flattened_nodes(document: &Value) -> Vec<Value> {
@@ -48,21 +61,6 @@ pub(crate) fn flattened_nodes(document: &Value) -> Vec<Value> {
     output
 }
 
-pub(crate) fn ordered_groups(groups: &[Value]) -> Vec<Value> {
-    fn visit(index: usize, groups: &[Value], lookup: &BTreeMap<String, usize>, seen: &mut BTreeSet<usize>, out: &mut Vec<Value>) {
-        if !seen.insert(index) { return; }
-        if let Some(parent) = groups[index].get("parentGroupId").and_then(Value::as_str).and_then(|id| lookup.get(id)) {
-            visit(*parent, groups, lookup, seen, out);
-        }
-        out.push(groups[index].clone());
-    }
-    let lookup = groups.iter().enumerate().map(|(index, group)| (text(group, "id", "").to_owned(), index)).collect();
-    let mut seen = BTreeSet::new();
-    let mut result = Vec::new();
-    for index in 0..groups.len() { visit(index, groups, &lookup, &mut seen, &mut result); }
-    result
-}
-
 fn append_cell(cells: &mut Vec<Node>, used: &mut BTreeSet<String>, cell: Element) -> Result<(), String> {
     let id = super::dom::cell(&cell).map(|(_, id)| id).ok_or_else(|| "Generated cell is missing an id.".to_owned())?;
     if id.is_empty() || id == "0" || id == "1" || !used.insert(id.to_owned()) {
@@ -74,50 +72,64 @@ fn append_cell(cells: &mut Vec<Node>, used: &mut BTreeSet<String>, cell: Element
 
 pub(crate) fn encode(document: &Value) -> Result<String, String> {
     let diagram = if text(document, "kind", "diagram") == "diagram" { document.clone() } else { crate::dsl::convert(document, "diagram")? };
+    // Relative ports do not turn a shape into a card container.
+    let mut parents = BTreeMap::new();
+    for (field,key) in [("nodes","parentId"),("groups","parentGroupId")] {
+        for child in diagram[field].as_array().into_iter().flatten() {
+            if child["frame"]["relative"] == true { continue; }
+            if let Some(parent) = child[key].as_str() {
+                *parents.entry(parent).or_insert(false) |= !child["frame"].is_object();
+            }
+        }
+    }
     let document = crate::diagram_layout::resolve(&diagram)?;
     let pages = document.get("pages").and_then(Value::as_array).cloned().filter(|pages| !pages.is_empty()).unwrap_or_else(|| vec![json!({"id":"page-1","name":text(&document,"title","Untitled Canvas"),"index":0})]);
     let first_page = text(&pages[0], "id", "page-1");
-    let all_nodes = flattened_nodes(&document);
     let empty = Vec::new();
-    let all_groups = document.get("groups").and_then(Value::as_array).unwrap_or(&empty);
     let all_edges = document.get("edges").and_then(Value::as_array).unwrap_or(&empty);
     let mut page_ids = BTreeSet::new();
     let mut diagrams = Vec::new();
     for page in &pages {
         let page_id = text(page, "id", "page-1");
         if !page_ids.insert(page_id.to_owned()) { return Err(format!("Duplicate Drawio page ID '{page_id}'.")); }
-        let groups: Vec<_> = all_groups.iter().filter(|group| text(group, "pageId", first_page) == page_id).cloned().collect();
-        let nodes: Vec<_> = all_nodes.iter().filter(|node| text(node, "pageId", first_page) == page_id).collect();
-        let edges: Vec<_> = all_edges.iter().filter(|edge| text(edge, "pageId", first_page) == page_id).collect();
-        let vertex_ids: BTreeMap<_, _> = groups.iter().chain(nodes.iter().copied()).map(|node| (text(node,"id","").to_owned(),text(node,"cellId",text(node,"id","")).to_owned())).collect();
-        let group_ids: BTreeSet<_> = groups.iter().map(|group| text(group,"id","")).collect();
+        let vertices = crate::diagram_layout::vertices(&document, page_id, first_page);
+        let vertex_ids: BTreeMap<_, _> = vertices.iter().map(|item| (item.id,text(item.raw,"cellId",item.id))).collect();
+        let parent_id = |parent: Option<&str>| parent.and_then(|id| vertex_ids.get(id).copied()).unwrap_or("1").to_owned();
+        let edges = all_edges.iter().filter(|edge| text(edge, "pageId", first_page) == page_id);
         let mut cells = vec![
             Node::Element(element("mxCell",&[("id","0".to_owned())],Vec::new())),
             Node::Element(element("mxCell",&[("id","1".to_owned()),("parent","0".to_owned())],Vec::new())),
         ];
         let mut used = BTreeSet::new();
-        for group in ordered_groups(&groups) {
-            let id = text(&group,"cellId",text(&group,"id","")).to_owned();
-            let parent = group.get("parentGroupId").and_then(Value::as_str).and_then(|id|vertex_ids.get(id)).map(String::as_str).unwrap_or("1");
-            let style = group.get("styleRaw").and_then(Value::as_str).map(str::to_owned).unwrap_or_else(|| format!("swimlane;whiteSpace=wrap;html=1;rounded=1;arcSize=10;fillColor={};strokeColor={};fontStyle=1;startSize=28;",text(&group,"fillHex","#F8FAFC"),text(&group,"strokeHex","#64748B")));
-            let cell = element("mxCell",&[("id",id),("value",escape_text(text(&group,"label",""))),("style",style),("vertex","1".to_owned()),("parent",parent.to_owned())],
-                vec![Node::Element(geometry(group.get("frame"),[40.0,40.0,360.0,220.0]))]);
-            append_cell(&mut cells,&mut used,cell)?;
-        }
-        for node in nodes {
-            let id = text(node,"cellId",text(node,"id","")).to_owned();
-            let parent = node.get("parentId").and_then(Value::as_str).filter(|parent|group_ids.contains(parent)).and_then(|id|vertex_ids.get(id)).map(String::as_str).unwrap_or("1");
-            let mut attrs = vec![("style",style::node_style(node)),("vertex","1".to_owned()),("parent",parent.to_owned())];
-            let children = vec![Node::Element(geometry(node.get("frame"),[80.0,80.0,180.0,64.0]))];
+        for item in vertices {
+            let node = item.raw;
+            let id = text(node, "cellId", item.id).to_owned();
+            let (label, style, defaults) = if item.group {
+                let style = node.get("styleRaw").and_then(Value::as_str).map(str::to_owned).unwrap_or_else(|| format!("swimlane;whiteSpace=wrap;html=1;rounded=1;arcSize=10;fillColor={};strokeColor={};fontStyle=1;startSize=28;",text(node,"fillHex","#F8FAFC"),text(node,"strokeHex","#64748B")));
+                (escape_text(text(node,"label","")), style, [40.0,40.0,360.0,220.0])
+            } else {
+                let mut style = style::node_style(node);
+                if parents.get(item.id).is_some_and(|auto| *auto || node["styleRaw"].is_null()) {
+                    for (key,default) in [("container","1"),("verticalAlign","top")] {
+                        if style::value(key,&style).is_none() {
+                            if !style.ends_with(';') { style.push(';'); }
+                            style.push_str(&format!("{key}={default};"));
+                        }
+                    }
+                }
+                (style::node_label(node), style, [80.0,80.0,180.0,64.0])
+            };
+            let mut attrs = vec![("style",style),("vertex","1".to_owned()),("parent",parent_id(item.parent))];
+            let children = vec![Node::Element(geometry(node.get("frame"),defaults,item.parent.is_some()))];
             let cell = if let Some(note_id) = node.get("linkedNoteId").and_then(Value::as_str) {
                 let note_id = uuid::Uuid::parse_str(note_id).map_err(|error|format!("Invalid linked note id: {error}"))?.to_string().to_uppercase();
-                let mut wrapper = vec![("label",style::node_label(node)),("aexusNoteId",note_id),("id",id)];
-                if let Some(title) = node.get("linkedNoteTitle").and_then(Value::as_str).filter(|title|!title.is_empty() && *title!=text(node,"title","")) {
+                let mut wrapper = vec![("label",label),("aexusNoteId",note_id),("id",id)];
+                if let Some(title) = node.get("linkedNoteTitle").and_then(Value::as_str).filter(|title|!title.is_empty() && *title!=text(node,if item.group {"label"} else {"title"},"")) {
                     wrapper.push(("aexusNoteTitle",title.to_owned()));
                 }
                 element("UserObject",&wrapper,vec![Node::Element(element("mxCell",&attrs,children))])
             } else {
-                attrs.push(("id",id)); attrs.push(("value",style::node_label(node)));
+                attrs.push(("id",id)); attrs.push(("value",label));
                 element("mxCell",&attrs,children)
             };
             append_cell(&mut cells,&mut used,cell)?;
@@ -129,7 +141,7 @@ pub(crate) fn encode(document: &Value) -> Result<String, String> {
             let target = vertex_ids.get(target_id).ok_or_else(||format!("Unknown edge target '{target_id}' on page '{page_id}'."))?;
             let cell = element("mxCell",&[
                 ("id",text(edge,"cellId",text(edge,"id","")).to_owned()),("value",escape_text(text(edge,"label",""))),
-                ("style",style::edge_style(edge)),("edge","1".to_owned()),("parent","1".to_owned()),("source",source.clone()),("target",target.clone()),
+                ("style",style::edge_style(edge)),("edge","1".to_owned()),("parent",parent_id(edge["parentId"].as_str())),("source",(*source).to_owned()),("target",(*target).to_owned()),
             ],vec![Node::Element(element("mxGeometry",&[("relative","1".to_owned()),("as","geometry".to_owned())],Vec::new()))]);
             append_cell(&mut cells,&mut used,cell)?;
         }

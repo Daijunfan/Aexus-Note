@@ -10,7 +10,7 @@ mod style;
 
 pub(crate) use cached_metrics::cached_metrics;
 pub(crate) use decode::decode;
-pub(crate) use encode::{encode, flattened_nodes, ordered_groups};
+pub(crate) use encode::{encode, flattened_nodes};
 pub(crate) use merge::apply;
 pub(crate) use preview::preview;
 pub(crate) use projection::{execute as project, plain_label};

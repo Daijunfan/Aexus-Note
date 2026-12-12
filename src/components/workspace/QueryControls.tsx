@@ -125,6 +125,11 @@ export function QueryControls({ database, config, query: initialQuery, onQuery, 
         onCompositionStart={() => { composing.current = true; }}
         onCompositionEnd={event => { composing.current = false; search(event.currentTarget.value); }}
         onBlur={event => { if (composing.current) { composing.current = false; search(event.currentTarget.value); } }}
+        onKeyDown={event => {
+          if (event.key !== 'Escape' || event.nativeEvent.isComposing || event.keyCode === 229) return;
+          event.preventDefault(); event.stopPropagation();
+          if (query) search(''); else event.currentTarget.blur();
+        }}
         placeholder={t('搜索记录…', 'Search rows…')} aria-label={t('搜索记录', 'Search rows')} />
         {query && <button aria-label={t('清除搜索', 'Clear search')} onClick={() => search('')}><X size={11} /></button>}</label>
       <Popover width={520} className={`ax-control-pill ${filterCount ? 'is-active' : ''}`} title={t('复合筛选', 'Compound Filters')}

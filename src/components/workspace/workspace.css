@@ -119,7 +119,7 @@
 .ax-workspace .ax-detail-section .ax-control-line {margin-block:5px}
 .ax-workspace .ax-detail-section .ax-control-line > input {border:0;border-radius:0;border-bottom:1px solid var(--ws-border);background:transparent;padding-inline:2px}
 .ax-workspace .ax-item-notes {width:100%;min-height:115px;line-height:1.7;background:transparent}
-.ax-workspace .ax-database {display:flex;flex:1;flex-direction:column;min-width:0;min-height:0;overflow:hidden;background:var(--ws-canvas);--db-line:rgba(0,0,0,.06);--db-badge:12%}
+.ax-workspace .ax-database {container: ax-database / inline-size;display:flex;flex:1;flex-direction:column;min-width:0;min-height:0;overflow:hidden;background:var(--ws-canvas);--db-line:rgba(0,0,0,.06);--db-badge:12%}
 :root:is([data-theme="dark"],[data-resolved-theme="dark"]) .ax-workspace .ax-database {--db-line:rgba(255,255,255,.08);--db-badge:18%;--db-icon-fill:22%}
 .ax-workspace .ax-database-header {height:54px;display:flex;align-items:center;gap:10px;padding:0 18px;border-bottom:.5px solid var(--db-line);flex:none;background:var(--ws-panel)}
 .ax-workspace .ax-database-icon {width:30px;height:30px;background:color-mix(in srgb,var(--db-tint) var(--db-icon-fill,14%),transparent);border-radius:8px;color:var(--db-tint);flex:none}
@@ -163,6 +163,9 @@
 .ax-workspace .ax-query-search {display:flex;align-items:center;gap:5px;flex:none;height:26px;padding:0 8px;box-shadow:inset 0 0 0 .75px var(--ws-border);background:var(--ws-subtle);border-radius:6.5px;color:var(--ws-muted)}
 .ax-workspace .ax-query-search > input {width:132px;min-width:0;border:0;background:transparent;padding:0;font-size:12px;color:var(--ws-ink);outline:none}
 .ax-workspace :is(.ax-query-search,.ax-timeline-composer) > input::placeholder {color:var(--ws-muted)}
+.ax-workspace.ax-floating-menu > .ax-query-search > input {flex:1}
+.ax-workspace .ax-select-results {max-height:min(286px, 55vh);overflow:auto;margin-top:4px;overflow-wrap:anywhere}
+.ax-workspace .ax-select-results > .ax-muted {text-align:center;padding:14px}
 .ax-workspace .ax-query-search > button {display:flex;flex:none}
 .ax-workspace .ax-query-strip .ax-control-pill {display:inline-flex;align-items:center;flex:none;white-space:nowrap;height:27px;font-size:12px;font-weight:500;padding:0 9.5px;gap:4.5px;transition:scale var(--duration-press) var(--ease-press),background-color var(--duration-hover) ease-out;color:color-mix(in srgb,var(--ws-ink) 84%,transparent);background:var(--ws-subtle);box-shadow:inset 0 0 0 .75px var(--ws-border);border-radius:7px}
 .ax-workspace .ax-query-strip .ax-control-pill:active {scale:.96}
@@ -172,6 +175,18 @@
 .ax-workspace .ax-database-content {position:relative;min-height:0;min-width:0;flex:1;display:flex;overflow:hidden}
 .ax-workspace .is-compact .ax-view-tabs,.ax-workspace .is-compact .ax-query-strip {padding-inline:10px}
 .ax-workspace .is-compact .ax-query-search > input {width:105px}
+@container ax-database (width < 550px) {
+  .ax-workspace .ax-view-tabs,.ax-workspace .ax-query-strip {padding-inline:8px;gap:3px;flex-wrap:wrap;max-height:76px}
+  .ax-workspace .ax-view-tab > button:first-child {padding-inline:7px 11px;gap:3px}
+  .ax-workspace .ax-query-strip .ax-control-pill {padding-inline:6px}
+  .ax-workspace .ax-query-search {flex:1 1 92px;min-width:0}
+  .ax-workspace .ax-query-search > input {width:100%}
+}
+@container ax-database (width < 456px) {
+  .ax-workspace .ax-view-tab > button:first-child > svg,.ax-workspace .ax-query-strip .ax-control-pill > svg {display:none}
+  .ax-workspace .ax-view-tab > button:first-child {padding-inline:6px 11px}
+  .ax-workspace .ax-query-strip .ax-control-pill {padding-inline:5px}
+}
 .ax-workspace .ax-table-scroll {flex:1;min-width:0;overflow:auto}
 .ax-workspace .ax-table {width:100%;font-size:12px}
 .ax-workspace .ax-table-header,.ax-workspace .ax-table-row,.ax-workspace .ax-table-footer {display:grid}
@@ -217,7 +232,6 @@
 .ax-workspace .ax-board-empty {display:grid;place-items:center;min-height:68px;border:1px dashed var(--ws-border);border-radius:8px;font-size:11px;color:var(--ws-faint)}
 .ax-workspace .ax-item-card {position:relative;border:1px solid var(--ws-border);border-radius:10px;overflow:hidden;background:var(--ws-card);box-shadow:0 1px 2px #00000006;cursor:pointer;transition:box-shadow .12s ease,transform .12s ease;flex:none;outline:none}
 .ax-workspace .ax-item-card:hover {box-shadow:0 3px 9px #0000000b;transform:translateY(-1px)}
-.ax-workspace .ax-item-card.is-drop-target {border-top:3px solid var(--ws-accent)}
 .ax-workspace .ax-card-content {display:flex;flex-direction:column;gap:7px;padding:10px 11px}
 .ax-workspace .ax-card-title {display:flex;align-items:flex-start;gap:6px;min-width:0}
 .ax-workspace .ax-card-title strong {font-size:13px;line-height:1.45;font-weight:500;flex:1;overflow-wrap:anywhere}
@@ -269,7 +283,6 @@
 .ax-workspace .ax-quick-options .ax-select {font-size:11px;min-height:25px}
 .ax-workspace .ax-list-item {position:relative;display:flex;align-items:flex-start;gap:9px;padding:11px 5px 10px;border-bottom:.5px solid var(--ws-border);outline:none}
 .ax-workspace .ax-list-item.is-selected {background:var(--ws-selection);border-radius:7px}
-.ax-workspace .ax-list-item.is-drop-target {border-top:2px solid var(--ws-accent)}
 .ax-workspace .ax-list-item > .ax-completion {padding-top:1px}
 .ax-workspace .ax-list-main {flex:1;min-width:0}
 .ax-workspace .ax-list-title {font-size:15px;line-height:1.4;cursor:text}

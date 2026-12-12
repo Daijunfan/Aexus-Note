@@ -18,6 +18,38 @@ async function outline(t, page, panel, source, heading, stored) {
   await t.action('Navigate to the offscreen stored paragraph from its Inspector outline button',
     () => button(panel.locator('.ax-inspector-outline'), heading).click());
   await t.until(visible, Boolean, 'Outline did not bring the expected heading back into view');
+  const atHeading = () => element.evaluate(el => {
+    const caret = getSelection();
+    return document.activeElement === el.closest('.ProseMirror') && caret?.isCollapsed &&
+      el.contains(caret.focusNode) && caret.focusOffset === 0;
+  });
+  await t.until(atHeading, Boolean, 'The outline scrolled but left the insertion point behind');
+  await t.action('Open the nested heading from the gallery and type at its start', async () => {
+    await page.keyboard.press('ControlOrMeta+2');
+    await page.locator('.ax-gallery-card').first().waitFor();
+    await button(panel.locator('.ax-inspector-outline'), heading).click();
+    await page.locator('.ax-gallery-card').first().waitFor({ state: 'hidden' });
+    await t.until(atHeading, Boolean, 'Gallery outline did not focus the requested heading');
+    await page.keyboard.insertText('!');
+    await t.until(() => element.textContent(), value => value.includes('!' + heading), 'Typing after the jump missed the heading');
+    await page.keyboard.press('ControlOrMeta+z');
+    await t.saveNote(page, source.id, n => noteText(n) === noteText(stored), 'Undo after outline navigation changed other text');
+  });
+  await t.action('Narrow drawer releases the underlying editor before an outline jump', async () => {
+    const viewport = page.viewportSize();
+    await page.setViewportSize({ width: 920, height: 620 });
+    const drawer = page.locator('.ax-inspector-drawer');
+    await drawer.waitFor();
+    await t.clickVisibleCenter(page, button(drawer.locator('.ax-inspector-outline'), heading));
+    await drawer.waitFor({ state: 'detached' });
+    await t.until(atHeading, Boolean, 'Drawer did not release focus to the heading');
+    await page.keyboard.insertText('X');
+    await t.until(() => element.textContent(), value => value.includes('X' + heading), 'Drawer jump lost typing');
+    await page.keyboard.press('ControlOrMeta+z');
+    await t.saveNote(page, source.id, n => noteText(n) === noteText(stored), 'Undo after drawer jump changed content');
+    await page.setViewportSize(viewport);
+    await inspector(t, page);
+  });
   t.evidence('actual_heading_scroll', { paragraphId: id, heading, wasOffscreen: true });
 }
 async function metrics(t, panel, stored) {
@@ -36,7 +68,7 @@ export const U10 = {
     t.result.scope = 'Inspect actual sections by behavior, not a fixed count. Tag editing is U04; history restore is N09.';
     const target = await fixtureNote(t, 'link-destination'), page = await t.newPage();
     const heading = title(t, 'section');
-    const source = await actualNote(t, page, [title(t, 'source'), '## ' + heading,
+    const source = await actualNote(t, page, ['# ' + title(t, 'source'), '## ' + heading,
       ...Array.from({ length: 40 }, (_, index) => 'line ' + index), 'link ']);
     await t.action('Create an outgoing wiki link and two real checklist tasks', async () => {
       await source.editor.pressSequentially('[[' + target.title);

@@ -56,9 +56,20 @@ fn raw_cell(element: &Element, page: &str) -> Option<(bool, RawCell)> {
     let vertex = cell.attr("vertex") == Some("1");
     if !vertex && cell.attr("edge") != Some("1") { return None; }
     let attr = |key| element.attr(key).or_else(|| cell.attr(key));
-    let frame = cell.child("mxGeometry").filter(|geometry| geometry.attr("relative") != Some("1")).map(|geometry| {
+    let frame = cell.child("mxGeometry").filter(|_| vertex).map(|geometry| {
         let number = |key, fallback: f64| geometry.attr(key).and_then(|value| value.parse::<f64>().ok()).filter(|number| number.is_finite()).unwrap_or(fallback);
-        json!({"x":number("x",0.0),"y":number("y",0.0),"width":number("width",180.0).max(24.0),"height":number("height",64.0).max(24.0)})
+        let mut frame = json!({"x":number("x",0.0),"y":number("y",0.0),"width":number("width",180.0),"height":number("height",64.0)});
+        if geometry.attr("relative") == Some("1") {
+            frame["relative"] = json!(true);
+            frame["width"] = json!(number("width",0.0));
+            frame["height"] = json!(number("height",0.0));
+            if let Some(offset) = geometry.child("mxPoint").filter(|point| point.attr("as") == Some("offset")) {
+                for (key, field) in [("x","offsetX"),("y","offsetY")] {
+                    optional(&mut frame,field,offset.attr(key).and_then(|s| s.parse::<f64>().ok()));
+                }
+            }
+        }
+        frame
     });
     Some((vertex, RawCell {
         page: page.to_owned(), id: id.to_owned(), parent: cell.attr("parent").unwrap_or("1").to_owned(),
@@ -94,7 +105,6 @@ pub(crate) fn decode(xml: &str, bindings: &[Value]) -> Result<Value, String> {
             }
         }
     }
-    let parents: BTreeSet<_> = vertices.iter().filter(|cell| cell.parent != "0" && cell.parent != "1").map(|cell| (cell.page.clone(), cell.parent.clone())).collect();
     let mut used = BTreeSet::new();
     let mut ids = BTreeMap::new();
     let mut resolved = Vec::new();
@@ -120,15 +130,18 @@ pub(crate) fn decode(xml: &str, bindings: &[Value]) -> Result<Value, String> {
         // attributes survive incremental XML merges without a dangling DSL ID.
         let parent = ids.get(&(vertex.page.clone(), vertex.parent.clone())).cloned();
         let title = style::label(&vertex.label, true);
-        let title = if title.is_empty() { vertex.id.clone() } else { title };
-        let container = parents.contains(&(vertex.page.clone(), vertex.id.clone())) || vertex.style.contains("swimlane") || vertex.style.contains("group");
+        // A regular shape may own children without losing its style, equation or note.
+        let group = vertex.style.split(';').any(|token| matches!(token, "swimlane" | "group" | "shape=swimlane" | "shape=group"));
         let mut value = json!({"id":id,"pageId":vertex.page});
         optional(&mut value,"frame",vertex.frame.clone());
         optional(&mut value,"fillHex",style::value("fillColor",&vertex.style));
         optional(&mut value,"strokeHex",style::value("strokeColor",&vertex.style));
         optional(&mut value,"styleRaw",(!vertex.style.is_empty()).then_some(vertex.style.as_str()));
         optional(&mut value,"cellId",(id != vertex.id).then_some(vertex.id.as_str()));
-        if container {
+        let note = vertex.note_id.clone().or_else(|| bindings.get(&(vertex.page.clone(),vertex.id.clone())).cloned());
+        optional(&mut value,"linkedNoteTitle",vertex.note_title.clone().or_else(|| note.as_ref().map(|_| title.clone())));
+        optional(&mut value,"linkedNoteId",note);
+        if group {
             value["label"] = json!(title);
             optional(&mut value,"parentGroupId",parent);
             groups.push(value);
@@ -144,9 +157,6 @@ pub(crate) fn decode(xml: &str, bindings: &[Value]) -> Result<Value, String> {
             optional(&mut value,"shape",style::shape(&vertex.style));
             optional(&mut value,"fontColorHex",style::value("fontColor",&vertex.style));
             optional(&mut value,"equationLatex",vertex.latex.clone().or_else(|| style::latex(&vertex.label)));
-            let note = vertex.note_id.clone().or_else(|| bindings.get(&(vertex.page.clone(),vertex.id.clone())).cloned());
-            optional(&mut value,"linkedNoteTitle",vertex.note_title.clone().or_else(|| note.as_ref().map(|_| title)));
-            optional(&mut value,"linkedNoteId",note);
             nodes.push(value);
         }
     }
@@ -161,6 +171,7 @@ pub(crate) fn decode(xml: &str, bindings: &[Value]) -> Result<Value, String> {
             while !edge_ids.insert(id.clone()) { id.push_str("_1"); }
         }
         let mut value = json!({"id":id,"sourceId":source,"targetId":target,"label":style::label(&edge.label,false),"isDashed":style::value("dashed",&edge.style)==Some("1"),"pageId":edge.page});
+        optional(&mut value,"parentId",ids.get(&(edge.page.clone(),edge.parent.clone())).cloned());
         optional(&mut value,"colorHex",style::value("strokeColor",&edge.style));
         optional(&mut value,"arrow",style::value("endArrow",&edge.style));
         optional(&mut value,"styleRaw",(!edge.style.is_empty()).then_some(edge.style.as_str()));

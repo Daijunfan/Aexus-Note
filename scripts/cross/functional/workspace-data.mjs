@@ -8,22 +8,34 @@ export const workspaceDataCases = [
     const schema = await addNumberProperty(t, page, id);
     const record = await newTableItem(t, page, id, t.prefix + '-record');
     await t.action('Edit actual typed Table number cell', () => tableRow(page, record.title).getByRole('textbox', { name: 'Points', exact: true }).fill('37.5'));
-    await page.locator('.ax-database-title').click(); await t.flush(page);
+    await t.clickVisibleCenter(page, page.locator('.ax-database-title')); await t.flush(page);
     let saved = await t.until(() => item(t, record.id), value => value.propertyValues?.[schema.property.id]?.number?._0 === 37.5, 'Number cell did not save the typed number variant');
+    const notes = [];
+    for (let i = 0; i < 7; i++) notes.push(await t.rpc('note.create', { text: t.prefix + '-link-' + i }));
     await t.action('Edit actual record detail title and notes', async () => {
       await tableRow(page, record.title).locator('.ax-table-title').click();
       const detail = page.locator('.ax-item-detail');
       await detail.getByRole('textbox', { name: '记录标题', exact: true }).fill(record.title + '-renamed');
       await detail.locator('textarea.ax-item-notes').fill('真实详情备注 中文 😀');
+      await detail.getByRole('button', { name: '关联笔记', exact: true }).click();
+      const filter = page.getByPlaceholder('搜索笔记…', { exact: true });
+      await filter.fill(notes[2].title.toUpperCase());
+      await filter.press('ArrowDown'); await page.keyboard.press('Enter');
+      await detail.getByRole('button', { name: '打开笔记', exact: true }).waitFor();
       await detail.locator('footer').getByRole('button', { name: '完成', exact: true }).click();
     });
     saved = await t.until(() => item(t, record.id), value => value.title === record.title + '-renamed' && value.notes === '真实详情备注 中文 😀', 'Record detail changes did not persist');
+    t.assert(saved.linkedNoteId === notes[2].id, 'Linked Note search picked the wrong note');
     t.assert(saved.propertyValues[schema.property.id].number._0 === 37.5, 'Unrelated detail save lost typed Table property');
     const fresh = await reloadDatabase(t, id, 'table');
     const row = tableRow(fresh, saved.title); await row.waitFor();
     t.assert(await row.getByRole('textbox', { name: 'Points', exact: true }).inputValue() === '37.5', 'Fresh table lost number property');
     await row.locator('.ax-table-title').click();
     t.assert(await fresh.locator('.ax-item-notes').inputValue() === saved.notes, 'Fresh detail lost saved notes');
+    await fresh.locator('.ax-item-detail').getByText(notes[2].title, { exact: true }).waitFor();
+    await fresh.getByRole('button', { name: '打开笔记', exact: true }).click();
+    await t.until(() => t.selected(fresh), value => value === notes[2].id, 'Linked note did not open');
+    await fresh.locator('.ax-item-detail').waitFor({ state: 'hidden' });
     t.evidence('persisted_record', saved);
   }},
   { id: 'W02', title: 'Six independent saved views and unrelated title save', async run(t) {
@@ -120,13 +132,22 @@ export const workspaceDataCases = [
     const doneIndex = columns.findIndex(value => value.isCompletedStage), openIndex = columns.findIndex(value => !value.isCompletedStage);
     t.assert(doneIndex >= 0 && openIndex >= 0, 'Database must provide both open and completed stages');
     const card = title => page.locator('.ax-item-card').filter({ has: page.locator('.ax-card-title strong', { hasText: title }) });
+    const cards = index => page.locator('.ax-board-column').nth(index).locator('.ax-board-cards');
+    // Drag from card padding through intermediate positions. A single jump over two
+    // columns gives WebKit no intermediate dragover, and a column's center may hit a card.
+    const drag = { sourcePosition: { x: 40, y: 6 }, steps: 12 };
     await t.action('Perform native browser drag of actual Board card into completed stage', () =>
-      card(first.title).dragTo(page.locator('.ax-board-column').nth(doneIndex).locator('.ax-board-cards')));
+      card(first.title).dragTo(cards(doneIndex), drag));
     let saved = await t.until(() => item(t, first.id), value => value.columnId === columns[doneIndex].id && value.isCompleted === true && Number.isFinite(value.completedAt), 'Board drop did not persist completed stage and timestamp');
-    await t.action('Drag same actual Board card back into open stage', () =>
-      card(first.title).dragTo(page.locator('.ax-board-column').nth(openIndex).locator('.ax-board-cards')));
+    await cards(doneIndex).getByText(first.title, { exact: true }).waitFor();
+    await t.action('Drag same actual Board card back into open stage', async () => {
+      const target = cards(openIndex), bounds = await target.boundingBox();
+      await card(first.title).dragTo(target, { ...drag, targetPosition: { x: 40, y: bounds.height - 4 } });
+    });
     saved = await t.until(() => item(t, first.id), value => value.columnId === columns[openIndex].id && value.isCompleted === false && value.completedAt == null, 'Board reverse drop did not clear completion');
-    await t.action('Drag actual Board card before its sibling to reorder', () => card(first.title).dragTo(card(second.title)));
+    await t.until(() => cards(openIndex).locator('.ax-card-title strong').allTextContents(), titles => same(titles, [second.title, first.title]), 'Open column did not append the returned card');
+    await t.action('Drag actual Board card before its sibling to reorder', () =>
+      card(first.title).dragTo(card(second.title), { ...drag, targetPosition: { x: 80, y: 18 } }));
     const ordered = await t.until(() => items(t, id), values => values.find(value => value.id === first.id).sortOrder < values.find(value => value.id === second.id).sortOrder, 'Board sibling drop did not persist ordering');
     t.assert(new Set(ordered.map(value => value.id)).size === 2 && ordered.length === 2, 'Board move duplicated records');
     const fresh = await reloadDatabase(t, id, 'board');
@@ -141,7 +162,7 @@ export const workspaceDataCases = [
     for (const [input, expected] of [['3', 6], ['4', 8]]) {
       await t.action('Edit actual typed property to ' + input + ' and observe real formula recalculation', async () => {
         await tableRow(page, record.title).getByRole('textbox', { name: 'Points', exact: true }).fill(input);
-        await page.locator('.ax-database-title').click();
+        await t.clickVisibleCenter(page, page.locator('.ax-database-title'));
       });
       const saved = await t.until(() => item(t, record.id), value => value.propertyValues[schema.property.id]?.number?._0 === Number(input), 'Formula input did not persist');
       const result = await t.until(() => query(t, id), value => value.computedByItem?.[record.id]?.['formula:' + schema.formula.id]?.value === expected, 'Independent Rust query did not recalculate formula');

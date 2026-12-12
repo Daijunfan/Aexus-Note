@@ -498,7 +498,7 @@ export function useAppController() {
     importFiles, importFolder, sceneActionNote, setPadActionNote, setMapActionNote,
     settingsOpen: !isTauri() && (settingsOpen || state.section === 'settings'), openSettings, closeSettings: () => { setSettingsOpen(false); closeModalSection(); },
     templatesOpen: templatesOpen || state.section === 'templates', openTemplates: () => setTemplatesOpen(true), closeTemplates: () => { setTemplatesOpen(false); closeModalSection(); },
-    openSearch, searchFolderId, goBack, toggleSidebar, toggleFocus, changeView, selectTag, shortcutsOpen, setShortcutsOpen, password, setPassword, deleting, setDeleting, filter, setFilter, visibleNoteIds, setVisibleNoteIds, restoreOpen, setRestoreOpen,
+    openSearch, toggleSearch, searchFolderId, goBack, toggleSidebar, toggleFocus, changeView, selectTag, shortcutsOpen, setShortcutsOpen, password, setPassword, deleting, setDeleting, filter, setFilter, visibleNoteIds, setVisibleNoteIds, restoreOpen, setRestoreOpen,
     restoreBackup: async () => { await withWorkspaceWriteBarrier(async () => { if (await backupWorkspace(true)) notify('工作区已恢复'); }); },
     getTemplateFolderId: async () => { const catalog = record(await request('catalog.snapshot', { projection: 'sidebar' })); const current = useWorkspaceStore.getState(); const folders = Array.isArray(catalog.folders) ? catalog.folders : []; const pageFolder = current.section === 'pages' && folders.some((folder) => text(record(folder).id) === current.selectedId) ? current.selectedId : null; return pageFolder || destination.current.folderId || text(catalog.defaultFolderId) || undefined; },
     setCreationDestination, attachmentQuery, setAttachmentQuery };

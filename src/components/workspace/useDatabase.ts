@@ -160,6 +160,8 @@ export function useDatabase(id: string, refreshRevision?: number) {
       const saved = await workspaceApi.saveItem(item, changes);
       if (rowVersions.current.get(item.id) === version) pendingRows.current.delete(item.id);
       acceptItemWrite(saved);
+      // Deadline changes and deletions can update the database's saved timeline.
+      if ('dueDate' in changes.fields) acceptDatabaseRead(await workspaceApi.database(id));
       await reloadQuery();
     });
   };
@@ -167,16 +169,27 @@ export function useDatabase(id: string, refreshRevision?: number) {
     const item = await workspaceApi.createItem(id, values); await refreshItems(); return item;
   });
   const onDelete = (itemId: string): Promise<void> => write(async () => {
-    await workspaceApi.deleteItem(itemId); pendingRows.current.delete(itemId); await refreshItems();
+    await workspaceApi.deleteItem(itemId); pendingRows.current.delete(itemId);
+    acceptDatabaseRead(await workspaceApi.database(id));
+    await refreshItems();
   });
-  const onMove = (itemId: string, columnId: string, beforeId?: string): Promise<void> => write(async () => {
-    const siblings = itemRef.current.filter(item => item.columnId === columnId && item.id !== itemId).sort((a, b) => a.sortOrder - b.sortOrder);
-    const insertion = beforeId ? siblings.findIndex(item => item.id === beforeId) : -1;
-    const order = insertion < 0 ? (siblings.at(-1)?.sortOrder ?? -1) + 1 : siblings[insertion].sortOrder;
-    if (insertion >= 0) for (const sibling of siblings.slice(insertion).reverse()) {
-      await workspaceApi.saveItem({ ...sibling, sortOrder: sibling.sortOrder + 1 }, { fields: { sortOrder: sibling.sortOrder + 1 }, dictionaries: {} });
+  const onMove = (itemId: string, columnId: string | null, targetId?: string, after?: boolean): Promise<void> => write(async () => {
+    // Flat lists reorder incomplete rows across stages without changing their status.
+    const siblings = itemRef.current.filter(item => columnId ? item.columnId === columnId : !item.isCompleted)
+      .sort((a, b) => a.sortOrder - b.sortOrder || a.createdAt - b.createdAt);
+    if (targetId) {
+      const source = itemRef.current.find(item => item.id === itemId);
+      const target = siblings.findIndex(item => item.id === targetId);
+      if (!source || target < 0 || itemId === targetId) return;
+      const ordered = siblings.filter(item => item.id !== itemId);
+      // Lists follow the drag direction. Board cards have an explicit before/after drop line.
+      const index = after === undefined ? target : ordered.findIndex(item => item.id === targetId) + Number(after);
+      ordered.splice(index, 0, source);
+      await workspaceApi.reorderItems(id, columnId, ordered);
+    } else if (columnId) {
+      await workspaceApi.moveItem(itemId, columnId, (siblings.at(-1)?.sortOrder ?? -1) + 1);
     }
-    await workspaceApi.moveItem(itemId, columnId, order); await refreshItems();
+    await refreshItems();
   });
   const onTimeline = (item: WorkspaceItem, span: { startDate: number; endDate: number }): Promise<void> => {
     const db = databaseRef.current, version = ++configVersion.current;

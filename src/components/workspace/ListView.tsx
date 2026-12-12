@@ -50,16 +50,19 @@ export function ListView(props: DatabaseViewProps & { searching?: boolean }) {
     const linkedNote = item.linkedNoteId;
     const overdue = item.dueDate != null && !item.isCompleted && item.dueDate < (item.hasTime ? Date.now() / 1000 : startOfDay());
     const open = expanded.includes(item.id);
+    const draggable = !props.compact && !item.isCompleted && !config.sortRules.length && !editing
+      && (config.groupBy.field === 'none' || config.groupBy.field === 'status');
     return <div key={item.id} data-item-id={item.id} className={`ax-list-item ${!props.compact && selected === item.id ? 'is-selected' : ''} ${item.isCompleted ? 'is-completed' : ''} ${advanced ? 'is-grouped' : ''}`}
       onClick={() => { setSelected(item.id); root.current?.focus({ preventScroll: true }); }}
-      draggable={!props.compact && !item.isCompleted && !config.sortRules.length && !editing}
-      onDragStart={event => { event.dataTransfer.setData('application/x-aexus-workspace-item', item.id); event.dataTransfer.effectAllowed = 'move'; }}
-      onDragOver={event => { if (!props.compact && !item.isCompleted && !config.sortRules.length && event.dataTransfer.types.includes('application/x-aexus-workspace-item')) { event.preventDefault(); event.currentTarget.classList.add('is-drop-target'); } }}
+      draggable={draggable}
+      onDragEnd={event => event.currentTarget.classList.remove('is-dragging')}
+      onDragStart={event => { event.currentTarget.classList.add('is-dragging'); event.dataTransfer.setData('application/x-aexus-workspace-item', item.id); event.dataTransfer.effectAllowed = 'move'; }}
+      onDragOver={event => { if (draggable && event.dataTransfer.types.includes('application/x-aexus-workspace-item')) { event.preventDefault(); event.currentTarget.classList.add('is-drop-target'); } }}
       onDragLeave={event => event.currentTarget.classList.remove('is-drop-target')}
       onDrop={event => {
         event.currentTarget.classList.remove('is-drop-target'); const id = event.dataTransfer.getData('application/x-aexus-workspace-item');
-        if (props.compact || item.isCompleted || config.sortRules.length || !id || id === item.id || !items.some(value => !value.isCompleted && value.id === id)) return;
-        event.preventDefault(); void props.onMove(id, item.columnId, item.id).catch(onError);
+        if (!draggable || !id || id === item.id || !items.some(value => !value.isCompleted && value.id === id)) return;
+        event.preventDefault(); void props.onMove(id, config.groupBy.field === 'status' ? item.columnId : null, item.id).catch(onError);
       }}>
       <div className="ax-list-main"><button type="button" className={'ax-completion' + (item.priority === 3 ? ' is-urgent' : '')}
         role="checkbox" aria-checked={item.isCompleted} aria-label={item.isCompleted ? t('标记为未完成', 'Mark incomplete') : t('标记为已完成', 'Mark complete')}

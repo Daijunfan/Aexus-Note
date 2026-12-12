@@ -18,6 +18,10 @@ export interface CanvasDSLRect {
   y: number;
   width: number;
   height: number;
+  /** Draw.io relative geometry uses fractions of the parent size, plus pixel offsets. */
+  relative?: boolean | null;
+  offsetX?: number | null;
+  offsetY?: number | null;
 }
 export interface CanvasDSLTaskSchedule {
   /** DSL scheduling uses ISO date text; persistent MindMap task dates use epoch seconds. */
@@ -64,8 +68,11 @@ export interface CanvasDSLNode {
 export interface CanvasDSLGroup {
   id: string;
   cellId?: string | null;
+  /** A group can be nested in another group or an ordinary shape on the same page. */
   parentGroupId?: string | null;
   label: string;
+  linkedNoteId?: UUID | null;
+  linkedNoteTitle?: string | null;
   frame?: CanvasDSLRect | null;
   fillHex?: HexColor | null;
   strokeHex?: HexColor | null;
@@ -75,6 +82,7 @@ export interface CanvasDSLGroup {
 export interface CanvasDSLEdge {
   id: string;
   cellId?: string | null;
+  parentId?: string | null;
   sourceId: string;
   targetId: string;
   label: string;

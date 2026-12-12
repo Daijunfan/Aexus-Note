@@ -25,7 +25,11 @@ pub(super) fn execute(conn: &Connection, operation: &str, payload: &Value) -> Re
         "workspace.item.update" => {
             let patch = payload.get("item").unwrap_or(payload);
             let existing = store::item(conn,required(patch,"id")?)?;
-            let value = super::input::patch_item(conn,existing,patch)?;
+            let previous_due = existing["dueDate"].as_f64();
+            let mut value = super::input::patch_item(conn,existing,patch)?;
+            if previous_due != value["dueDate"].as_f64() {
+                sync_timeline_due(conn, &mut value)?;
+            }
             if let Some(completed) = patch.get("isCompleted").and_then(Value::as_bool) {
                 complete(conn,value,completed)
             } else { store::save_item(conn,&value) }
@@ -273,6 +277,37 @@ fn relation(conn: &Connection, operation: &str, payload: &Value) -> Result<Value
     store::save_config(conn,database_id,&config)
 }
 
+fn sync_timeline_due(conn: &Connection, item: &mut Value) -> Result<()> {
+    let database_id = required(item,"databaseId")?.to_owned();
+    let id = required(item,"id")?.to_owned();
+    let mut config = store::config(conn,&database_id)?;
+    let span = &config["timelineSpansByKey"][&id];
+    let (Some(start), Some(end)) = (span["startDate"].as_f64(), span["endDate"].as_f64()) else {
+        return Ok(());
+    };
+    if let Some(due) = item["dueDate"].as_f64() {
+        let day = crate::formula::start_of_day(due)
+            .ok_or_else(|| Error::Message("dueDate is outside the supported calendar".into()))?;
+        if day == end { return Ok(()); }
+        // A one-day event moves as a unit. A deadline edit keeps an earlier start.
+        let next_start = if start == end { day } else { start.min(day) };
+        config["timelineSpansByKey"][&id] = json!({"startDate":next_start,"endDate":day});
+        for (key,previous,next) in [("timelineStartPropertyId",start,next_start),("timelineEndPropertyId",end,day)] {
+            if let Some(property) = string(&config,key) {
+                let date = &item["propertyValues"][property]["date"]["_0"];
+                if date.as_f64() == Some(previous) {
+                    item["propertyValues"][property]["date"]["_0"] = json!(next);
+                }
+            }
+        }
+    } else if let Some(spans) = config["timelineSpansByKey"].as_object_mut() {
+        // The Remove Due Date action must not erase independently editable date properties.
+        spans.remove(&id);
+    }
+    store::save_config(conn,&database_id,&config)?;
+    Ok(())
+}
+
 fn timeline(conn: &Connection, payload: &Value) -> Result<Value> {
     let mut item = store::item(conn,required(payload,"itemId")?)?;
     let database_id = required(&item,"databaseId")?.to_owned();
@@ -284,7 +319,17 @@ fn timeline(conn: &Connection, payload: &Value) -> Result<Value> {
     let end=crate::formula::start_of_day(end).ok_or_else(||Error::Message("endDate is outside the supported calendar".into()))?.max(start);
     let id = required(&item,"id")?.to_owned();
     config["timelineSpansByKey"][&id] = json!({"startDate":start,"endDate":end});
-    item["dueDate"] = json!(end);
+    // Spans use local midnight. Timed deadlines keep their wall clock across offset changes.
+    let due = match item["dueDate"].as_f64().filter(|_| boolean(&item,"hasTime",false)) {
+        Some(previous) => {
+            let moved = crate::formula::local_datetime(end).zip(crate::formula::local_datetime(previous))
+                .and_then(|(day,old)| day.date_naive().and_time(old.time()).and_local_timezone(chrono::Local).earliest())
+                .ok_or_else(||Error::Message("Deadline time does not exist on the selected date".into()))?;
+            moved.timestamp() as f64 + moved.timestamp_subsec_nanos() as f64 / 1_000_000_000.0
+        }
+        None => end,
+    };
+    item["dueDate"] = json!(due);
     for (key,date) in [("timelineStartPropertyId",start),("timelineEndPropertyId",end)] {
         if let Some(property) = string(&config,key) {
             item["propertyValues"][property] = json!({"date":{"_0":date}});

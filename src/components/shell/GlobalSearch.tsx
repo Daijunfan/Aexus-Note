@@ -57,7 +57,8 @@ export function GlobalSearch({ onClose, onOpen, onNew, onShortcuts, onInspector,
   const input = useRef<HTMLInputElement>(null);
   const host = useWorkspaceBounds();
   const commandMode = category === 'commands' || query.trimStart().startsWith('>');
-  const { rows, waiting, stale, error, reload, mode, isCurrent } = useOmniResults(query.trim(), category, commandMode, folderId);
+  const scope = commandMode ? 'commands' : category;
+  const { key, rows, waiting, stale, error, reload, mode, isCurrent } = useOmniResults(query.trim(), category, commandMode, folderId);
   const commands: Command[] = [
     { id: 'new-note', kind: 'note', symbol: 'square.and.pencil', title: t('新建笔记', 'New Note'), subtitle: shortcutLabel('N'), run: () => onNew('notes') },
     { id: 'new-page', kind: 'page', symbol: 'doc.richtext', title: t('新建块页面', 'New Block Page'), subtitle: shortcutLabel('N', { alt: true }), run: () => onNew('pages') },
@@ -72,8 +73,8 @@ export function GlobalSearch({ onClose, onOpen, onNew, onShortcuts, onInspector,
   const count = hits.length;
   useEffect(() => setSelected((n) => Math.max(0, Math.min(count - 1, n))), [count]);
   useEffect(() => {
-    if (!waiting) document.getElementById('ax-search-option-' + selected)?.scrollIntoView({ block: 'nearest' });
-  }, [selected, waiting, count]);
+    if (!waiting && !stale) document.getElementById('ax-search-option-' + selected)?.scrollIntoView({ block: 'nearest' });
+  }, [selected, waiting, stale, count]);
   const activate = (index: number) => {
     const hit = hits[index];
     if (waiting || !hit || (!('run' in hit) && !isCurrent())) return;
@@ -82,6 +83,16 @@ export function GlobalSearch({ onClose, onOpen, onNew, onShortcuts, onInspector,
     else if (hit.kind === 'attachment') onOpen(hit.noteId, 'notes', hit.segmentId);
     else onOpen(hit.id, hit.kind);
   };
+  // Enter during the debounce belongs only to this query and visibility generation.
+  const submitted = useRef<{ key: object; index: number } | null>(null);
+  useLayoutEffect(() => {
+    const pending = submitted.current;
+    if (!pending) return;
+    if (pending.key !== key || closing) { submitted.current = null; return; }
+    if (!isCurrent()) return;
+    submitted.current = null;
+    if (document.activeElement === input.current) activate(pending.index);
+  });
   const categories: [OmniCategory, string][] = [
     ['all', t('全部', 'All')], ['notes', 'Notes'], ['workspace', t('块页面', 'Block Pages')],
     ['canvas', t('Pad 与 Map', 'Pad & Map')], ['pad', 'Pad'], ['map', 'Map'],
@@ -102,17 +113,22 @@ export function GlobalSearch({ onClose, onOpen, onNew, onShortcuts, onInspector,
   const placeholder = folderId ? t('搜索当前文件夹…', 'Search this folder…')
     : t('搜索笔记、页面、Pad、Map，或输入 > 执行命令…', 'Search Notes, Pages, Pad, Map, or type > for commands…');
   const changeQuery = (value: string) => { setSelected(0); setQuery(value); };
+  const changeScope = (id: OmniCategory) => {
+    if (id !== 'commands' && commandMode) setQuery(query.replace(/^\s*>\s*/, ''));
+    setCategory(id);
+    setSelected(0);
+    input.current?.focus();
+  };
   return <Dialog title={t('全局搜索', 'Global Search')} onClose={onClose} className="ax-search-dialog" closing={closing} onExit={onExit}>
-    <div ref={host} className="ax-omni-search" data-workspace-focus="search" data-category={category} data-mode={mode}>
+    <div ref={host} className="ax-omni-search" data-workspace-focus="search" data-category={scope} data-mode={mode}>
       <div className="ax-omni-input">
         <Dropdown label={t('搜索范围', 'Search Scope')} align="start" width={184} className="ax-search-scope"
           trigger={commandMode ? <OmniSymbol name="terminal" size={17} /> : <Search size={17} strokeWidth={2.6} />}
           items={categories.map(([id, label]) => ({
-            id, label, checked: category === id,
-            onSelect: () => { setCategory(id); setSelected(0); input.current?.focus(); },
+            id, label, checked: scope === id, onSelect: () => changeScope(id),
           }))} />
-        {category !== 'all' && <button type="button" className="ax-omni-kind" onClick={() => { setCategory('all'); setSelected(0); input.current?.focus(); }}>
-          {categories.find(([id]) => id === category)?.[1]} ×
+        {scope !== 'all' && <button type="button" className="ax-omni-kind" onClick={() => changeScope('all')}>
+          {categories.find(([id]) => id === scope)?.[1]} ×
         </button>}
         <input ref={input} data-autofocus value={query} onChange={(event) => changeQuery(event.target.value)}
           placeholder={placeholder} aria-label={t('搜索', 'Search')} role="combobox" aria-expanded="true" aria-controls="ax-search-results"
@@ -123,7 +139,11 @@ export function GlobalSearch({ onClose, onOpen, onNew, onShortcuts, onInspector,
               event.preventDefault();
               setSelected((n) => Math.max(0, Math.min(count - 1, n + (event.key === 'ArrowDown' ? 1 : -1))));
             }
-            if (event.key === 'Enter') { event.preventDefault(); activate(selected); }
+            if (event.key === 'Enter') {
+              event.preventDefault();
+              if (waiting || stale) submitted.current = { key, index: selected };
+              else activate(selected);
+            }
           }} />
         {query && <button type="button" className="ax-omni-clear" aria-label={t('清除搜索', 'Clear Search')} onClick={() => { changeQuery(''); input.current?.focus(); }}><CircleX size={15} /></button>}
         <kbd>ESC</kbd>
@@ -138,7 +158,7 @@ export function GlobalSearch({ onClose, onOpen, onNew, onShortcuts, onInspector,
             const title = entry.title || (entry.kind === 'page' ? t('无标题页面', 'Untitled Page')
               : entry.kind === 'note' ? t('无标题笔记', 'Untitled Note') : t('无标题', 'Untitled'));
             return <button type="button" className="ax-omni-result" id={'ax-search-option-' + index} key={entry.kind + ':' + entry.id}
-              data-kind={entry.kind} role="option" aria-selected={selected === index} disabled={!cmd && stale} aria-disabled={(!cmd && stale) || undefined} onMouseEnter={() => { if (cmd || !stale) setSelected(index); }} onClick={() => activate(index)}>
+              data-kind={entry.kind} role="option" aria-selected={selected === index} disabled={!cmd && stale} aria-disabled={(!cmd && stale) || undefined} onPointerMove={() => { if (cmd || !stale) setSelected(index); }} onClick={() => activate(index)}>
               <span className="ax-omni-result-icon" aria-hidden="true"><OmniSymbol name={symbol} /></span>
               <span className="ax-omni-result-copy"><strong>{title}</strong>{detail && <small>{detail}</small>}</span>
               <span className="ax-omni-kind">{cmd ? t('命令', 'Command') : badges[entry.kind]}</span>

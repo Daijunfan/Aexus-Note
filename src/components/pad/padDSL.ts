@@ -21,15 +21,13 @@ export async function compilePadSource(source: string, existingXml: string, note
   }
   let document = record(parsed.document);
   if (document.kind !== 'diagram') document = record(record(await request('canvas.dsl.convert', { document, kind: 'diagram' })).document);
-  const grouped = new Map<string, string[]>();
+  const unique = new Map<string, string>();
   for (const note of notes) {
     if (note.isDeleted) continue;
     const title = note.title.trim().toLocaleLowerCase();
-    if (title) grouped.set(title, [...(grouped.get(title) ?? []), note.id]);
+    if (title) unique.set(title, unique.has(title) ? '' : note.id);
   }
-  const unique = new Map<string, string>();
-  for (const [title, ids] of grouped) if (ids.length === 1) unique.set(title, ids[0]);
-  document = { ...document, nodes: resolvedNodes(document.nodes, unique) };
+  document = { ...document, nodes: resolvedNodes(document.nodes, unique), groups: resolvedNodes(document.groups, unique) };
   const compiled = record(await request('canvas.dsl.compile', { document, kind: 'diagram', existingXml }));
   const xmlContent = stringValue(compiled.xml);
   if (!xmlContent.trim()) throw new Error('The canvas compiler did not return diagram XML.');

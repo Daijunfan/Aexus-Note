@@ -154,3 +154,63 @@ fn window_lookup_keeps_original_case_and_detects_ambiguous_routes() -> Result<()
     );
     Ok(())
 }
+
+#[test]
+fn canvas_projection_only_reads_the_requested_note_ids() -> Result<()> {
+    let mut store = AexusStore::open(":memory:")?;
+    let a = store.execute("note.create", json!({"text":"One"}))?;
+    store.execute("note.create", json!({"text":"Unrelated"}))?;
+    let b = store.execute("note.create", json!({"text":"Two"}))?;
+    let rows = store.execute(
+        "note.list",
+        json!({"matchingIds":[
+            a["id"].as_str().unwrap().to_lowercase(), b["id"], b["id"]
+        ]}),
+    )?;
+    let ids: Vec<_> = rows.as_array().unwrap().iter().map(|v| &v["id"]).collect();
+    assert_eq!(ids.len(), 2);
+    assert!(ids.contains(&&a["id"]) && ids.contains(&&b["id"]));
+    assert_eq!(
+        store.execute("note.list", json!({"matchingIds":[]}))?,
+        json!([])
+    );
+    Ok(())
+}
+
+#[test]
+fn cli_document_list_reuses_note_content_without_exposing_locked_data_or_link_metadata() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("list.sqlite");
+    let mut store = AexusStore::open_cli(&path)?;
+    let target = store.execute("note.create",json!({"text":"Destination","tags":["Work/child"]}))?;
+    let source = store.execute("note.create",json!({"text":"Source\n[[Destination]]","tags":["Work"],"isPinned":true}))?;
+    let hidden = store.execute("note.create",json!({"text":"Hidden\nSecret body","tags":["Work"]}))?;
+    store.execute("note.lock",json!({"id":hidden["id"],"password":"fixture-password"}))?;
+    let opts = json!({"projection":"documents","sort":"title"});
+    let list = store.execute("note.list",opts.clone())?;
+    assert_eq!(list.as_array().unwrap().len(),3);
+    assert_eq!(list[0]["id"],source["id"]);
+    assert_eq!(list[0]["hasLinks"],true);
+    for note in list.as_array().unwrap() {
+        let saved = store.execute("note.get",json!({"id":note["id"]}))?;
+        assert!(note.get("backlinks").is_none() && note.get("outgoingLinks").is_none());
+        assert_eq!(note["tags"],saved["tags"]);
+        if note["isLocked"]==true {
+            assert_eq!(note["document"],json!({"schemaVersion":1,"segments":[]}));
+            assert_eq!(note["plainText"],"");
+            assert_eq!(note["tags"],json!([]));
+        } else {
+            assert_eq!(note["document"],saved["document"]);
+            assert_eq!(note["plainText"],saved["plainText"]);
+        }
+    }
+    let mut rpc = AexusStore::open(&path)?;
+    let summaries = rpc.execute("note.list",opts.clone())?;
+    assert!(summaries.as_array().unwrap().iter().all(|row|row.get("document").is_none()));
+    // Unmatched documents must never be decoded by a filtered listing.
+    rusqlite::Connection::open(path)?.execute("UPDATE notes SET document_json='broken' WHERE id=?1",[target["id"].as_str().unwrap()])?;
+    let filtered = store.execute("note.list",json!({"projection":"documents","exactTag":"wORK"}))?;
+    assert_eq!(filtered,json!([list[0]]));
+    assert!(store.execute("note.list",opts).is_err());
+    Ok(())
+}

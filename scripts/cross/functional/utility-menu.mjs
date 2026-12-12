@@ -1,4 +1,4 @@
-import { button, fixtureNote } from './utility-helpers.mjs';
+import { button, fixtureNote, primary } from './utility-helpers.mjs';
 
 export const U13 = {
   id: 'U13', title: 'Overflow menu stays inside a short viewport and keyboard focus reaches both ends',
@@ -56,6 +56,7 @@ export const U14 = {
     const sidebar = page.locator('.ax-sidebar-host');
     const original = page.viewportSize();
     const bounds = await sidebar.boundingBox();
+    const settings = await t.rpc('settings.get');
     try {
       await t.action('Resize without saving during the gesture, then release', async () => {
         const from = t.result.rpc.length;
@@ -79,9 +80,14 @@ export const U14 = {
         await page.locator('.ax-inspector-host:not([inert]) .ax-note-inspector').waitFor();
         await page.setViewportSize({ width: 900, height: 610 });
         await page.locator('.ax-inspector-drawer').waitFor();
+        t.assert(await panel.evaluate(e => e.contains(document.activeElement)), 'Drawer did not receive keyboard focus');
+        await page.keyboard.press('Tab');
+        t.assert(!await page.locator('.ax-sidebar-host :focus, .ax-detail :focus, .ax-rail-host :focus, .ax-sidebar-resizer:focus').count(),
+          'Tab moved behind the inspector scrim');
         await page.keyboard.press('Escape');
         await panel.waitFor({ state: 'detached' });
         t.assert(await inspector.getAttribute('aria-pressed') === 'false', 'Drawer did not dismiss');
+        t.assert(await inspector.evaluate(e => e === document.activeElement), 'Escape lost the inspector trigger');
         await page.emulateMedia({ reducedMotion: 'reduce' });
         await t.clickVisibleCenter(page, inspector);
         await panel.waitFor();
@@ -90,10 +96,35 @@ export const U14 = {
         await page.keyboard.press('Escape');
         await panel.waitFor({ state: 'detached' });
       });
+      await t.action('Drag below 100% zoom, then shrink from the visible edge of a narrow window', async () => {
+        const mod = await primary(page);
+        await page.keyboard.press(mod + '+-');
+        await page.keyboard.press(mod + '+-');
+        await t.until(() => t.rpc('settings.get'), v => v.zoomScale === 0.8, 'Zoom did not reach 80%');
+        const start = await sidebar.boundingBox();
+        const x = start.x + start.width - 2;
+        await page.mouse.move(x, 180);
+        await page.mouse.down();
+        await page.mouse.move(x + 35, 180, { steps: 5 });
+        const live = await t.until(() => sidebar.boundingBox(), b => b.width === start.width + 35, 'Scaled divider did not follow the pointer');
+        await page.mouse.up();
+        const saved = await t.until(() => t.rpc('settings.get'), v => Math.round(v.sidebarWidth * 0.91) === live.width,
+          'Scaled divider saved the wrong logical width');
+        t.assert((await sidebar.boundingBox()).width === live.width, 'Scaled divider jumped on release');
+        await page.setViewportSize({ width: 700, height: 610 });
+        const capped = await t.until(() => sidebar.boundingBox(), b => b.width < live.width, 'Sidebar did not adapt to the narrow viewport');
+        const separator = page.getByRole('separator', { name: '调整侧边栏宽度' });
+        await separator.press('ArrowRight');
+        await t.flush(page);
+        t.assert((await t.rpc('settings.get')).sidebarWidth === saved.sidebarWidth, 'Blocked movement overwrote the saved width');
+        await separator.press('ArrowLeft');
+        await t.until(() => sidebar.boundingBox(), b => b.width === capped.width - 10, 'First left arrow did not move the visible edge');
+        t.evidence('scaled_sidebar_resize', { start: start.width, live: live.width, saved: saved.sidebarWidth, capped: capped.width });
+      });
     } finally {
       await page.mouse.up();
       await page.setViewportSize(original);
-      await t.rpc('settings.update', { sidebarWidth: Math.round(bounds.width) });
+      await t.rpc('settings.update', { sidebarWidth: settings.sidebarWidth, zoomScale: settings.zoomScale });
     }
   },
 };

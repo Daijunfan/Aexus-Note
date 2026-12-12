@@ -49,7 +49,7 @@ async function category(t, page, label, entities) {
   const names = entities.map(v => v.title);
   const kind = { Notes: 'notes', Pad: 'pad', Map: 'map', 块页面: 'workspace', 'Pad 与 Map': 'canvas', 附件: 'attachments' }[label];
   const from = t.result.rpc.length;
-  const term = await modal(page).getByRole('combobox').inputValue();
+  const term = (await modal(page).getByRole('combobox').inputValue()).replace(/^\s*>\s*/, '');
   await t.action('Choose the real search scope ' + label, async () => {
     const scope = button(modal(page), '搜索范围');
     // The dialog is vertically centred and moves when results change height.
@@ -80,7 +80,10 @@ export const U08 = {
     const key = 'Find' + t.h.runId.slice(0, 8) + t.engine;
     const { result: all, excluded } = await corpus(t, key);
     const page = await t.newPage();
+    await button(page, '更多视图').press('ArrowDown');
+    await page.getByRole('menu', { name: '更多视图' }).waitFor();
     await query(t, page, key, true);
+    await page.getByRole('menu', { name: '更多视图' }).waitFor({ state: 'detached' });
     const response = await t.rpc('search', { query: key, limit: 160 });
     const returned = response.results.map(v => v.kind + ':' + v.id);
     const expected = Object.entries(all).map(([kind, v]) => kind + ':' + v.id);
@@ -97,7 +100,11 @@ export const U08 = {
       'Search did not identify the exact source note and attachment segment');
     t.assert(!await page.locator('.ax-toolbar-search').getByText(key, { exact: true }).count(),
       'Omni query leaked into the independent sidebar or gallery filter');
+    const field = modal(page).getByRole('combobox');
+    await field.fill('> ' + key);
+    await modal(page).locator('[data-mode="commands"]').waitFor();
     await category(t, page, 'Notes', [all.note, all.page]);
+    t.assert(await field.inputValue() === key, 'Choosing Notes did not leave command mode with the original search term');
     const noteOption = candidates(page).filter({ has: page.getByText(all.note.title, { exact: true }) });
     await noteOption.locator('small').filter({ hasText: 'Body ' + key }).waitFor();
     await category(t, page, '块页面', [all.page]);
@@ -125,8 +132,58 @@ export const U08 = {
     const titleField = fresh.locator('textarea.ax-page-title');
     await t.until(() => titleField.inputValue(), v => v === all.page.title, 'Search did not show the matching page');
     t.assert(await t.selected(fresh) === all.page.id, 'Search keyboard navigation selected the wrong page');
+    await t.action('Press Enter before the current query returns, without choosing stale preview rows', async () => {
+      await t.clickVisibleCenter(fresh, button(fresh, '全局搜索'));
+      const input = modal(fresh).getByRole('combobox');
+      let release;
+      const pending = new Promise(resolve => { release = resolve; });
+      const delay = async route => {
+        const request = route.request().postDataJSON();
+        if (request.operation === 'search' && request.payload.query === all.note.title) await pending;
+        await route.continue();
+      };
+      await fresh.route('**/__aexus_rpc', delay);
+      try {
+        await input.fill(all.note.title);
+        await input.press('Enter');
+        t.assert(await t.selected(fresh) === all.page.id, 'Enter opened a stale search result');
+        release();
+        await noteEditor(fresh, all.note.id).waitFor({ state: 'visible' });
+      } finally {
+        release();
+        await fresh.unroute('**/__aexus_rpc', delay);
+      }
+    });
     const commandPage = await t.newPage();
     await query(t, commandPage, key);
+    await t.action('Close search from its toolbar trigger and reopen with the keyboard', async () => {
+      await t.clickVisibleCenter(commandPage, button(commandPage, '全局搜索'));
+      await modal(commandPage).waitFor({ state: 'detached' });
+      await query(t, commandPage, key, true);
+    });
+    const original = commandPage.viewportSize();
+    try {
+      await t.action('Scroll through commands with the keyboard under a stationary pointer', async () => {
+        await commandPage.setViewportSize({ width: 900, height: 290 });
+        const input = modal(commandPage).getByRole('combobox');
+        await input.fill('>');
+        const options = candidates(commandPage);
+        const first = await options.first().boundingBox();
+        await commandPage.mouse.move(first.x + first.width / 2, first.y + first.height / 2);
+        const count = await options.count();
+        t.assert(count > 3, 'Insufficient commands for keyboard scrolling');
+        for (let n = 1; n < count; n++) await commandPage.keyboard.press('ArrowDown');
+        const list = modal(commandPage).getByRole('listbox');
+        await t.until(() => list.evaluate(root => root.scrollTop), n => n > 0, 'Commands did not scroll');
+        const selected = await options.last().evaluate(async row => {
+          await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+          return row.getAttribute('aria-selected') === 'true' && row.getBoundingClientRect().bottom <= row.parentElement.getBoundingClientRect().bottom + 1;
+        });
+        t.assert(selected, 'A stationary pointer overrode the keyboard choice as the results scrolled');
+        await input.fill(key);
+        await options.filter({ hasText: all.note.title }).waitFor();
+      });
+    } finally { await commandPage.setViewportSize(original); }
     await t.action('Choose the exact matching note, then execute >快捷键速查 in command mode', async () => {
       await t.clickVisibleCenter(commandPage, candidates(commandPage).filter({ hasText: all.note.title }));
       await noteEditor(commandPage, all.note.id).waitFor();

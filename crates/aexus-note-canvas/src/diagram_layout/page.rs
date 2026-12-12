@@ -1,26 +1,8 @@
-use super::{ordered_groups, text, Item, Rect};
+use super::{parent_order, text, Item, Rect};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-type Frames = HashMap<String, Rect>;
-
-fn explicit_ancestors<'a>(parent: Option<&'a str>, groups: &HashMap<&str, &'a Item>) -> bool {
-    let mut current = parent;
-    let mut visited = HashSet::new();
-    while let Some(id) = current {
-        let Some(group) = groups.get(id) else { break };
-        if !visited.insert(id) {
-            break;
-        }
-        if group.frame.is_none() {
-            return false;
-        }
-        current = group.parent.as_deref();
-    }
-    true
-}
-
-fn ranks(nodes: &[Item], edges: &[&Value], rank_edges: Option<&HashSet<String>>) -> BTreeMap<usize, Vec<usize>> {
+fn ranks(nodes: &[&Item], edges: &[&Value], rank_edges: Option<&HashSet<String>>) -> Vec<usize> {
     let indices: HashMap<_, _> = nodes.iter().enumerate().map(|(index, node)| (node.id.as_str(), index)).collect();
     let mut incoming = vec![0usize; nodes.len()];
     let mut outgoing = vec![Vec::new(); nodes.len()];
@@ -64,164 +46,166 @@ fn ranks(nodes: &[Item], edges: &[&Value], rank_edges: Option<&HashSet<String>>)
             }
         }
     }
-    let mut buckets: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-    for (index, rank) in rank.into_iter().enumerate() {
-        buckets.entry(rank.unwrap_or(0)).or_default().push(index);
-    }
-    buckets
+    rank.into_iter().map(Option::unwrap_or_default).collect()
 }
 
-fn global_node_frames(nodes: &[Item], edges: &[&Value], direction: &str, local: &Frames, rank_edges: Option<&HashSet<String>>) -> Frames {
-    let buckets = ranks(nodes, edges, rank_edges);
-    let compact = rank_edges.is_some();
-    let rank_count = buckets.len();
-    let mut result = Frames::new();
-    for (rank_index, indices) in buckets.values().enumerate() {
-        let mut offset = 0.0;
-        for (slot, &index) in indices.iter().enumerate() {
-            let node = &nodes[index];
-            if node.frame.is_some() || local.contains_key(&node.id) {
-                continue;
+// Fully automatic siblings share the page's flow direction and edge ranks.
+// Use measured subtree sizes for the row/column steps, including nested cards.
+fn arrange(indices: &[usize], frames: &mut [Rect], ranks: &[usize], direction: &str, compact: bool, origin: (f64, f64)) {
+    let mut buckets: BTreeMap<_, Vec<_>> = BTreeMap::new();
+    for &i in indices {
+        buckets.entry(ranks[i]).or_default().push(i);
+    }
+    let mut buckets: Vec<_> = buckets.into_values().collect();
+    if matches!(direction, "RL" | "BT") {
+        buckets.reverse();
+    }
+    let vertical = matches!(direction, "TB" | "BT");
+    let mut along = if vertical { origin.1 } else { origin.0 };
+    for bucket in buckets {
+        let mut across = if vertical { origin.0 } else { origin.1 };
+        let mut step = 0.0_f64;
+        for i in bucket {
+            let frame = &mut frames[i];
+            if vertical {
+                (frame.x, frame.y) = (across, along);
+                across += if compact { frame.width + 32.0 } else { (frame.width + 24.0).max(268.0) };
+                step = step.max(if compact { (frame.height + 24.0).max(130.0) } else { frame.height + 72.0 });
+            } else {
+                (frame.x, frame.y) = (along, across);
+                across += frame.height + if compact { 16.0 } else { 48.0 };
+                step = step.max((frame.width + 48.0).max(310.0));
             }
-            let width = node.width();
-            let tall = node.diamond() || node.raw.get("equationLatex").is_some_and(|value| !value.is_null());
-            let height = if compact { if tall { 72.0 } else { 54.0 } } else if node.diamond() { 80.0 } else { 64.0 };
-            let reverse = rank_count.saturating_sub(1 + rank_index) as f64;
-            let (x, y) = match direction {
-                "RL" => (80.0 + reverse * 310.0, 80.0 + if compact { offset } else { slot as f64 * (height + 48.0) }),
-                "TB" => (80.0 + if compact { offset } else { slot as f64 * 268.0 }, 80.0 + rank_index as f64 * if compact { 130.0 } else { height + 72.0 }),
-                "BT" => (80.0 + if compact { offset } else { slot as f64 * 268.0 }, 80.0 + reverse * if compact { 130.0 } else { height + 72.0 }),
-                _ => (80.0 + rank_index as f64 * 310.0, 80.0 + if compact { offset } else { slot as f64 * (height + 48.0) }),
-            };
-            offset += if direction == "TB" || direction == "BT" { width + 32.0 } else { height + if compact { 16.0 } else { 48.0 } };
-            result.insert(node.id.clone(), Rect { x, y, width, height });
         }
+        along += step;
     }
-    result
 }
 
-fn explicit_group_frames(groups: &[Item], order: &[usize], group_ids: &HashSet<&str>) -> Frames {
-    let mut frames: Frames = HashMap::new();
-    for &index in order {
-        let group = &groups[index];
-        let Some(frame) = group.frame else { continue };
-        let frame = match group.parent.as_deref().filter(|parent| group_ids.contains(parent)) {
-            Some(parent) => frames.get(parent).map(|parent| frame.offset(parent.x, parent.y)),
-            None => Some(frame),
-        };
-        if let Some(frame) = frame {
-            frames.insert(group.id.clone(), frame);
+// Push only siblings whose formerly clear space is occupied by an expanding
+// card or a displaced sibling. Existing overlaps may be intentional.
+fn separate(siblings: &mut [usize], items: &[&Item], frames: &mut [Rect], horizontal: bool) {
+    let axis = |rect: Rect| if horizontal { (rect.x, rect.width) } else { (rect.y, rect.height) };
+    let across = |rect: Rect| if horizontal { (rect.y, rect.y + rect.height) } else { (rect.x, rect.x + rect.width) };
+    siblings.sort_by(|&a, &b| axis(frames[a]).0.total_cmp(&axis(frames[b]).0));
+    let mut expanded = Vec::new();
+    for &i in siblings.iter() {
+        let Some(old) = items[i].frame else { continue };
+        let frame = &mut frames[i];
+        let (start, length) = axis(old);
+        let (from, to) = across(if horizontal { old } else { *frame });
+        let (mut position, size) = axis(*frame);
+        for &(old_end, new_start, new_end, low, high) in &expanded {
+            if old_end <= start && new_start < position + size && position < new_end && low < to && from < high {
+                position = new_end + 24.0;
+            }
         }
-    }
-    frames
-}
-
-fn auto_group_frames(groups: &[Item], nodes: &[Item], order: &[usize], node_frames: &Frames) -> Frames {
-    let mut frames: Frames = HashMap::new();
-    for &index in order.iter().rev() {
-        let group = &groups[index];
-        if group.frame.is_some() {
-            continue;
-        }
-        let members: Vec<Rect> = nodes.iter().filter(|node| node.parent.as_deref() == Some(group.id.as_str()))
-            .filter_map(|node| node_frames.get(&node.id).copied())
-            .chain(groups.iter().filter(|child| child.parent.as_deref() == Some(group.id.as_str()))
-                .filter_map(|child| frames.get(&child.id).copied()))
-            .collect();
-        let explicit: Vec<Rect> = nodes.iter().filter(|node| node.parent.as_deref() == Some(group.id.as_str())).filter_map(|node| node.frame)
-            .chain(groups.iter().filter(|child| child.parent.as_deref() == Some(group.id.as_str())).filter_map(|child| child.frame)).collect();
-        let minimum_width = explicit.iter().map(|frame| frame.x + frame.width).reduce(f64::max).unwrap_or(0.0) + 24.0;
-        let minimum_height = explicit.iter().map(|frame| frame.y + frame.height).reduce(f64::max).unwrap_or(0.0) + 24.0;
-        let frame = if members.is_empty() {
-            Rect { x: 40.0, y: 40.0, width: minimum_width.max(300.0), height: minimum_height.max(180.0) }
+        if horizontal {
+            frame.x = position;
         } else {
-            let min_x = members.iter().map(|frame| frame.x).reduce(f64::min).unwrap_or(40.0) - 24.0;
-            let min_y = members.iter().map(|frame| frame.y).reduce(f64::min).unwrap_or(40.0) - 44.0;
-            let max_x = members.iter().map(|frame| frame.x + frame.width).reduce(f64::max).unwrap_or(340.0) + 24.0;
-            let max_y = members.iter().map(|frame| frame.y + frame.height).reduce(f64::max).unwrap_or(220.0) + 24.0;
-            Rect { x: min_x, y: min_y, width: (max_x - min_x).max(minimum_width).max(200.0), height: (max_y - min_y).max(minimum_height).max(120.0) }
-        };
-        frames.insert(group.id.clone(), frame);
+            frame.y = position;
+        }
+        if position + size > start + length {
+            // A wide card can jump past a neighbor in the next column. Check
+            // its final rectangle, in placement order, rather than its path.
+            let at = expanded.partition_point(|entry| entry.1 <= position);
+            expanded.insert(at, (start + length, position, position + size, from, to));
+        }
     }
-    frames
 }
 
-pub(super) fn resolve_page(nodes: &mut [Item], groups: &mut [Item], edges: &[&Value], direction: &str, rank_edges: Option<&HashSet<String>>) {
+pub(super) fn resolve_page(
+    nodes: &mut [Item],
+    groups: &mut [Item],
+    edges: &[&Value],
+    direction: &str,
+    rank_edges: Option<&HashSet<String>>,
+) {
     if nodes.iter().all(|node| node.frame.is_some()) && groups.iter().all(|group| group.frame.is_some()) {
         return;
     }
-    let mut group_by_id = HashMap::new();
-    for group in groups.iter() {
-        group_by_id.entry(group.id.as_str()).or_insert(group);
-    }
-    let group_ids: HashSet<_> = group_by_id.keys().copied().collect();
-    let mut local_frames = Frames::new();
-    let mut slot_counts: HashMap<&str, usize> = HashMap::new();
-    let mut needs_rank = false;
-    for node in nodes.iter().filter(|node| node.frame.is_none()) {
-        let explicit_parent = node.parent.as_deref()
-            .filter(|parent| group_ids.contains(parent))
-            .filter(|parent| explicit_ancestors(Some(parent), &group_by_id));
-        if let Some(parent) = explicit_parent {
-            let slot = slot_counts.entry(parent).or_default();
-            let height = if node.diamond() { 80.0 } else { 64.0 };
-            local_frames.insert(node.id.clone(), Rect { x: 24.0, y: 44.0 + *slot as f64 * (height + 24.0), width: node.width(), height });
-            *slot += 1;
-        } else {
-            needs_rank = true;
+    // Each rectangle stays in its immediate parent's coordinate system. Measure
+    // the entire branch before placing it beside its siblings; the page is the
+    // final (virtual) parent. Fractional ports never consume layout space.
+    let items: Vec<_> = groups.iter().chain(nodes.iter()).collect();
+    let page = items.len();
+    let ids: HashMap<_, _> = items.iter().enumerate().map(|(i, item)| (item.id.as_str(), i)).collect();
+    let mut children = vec![Vec::new(); page + 1];
+    for (i, item) in items.iter().enumerate() {
+        if item.raw["frame"]["relative"] == true {
+            continue;
         }
+        let parent = item.parent.as_deref().and_then(|id| ids.get(id)).copied().unwrap_or(page);
+        children[parent].push(i);
     }
-    let mut global_nodes = if needs_rank { global_node_frames(nodes, edges, direction, &local_frames, rank_edges) } else { Frames::new() };
-    let order = ordered_groups(groups);
-    let explicit_groups = explicit_group_frames(groups, &order, &group_ids);
-    let mut global_groups = auto_group_frames(groups, nodes, &order, &global_nodes);
-    let minimum = global_nodes.values().chain(global_groups.values()).fold(None, |minimum, frame| {
-        Some(match minimum {
-            None => (frame.x, frame.y),
-            Some((x, y)) => (f64::min(x, frame.x), f64::min(y, frame.y)),
+    let compact = rank_edges.is_some();
+    let mut ranks = ranks(&items, edges, rank_edges);
+    let mut frames: Vec<_> = items
+        .iter()
+        .enumerate()
+        .map(|(i, item)| {
+            item.frame.unwrap_or_else(|| {
+                let (width, height) = if !children[i].is_empty() {
+                    (200.0, 120.0)
+                } else if i < groups.len() {
+                    (300.0, 180.0)
+                } else if compact {
+                    let tall = item.diamond() || item.raw["equationLatex"].is_string();
+                    (item.width(), if tall { 72.0 } else { 54.0 })
+                } else {
+                    (item.width(), if item.diamond() { 80.0 } else { 64.0 })
+                };
+                Rect { x: 0.0, y: 0.0, width, height }
+            })
         })
-    });
-    if let Some((x, y)) = minimum {
-        let (shift_x, shift_y) = ((40.0 - x).max(0.0), (40.0 - y).max(0.0));
-        if shift_x != 0.0 || shift_y != 0.0 {
-            for frame in global_nodes.values_mut().chain(global_groups.values_mut()) {
-                *frame = frame.offset(shift_x, shift_y);
+        .collect();
+    let order = parent_order(items.iter().map(|item| (item.id.as_str(), item.parent.as_deref())));
+    for parent in order.into_iter().rev().chain([page]) {
+        let siblings = &children[parent];
+        if siblings.is_empty() {
+            continue;
+        }
+        let (mut fixed, new): (Vec<_>, Vec<_>) = siblings.iter().copied().partition(|&i| items[i].frame.is_some());
+        if fixed.iter().any(|&i| items[i].frame != Some(frames[i])) {
+            separate(&mut fixed, &items, &mut frames, true);
+            separate(&mut fixed, &items, &mut frames, false);
+        }
+        let container = items.get(parent);
+        let automatic = container.is_none_or(|item| item.frame.is_none());
+        if !new.is_empty() {
+            let origin = if let Some(item) = container {
+                (24.0, item.title_inset(frames[parent].width))
+            } else if new.iter().any(|&i| !children[i].is_empty()) {
+                (56.0, 40.0)
+            } else {
+                (80.0, 80.0)
+            };
+            if automatic && fixed.is_empty() {
+                arrange(&new, &mut frames, &ranks, direction, compact, origin);
+            } else {
+                // Insert after the final occupied row. A new branch takes one
+                // slot at its full size, just like an ordinary leaf.
+                let mut y = fixed.iter().map(|&i| frames[i].y + frames[i].height + 24.0).fold(origin.1, f64::max);
+                for i in new {
+                    (frames[i].x, frames[i].y) = (origin.0, y);
+                    y += frames[i].height + 24.0;
+                }
+            }
+        }
+        if parent == page {
+            continue;
+        }
+        // A branch follows the rank of its earliest connected child.
+        let first_rank = siblings.iter().map(|&i| ranks[i]).min().unwrap_or_default();
+        ranks[parent] = ranks[parent].max(first_rank);
+        for &i in siblings {
+            let child = frames[i];
+            if automatic || items[i].frame != Some(child) {
+                frames[parent].width = frames[parent].width.max(child.x + child.width + 24.0);
+                frames[parent].height = frames[parent].height.max(child.y + child.height + 24.0);
             }
         }
     }
-    let mut resolved_groups = explicit_groups;
-    resolved_groups.extend(global_groups.clone());
-    for &index in &order {
-        let group = &groups[index];
-        if resolved_groups.contains_key(&group.id) {
-            continue;
-        }
-        let relative = group.frame.unwrap_or(Rect { x: 24.0, y: 44.0, width: 240.0, height: 160.0 });
-        let absolute = group.parent.as_deref().and_then(|parent| resolved_groups.get(parent))
-            .map_or(relative, |parent| relative.offset(parent.x, parent.y));
-        resolved_groups.insert(group.id.clone(), absolute);
-    }
-    // Drop borrowed group-index maps before applying the final relative frames.
-    let owned_ids: HashSet<_> = group_ids.into_iter().map(str::to_owned).collect();
-    for group in groups {
-        if group.frame.is_none() {
-            group.frame = global_groups.get(&group.id).map(|frame| {
-                group.parent.as_deref().filter(|parent| owned_ids.contains(*parent))
-                    .and_then(|parent| resolved_groups.get(parent))
-                    .map_or(*frame, |parent| frame.offset(-parent.x, -parent.y))
-            });
-        }
-    }
-    for node in nodes {
-        if node.frame.is_some() {
-            continue;
-        }
-        node.frame = local_frames.get(&node.id).copied().or_else(|| {
-            global_nodes.get(&node.id).map(|frame| {
-                node.parent.as_deref().filter(|parent| owned_ids.contains(*parent))
-                    .and_then(|parent| resolved_groups.get(parent))
-                    .map_or(*frame, |parent| frame.offset(-parent.x, -parent.y))
-            })
-        }).or(Some(Rect { x: 80.0, y: 80.0, width: 180.0, height: 64.0 }));
+    for (item, frame) in groups.iter_mut().chain(nodes).zip(frames) {
+        item.frame = Some(frame);
     }
 }

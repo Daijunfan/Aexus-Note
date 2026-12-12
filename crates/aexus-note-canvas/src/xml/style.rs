@@ -59,12 +59,12 @@ pub(super) fn identifier(raw: &str) -> String {
 pub(super) fn value<'a>(key: &str, raw: &'a str) -> Option<&'a str> {
     raw.split(';').filter_map(|part| part.split_once('=')).find_map(|(name, value)| {
         let value = value.trim();
-        (name == key && !value.is_empty() && value != "none").then_some(value)
+        (name == key && !value.is_empty() && (value != "none" || key == "endArrow")).then_some(value)
     })
 }
 
 pub(super) fn shape(raw: &str) -> Option<&'static str> {
-    for (needle, shape) in [("cylinder", "cylinder"), ("rhombus", "diamond"), ("hexagon", "hexagon"), ("cloud", "cloud"), ("umlActor", "actor"), ("parallelogram", "parallelogram"), ("ellipse", "ellipse")] {
+    for (needle, shape) in [("cylinder", "cylinder"), ("rhombus", "diamond"), ("hexagon", "hexagon"), ("cloud", "cloud"), ("umlActor", "actor"), ("parallelogram", "parallelogram"), ("ellipse", "ellipse"), ("shape=note", "note")] {
         if raw.contains(needle) { return Some(shape); }
     }
     if raw.starts_with("text;") || raw.contains(";text;") { Some("text") }
@@ -78,10 +78,8 @@ fn text<'a>(value: &'a Value, name: &str, fallback: &'a str) -> &'a str {
     value.get(name).and_then(Value::as_str).unwrap_or(fallback)
 }
 
-pub(super) fn node_style(node: &Value) -> String {
-    if let Some(raw) = node.get("styleRaw").and_then(Value::as_str).filter(|raw| !raw.is_empty()) { return raw.to_owned(); }
-    let shape = text(node, "shape", "").to_lowercase();
-    let prefix = match shape.as_str() {
+fn shape_style(shape: &str) -> &'static str {
+    match shape.to_ascii_lowercase().as_str() {
         "rect" | "rectangle" => "rounded=0;",
         "capsule" => "rounded=1;arcSize=50;",
         "ellipse" => "ellipse;",
@@ -94,7 +92,50 @@ pub(super) fn node_style(node: &Value) -> String {
         "text" => "text;strokeColor=none;fillColor=none;",
         "note" => "shape=note;size=15;",
         _ => "rounded=1;arcSize=14;",
-    };
+    }
+}
+
+/// A projected DSL cell includes both editable shorthand and its full Draw.io
+/// style. Only changed shorthand overrides the corresponding raw style keys.
+pub(super) fn merge_edits(before: &Value, after: &mut Value, edge: bool) {
+    let Some(raw) = after["styleRaw"].as_str().filter(|s| !s.is_empty()) else { return };
+    let changed = |key: &str| after[key].as_str().filter(|_| before[key] != after[key]);
+    let mut edits = Vec::new();
+    let shape = changed("shape").filter(|name| !edge && shape(raw) != Some(*name));
+    if edge {
+        if let Some(color) = changed("colorHex") { edits.push(("strokeColor",color)); }
+        if let Some(arrow) = changed("arrow") {
+            edits.push(("endArrow",arrow));
+            edits.push(("endFill",if matches!(arrow,"open"|"none") { "0" } else { "1" }));
+        }
+        if let Some(dashed) = after["isDashed"].as_bool().filter(|_| before["isDashed"] != after["isDashed"]) {
+            edits.push(("dashed",if dashed { "1" } else { "0" }));
+        }
+    } else {
+        for (field,key) in [("fillHex","fillColor"),("strokeHex","strokeColor"),("fontColorHex","fontColor")] {
+            if let Some(color) = changed(field) { edits.push((key,color)); }
+        }
+    }
+    edits.retain(|(key,desired)| value(key,raw) != Some(*desired));
+    if edits.is_empty() && shape.is_none() { return; }
+    let mut result = shape.map(shape_style).unwrap_or_default().to_owned();
+    for token in raw.split_terminator(';') {
+        let key = token.split_once('=').map_or(token, |(key,_)| key);
+        if edits.iter().any(|(name,_)| *name == key) { continue; }
+        if shape.is_some() && (matches!(key, "shape"|"rounded"|"arcSize"|"perimeter")
+            || matches!(token, "ellipse"|"rhombus"|"text"|"rectangle"|"cylinder"|"hexagon"|"cloud"|"umlActor"|"parallelogram")) {
+            continue;
+        }
+        result.push_str(token);
+        result.push(';');
+    }
+    for (key,value) in edits { result.push_str(&format!("{key}={value};")); }
+    after["styleRaw"] = Value::String(result);
+}
+
+pub(super) fn node_style(node: &Value) -> String {
+    if let Some(raw) = node.get("styleRaw").and_then(Value::as_str).filter(|raw| !raw.is_empty()) { return raw.to_owned(); }
+    let prefix = shape_style(text(node,"shape",""));
     format!("{prefix}whiteSpace=wrap;html=1;fillColor={};strokeColor={};fontColor={};strokeWidth=2;fontSize=13;fontFamily=PingFang SC;spacing=8;",
         text(node, "fillHex", "#EFF6FF"), text(node, "strokeHex", "#2563EB"), text(node, "fontColorHex", "#0F172A"))
 }

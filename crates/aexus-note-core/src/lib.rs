@@ -277,6 +277,7 @@ impl AexusStore {
             "status" => catalog::status(&self.conn,&self.path,false,&self.maintenance_warnings),
             "doctor" => catalog::doctor(&self.conn,&self.path,payload,&self.maintenance_warnings),
             "catalog.snapshot" => catalog::snapshot(&self.conn,payload,self.revision),
+            "note.list" if self.client == Client::PublicCli => notes::list_rows(&self.conn,payload,true),
             "note.get" => crypto::note_get(&self.conn,&mut self.sessions,util::required_str(payload,"id")?),
             "note.compileToCanvas" => {
                 let id=util::required_str(payload,"id")?;

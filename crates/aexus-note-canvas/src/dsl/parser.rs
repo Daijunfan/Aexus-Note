@@ -2,7 +2,7 @@ use super::model::{self, Boundary, Diagnostic, Document, Edge, Group, Page, Rect
 use super::{statements, syntax};
 use std::collections::{HashMap, HashSet};
 
-enum Scope { Page(String), Group(String) }
+enum Scope { Page(String), Vertex(String) }
 struct Block { scope: Scope, line: usize, column: usize }
 
 struct Parser {
@@ -89,15 +89,15 @@ impl Parser {
         }
     }
 
-    fn group_id(&self) -> Option<String> {
+    fn parent_id(&self) -> Option<String> {
         self.blocks.iter().rev().find_map(|block| match &block.scope {
-            Scope::Group(id) => Some(id.clone()), Scope::Page(_) => None,
+            Scope::Vertex(id) => Some(id.clone()), Scope::Page(_) => None,
         })
     }
 
     fn page_id(&self) -> String {
         self.blocks.iter().rev().find_map(|block| match &block.scope {
-            Scope::Page(id) => Some(id.clone()), Scope::Group(_) => None,
+            Scope::Page(id) => Some(id.clone()), Scope::Vertex(_) => None,
         }).unwrap_or_else(|| self.current_page.clone())
     }
 
@@ -246,26 +246,29 @@ impl Parser {
             self.cell(parsed.attrs.get("cellId").unwrap_or(&parsed.id), &page, line, column);
             self.aliases_by_page.entry(page.clone()).or_default().insert(parsed.id.clone());
             self.document.groups.push(Group {
-                id: parsed.id.clone(), parent_group_id: self.group_id(), label: parsed.label,
+                id: parsed.id.clone(), parent_group_id: self.parent_id(), label: parsed.label,
+                linked_note_id: statements::uuid(parsed.attrs.get("noteId")), linked_note_title: parsed.attrs.value("note"),
                 frame: statements::frame(&parsed.attrs),
                 fill_hex: parsed.attrs.value("fill").or_else(|| parsed.attrs.value("fillColor")),
                 stroke_hex: parsed.attrs.value("stroke").or_else(|| parsed.attrs.value("strokeColor")),
                 style_raw: parsed.attrs.value("style"), page_id: Some(page), cell_id: parsed.attrs.value("cellId"),
             });
-            self.blocks.push(Block { scope: Scope::Group(parsed.id), line, column });
+            self.blocks.push(Block { scope: Scope::Vertex(parsed.id), line, column });
         } else if text.starts_with("node ") {
             self.ensure_implicit_page();
-            let parsed = syntax::diagram_node(text, line, column)?;
+            let parsed = syntax::container(text, "node", line, column)?;
             let page = self.page_id();
             self.vertex(&parsed.id, line, column);
             self.cell(parsed.attrs.get("cellId").unwrap_or(&parsed.id), &page, line, column);
             self.aliases_by_page.entry(page.clone()).or_default().insert(parsed.id.clone());
-            self.document.nodes.push(statements::node(parsed.id, self.group_id(), parsed.label, false, Some(page), parsed.attrs));
+            self.document.nodes.push(statements::node(parsed.id.clone(), self.parent_id(), parsed.label, false, Some(page), parsed.attrs));
+            if parsed.has_brace { self.blocks.push(Block { scope: Scope::Vertex(parsed.id), line, column }); }
         } else if text.starts_with("edge ") {
             self.ensure_implicit_page();
             let page = self.page_id();
             let default_id = self.next_edge_id();
-            let edge = statements::edge(text, "edge", default_id, Some(page.clone()), line, column, false)?;
+            let mut edge = statements::edge(text, "edge", default_id, Some(page.clone()), line, column, false)?;
+            edge.parent_id = self.parent_id();
             self.cell(edge.cell_id.as_deref().unwrap_or(&edge.id), &page, line, column);
             self.add_edge(edge, line, column, "edge");
         } else {

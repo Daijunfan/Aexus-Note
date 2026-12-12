@@ -89,6 +89,7 @@
   transform: translateY(-1.5px) scale(1.006);
 }
 .ax-workspace .ax-board .ax-item-card.is-drop-target { box-shadow: 0 -3px 0 var(--ws-accent); }
+.ax-workspace .ax-board .ax-item-card.is-drop-target.drop-after { box-shadow: 0 3px 0 var(--ws-accent); }
 .ax-workspace .ax-board .ax-card-cover { height: 5px; background: var(--card-tint); }
 .ax-workspace .ax-board .ax-card-content { gap: 8px; padding: 11px; }
 .ax-workspace .ax-board.is-compact .ax-card-content { gap: 6px; padding: 9px; }

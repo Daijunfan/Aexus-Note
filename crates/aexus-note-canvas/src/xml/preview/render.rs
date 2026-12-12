@@ -58,6 +58,7 @@ pub(super) fn svg(parsed: &ParsedPreview, is_dark: bool) -> Option<String> {
         parts.push("<!-- Missing or duplicate cell IDs: ambiguous connectors omitted. -->".to_owned());
     }
 
+    let mut connectors=Vec::new();
     for (source, target) in &parsed.edges {
         let (Some(source), Some(target)) = (by_id.get(source.as_str()), by_id.get(target.as_str())) else {
             continue;
@@ -67,14 +68,18 @@ pub(super) fn svg(parsed: &ParsedPreview, is_dark: bool) -> Option<String> {
         let tx = target.x;
         let ty = target.y + target.height * 0.5;
         let midpoint = (sx + tx) * 0.5;
-        parts.push(format!(
+        connectors.push(format!(
             "<path d=\"M {} {} C {} {}, {} {}, {} {}\" fill=\"none\" stroke=\"{connector_stroke}\" stroke-width=\"2\" marker-end=\"url(#aexusArr)\"/>",
             sx as i64, sy as i64, midpoint as i64, sy as i64,
             midpoint as i64, ty as i64, tx as i64, ty as i64,
         ));
     }
 
+    let parents:BTreeSet<_>=parsed.boxes.iter().filter_map(|shape|shape.parent.as_deref()).collect();
+    let mut leaves=Vec::new();
     for shape in &parsed.boxes {
+        let container=parents.contains(shape.id.as_str());
+        let parts=if container {&mut parts} else {&mut leaves};
         let title = crate::xml::escape_text(&shape.title.graphemes(true).take(28).collect::<String>());
         let (fill, stroke, font) = if is_dark {
             colors::dark(&shape.fill, &shape.stroke, &shape.font_color)
@@ -90,11 +95,13 @@ pub(super) fn svg(parsed: &ParsedPreview, is_dark: bool) -> Option<String> {
             parts.push(format!(
                 "<text x=\"{}\" y=\"{}\" text-anchor=\"middle\" fill=\"{}\" font-family=\"-apple-system, BlinkMacSystemFont, PingFang SC, sans-serif\" font-size=\"13\" font-weight=\"600\">{title}</text>",
                 (shape.x + shape.width * 0.5).round() as i64,
-                (shape.y + shape.height * 0.5 + 4.0).round() as i64,
+                (shape.y + if container {20.0} else {shape.height * 0.5 + 4.0}).round() as i64,
                 escape_attribute(&font),
             ));
         }
     }
+    parts.extend(connectors);
+    parts.extend(leaves);
     parts.push("</svg>".to_owned());
     Some(parts.join(""))
 }

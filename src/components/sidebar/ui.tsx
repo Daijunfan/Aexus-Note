@@ -217,15 +217,17 @@ export function SidebarMenu({ anchor, items, onClose, width = 244, railLabel }: 
     const buttons = menu?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)');
     if (anchor.initialFocus === 'pointer') menu?.focus({ preventScroll: true });
     else if (buttons?.length) buttons[anchor.initialFocus === 'last' ? buttons.length - 1 : 0]?.focus();
-    const outside = (event: PointerEvent) => {
+    const outside = (event: Event) => {
       if (event.target instanceof Node && !menu?.contains(event.target) && !anchor.trigger?.contains(event.target)) onClose();
     };
     const resize = () => onClose();
     document.addEventListener('pointerdown', outside, true);
+    document.addEventListener('focusin', outside, true);
     window.addEventListener('resize', resize);
     window.addEventListener('blur', resize);
     return () => {
       document.removeEventListener('pointerdown', outside, true);
+      document.removeEventListener('focusin', outside, true);
       window.removeEventListener('resize', resize);
       window.removeEventListener('blur', resize);
       if (before?.isConnected && (document.activeElement === document.body || menu?.contains(document.activeElement))) before.focus({ preventScroll: true });

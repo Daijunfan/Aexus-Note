@@ -132,6 +132,13 @@ export const workspaceApi = {
     return queueWrite<WorkspaceItem>('item', id, JSON.stringify({ columnId, sortOrder }), async current =>
       normalizeItem(await request('workspace.item.move', { id, columnId, ...(sortOrder === undefined ? {} : { sortOrder }), expectedUpdatedAt: token(current.updatedAt) })));
   },
+  async reorderItems(databaseId: string, columnId: string | null, items: WorkspaceItem[]) {
+    const expectedUpdatedAts = Object.fromEntries(items.map(item => [item.id, token(item.updatedAt)]));
+    const saved = await request<WorkspaceItem[]>('workspace.items.reorder', {
+      databaseId, ...(columnId ? { columnId } : {}), ids: items.map(item => item.id), expectedUpdatedAts,
+    });
+    for (const item of saved) trackItem(normalizeItem(item));
+  },
   async timeline(item: WorkspaceItem, span: { startDate: number; endDate: number }): Promise<WorkspaceItem> {
     versionedSource('item', item);
     let saved: WorkspaceItem | undefined;

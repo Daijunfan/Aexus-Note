@@ -1,5 +1,5 @@
 use super::canonical_attrs as attrs;
-use super::model::{self, Document, Group, Node};
+use super::model::{self, Document, Node};
 use super::syntax::{escape, identifier, number};
 use std::collections::{HashMap, HashSet};
 
@@ -92,45 +92,16 @@ fn mindmap(document: &Document, lines: &mut Vec<String>) {
     }
 }
 
-fn diagram_node(node: &Node, depth: usize, lines: &mut Vec<String>) {
-    lines.push(format!("{}node {} \"{}\"{}", "  ".repeat(depth), node.id, escape(&node.title), attrs::suffix(&attrs::node(node, false))));
-}
-
-fn emit_group(
-    group: &Group, groups: &HashMap<&str, Vec<&Group>>, nodes: &HashMap<&str, Vec<&Node>>,
-    depth: usize, lines: &mut Vec<String>, active: &mut HashSet<String>,
-) {
-    if !active.insert(group.id.clone()) { return; }
-    let indent = "  ".repeat(depth);
-    lines.push(format!("{indent}group {} \"{}\"{} {{", group.id, escape(&group.label), attrs::suffix(&attrs::group(group))));
-    if let Some(children) = groups.get(group.id.as_str()) {
-        for child in children { emit_group(child, groups, nodes, depth + 1, lines, active); }
-    }
-    if let Some(children) = nodes.get(group.id.as_str()) {
-        for child in children { diagram_node(child, depth + 1, lines); }
-    }
-    lines.push(format!("{indent}}}"));
-    active.remove(&group.id);
-}
-
 fn diagram_page(document: &Document, flat: &[Node], page: &str, depth: usize, lines: &mut Vec<String>) {
     let fallback = document.pages.first().map(|page| page.id.as_str()).unwrap_or("page-1");
-    let groups: Vec<&Group> = document.groups.iter().filter(|group| group.page_id.as_deref().unwrap_or(fallback) == page).collect();
-    let nodes: Vec<&Node> = flat.iter().filter(|node| node.page_id.as_deref().unwrap_or(fallback) == page).collect();
-    let ids: HashSet<&str> = groups.iter().map(|group| group.id.as_str()).collect();
-    let mut child_groups: HashMap<&str, Vec<&Group>> = HashMap::new();
-    let mut child_nodes: HashMap<&str, Vec<&Node>> = HashMap::new();
-    for group in &groups {
-        if let Some(parent) = group.parent_group_id.as_deref() { child_groups.entry(parent).or_default().push(group); }
+    let mut children: HashMap<Option<&str>, Vec<(&str, String, bool)>> = HashMap::new();
+    for group in document.groups.iter().filter(|group| group.page_id.as_deref().unwrap_or(fallback) == page) {
+        let line = format!("group {} \"{}\"{}", group.id, escape(&group.label), attrs::suffix(&attrs::group(group)));
+        children.entry(group.parent_group_id.as_deref()).or_default().push((&group.id, line, true));
     }
-    for node in &nodes {
-        if let Some(parent) = node.parent_id.as_deref() { child_nodes.entry(parent).or_default().push(node); }
-    }
-    for group in groups.iter().filter(|group| group.parent_group_id.as_deref().is_none_or(|parent| !ids.contains(parent))) {
-        emit_group(group, &child_groups, &child_nodes, depth, lines, &mut HashSet::new());
-    }
-    for node in nodes.iter().filter(|node| node.parent_id.as_deref().is_none_or(|parent| !ids.contains(parent))) {
-        diagram_node(node, depth, lines);
+    for node in flat.iter().filter(|node| node.page_id.as_deref().unwrap_or(fallback) == page) {
+        let line = format!("node {} \"{}\"{}", node.id, escape(&node.title), attrs::suffix(&attrs::node(node, false)));
+        children.entry(node.parent_id.as_deref()).or_default().push((&node.id, line, false));
     }
     for edge in document.edges.iter().filter(|edge| edge.page_id.as_deref().unwrap_or(fallback) == page) {
         let mut attributes = Vec::new();
@@ -143,8 +114,24 @@ fn diagram_page(document: &Document, flat: &[Node], page: &str, depth: usize, li
             attributes.push(format!("style:\"{}\"", escape(style)));
         }
         let label = if edge.label.is_empty() { String::new() } else { format!(" : \"{}\"", escape(&edge.label)) };
-        lines.push(format!("{}edge {} -> {}{label}{}", "  ".repeat(depth), edge.source_id, edge.target_id, attrs::suffix(&attributes.join(", "))));
+        let line = format!("edge {} -> {}{label}{}", edge.source_id, edge.target_id, attrs::suffix(&attributes.join(", ")));
+        children.entry(edge.parent_id.as_deref()).or_default().push(("", line, false));
     }
+    // Group and ordinary node blocks share a parent namespace. Preserve the
+    // traditional group, node, edge order within each block.
+    fn emit(children: &HashMap<Option<&str>, Vec<(&str, String, bool)>>, parent: Option<&str>, depth: usize, lines: &mut Vec<String>) {
+        let indent = "  ".repeat(depth);
+        for (id, line, group) in children.get(&parent).into_iter().flatten() {
+            if *group || children.contains_key(&Some(id)) {
+                lines.push(format!("{indent}{line} {{"));
+                emit(children, Some(id), depth + 1, lines);
+                lines.push(format!("{indent}}}"));
+            } else {
+                lines.push(format!("{indent}{line}"));
+            }
+        }
+    }
+    emit(&children, None, depth, lines);
 }
 
 fn diagram(document: &Document, lines: &mut Vec<String>) {

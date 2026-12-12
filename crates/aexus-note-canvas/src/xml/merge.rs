@@ -1,4 +1,4 @@
-use super::{decode::{self, Page}, dom::{self, Element, Node}, encode};
+use super::{decode::{self, Page}, dom::{self, Element, Node}, encode, style};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -177,19 +177,25 @@ fn merge_page(original: &Page, before: &Page, after: &Page) -> Result<Element,St
     Ok(page)
 }
 
-fn recover_ids(updated: &mut Value, existing: &Value) {
+fn reconcile_cells(updated: &mut Value, existing: &Value) {
     let first = existing["pages"].as_array().and_then(|pages|pages.first()).and_then(|page|page["id"].as_str()).unwrap_or("page-1");
     for field in ["nodes","groups","edges"] {
-        let prior: BTreeMap<_,_> = existing[field].as_array().into_iter().flatten().filter_map(|value| Some((
-            (value["pageId"].as_str().unwrap_or(first).to_owned(),value["id"].as_str()?.to_owned()),
-            value["cellId"].as_str()?.to_owned(),
+        let prior: BTreeMap<_,_> = existing[field].as_array().into_iter().flatten().enumerate().filter_map(|(index,value)| Some((
+            value["id"].as_str()?,
+            (index,value),
         ))).collect();
         if let Some(values) = updated[field].as_array_mut() {
+            let previous = |value: &Value| prior.get(value["id"].as_str().unwrap_or(""))
+                .filter(|row|row.1["pageId"].as_str().unwrap_or(first) == value["pageId"].as_str().unwrap_or(first));
+            // DSL blocks regroup children and internal edges. Keep the original
+            // order for layout and byte-identical no-op updates, including compressed pages.
+            values.sort_by_key(|value| previous(value).map_or(usize::MAX, |row| row.0));
             for value in values {
+                let Some((_,old)) = previous(value) else { continue; };
                 if value["cellId"].as_str().is_none() {
-                    let key = (value["pageId"].as_str().unwrap_or(first).to_owned(),value["id"].as_str().unwrap_or("").to_owned());
-                    if let Some(id) = prior.get(&key) { value["cellId"] = json!(id); }
+                    if let Some(id) = old["cellId"].as_str() { value["cellId"] = json!(id); }
                 }
+                style::merge_edits(old,value,field=="edges");
             }
         }
     }
@@ -209,7 +215,7 @@ pub(crate) fn apply(document: &Value, xml: &str) -> Result<String,String> {
             }
         }
     }
-    recover_ids(&mut updated,&existing);
+    reconcile_cells(&mut updated,&existing);
     let before_xml = encode::encode(&existing)?;
     let after_xml = encode::encode(&updated)?;
     if before_xml==after_xml { return Ok(xml.to_owned()); }

@@ -2,7 +2,7 @@ import type { CSSProperties } from 'react';
 import {
   AlignHorizontalDistributeCenter, AlignHorizontalJustifyCenter, AlignHorizontalJustifyEnd, AlignHorizontalJustifyStart,
   AlignVerticalDistributeCenter, AlignVerticalJustifyCenter, AlignVerticalJustifyEnd, AlignVerticalJustifyStart,
-  Brush, CopyPlus, CornerDownRight, FileText, GitBranch, Link2, Minus, MoveUpRight, Sigma, Slash,
+  Brush, BringToFront, CopyPlus, Copy, CornerDownRight, FileText, GitBranch, Group, Layers, Link2, Minus, MoveUpRight, SendToBack, Sigma, Slash, Ungroup,
   SlidersHorizontal, Spline, Square, SquareArrowDown, SquareArrowRight,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
@@ -44,6 +44,16 @@ const strokeWeights = [
   { width: 2.8, zh: '粗', en: 'Bold' },
 ] as const;
 
+const arrangeActions = [
+  ['group', Group, '组合', 'Group'],
+  ['ungroup', Ungroup, '取消组合', 'Ungroup'],
+  ['removeFromGroup', MoveUpRight, '移出容器', 'Remove from Container'],
+  ['toFront', BringToFront, '置于顶层', 'Bring to Front'],
+  ['toBack', SendToBack, '置于底层', 'Send to Back'],
+  ['duplicate', Copy, '创建副本', 'Duplicate'],
+  ['layers', Layers, '图层', 'Layers'],
+] as const;
+
 const routingOptions = [
   { value: 'orthogonal', zh: '正交折线', en: 'Orthogonal', icon: CornerDownRight },
   { value: 'curved', zh: '平滑曲线', en: 'Curved', icon: Spline },
@@ -78,6 +88,8 @@ export function PadStyleInspector({
 }: PadStyleInspectorProps) {
   const hasSelection = selection.selectionCount > 0;
   const canStyle = hasSelection && !disabled;
+  const weight = strokeWeights.reduce((a, b) =>
+    Math.abs(a.width - selection.strokeWidth) <= Math.abs(b.width - selection.strokeWidth) ? a : b);
   const canRoute = selection.isEdge && canStyle;
   const canAlign = selection.selectionCount >= 2 && !disabled;
   const selectedNote = note && selection.noteId && note.id.trim().toUpperCase() === selection.noteId.trim().toUpperCase() ? note : null;
@@ -121,7 +133,7 @@ export function PadStyleInspector({
       <h3>{t('线条与形态', 'Stroke & Shape')}</h3>
       <div className="pad-style-stroke-row">
         <div className="pad-style-weights" role="group" aria-label={t('线条粗细', 'Stroke weight')}>
-          {strokeWeights.map((item) => <button key={item.width} type="button" className="pad-style-weight" disabled={!canStyle} aria-pressed={canStyle && Math.abs(selection.strokeWidth - item.width) < 0.45} onClick={() => run('updateSelectionStyle', [{ strokeWidth: item.width }])}>{t(item.zh, item.en)}</button>)}
+          {strokeWeights.map((item) => <button key={item.width} type="button" className="pad-style-weight" disabled={!canStyle} aria-pressed={canStyle && weight === item} onClick={() => run('updateSelectionStyle', [{ strokeWidth: item.width }])}>{t(item.zh, item.en)}</button>)}
         </div>
         <span className="pad-style-spacer"/>
         <button type="button" className="pad-style-toggle" disabled={!canStyle} aria-pressed={selection.isDashed} onClick={() => run('updateSelectionStyle', [{ isDashed: !selection.isDashed }])}><DashedIcon size={10.5} aria-hidden="true"/><span>{selection.isDashed ? t('虚线', 'Dashed') : t('实线', 'Solid')}</span></button>
@@ -137,6 +149,12 @@ export function PadStyleInspector({
 
     <hr/>
     <section className="pad-style-section pad-style-layout-section">
+      <h3>{t('组合与层级', 'Group & Arrange')}</h3>
+      <div className="pad-style-align-row" role="group" aria-label={t('组合与层级', 'Group & Arrange')}>
+        {arrangeActions.map(([command, Icon, zh, en]) => <button key={command} type="button" className="pad-style-align-button"
+          title={t(zh, en)} aria-label={t(zh, en)} disabled={disabled || !selection.arrange.includes(command)}
+          onClick={() => dismissAfter(() => run('performCommand', [command]))}><Icon size={14} aria-hidden="true"/></button>)}
+      </div>
       <h3>{t('对齐分布与自动排版', 'Align & Auto-Layout')}</h3>
       <div className="pad-style-align-row" data-disabled={!canAlign} role="group" aria-label={t('对齐与分布', 'Align and distribute')}>
         {alignments.slice(0, 6).map(alignmentButton)}<span className="pad-style-spacer"/>{alignments.slice(6).map(alignmentButton)}

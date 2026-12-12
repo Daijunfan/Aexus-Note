@@ -19,6 +19,7 @@ import type { SmartColorPaletteKind } from '../common/smartColorPalette';
 import { UniversalColorPicker } from '../common/UniversalColorPicker';
 import type { BlockType, PageBlock, TextRun } from './domain';
 import { newId, object } from './domain';
+import { blockRuns } from './blockTreeModel';
 import { IconButton, Popover, t } from './ui';
 
 const highlightColors: Record<string, string> = { purple: '#EBD9FA', pink: '#FFD6E0', orange: '#FFE5C2', mint: '#CCF5F2', blue: '#D1E7FF' };
@@ -47,9 +48,7 @@ function runNodes(run: TextRun): JSONContent[] {
   return run.text.split('\n').flatMap((part, index) => [...(index ? [{ type: 'hardBreak' }] : []), ...(part ? [{ type: 'text', text: part, marks }] : [])]);
 }
 function toDocument(block: PageBlock): JSONContent {
-  const runs = block.richRuns.length && (!block.text || block.richRuns.map(run => run.text).join('') === block.text) ? block.richRuns
-    : [{ id: newId(), text: block.text, isBold: false, isItalic: false, isUnderline: false, isStrikethrough: false, isInlineCode: false, fontSizeDelta: 0 }];
-  return { type: 'doc', content: [{ type: 'paragraph', content: runs.flatMap(runNodes) }] };
+  return { type: 'doc', content: [{ type: 'paragraph', content: blockRuns(block).flatMap(runNodes) }] };
 }
 export function documentRuns(document: JSONContent): TextRun[] {
   const output: TextRun[] = [], usedIds = new Set<string>();
@@ -94,7 +93,7 @@ export interface BlockTextSelection {
 }
 export type BlockFocusTarget =
   | { blockId: string; from: number; to: number; seq: number }
-  | { blockId: string; edge: 'start' | 'end'; seq: number };
+  | { blockId: string; edge: 'start' | 'end'; left?: number; seq: number };
 export interface BlockMarkdownMatch {
   type: BlockType;
   isChecked?: boolean;
@@ -137,10 +136,6 @@ function offsetToPmPos(doc: ProseMirrorNode, targetOffset: number): number {
   });
   return Math.max(1, Math.min(max, result));
 }
-function makePlainRuns(text: string): TextRun[] {
-  return text ? [{ id: newId(), text, isBold: false, isItalic: false, isUnderline: false, isStrikethrough: false, isInlineCode: false, fontSizeDelta: 0 }] : [];
-}
-
 function detectBlockPrefixOnSpace(before: string): BlockMarkdownMatch | null {
   const normalized = before.replace(/\u00A0/g, ' ');
   if (normalized === '###') return { type: 'heading3', removeLength: before.length };
@@ -173,18 +168,21 @@ function placeholderForBlockType(type: BlockType): string {
   }
 }
 
-export function RichBlockInput({ block, focused, focusTarget, readOnly = false, onChange, onSelectionChange, onEnter, onBackspace, onIndent, onFocus, onOpenNote, onSlashKey, onMarkdownConvert }: {
+export function RichBlockInput({ block, focused, focusTarget, readOnly = false, onChange, onSelectionChange, onEnter, onBoundary, onIndent, onFocus, onOpenNote, onSlashKey, onMarkdownConvert }: {
   block: PageBlock; focused?: boolean; focusTarget?: BlockFocusTarget; readOnly?: boolean;
-  onChange: (text: string, runs: TextRun[], beforeSelection?: BlockTextSelection) => void;
+  onChange: (text: string, runs: TextRun[], beforeSelection: BlockTextSelection, textGroup: symbol) => void;
   onSelectionChange?: (selection: BlockTextSelection) => void;
-  onEnter: () => void; onBackspace: () => void; onIndent: (delta: number) => void;
+  onEnter: (selection: BlockTextSelection) => void;
+  onBoundary: (key: string, offset: number, left?: number) => boolean;
+  onIndent: (delta: number) => void;
   onFocus: () => void; onOpenNote?: (id: string) => void; onSlashKey?: (key: string) => boolean;
   onMarkdownConvert?: (match: Omit<BlockMarkdownMatch, 'removeLength'>, remainingText: string, remainingRuns: TextRun[], beforeSelection?: BlockTextSelection) => void;
 }) {
-  const latest = useRef({ onChange, onSelectionChange, onEnter, onBackspace, onIndent, onFocus, onOpenNote, onSlashKey, onMarkdownConvert, block, readOnly });
-  latest.current = { onChange, onSelectionChange, onEnter, onBackspace, onIndent, onFocus, onOpenNote, onSlashKey, onMarkdownConvert, block, readOnly };
+  const latest = useRef({ onChange, onSelectionChange, onEnter, onBoundary, onIndent, onFocus, onOpenNote, onSlashKey, onMarkdownConvert, block, readOnly });
+  latest.current = { onChange, onSelectionChange, onEnter, onBoundary, onIndent, onFocus, onOpenNote, onSlashKey, onMarkdownConvert, block, readOnly };
   const lastExternalSig = useRef(JSON.stringify([block.text, block.richRuns]));
   const preDocSelection = useRef<BlockTextSelection>({ from: 0, to: 0 });
+  const typing = useRef<{ group: symbol; kind: string; caret: number } | null>(null);
   const appliedFocusSeq = useRef(-1);
   const convertingRef = useRef(false);
   const [selection, setSelection] = useState(false), [linkOpen, setLinkOpen] = useState(false), [linkDraft, setLinkDraft] = useState(''), [formatOpen, setFormatOpen] = useState(false), [textColorOpen, setTextColorOpen] = useState(false);
@@ -212,25 +210,9 @@ export function RichBlockInput({ block, focused, focusTarget, readOnly = false, 
       view.dispatch(tr);
       const remainingText = docText(view.state.doc);
       const nextText = match.type === 'codeBlock' ? '' : remainingText;
-      const plainRuns = makePlainRuns(nextText);
       const currentRuns = documentRuns(view.state.doc.toJSON());
-      if (JSON.stringify(currentRuns) !== JSON.stringify(plainRuns)) {
-        const schema = view.state.schema;
-        const children: ProseMirrorNode[] = [];
-        if (nextText) {
-          const parts = nextText.split('\n');
-          parts.forEach((part, idx) => {
-            if (part) children.push(schema.text(part));
-            if (idx < parts.length - 1 && schema.nodes.hardBreak) children.push(schema.nodes.hardBreak.create());
-          });
-        }
-        const content = schema.node('paragraph', null, children);
-        const replaceTr = view.state.tr.replaceWith(0, view.state.doc.content.size, content);
-        replaceTr.setSelection(TextSelection.create(replaceTr.doc, 1));
-        view.dispatch(replaceTr);
-      }
-      lastExternalSig.current = JSON.stringify([nextText, plainRuns]);
-      latest.current.onMarkdownConvert({ type: match.type, isChecked: match.isChecked, codeLanguage: match.codeLanguage }, nextText, plainRuns, beforeSelection);
+      lastExternalSig.current = JSON.stringify([nextText, currentRuns]);
+      latest.current.onMarkdownConvert({ type: match.type, isChecked: match.isChecked, codeLanguage: match.codeLanguage }, nextText, currentRuns, beforeSelection);
     } finally {
       convertingRef.current = false;
     }
@@ -239,7 +221,7 @@ export function RichBlockInput({ block, focused, focusTarget, readOnly = false, 
   const editor = useEditor({
     extensions: [
       StarterKit.configure({ heading: false, bulletList: false, orderedList: false, listItem: false, listKeymap: false,
-        blockquote: false, codeBlock: false, horizontalRule: false, trailingNode: false,
+        undoRedo: false, blockquote: false, codeBlock: false, horizontalRule: false, trailingNode: false,
         link: { openOnClick: false, protocols: ['aexus-note'] } }),
       RunMetadata, TextStyle, Color, FontSize, Highlight.configure({ multicolor: true }),
       Placeholder.configure({ placeholder: () => latest.current.readOnly ? '' : placeholderForBlockType(latest.current.block.type) }),
@@ -253,7 +235,7 @@ export function RichBlockInput({ block, focused, focusTarget, readOnly = false, 
                 return null;
               },
               apply: (tr, _prev, oldState) => {
-                if (tr.docChanged) {
+                if (tr.docChanged && !tr.getMeta('appendedTransaction')) {
                   preDocSelection.current = { from: docOffset(oldState.doc, oldState.selection.from), to: docOffset(oldState.doc, oldState.selection.to) };
                 }
                 return null;
@@ -264,7 +246,8 @@ export function RichBlockInput({ block, focused, focusTarget, readOnly = false, 
       }),
     ],
     content: toDocument(block), editable: !readOnly, immediatelyRender: true, shouldRerenderOnTransaction: false,
-    onTransaction: ({ editor: instance }) => {
+    onTransaction: ({ editor: instance, transaction }) => {
+      if (transaction.storedMarksSet && !transaction.docChanged) typing.current = null;
       if (!instance.state.selection.empty || toolbarUiOpenRef.current) bumpToolbar(value => value + 1);
     },
     editorProps: {
@@ -286,13 +269,22 @@ export function RichBlockInput({ block, focused, focusTarget, readOnly = false, 
         }
         if (event.key === 'Enter' && !event.shiftKey) {
           event.preventDefault();
-          flushSync(() => { latest.current.onEnter(); });
+          const { doc, selection } = view.state;
+          const range = { from: docOffset(doc, selection.from), to: docOffset(doc, selection.to) };
+          flushSync(() => latest.current.onEnter(range));
           return true;
         }
-        if (event.key === 'Backspace' && docText(view.state.doc).length === 0 && view.state.selection.empty && view.state.selection.from === 1) {
-          event.preventDefault();
-          flushSync(() => { latest.current.onBackspace(); });
-          return true;
+        if (!event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && view.state.selection.empty) {
+          const { doc, selection } = view.state;
+          const boundary = (event.key === 'Backspace' || event.key === 'ArrowLeft') && selection.from === 1
+            || (event.key === 'Delete' || event.key === 'ArrowRight') && selection.from === doc.content.size - 1
+            || event.key === 'ArrowUp' && view.endOfTextblock('up')
+            || event.key === 'ArrowDown' && view.endOfTextblock('down');
+          const left = boundary && (event.key === 'ArrowUp' || event.key === 'ArrowDown') ? view.coordsAtPos(selection.from).left : undefined;
+          if (boundary && flushSync(() => latest.current.onBoundary(event.key, docOffset(doc, selection.from), left))) {
+            event.preventDefault();
+            return true;
+          }
         }
         if (event.key === 'Tab') { event.preventDefault(); latest.current.onIndent(event.shiftKey ? -1 : 1); return true; }
         return false;
@@ -304,7 +296,8 @@ export function RichBlockInput({ block, focused, focusTarget, readOnly = false, 
             const runs = documentRuns(editor.getJSON());
             const plain = runs.map(run => run.text).join('');
             lastExternalSig.current = JSON.stringify([plain, runs]);
-            latest.current.onChange(plain, runs);
+            typing.current = null;
+            latest.current.onChange(plain, runs, preDocSelection.current, Symbol());
           });
           return false;
         },
@@ -318,7 +311,7 @@ export function RichBlockInput({ block, focused, focusTarget, readOnly = false, 
         return false;
       },
     },
-    onUpdate: ({ editor: instance }) => {
+    onUpdate: ({ editor: instance, transaction }) => {
       if (instance.view.composing || convertingRef.current) return;
       const runs = documentRuns(instance.getJSON());
       const plain = runs.map(run => run.text).join('');
@@ -335,13 +328,23 @@ export function RichBlockInput({ block, focused, focusTarget, readOnly = false, 
         return;
       }
       lastExternalSig.current = JSON.stringify([plain, runs]);
-      latest.current.onChange(plain, runs, { ...preDocSelection.current });
-      latest.current.onSelectionChange?.({
-        from: docOffset(instance.state.doc, instance.state.selection.from),
-        to: docOffset(instance.state.doc, instance.state.selection.to),
-      });
+      // Only adjacent typing or consecutive deletions share one page undo step.
+      // A replacement starts a new typing group. Pastes and formatting stand alone.
+      const before = preDocSelection.current;
+      const after = { from: docOffset(instance.state.doc, instance.state.selection.from),
+        to: docOffset(instance.state.doc, instance.state.selection.to) };
+      const previous = typing.current;
+      const selected = before.from !== before.to;
+      const kind = after.from > before.from ? 'insert' : after.from < before.from ? 'backspace' : 'delete';
+      const isolated = transaction.getMeta('uiEvent') || transaction.getMeta('composition') || after.from !== after.to
+        || (selected ? kind !== 'insert' : transaction.before.content.size === instance.state.doc.content.size);
+      const group = !isolated && !selected && previous?.kind === kind && previous.caret === before.from ? previous.group : Symbol();
+      typing.current = isolated ? null : { group, kind, caret: after.from };
+      latest.current.onChange(plain, runs, before, group);
+      latest.current.onSelectionChange?.(after);
     },
-    onSelectionUpdate: ({ editor: instance }) => {
+    onSelectionUpdate: ({ editor: instance, transaction }) => {
+      if (!transaction.docChanged) typing.current = null;
       setSelection(!instance.state.selection.empty);
       latest.current.onSelectionChange?.({
         from: docOffset(instance.state.doc, instance.state.selection.from),
@@ -355,7 +358,7 @@ export function RichBlockInput({ block, focused, focusTarget, readOnly = false, 
         to: docOffset(instance.state.doc, instance.state.selection.to),
       });
     },
-    onBlur: () => setSelection(false),
+    onBlur: () => { typing.current = null; setSelection(false); },
   }, [block.id, readOnly]);
   useEffect(() => {
     if (!editor || editor.isDestroyed) return;
@@ -368,7 +371,7 @@ export function RichBlockInput({ block, focused, focusTarget, readOnly = false, 
     lastExternalSig.current = sig;
     const prevFrom = docOffset(editor.state.doc, editor.state.selection.from);
     const prevTo = docOffset(editor.state.doc, editor.state.selection.to);
-    const wasFocused = editor.isFocused;
+    const wasFocused = editor.view.hasFocus();
     editor.commands.setContent(toDocument(block), { emitUpdate: false });
     if (wasFocused && (!focusTarget || focusTarget.seq === appliedFocusSeq.current)) {
       const pmFrom = offsetToPmPos(editor.state.doc, prevFrom);
@@ -380,16 +383,26 @@ export function RichBlockInput({ block, focused, focusTarget, readOnly = false, 
     if (readOnly || !focused || !editor || editor.isDestroyed) return;
     const matchingTarget = focusTarget?.blockId === block.id ? focusTarget : undefined;
     const hasNewRequest = matchingTarget !== undefined && matchingTarget.seq !== appliedFocusSeq.current;
-    if (!hasNewRequest && editor.isFocused) return;
+    if (!hasNewRequest && editor.view.hasFocus()) return;
     if (matchingTarget !== undefined) appliedFocusSeq.current = matchingTarget.seq;
     const doc = editor.state.doc;
     const max = Math.max(1, doc.content.size - 1);
-    const pmFrom = !matchingTarget || ('edge' in matchingTarget && matchingTarget.edge === 'end') ? max
-      : 'edge' in matchingTarget ? 1 : offsetToPmPos(doc, matchingTarget.from);
-    const pmTo = !matchingTarget || ('edge' in matchingTarget && matchingTarget.edge === 'end') ? max
-      : 'edge' in matchingTarget ? 1 : offsetToPmPos(doc, matchingTarget.to);
+    let pmFrom = max, pmTo = max;
+    if (matchingTarget && 'edge' in matchingTarget) {
+      pmFrom = matchingTarget.edge === 'start' ? 1 : max;
+      if (matchingTarget.left !== undefined) {
+        const line = editor.view.coordsAtPos(pmFrom);
+        const hit = editor.view.posAtCoords({ left: matchingTarget.left, top: (line.top + line.bottom) / 2 });
+        if (hit) pmFrom = Math.max(1, Math.min(max, hit.pos));
+      }
+      pmTo = pmFrom;
+    } else if (matchingTarget) {
+      pmFrom = offsetToPmPos(doc, matchingTarget.from);
+      pmTo = offsetToPmPos(doc, matchingTarget.to);
+    }
     editor.view.dispatch(editor.state.tr.setSelection(TextSelection.create(doc, pmFrom, pmTo)).setMeta('addToHistory', false));
-    if (!editor.isFocused) editor.view.focus();
+    if (!editor.view.hasFocus()) editor.view.focus();
+    if (hasNewRequest) editor.view.dispatch(editor.state.tr.scrollIntoView());
     latest.current.onSelectionChange?.({ from: docOffset(doc, pmFrom), to: docOffset(doc, pmTo) });
   }, [block.id, focused, focusTarget, editor, readOnly]);
   const targetRange = () => {
@@ -447,7 +460,7 @@ export function RichBlockInput({ block, focused, focusTarget, readOnly = false, 
       });
       if (!nodes.length) return;
       editor.view.focus();
-      editor.view.dispatch(editor.state.tr.replaceSelection(new Slice(Fragment.fromArray(nodes), 0, 0)).scrollIntoView());
+      editor.view.dispatch(editor.state.tr.replaceSelection(new Slice(Fragment.fromArray(nodes), 0, 0)).setMeta('uiEvent', 'paste').scrollIntoView());
     }).catch(() => undefined);
   };
   const cutSelection = () => {
@@ -459,7 +472,7 @@ export function RichBlockInput({ block, focused, focusTarget, readOnly = false, 
     const docAtCopy = editor.state.doc;
     void navigator.clipboard.writeText(plain).then(() => {
       if (editor.isDestroyed || readOnly || editor.state.doc !== docAtCopy) return;
-      editor.view.dispatch(editor.state.tr.delete(from, to).scrollIntoView());
+      editor.view.dispatch(editor.state.tr.delete(from, to).setMeta('uiEvent', 'cut').scrollIntoView());
     }).catch(() => undefined);
   };
   const ctxItems: ContextMenuEntry[] = editor ? [

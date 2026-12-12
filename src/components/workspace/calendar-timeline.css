@@ -82,6 +82,7 @@
 .ax-workspace .ax-calendar-scroll { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }
 .ax-workspace .ax-calendar-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 1px; background: var(--ws-border); }
 .ax-workspace .ax-calendar-day { display: flex; flex-direction: column; gap: 4px; min-width: 0; min-height: 112px; padding: 6px; background: var(--ws-canvas); }
+.ax-workspace .ax-calendar-day.is-drop-target { box-shadow: inset 0 0 0 2px var(--ws-accent); }
 .ax-workspace .ax-calendar-day.is-adjacent { background: color-mix(in srgb, var(--ws-panel) 65%, transparent); }
 .ax-workspace .ax-calendar-day.is-today { background: color-mix(in srgb, var(--ws-accent) var(--ax-calendar-today-alpha), transparent); }
 .ax-workspace .ax-calendar-day-heading { display: flex; align-items: center; justify-content: space-between; flex: none; gap: 4px; height: 20px; }
@@ -266,6 +267,8 @@
   }
 }
 @container ax-timeline (max-width: 550px) {
+  .ax-workspace .ax-timeline-names { flex-basis: clamp(128px, 43%, 186px); width: auto; }
+  .ax-workspace .ax-timeline-name-row { gap: 4px; padding-inline: 6px; }
   .ax-workspace .ax-timeline-scale-tabs { display: none; }
   .ax-workspace .ax-timeline-toolbar .ax-timeline-scale-menu { display: inline-flex; }
   .ax-workspace .ax-timeline-toolbar .ax-timeline-dates ~ .ax-timeline-scale-menu { margin-left: 0; }

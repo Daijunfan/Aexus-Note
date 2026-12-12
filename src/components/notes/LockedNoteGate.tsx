@@ -2,7 +2,7 @@ import { useId, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowRightCircle, CircleAlert, CircleHelp, Eye, EyeOff, Fingerprint, KeyRound, Lightbulb, LoaderCircle, LockKeyhole } from 'lucide-react';
 import type { NoteVisibilityInvalidation } from '../../api/visibility-events';
 import { afterWorkspaceInert } from '../../store/inert';
-import { message } from '../common/models';
+import { isTextInput, message } from '../common/models';
 import { useLanguage } from '../common/useLanguage';
 import './locked-note.css';
 
@@ -30,7 +30,11 @@ export function LockedNoteGate({ noteId, noteTitle, passwordHint, nativeAuthLabe
   const nativeName = nativeAuthLabel === 'Windows Hello' ? 'Windows Hello' : t('触控 ID', 'Touch ID');
 
   useLayoutEffect(() => {
-    if (!busy) afterWorkspaceInert(() => input.current?.focus());
+    if (!busy) afterWorkspaceInert(() => {
+      // A late note load must not redirect typing from search or an open menu.
+      if (isTextInput(document.activeElement) || document.querySelector('[aria-modal="true"], [role="menu"]')) return;
+      input.current?.focus();
+    });
   }, [busy]);
 
   useLayoutEffect(() => {

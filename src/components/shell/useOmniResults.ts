@@ -101,7 +101,7 @@ export function useOmniResults(query: string, category: OmniCategory, commandMod
   const display = matching ?? (!retired && !commands ? response : null);
   const stale = !retired && !commands && matching === null && display !== null;
   return {
-    rows: display?.rows ?? [], waiting: retired || (!commands && !display), stale, error: matching?.error,
+    key, rows: display?.rows ?? [], waiting: retired || (!commands && !display), stale, error: matching?.error,
     isCurrent: () => matching !== null && matching.generation === generation.current,
     reload: () => setRetry((n) => n + 1), mode: commands ? 'commands' : preview ? 'preview' : 'search',
   };

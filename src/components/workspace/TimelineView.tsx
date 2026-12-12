@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent, MouseEvent, PointerEvent as ReactPointerEvent } from 'react';
 import { ArrowLeft, BarChart3, CalendarClock, Check, ChevronDown, ChevronLeft, ChevronRight, Link2, Plus } from 'lucide-react';
 import type { DatabaseConfig, DatabaseViewProps, TimelineScale, WorkspaceItem } from './domain';
@@ -81,6 +81,12 @@ export function TimelineView(props: DatabaseViewProps) {
   const rowHeight = compact ? 38 : 44, barHeight = compact ? 24 : 28, nameWidth = compact ? 186 : 242;
   const gridWidth = dayWidth * dayCount;
   const titleInput = useRef<HTMLInputElement>(null);
+  const horizontal = useRef<HTMLDivElement>(null);
+  const revealToday = useCallback(() => {
+    const grid = horizontal.current;
+    if (grid) grid.scrollLeft = Math.max(0, 5.5 * dayWidth - grid.clientWidth * .4);
+  }, [dayWidth]);
+  useLayoutEffect(() => { if (explicitAnchor === null) revealToday(); }, [explicitAnchor, revealToday]);
   const composing = useRef(false);
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
@@ -251,7 +257,7 @@ export function TimelineView(props: DatabaseViewProps) {
     <header className="ax-timeline-toolbar">
       <div className="ax-date-period-nav">
         <button type="button" aria-label={t('上一周期', 'Previous period')} title={t('上一周期', 'Previous period')} onClick={() => setExplicitAnchor(addDays(anchor, -step))}><ChevronLeft /></button>
-        <button type="button" className="ax-date-today-button" onClick={() => setExplicitAnchor(addDays(today, -5))}>{t('今天', 'Today')}</button>
+        <button type="button" className="ax-date-today-button" onClick={() => { setExplicitAnchor(null); revealToday(); }}>{t('今天', 'Today')}</button>
         <button type="button" aria-label={t('下一周期', 'Next period')} title={t('下一周期', 'Next period')} onClick={() => setExplicitAnchor(addDays(anchor, step))}><ChevronRight /></button>
       </div>
       <h3>{periodTitle}</h3>
@@ -300,7 +306,7 @@ export function TimelineView(props: DatabaseViewProps) {
                 title={t('从今天开始排期（3 天）', 'Schedule starting today (3 days)')}>{t('+ 排期', '+ Set')}</button>}
           </div>)}
         </div>
-        <div className="ax-timeline-horizontal">
+        <div ref={horizontal} className="ax-timeline-horizontal">
           <div className="ax-timeline-grid" style={{ width: gridWidth }}>
             <div className="ax-timeline-columns" aria-hidden="true">
               {days.map((day, index) => {

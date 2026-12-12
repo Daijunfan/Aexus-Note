@@ -90,7 +90,7 @@ export const U03 = {
       await galleryOrder(t, page, [a, b, z]);
       await t.action('Right-click the Zulu card and pin it', async () => {
         await page.locator('[data-gallery-id="' + z.id + '"]').click({ button: 'right' });
-        await page.getByRole('menuitem', { name: '置顶笔记', exact: true }).click();
+        await t.clickVisibleCenter(page, page.getByRole('menuitem', { name: '置顶笔记', exact: true }));
       });
       await uiRPC(t, 'note.pin', e => e.payload.id === z.id);
       await t.until(() => note(t, z.id), v => v.isPinned && v.folderId === child.id, 'Pinned note lost folder or pin');

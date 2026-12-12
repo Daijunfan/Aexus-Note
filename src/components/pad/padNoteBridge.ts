@@ -92,7 +92,6 @@ function project(note: PadNoteSummary, detached = false): PadNoteSummary {
 export class PadNoteBridge {
   heatmap = false;
   private notes = new Map<string, PadNoteSummary>();
-  private visibleCache?: PadNoteSummary[];
   private detachedIds = new Set<string>();
   private observedIds = new Set<string>();
   private purgedIds = new Set<string>();
@@ -105,7 +104,6 @@ export class PadNoteBridge {
 
   invalidate(): void {
     this.retired = true; this.refreshGeneration += 1;
-    this.visibleCache = undefined;
     this.notes.clear(); this.detachedIds.clear(); this.observedIds.clear();
     this.purgedIds.clear(); this.autoSpawnedIds.clear(); this.boundIds.clear();
     this.pendingTitles.clear(); this.pendingBindings.clear();
@@ -114,7 +112,6 @@ export class PadNoteBridge {
   /** Revoke metadata before any asynchronous catalog or XML operation starts. */
   maskVisibility(ids?: readonly string[]): string[] {
     this.refreshGeneration += 1;
-    this.visibleCache = undefined;
     const targets = new Set((ids ?? []).map(key));
     if (!ids) for (const [id, note] of this.notes) {
       if (note.isLocked && !this.detachedIds.has(id)) targets.add(id);
@@ -130,10 +127,6 @@ export class PadNoteBridge {
   }
 
   get hasPendingTitles(): boolean { return this.pendingTitles.size > 0; }
-  get visibleNotes(): PadNoteSummary[] {
-    return this.visibleCache ??= [...this.notes.values()].filter(note =>
-      !this.detachedIds.has(key(note.id)) && !isPrivateNote(note));
-  }
   get(id: string): PadNoteSummary | undefined { return this.notes.get(key(id)); }
   isDetached(id: string): boolean { return this.detachedIds.has(key(id)); }
 
@@ -150,7 +143,7 @@ export class PadNoteBridge {
   private remember(note: PadNoteSummary, detached: boolean): void {
     if (this.retired) return;
     this.refreshGeneration += 1;
-    this.visibleCache = undefined;
+    this.boundIds.add(key(note.id));
     this.notes.set(key(note.id), project(note, detached));
     if (detached) this.detachedIds.add(key(note.id));
     else this.observedIds.add(key(note.id));
@@ -166,8 +159,8 @@ export class PadNoteBridge {
 
   private async readProjection(diagramId: string, generation: number, xmlContent?: string): Promise<Projection | null> {
     for (let attempt = 0; attempt < 2; attempt += 1) {
-      const [catalog, detached, ordinaryBindings] = await Promise.all([
-        padApi.notes(true), padApi.detachedNotes(diagramId), padApi.bindings(diagramId),
+      const [detached, ordinaryBindings] = await Promise.all([
+        padApi.detachedNotes(diagramId), padApi.bindings(diagramId),
       ]);
       if (generation !== this.refreshGeneration) return null;
       const xml = xmlContent ?? (await padApi.get(diagramId)).xmlContent;
@@ -182,17 +175,23 @@ export class PadNoteBridge {
         if (inspectedIds.has(id)) pendingBindings.delete(id);
         else bindings.push({ noteId });
       }
+      // A canvas only needs metadata for its own cells. Check previous owners
+      // once more for deletion or a pending unbind before dropping them.
+      const allBindings = [...ordinaryBindings, ...bindings];
+      const boundIds = new Set(allBindings.map(binding => key(stringValue(binding.noteId))).filter(Boolean));
+      const matchingIds = [...new Set([...boundIds, ...this.observedIds])];
+      const catalog = matchingIds.length
+        ? await request<PadNoteSummary[]>('note.list', { includeDeleted: true, matchingIds }) : [];
+      if (generation !== this.refreshGeneration) return null;
       const ordinaryIds = new Set(catalog.map((note) => key(note.id)));
       const detachedIds = new Set(detached.map((note) => key(note.id)));
       const notes = new Map([...catalog.map((note) => project(note)), ...detached.map((note) => project(note, true))]
         .map((note) => [key(note.id), note]));
-      const boundIds = new Set<string>();
       const candidates = new Map<string, Candidate>();
-      for (const binding of [...ordinaryBindings, ...bindings]) {
+      for (const binding of allBindings) {
         const id = stringValue(binding.noteId);
         if (!id) continue;
         const normalized = key(id);
-        boundIds.add(normalized);
         if (detachedIds.has(normalized) || notes.get(normalized)?.isDeleted) continue;
         candidates.set(normalized, {
           id: notes.get(normalized)?.id ?? id, key: normalized,
@@ -248,9 +247,8 @@ export class PadNoteBridge {
         this.pendingTitles.set(id, { noteId: note.id, title: note.title });
       }
     }
-    this.visibleCache = undefined;
     this.notes = projection.notes;
-    this.observedIds = projection.ordinaryIds;
+    this.observedIds = new Set([...projection.ordinaryIds].filter(id => projection.boundIds.has(id)));
     this.detachedIds = projection.detachedIds;
     this.boundIds = projection.boundIds;
     if (!bridge) return true;
@@ -288,7 +286,7 @@ export class PadNoteBridge {
   }
 
   overlays(): Record<string, unknown>[] {
-    return [...this.notes.values()].map((note) => {
+    return [...this.notes.values()].filter(note => this.boundIds.has(key(note.id))).map((note) => {
       if (this.isDetached(note.id)) return {
         noteId: note.id, title: note.title, snippet: note.snippet ?? '',
         folderName: stringValue(note.folderName), folderColorHex: '#AF52DE', tags: [],

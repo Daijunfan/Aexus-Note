@@ -62,6 +62,7 @@ export async function dispatchPadEvent(controller: PadController, event: DrawioE
       const note = noteId ? controller.notes.get(noteId) : undefined;
       const safeTitle = noteId && (!note || isPrivateNote(note)) ? '' : stringValue(payload.plainTitle);
       const selection: PadSelection = {
+        arrange: Array.isArray(payload.arrange) ? payload.arrange : [],
         selectionCount: numberValue(payload.selectionCount), cellId: stringValue(payload.cellId) || undefined,
         noteId, hasLiveBoundNote: payload.hasLiveBoundNote === true, plainTitle: safeTitle,
         isVertex: payload.isVertex === true, isEdge: payload.isEdge === true,

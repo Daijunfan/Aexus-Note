@@ -88,7 +88,7 @@
 .pad-style-route > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 
 .pad-style-align-row { display: flex; align-items: center; gap: 4px; }
-.pad-style-align-row[data-disabled="true"] { opacity: .45; }
+.pad-style-inspector .pad-style-align-button:disabled { opacity: .45; }
 .pad-style-inspector .pad-style-align-button {
   --pad-style-press-scale: .94;
   flex: 0 0 28px;

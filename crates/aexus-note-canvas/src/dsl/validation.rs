@@ -70,7 +70,6 @@ pub(super) fn check(document: &Document) -> Vec<Diagnostic> {
     let mut vertex_ids = HashSet::new();
     let mut node_ids = HashSet::new();
     let mut vertex_pages = HashMap::new();
-    let mut group_pages = HashMap::new();
     let mut group_parents = BTreeMap::new();
     let mut node_parents = BTreeMap::new();
     let mut cells = HashSet::new();
@@ -78,7 +77,6 @@ pub(super) fn check(document: &Document) -> Vec<Diagnostic> {
         unique(&mut vertex_ids, &group.id, "node/group", &mut diagnostics);
         let page = group.page_id.as_deref().unwrap_or(fallback);
         vertex_pages.entry(group.id.as_str()).or_insert(page);
-        group_pages.entry(group.id.as_str()).or_insert(page);
         group_parents.entry(group.id.as_str()).or_insert(group.parent_group_id.as_deref());
         if !pages.contains(page) {
             diagnostic(&mut diagnostics, format!("Group '{}' references unknown page '{page}'.", group.id));
@@ -104,7 +102,7 @@ pub(super) fn check(document: &Document) -> Vec<Diagnostic> {
     for group in &document.groups {
         if let Some(parent) = group.parent_group_id.as_deref() {
             let page = group.page_id.as_deref().unwrap_or(fallback);
-            if group_pages.get(parent).copied() != Some(page) {
+            if vertex_pages.get(parent).copied() != Some(page) {
                 diagnostic(&mut diagnostics, format!("Group '{}' references unknown parent group '{parent}' on page '{page}'.", group.id));
             }
         }
@@ -114,15 +112,16 @@ pub(super) fn check(document: &Document) -> Vec<Diagnostic> {
             let exists = if mindmap {
                 node_ids.contains(parent)
             } else {
-                group_pages.get(parent).copied() == Some(node.page_id.as_deref().unwrap_or(fallback))
+                vertex_pages.get(parent).copied() == Some(node.page_id.as_deref().unwrap_or(fallback))
             };
             if !exists {
                 diagnostic(&mut diagnostics, format!("Node '{}' references unknown parent '{parent}'.", node.id));
             }
         }
     }
-    cycles(&group_parents, "group", &mut diagnostics);
     if mindmap { cycles(&node_parents, "node", &mut diagnostics); }
+    else { group_parents.extend(node_parents); }
+    cycles(&group_parents, "group/node", &mut diagnostics);
     let mut edge_ids = HashSet::new();
     for edge in &document.edges {
         unique(&mut edge_ids, &edge.id, if mindmap { "link" } else { "edge" }, &mut diagnostics);
@@ -132,6 +131,11 @@ pub(super) fn check(document: &Document) -> Vec<Diagnostic> {
                 diagnostic(&mut diagnostics, format!("Edge '{}' references unknown page '{page}'.", edge.id));
             }
             cell(&mut cells, page, edge.cell_id.as_deref().unwrap_or(&edge.id), &mut diagnostics);
+            if let Some(parent) = &edge.parent_id {
+                if vertex_pages.get(parent.as_str()).copied() != Some(page) {
+                    diagnostic(&mut diagnostics, format!("Edge '{}' references unknown parent '{parent}'.", edge.id));
+                }
+            }
         }
         for (name, id) in [("source", &edge.source_id), ("target", &edge.target_id)] {
             let exists = if mindmap { node_ids.contains(id.as_str()) } else { vertex_pages.get(id.as_str()).copied() == Some(page) };

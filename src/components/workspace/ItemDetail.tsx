@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties, ReactNode } from 'react';
 import { Check, CheckCircle2, Circle, Flag, Link2, Plus, Trash2, X } from 'lucide-react';
 import { DatePickerButton, InlineCalendar, TimePickerButton } from '../common/CustomDateTimePicker';
@@ -15,7 +15,7 @@ import { useDurableDraft } from './useDurableDraft';
 export function PropertyEditor({ schema, value, onChange }: { schema: PropertySchema; value?: PropertyValue; onChange: (value: PropertyValue | undefined) => void }) {
   const raw = readProperty(value);
   if (schema.type === 'checkbox') return <input type="checkbox" aria-label={schema.name} checked={raw === true} onChange={event => onChange(propertyValue('checkbox', event.target.checked))} />;
-  if (schema.type === 'select') return <Select value={typeof raw === 'string' ? raw : ''} label={schema.name}
+  if (schema.type === 'select') return <Select value={typeof raw === 'string' ? raw : ''} label={schema.name} search={t('搜索选项…', 'Search options…')}
     options={[{ value: '', label: t('清除', 'Clear') }, ...schema.options.map(option => ({ value: option.id, label: option.label, color: option.colorHex }))]}
     onChange={next => onChange(propertyValue('select', next || null))} />;
   if (schema.type === 'multiSelect') {
@@ -111,12 +111,21 @@ export function ItemDetail({ item, database, onClose, onSave, onDelete, onError,
   onDelete: (id: string) => Promise<void>; onError: (error: unknown) => void; onOpenNote?: (id: string) => void; onRetry: () => Promise<void>;
 }) {
   const { draft, change, flush, status } = useDurableDraft(item, onSave, onError);
-  const [notes, setNotes] = useState<{ id: string; title: string; isLocked?: boolean }[]>([]);
+  const [browseNotes, setBrowseNotes] = useState(false);
+  const [notes, setNotes] = useState<{ id: string; title: string }[]>([]);
+  const linkedId = browseNotes ? null : draft.linkedNoteId;
+  const noteOptions = useMemo(() => [{ value: '', label: t('无', 'None') },
+    ...notes.map(note => ({ value: note.id, label: note.title || t('无标题', 'Untitled') }))], [notes]);
   const [tag, setTag] = useState(''), [subtask, setSubtask] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
-  useEffect(() => { let cancelled = false; void request<{ id: string; title: string; isLocked?: boolean }[]>('note.list').then(values => {
-    if (!cancelled) setNotes(values);
-  }).catch(onError); return () => { cancelled = true; }; }, []);
+  useEffect(() => {
+    if (!browseNotes && !linkedId) return;
+    let cancelled = false;
+    void request<typeof notes>('note.list', { projection: 'sidebar', matchingId: linkedId }).then(values => {
+      if (!cancelled) setNotes(values);
+    }).catch(onError);
+    return () => { cancelled = true; };
+  }, [browseNotes, linkedId]);
   const close = () => { void flush().then(onClose).catch(onError); };
   const addTag = () => { const text = tag.trim().replace(/^#/, ''); if (text && !draft.tags.includes(text)) change({ ...draft, tags: [...draft.tags, text] }); setTag(''); };
   const addSubtask = () => { if (!subtask.trim()) return; change({ ...draft, subtasks: [...draft.subtasks, { id: newId(), title: subtask.trim(), isCompleted: false, sortOrder: draft.subtasks.length }] }); setSubtask(''); };
@@ -132,7 +141,7 @@ export function ItemDetail({ item, database, onClose, onSave, onDelete, onError,
       <input className={draft.isCompleted ? 'is-completed' : ''} value={draft.title} aria-label={t('记录标题', 'Record title')}
         placeholder={t('无标题项目', 'Untitled Item')} onChange={event => change({ ...draft, title: event.target.value })} onBlur={() => void flush().catch(onError)} /></div>
     <div className="ax-item-properties">
-      <label>{t('状态', 'Status')}</label><Select value={draft.columnId} options={database.columns.map(column => ({ value: column.id, label: stageName(column.name), color: column.colorHex }))}
+      <label>{t('状态', 'Status')}</label><Select value={draft.columnId} label={t('状态', 'Status')} search={t('搜索阶段…', 'Search stages…')} options={database.columns.map(column => ({ value: column.id, label: stageName(column.name), color: column.colorHex }))}
         onChange={columnId => { const column = database.columns.find(value => value.id === columnId); change({ ...draft, columnId,
           isCompleted: column?.isCompletedStage ?? draft.isCompleted, completedAt: column?.isCompletedStage ? nowSeconds() : null }); }} />
       <label>{t('截止日期', 'Due Date')}</label><DueDateControl value={draft.dueDate} hasTime={draft.hasTime} onChange={(dueDate, hasTime) => change({ ...draft, dueDate, hasTime })} />
@@ -150,9 +159,10 @@ export function ItemDetail({ item, database, onClose, onSave, onDelete, onError,
       <label>{t('标签', 'Tags')}</label><div className="ax-tag-editor">{draft.tags.map(value => <span key={value} className="ax-tag">{value}<button aria-label={t('删除标签', 'Remove tag')} onClick={() => change({ ...draft, tags: draft.tags.filter(tag => tag !== value) })}><X size={10} /></button></span>)}
         <input value={tag} placeholder={t('添加标签…', 'Add tag…')} onChange={event => setTag(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); addTag(); } }} onBlur={addTag} /></div>
       <label>{t('关联笔记', 'Linked Note')}</label><div className="ax-control-line"><Select value={draft.linkedNoteId ?? ''}
-        options={[{ value: '', label: t('无', 'None') }, ...notes.map(note => ({ value: note.id, label: note.title || t('无标题', 'Untitled') }))]}
+        options={noteOptions} label={t('关联笔记', 'Linked Note')} search={t('搜索笔记…', 'Search notes…')}
+        onOpenChange={open => { if (open) setBrowseNotes(true); }}
         onChange={value => change({ ...draft, linkedNoteId: value || null, linkedChecklistItemId: null })} />
-        {draft.linkedNoteId && onOpenNote && <button className="ax-text-button" onClick={() => { const id = draft.linkedNoteId; if (id) void flush().then(() => onOpenNote(id)).catch(onError); }}><Link2 size={13} /></button>}</div>
+        {draft.linkedNoteId && onOpenNote && <button className="ax-text-button" onClick={() => { const id = draft.linkedNoteId; if (id) void flush().then(() => { onClose(); onOpenNote(id); }).catch(onError); }}>{t('打开笔记', 'Open Note')}<Link2 size={13} /></button>}</div>
       {database.properties.map(schema => <div className="ax-property-pair" key={schema.id}><label>{schema.name}</label><PropertyEditor schema={schema} value={draft.propertyValues[schema.id]}
         onChange={value => { const propertyValues = { ...draft.propertyValues }; if (value === undefined) delete propertyValues[schema.id]; else propertyValues[schema.id] = value; change({ ...draft, propertyValues }); }} /></div>)}
     </div>

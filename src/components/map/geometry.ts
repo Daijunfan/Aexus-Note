@@ -15,6 +15,20 @@ export function screenToWorld(point: Point, viewport: Viewport): Point {
 export function viewportCenter(viewport: Viewport): Point {
   return screenToWorld({ x: viewport.width / 2, y: viewport.height / 2 }, viewport);
 }
+export function freeNodePosition(origin: Point, nodes: readonly MapNode[]): Point {
+  // Search successive rings around the requested point, leaving room for the connector and binding badge.
+  for (let radius = 0; ; radius++) {
+    const offsets = [0];
+    for (let i = 1; i <= radius; i++) offsets.push(i, -i);
+    for (const column of offsets) {
+      for (const row of offsets) {
+        if (Math.max(Math.abs(row), Math.abs(column)) !== radius) continue;
+        const x = origin.x + column * (NODE_WIDTH + 36), y = origin.y + row * (NODE_MIN_HEIGHT + 40);
+        if (!nodes.some(node => Math.abs(node.x - x) < NODE_WIDTH + 16 && Math.abs(node.y - y) < NODE_MIN_HEIGHT + 24)) return { x, y };
+      }
+    }
+  }
+}
 export function zoomAround(viewport: Viewport, proposed: number, anchor?: Point): Viewport {
   const zoom = clamp(proposed, 0.35, 2.2);
   const ratio = zoom / Math.max(0.01, viewport.zoom);

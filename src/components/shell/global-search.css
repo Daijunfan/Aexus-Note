@@ -1,12 +1,11 @@
 .ax-dialog.ax-search-dialog {
   width: min(580px, calc(100% - 32px)); max-height: calc(var(--omni-height, 100vh) - 24px);
-  /* Opaque Swift regularMaterial neutrals prevent unblurred text showing through. */
-  --omni-material: color-mix(in srgb, var(--ax-sidebar-bg, #f6f5f2) 88%, transparent);
+  /* Keep workspace text from showing through on WebKit without composited blur. */
+  --omni-material: var(--ax-sidebar-bg, #f6f5f2);
   border: 0; border-radius: 16px; background: var(--omni-material);
-  -webkit-backdrop-filter: blur(26px) saturate(1.4); backdrop-filter: blur(26px) saturate(1.4);
   box-shadow: inset 0 0 0 1px var(--ax-divider), 0 14px 32px rgba(0,0,0,.2);
 }
-[data-resolved-theme="dark"] .ax-dialog.ax-search-dialog { --omni-material: color-mix(in srgb, #242426 88%, transparent); }
+[data-resolved-theme="dark"] .ax-dialog.ax-search-dialog { --omni-material: #242426; }
 .ax-search-dialog > .ax-dialog-header { display: none; }
 .ax-search-dialog > .ax-dialog-content { padding: 0; }
 .ax-dialog-backdrop:has(> .ax-search-dialog) { animation: ax-overlay-opacity-in var(--duration-panel) var(--ease-panel); }

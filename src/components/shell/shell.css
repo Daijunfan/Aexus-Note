@@ -59,8 +59,8 @@
 .ax-sidebar-host { --ax-panel-width: var(--ax-live-width, var(--ax-sidebar-width)); flex-shrink: 0; min-width: 0; height: 100%; overflow: hidden; background: var(--ax-sidebar-bg, var(--sidebar-bg, #f9f8f5)); border-right: .5px solid var(--ax-divider, var(--divider, rgba(0,0,0,.09))); box-sizing: border-box; }
 .ax-sidebar-resizer { width: 8px; margin-left: -8px; flex: 0 0 8px; position: relative; z-index: 10; background: transparent; cursor: col-resize; touch-action: none; outline: none; }
 .ax-sidebar-resizer:focus, .ax-sidebar-resizer:focus-visible { outline: none; }
-.ax-sidebar-resizer:hover::after { content: ""; position: absolute; top: 0; bottom: 0; right: 0; width: 3px; background: var(--ax-divider, var(--divider, rgba(0,0,0,.18))); }
-.ax-sidebar-resizer:active::after { content: ""; position: absolute; top: 0; bottom: 0; right: 0; width: 3px; background: color-mix(in srgb, var(--ax-accent, var(--accent, #e5a900)) 55%, transparent); }
+.ax-sidebar-resizer:hover::after, .ax-sidebar-resizer:focus-visible::after { content: ""; position: absolute; top: 0; bottom: 0; right: 0; width: 3px; background: var(--ax-divider, var(--divider, rgba(0,0,0,.18))); }
+.ax-sidebar-resizer:active::after, .ax-sidebar-resizer:focus-visible::after { background: color-mix(in srgb, var(--ax-accent, var(--accent, #e5a900)) 55%, transparent); }
 .ax-detail { flex: 1; min-width: 0; min-height: 0; position: relative; display: flex; flex-direction: column; overflow: hidden; background: var(--ax-editor-bg, var(--editor-bg, #fff)); }
 .ax-detail > * { min-width: 0; }
 .ax-studio-pane { display: flex; flex-direction: column; position: absolute; inset: 0; min-width: 0; min-height: 0; contain: layout style; }

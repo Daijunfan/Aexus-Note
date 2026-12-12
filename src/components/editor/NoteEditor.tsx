@@ -2,6 +2,7 @@ import { startTransition, useCallback, useEffect, useMemo, useRef, useState } fr
 import type { CSSProperties } from "react";
 import { resolveTypography } from "../../styles/theme";
 import type { Editor } from "@tiptap/core";
+import { TextSelection } from "@tiptap/pm/state";
 import { ArrowDown, ArrowUp, Copy, Trash2 } from "lucide-react";
 import { registerWorkspaceCommand, registerWorkspaceFlush, useWorkspaceStore, withWorkspaceWriteBarrier } from "../../store";
 import { notifyNoteEditorSettled, registerNoteEditorProbe } from "../../store/workspace";
@@ -103,6 +104,14 @@ function NoteEditorSession(props: NoteEditorProps) {
   const compositionWaiters = useRef<(() => void)[]>([]);
   const waitForComposition = () => isAnySegmentComposing() ? new Promise<void>(resolve => compositionWaiters.current.push(resolve)) : Promise.resolve();
   const history = useRef<History>({ undo: [], redo: [], group: "", time: 0 });
+  const replacing = useRef(false);
+  const replaceMatches = (edit: () => void) => {
+    if (isAnySegmentComposing()) return;
+    flushAllSegments();
+    replacing.current = true;
+    try { edit(); flushAllSegments(); }
+    finally { replacing.current = false; history.current.group = ""; }
+  };
   const [panel, setPanel] = useState<Panel | null>(null), [task, setTask] = useState<TaskTarget | null>(null);
   const [findFocusRequest, setFindFocusRequest] = useState(0), [importing, setImporting] = useState(false);
   const { registry, editors } = useEditorRegistry(findFocusRequest !== 0 || !!props.scrollTargetId);
@@ -147,7 +156,8 @@ function NoteEditorSession(props: NoteEditorProps) {
     const previous = current.current;
     if (recordHistory) {
       const journal = history.current, now = Date.now();
-      if (!group || journal.group !== group || now - journal.time > 700) {
+      if (replacing.current) group = "replace";
+      if (!group || journal.group !== group || (!replacing.current && now - journal.time > 700)) {
         journal.undo.push({ doc: previous, selection: beforeSelection ?? captureSelection() });
         if (journal.undo.length > 100) journal.undo.shift();
       }
@@ -388,19 +398,21 @@ function NoteEditorSession(props: NoteEditorProps) {
     for (const editor of registry.current.values()) {
       if (editor.isDestroyed) continue;
       const ancestors: { level: number; pos: number }[] = [];
-      let found = false;
+      let start = 0;
       editor.state.doc.forEach((node, pos) => {
-        if (found) return;
+        if (start) return;
         const level = headingFoldLevel(node.attrs.style);
         if (level) while (ancestors.length && ancestors[ancestors.length - 1].level >= level) ancestors.pop();
-        if (node.attrs.id === targetId) found = true;
+        if (node.attrs.id === targetId) start = pos + 1;
         else if (level && node.attrs.isCollapsed) ancestors.push({ level, pos });
       });
-      if (!found) continue;
-      if (ancestors.length && editor.isEditable && !editor.view.composing) {
+      if (!start) continue;
+      if (editor.isEditable && !editor.view.composing) {
         const tr = editor.state.tr;
         for (const { pos } of ancestors) tr.setNodeAttribute(pos, "isCollapsed", false);
+        tr.setSelection(TextSelection.create(tr.doc, start));
         editor.view.dispatch(tr.setMeta("addToHistory", false));
+        editor.view.focus();
       }
       requestAnimationFrame(() => {
         if (editor.isDestroyed) return;
@@ -426,7 +438,7 @@ function NoteEditorSession(props: NoteEditorProps) {
     const onScroll = (event: Event) => {
       const detail = (event as CustomEvent<EditorScrollDetail>).detail;
       if (detail?.noteId !== latest.current.noteId) return;
-      if (scrollToTarget(detail.paragraphId)) event.stopImmediatePropagation();
+      if (scrollToTarget(detail.paragraphId)) { event.preventDefault(); event.stopImmediatePropagation(); }
     };
     window.addEventListener("aexus:editor-command", onCommand); window.addEventListener("aexus:editor-scroll", onScroll);
     const when = () => visible() && window.document.activeElement?.closest(".ax-note-editor") === host.current && !!window.document.activeElement?.closest(".ProseMirror");
@@ -524,13 +536,14 @@ function NoteEditorSession(props: NoteEditorProps) {
     onCompositionStart={() => { composing.current = true; useWorkspaceStore.getState().setComposing(true); }}
     onCompositionEnd={() => { composing.current = false; useWorkspaceStore.getState().setComposing(false); requestAnimationFrame(() => handleCompositionSettled(false)); }}>
     <input ref={fileInput} type="file" multiple hidden onChange={event => { const files = Array.from(event.target.files ?? []); event.target.value = ""; void importFiles(files); }} />
-    <FindBar editors={editors} segments={document.segments} focusRequest={findFocusRequest} readOnly={props.readOnly === true}
+    <FindBar editors={editors} segments={document.segments} focusRequest={findFocusRequest} readOnly={props.readOnly === true} onReplace={replaceMatches}
       onClose={() => { setFindFocusRequest(0); activeEditor()?.commands.focus(); }} />
     {!document.valid ? <div className="ax-editor-invalid" role="alert">{document.error}</div> : <div className="ax-editor-segments">
       {document.segments.map((value, index) => {
         const segment = readSegment(value), id = segmentKey(value, index);
         if (segment.kind === "richText") return <RichTextSegment key={id} noteId={props.noteId} segmentId={id} paragraphs={segment.data.paragraphs} syncVersion={syncVersion}
           isCurrentParagraphs={isCurrentParagraphs}
+          onHistoryBoundary={() => { history.current.group = ""; }}
           readOnly={props.readOnly === true} markdown={props.enableMarkdownShortcuts !== false} mathNotes={props.enableMathNotes !== false} sortChecked={props.sortCheckedItemsToBottom === true}
           linesBefore={linesBefore.get(id) ?? []} notes={props.availableNotes ?? EMPTY_NOTES} tags={props.availableTags ?? EMPTY_TAGS} categories={props.taskCategories ?? EMPTY_CATEGORIES}
           onChange={(paragraphs, options) => patch(id, { paragraphs }, options?.breakHistory ? "" : "text:" + id, options?.beforeSelection ? { segmentId: id, ...options.beforeSelection } : undefined)} onReady={ready} onFlushRegister={registerFlusher} onCompositionSettled={handleCompositionSettled} onFocus={id => { activeId.current = id; }}

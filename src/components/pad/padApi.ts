@@ -12,7 +12,7 @@ export const padApi = {
   remove: (id: string, expectedUpdatedAt: number) => request<{deleted: boolean; id: string}>('canvas.delete', { id, expectedUpdatedAt }),
   saveSnapshot: (snapshot: PadSnapshot, expectedUpdatedAt: number) => request<PadDiagram>('canvas.update', { ...snapshot, id: snapshot.diagramId, expectedUpdatedAt }),
   bindings: (id: string) => request<PadBinding[]>('canvas.binding.list', { diagramId: id }),
-  notes: (includeDeleted = false) => request<PadNoteSummary[]>('note.list', { includeDeleted }),
+  notes: (includeDeleted = false) => request<PadNoteSummary[]>('note.list', { includeDeleted, projection: 'sidebar' }),
   note: (id: string) => request<PadNoteSummary>('note.get', { id }),
   createNote: (id: string, title: string, text = '', folderId?: string | null) => request<PadNoteSummary>('note.create', { id, title, text, folderId: folderId ?? null }),
   renameNote: (id: string, title: string, expectedUpdatedAt: number) => request<PadNoteSummary>('note.update', { id, title, expectedUpdatedAt }),
@@ -25,13 +25,15 @@ export const padApi = {
   removeDetachedNote: (id: string, expectedUpdatedAt: number, options: {ifUnreferenced?: boolean; preserveForUndo?: boolean} = {}) => request<{deleted: boolean; id: string; reason?: string; retainedForUndo?: boolean}>('canvas.detached.delete', { id, expectedUpdatedAt, ifUnreferenced: true, ...options }),
   validate: (source: string) => request<{diagnostics?: PadCodeDiagnostic[]; valid?: boolean}>('canvas.dsl.validate', { source }),
   compile: (source: string, existingXml: string) => request<unknown>('canvas.dsl.compile', { source, existingXml, xmlContent: existingXml }),
-  toDSL: async (xmlContent: string, isCurrent?: () => boolean): Promise<string> => {
+  toDSL: async (xmlContent: string, title?: string, isCurrent?: () => boolean): Promise<string> => {
     const result = await request<unknown>('canvas.xml.decode', { xml: xmlContent });
     if (isCurrent?.() === false) return '';
     const decoded = record(result);
     const source = stringValue(decoded.source, stringValue(decoded.dsl));
-    if (source) return source;
-    const formatted = await request<unknown>('canvas.dsl.format', { document: decoded.document ?? result });
+    if (source && !title) return source;
+    // Draw.io stores page names in the XML. The Pad title belongs to its catalog entry.
+    const document = record(decoded.document ?? result);
+    const formatted = await request<unknown>('canvas.dsl.format', { document: title ? { ...document, title } : document });
     const text = typeof formatted === 'string' ? formatted : stringValue(record(formatted).source, stringValue(record(formatted).dsl));
     if (!text) throw new Error('The canvas service did not return formatted DSL.');
     return text;

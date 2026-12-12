@@ -2,7 +2,7 @@ import { documentMetrics } from '../common/documentMetrics';
 import { array, number, object, string } from './models';
 import type { DiffLine, DiffResult, Heading, NoteMetrics } from './models';
 
-/** Swift presents the roots of the heading tree. Ignore ordinary body runs. */
+/** Keep nested headings in document order so each level is navigable. */
 export function inspectDocument(document: unknown) {
   const { text: currentText, wordCount, characterCount } = documentMetrics(document);
   const metrics: NoteMetrics = { wordCount, characterCount, readingMinutes: Math.floor(wordCount / 200),
@@ -19,7 +19,7 @@ export function inspectDocument(document: unknown) {
       if (style === 'checklist') {
         if (text || paragraph.isChecked) metrics.checklistTotal++;
         if (paragraph.isChecked) metrics.checklistCompleted++;
-      } else if (text && paragraph.id && level <= (headings.at(-1)?.level ?? 2)) {
+      } else if (text && paragraph.id) {
         headings.push({ id: string(paragraph.id), text, level });
       }
     }

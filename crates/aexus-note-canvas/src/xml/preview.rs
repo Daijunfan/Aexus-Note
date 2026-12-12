@@ -18,6 +18,7 @@ struct ParsedPreview {
 
 struct PreviewBox {
     id: String,
+    parent: Option<String>,
     title: String,
     fill: String,
     stroke: String,

@@ -8,6 +8,8 @@ import type { PadCodeDiagnostic, PadTemplate, Translate } from './types';
 
 interface Props {
   diagramId: string;
+  updatedAt?: number;
+  drafts: PadCodeDrafts;
   xml: string;
   title: string;
   visibilityRevision: number;
@@ -19,15 +21,14 @@ interface Props {
   onCopy: (text: string) => Promise<void>;
 }
 
-interface Draft { diagramId: string; text: string }
-interface SealedDraft extends Draft { revoked: Set<string> | null }
+// Drafts live for one workspace session and never enter settings or the clipboard.
+export type PadCodeDrafts = Map<string, { text: string; updatedAt?: number; revoked?: Set<string> | null }>;
 interface AccessState { epoch: number; blockedAt: number | null }
 
 /** A replacement editor drops the old textarea's DOM undo stack and all diagnostic state. */
 export function PadCodePanel(props: Props) {
-  const { diagramId, visibilityRevision, disabled, t } = props;
-  const root = useRef<HTMLElement>(null), live = useRef<Draft | null>(null);
-  const sealed = useRef(new Map<string, SealedDraft>());
+  const { diagramId, visibilityRevision, disabled, t, drafts } = props;
+  const root = useRef<HTMLElement>(null);
   const version = useRef(padStoreVersion()).current;
   const token = useMemo(() => ({ diagramId, visibilityRevision }), [diagramId, visibilityRevision]);
   const owner = useRef(token), inactive = useRef(disabled), epoch = useRef(0);
@@ -36,7 +37,6 @@ export function PadCodePanel(props: Props) {
   const [checking, setChecking] = useState(false), [failed, setFailed] = useState(false);
   useLayoutEffect(() => {
     if (owner.current !== token) {
-      if (owner.current.diagramId !== token.diagramId) live.current = null;
       setChecking(false); setFailed(false);
     }
     owner.current = token; inactive.current = disabled;
@@ -44,7 +44,7 @@ export function PadCodePanel(props: Props) {
 
   useLayoutEffect(() => {
     mounted.current = true;
-    const conceal = (event: Event) => {
+    const conceal = () => {
       const next = ++epoch.current;
       // The synchronous event runs before React's next commit. Hide and clear the
       // old DOM immediately, while retaining any unapplied text only in memory.
@@ -53,17 +53,6 @@ export function PadCodePanel(props: Props) {
         const field = root.current.querySelector('textarea');
         if (field) { field.blur(); field.value = ''; field.defaultValue = ''; }
       }
-      const ids = record((event as CustomEvent<unknown>).detail).noteIds;
-      const targeted = Array.isArray(ids) && ids.length > 0 && ids.every(id => typeof id === 'string' && id.trim());
-      const revoked = targeted ? new Set<string>(ids.map(id => String(id).trim().toUpperCase())) : null;
-      const draft = live.current;
-      if (draft) sealed.current.set(draft.diagramId, { ...draft, revoked: new Set<string>() });
-      live.current = null;
-      for (const saved of sealed.current.values()) {
-        if (!revoked) saved.revoked = null;
-        else if (saved.revoked) for (const id of revoked) saved.revoked.add(id);
-      }
-      if (event.type === 'aexus:store-replaced') sealed.current.clear();
       setChecking(false); setFailed(false);
       setAccess({ epoch: next, blockedAt: owner.current.visibilityRevision });
     };
@@ -77,14 +66,15 @@ export function PadCodePanel(props: Props) {
   }, []);
 
   const blocked = access.blockedAt !== null && visibilityRevision <= access.blockedAt;
-  const saved = sealed.current.get(diagramId);
+  const draft = drafts.get(diagramId);
+  const saved = draft?.revoked !== undefined ? draft : null;
   const isCurrent = useCallback(() => mounted.current && version === padStoreVersion() && epoch.current === access.epoch
     && owner.current === token,
   [version, access.epoch, token]);
   const canAct = () => isCurrent() && !inactive.current && !blocked;
   const discard = () => {
     if (!canAct() || checking) return;
-    sealed.current.delete(diagramId); live.current = null;
+    drafts.delete(diagramId);
     setFailed(false); setAccess({ epoch: ++epoch.current, blockedAt: null });
   };
   const restore = async () => {
@@ -93,11 +83,11 @@ export function PadCodePanel(props: Props) {
     try {
       for (const id of saved.revoked) {
         const note = await padApi.note(id);
-        if (!canAct() || sealed.current.get(diagramId) !== saved) return;
+        if (!canAct() || drafts.get(diagramId) !== saved) return;
         if (note.id.toUpperCase() !== id || isPrivateNote(note) || note.document == null) { setFailed(true); return; }
       }
-      if (!canAct() || sealed.current.get(diagramId) !== saved) return;
-      live.current = { diagramId, text: saved.text }; sealed.current.delete(diagramId);
+      if (!canAct() || drafts.get(diagramId) !== saved) return;
+      delete saved.revoked;
       setChecking(false); setAccess({ epoch: ++epoch.current, blockedAt: null });
     } catch { if (isCurrent()) setFailed(true); }
     finally { if (isCurrent()) setChecking(false); }
@@ -117,21 +107,20 @@ export function PadCodePanel(props: Props) {
         <button type="button" className="pad-text-button" disabled={checking || disabled} onClick={discard}>
           {t('放弃旧草稿并从当前画布重新生成', 'Discard old draft and regenerate from current canvas')}</button>
       </>}
-    </div> : <CodeEditor {...props} live={live} isCurrent={isCurrent} />}
+    </div> : <CodeEditor {...props} isCurrent={isCurrent} />}
   </aside>;
 }
 
 interface EditorProps extends Props {
-  live: { current: Draft | null };
   isCurrent: () => boolean;
 }
 
-function CodeEditor({ diagramId, xml, title, disabled, t, onClose, onApply, onExport, onCopy, live, isCurrent }: EditorProps) {
-  const restored = live.current?.diagramId === diagramId ? live.current : null;
+function CodeEditor({ diagramId, xml, title, disabled, t, onClose, onApply, onExport, onCopy, drafts, updatedAt, isCurrent }: EditorProps) {
+  const restored = drafts.get(diagramId);
   const [source, setSource] = useState(restored?.text ?? '');
   const [composing, setComposing] = useState(false);
   const [dirty, setDirty] = useState(!!restored);
-  const [newerCanvas, setNewerCanvas] = useState(!!restored);
+  const [newerCanvas, setNewerCanvas] = useState(!!restored && restored.updatedAt !== updatedAt);
   const [diagnostics, setDiagnostics] = useState<PadCodeDiagnostic[]>([]);
   const [templates, setTemplates] = useState<PadTemplate[]>([]);
   const [acting, setActing] = useState(false), [refreshing, setRefreshing] = useState(false);
@@ -142,7 +131,7 @@ function CodeEditor({ diagramId, xml, title, disabled, t, onClose, onApply, onEx
   const [error, setError] = useState('');
   const [copied, setCopied] = useState(false);
   const dirtyRef = useRef(!!restored);
-  const seen = useRef<string | null>(restored ? xml : null);
+  const seen = useRef(restored ? { xml, title } : null);
   const generation = useRef(0);
   const validationGeneration = useRef(0);
   const editRevision = useRef(0);
@@ -155,24 +144,24 @@ function CodeEditor({ diagramId, xml, title, disabled, t, onClose, onApply, onEx
     const validRequest = () => current === generation.current && isCurrent();
     setRefreshing(true); setError('');
     try {
-      const text = await padApi.toDSL(xml, validRequest);
+      const text = await padApi.toDSL(xml, title, validRequest);
       if (!validRequest()) return;
-      seen.current = xml;
-      live.current = null; dirtyRef.current = false;
+      seen.current = { xml, title };
+      drafts.delete(diagramId); dirtyRef.current = false;
       setSource(text); setDirty(false); setNewerCanvas(false);
     } catch (reason) { if (validRequest()) setError(errorMessage(reason)); }
     finally { if (validRequest()) setRefreshing(false); }
-  }, [xml, disabled, live, isCurrent]);
+  }, [xml, title, disabled, drafts, diagramId, isCurrent]);
 
   useEffect(() => {
     if (!isCurrent()) return;
     setRefreshing(false);
-    if (!disabled && !composingRef.current && seen.current !== xml) {
+    if (!disabled && !composingRef.current && (seen.current?.xml !== xml || seen.current.title !== title)) {
       if (dirtyRef.current) setNewerCanvas(true);
       else void refresh();
     }
     return () => { generation.current += 1; };
-  }, [xml, disabled, dirty, composing, refresh, isCurrent]);
+  }, [xml, title, disabled, dirty, composing, refresh, isCurrent]);
 
   useEffect(() => {
     if (!isCurrent()) return;
@@ -214,7 +203,7 @@ function CodeEditor({ diagramId, xml, title, disabled, t, onClose, onApply, onEx
   const change = (next: string) => {
     if (disabled || !isCurrent()) return;
     cancelProjection();
-    live.current = { diagramId, text: next };
+    drafts.set(diagramId, { text: next, updatedAt: restored?.updatedAt ?? updatedAt });
     dirtyRef.current = true; setDirty(true); setSource(next); setError('');
   };
   const act = async (action: () => Promise<void>) => {
@@ -227,7 +216,7 @@ function CodeEditor({ diagramId, xml, title, disabled, t, onClose, onApply, onEx
     const revision = editRevision.current;
     await onApply(source);
     if (!isCurrent() || revision !== editRevision.current) return;
-    live.current = null; dirtyRef.current = false; setDirty(false); setNewerCanvas(false);
+    drafts.delete(diagramId); dirtyRef.current = false; setDirty(false); setNewerCanvas(false);
   };
   const copy = async (text: string) => {
     if (!isCurrent()) return;

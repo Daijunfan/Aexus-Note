@@ -5,6 +5,7 @@ type Attributes = Vec<(String, String)>;
 
 struct Vertex {
     id: String,
+    parent: Option<String>,
     label: String,
     style: String,
 }
@@ -57,6 +58,7 @@ impl Delegate {
                 if attr(attributes, "vertex") == Some("1") {
                     self.active_vertex = Some(Vertex {
                         id: id.to_owned(),
+                        parent: attr(attributes,"parent").map(str::to_owned),
                         label: self.pending_label.as_deref().or_else(|| attr(attributes, "value"))
                             .unwrap_or("").to_owned(),
                         style: attr(attributes, "style").unwrap_or("").to_owned(),
@@ -91,6 +93,7 @@ impl Delegate {
                 let font_color = style_value("fontColor", &vertex.style, if fill == "#1E293B" { "#FFFFFF" } else { "#0F172A" }, false);
                 self.parsed.boxes.push(PreviewBox {
                     id: vertex.id.clone(),
+                    parent: vertex.parent.clone(),
                     title: title::primary(&vertex.label),
                     fill: fill.to_owned(),
                     stroke: stroke.to_owned(),
@@ -203,6 +206,20 @@ pub(super) fn collect(xml: &str) -> ParsedPreview {
             Event::Eof => break,
             _ => {}
         }
+    }
+    let boxes = &mut delegate.parsed.boxes;
+    if boxes.iter().any(|item| item.parent.as_deref().is_some_and(|parent| parent != "1")) {
+        let order = crate::diagram_layout::parent_order(boxes.iter().map(|item| (item.id.as_str(),item.parent.as_deref())));
+        let mut offsets = std::collections::HashMap::new();
+        for (position,index) in order.iter().enumerate() {
+            let item = &mut boxes[*index];
+            if let Some((_,x,y)) = item.parent.as_ref().and_then(|id| offsets.get(id)) {
+                item.x += x;
+                item.y += y;
+            }
+            offsets.insert(item.id.clone(), (position,item.x,item.y));
+        }
+        boxes.sort_by_key(|item| offsets[&item.id].0);
     }
     delegate.parsed
 }

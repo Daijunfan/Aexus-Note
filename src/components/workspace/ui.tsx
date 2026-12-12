@@ -1,7 +1,7 @@
 import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { CSSProperties, ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, ChevronDown, FileText, Table2, X } from 'lucide-react';
+import { Check, ChevronDown, FileText, Search, Table2, X } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 
 export function t(zh: string, en: string): string { return (document.documentElement.lang || navigator.language).toLowerCase().startsWith('zh') ? zh : en; }
@@ -99,16 +99,43 @@ export function MenuRow({ children, icon: Icon, selected, danger, disabled, onCl
   return <button type="button" className={`ax-menu-row ${danger ? 'is-danger' : ''}`} disabled={disabled} role="menuitem"
     onClick={onClick}>{Icon && <Icon size={14} />}<span>{children}</span>{selected && <Check size={13} />}</button>;
 }
-export function Select({ value, options, onChange, label, className = '', disabled }: {
+interface SelectProps {
   value: string; options: { value: string; label: string; color?: string }[]; onChange: (value: string) => void;
-  label?: string; className?: string; disabled?: boolean;
-}) {
+  label?: string; className?: string; disabled?: boolean; search?: string; onOpenChange?: (open: boolean) => void;
+}
+function SelectOptions({ value, options, onChange, search }: SelectProps) {
+  const [query, setQuery] = useState('');
+  const [limit, setLimit] = useState(60);
+  const needle = query.trim().toLocaleLowerCase();
+  const filtered = needle ? options.filter(option => option.label.toLocaleLowerCase().includes(needle)) : options;
+  const rows = (search ? filtered.slice(0, limit) : filtered).map(option => <MenuRow key={option.value}
+    selected={option.value === value} onClick={() => onChange(option.value)}>
+    {option.color && <i className="ax-color-dot" style={{ background: option.color }} />}{option.label}
+  </MenuRow>);
+  if (!search || options.length <= 6) return rows;
+  return <>
+    <label className="ax-query-search"><Search size={12} /><input type="search" autoFocus aria-label={search} placeholder={search}
+      value={query} onChange={event => { setQuery(event.target.value); setLimit(60); }}
+      onKeyDown={event => {
+        if (event.nativeEvent.isComposing || event.keyCode === 229 || !filtered.length) return;
+        if (event.key === 'Enter' && needle) { event.preventDefault(); onChange(filtered[0].value); }
+        if (event.key === 'ArrowDown') {
+          event.preventDefault();
+          event.currentTarget.closest('label')?.nextElementSibling?.querySelector('button')?.focus();
+        }
+      }} /></label>
+    <div key={needle} className="ax-select-results" onScroll={event => {
+      const list = event.currentTarget;
+      if (limit < filtered.length && list.scrollHeight - list.scrollTop - list.clientHeight < 90) setLimit(limit + 60);
+    }}>{rows.length ? rows : <p className="ax-muted">{t('无匹配选项', 'No matching options')}</p>}</div>
+  </>;
+}
+export function Select({ value, options, onChange, label, className = '', disabled, search, onOpenChange }: SelectProps) {
   const selected = options.find(option => option.value === value);
-  return <Popover className={`ax-select ${className}`} title={label} disabled={disabled} label={<>
+  return <Popover className={`ax-select ${className}`} title={label} disabled={disabled} onOpenChange={onOpenChange} label={<>
     {selected?.color && <i className="ax-color-dot" style={{ background: selected.color }} />}
     <span>{selected?.label ?? value ?? '—'}</span><ChevronDown size={11} /></>}>
-    {close => options.map(option => <MenuRow key={option.value} selected={option.value === value}
-      onClick={() => { onChange(option.value); close(); }}>{option.color && <i className="ax-color-dot" style={{ background: option.color }} />}{option.label}</MenuRow>)}
+    {close => <SelectOptions value={value} options={options} search={search} onChange={next => { onChange(next); close(); }} />}
   </Popover>;
 }
 export function Modal({ title, children, onClose, footer, className = '' }: {

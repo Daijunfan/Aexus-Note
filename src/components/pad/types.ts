@@ -45,6 +45,7 @@ export type PadTool = 'select' | 'pan' | 'connect';
 export type PadShape = 'roundedCard' | 'rectangle' | 'pill' | 'diamond' | 'circle' | 'database' | 'text' | 'container' | 'parallelogram' | 'hexagon' | 'cloud' | 'document' | 'actor' | 'queue' | 'callout';
 
 export interface PadSelection {
+  arrange: readonly string[];
   selectionCount: number;
   cellId?: string;
   noteId?: string;
@@ -61,7 +62,7 @@ export interface PadSelection {
 }
 
 export const emptySelection: PadSelection = {
-  selectionCount: 0, hasLiveBoundNote: false, plainTitle: '',
+  arrange: [], selectionCount: 0, hasLiveBoundNote: false, plainTitle: '',
   isVertex: false, isEdge: false, fillColor: '#FFFFFF', strokeColor: '#CBD5E1',
   strokeWidth: 1.6, isDashed: false, isRounded: true, edgeRouting: 'orthogonal',
 };

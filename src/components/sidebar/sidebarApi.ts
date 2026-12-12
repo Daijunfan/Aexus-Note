@@ -122,15 +122,12 @@ export async function moveItem(source: TreeRow, destination: TreeDestination): P
   } else await request('tree.move', { id: source.id, kind: source.kind, ...('folderId' in destination ? { parent: null } : {}), ...destination });
 }
 export async function reorderItem(data: LibraryData, source: TreeRow, sibling: TreeRow, position: 'before' | 'after'): Promise<void> {
+  const origin = data.entries.find(entry => entry.id === source.id && entry.kind === source.kind);
   const target = data.entries.find(entry => entry.id === sibling.id && entry.kind === sibling.kind);
-  if (!target || source.kind === 'folder') throw new Error('Only pages can be reordered beside another page.');
-  const sameParent = (entry: TreeEntry) => entry.parent?.id === target.parent?.id && entry.parent?.kind === target.parent?.kind && entry.folderId === target.folderId;
-  const siblings = data.entries.filter(entry => !entry.isDeleted && sameParent(entry) && !(entry.id === source.id && entry.kind === source.kind)).sort((a, b) => a.sortOrder - b.sortOrder);
-  const index = siblings.findIndex(entry => entry.id === target.id && entry.kind === target.kind);
-  const nodes: PageReference[] = siblings.map(entry => ({ id: entry.id, kind: entry.kind }));
-  nodes.splice(index + (position === 'after' ? 1 : 0), 0, { id: source.id, kind: source.kind });
-  // The core reorder operation moves every reference and assigns order in one transaction.
-  await request('tree.reorder', { nodes, parent: target.parent, folderId: target.folderId });
+  if (!origin || !target) throw new Error('Only pages can be reordered beside another page.');
+  const placement = ({ kind, id, parent, folderId, sortOrder }: TreeEntry) => ({ kind, id, parent, folderId, sortOrder });
+  // Resolve the sibling list inside the write transaction, after pending edits have flushed.
+  await request('tree.reorder', { source: placement(origin), sibling: placement(target), position });
 }
 export async function renameTag(oldTag: string, newTag: string): Promise<void> { await request('tag.rename', { oldName: oldTag, newName: newTag }); }
 export async function deleteTag(tag: string): Promise<void> { await request('tag.delete', { name: tag }); }

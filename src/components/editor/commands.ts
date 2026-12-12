@@ -141,14 +141,15 @@ export function moveParagraphs(editor: Editor, direction: -1 | 1): boolean {
   const first = positions.indexOf(selected[0].pos);
   const last = first + selected.length - 1;
   if ((direction < 0 && first === 0) || (direction > 0 && last === nodes.length - 1)) return false;
-  const caretOffset = editor.state.selection.from - selected[0].pos;
+  const { anchor, head } = editor.state.selection;
   const moving = nodes.splice(first, selected.length);
   const destination = first + direction;
   nodes.splice(destination, 0, ...moving);
   const newPos = nodes.slice(0, destination).reduce((sum, node) => sum + node.nodeSize, 0);
   const tr = editor.state.tr.replaceWith(0, editor.state.doc.content.size, nodes);
-  tr.setSelection(TextSelection.near(tr.doc.resolve(Math.min(tr.doc.content.size, newPos + caretOffset))));
-  editor.view.dispatch(tr.scrollIntoView());
+  const offset = newPos - selected[0].pos;
+  tr.setSelection(TextSelection.create(tr.doc, anchor + offset, head + offset));
+  editor.view.dispatch(tr.setMeta(BREAK_HISTORY_META, true).scrollIntoView());
   return true;
 }
 

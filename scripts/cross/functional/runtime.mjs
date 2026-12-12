@@ -310,7 +310,14 @@ export class TestContext {
       if (element.matches(':disabled') || !Number.isFinite(x) || !Number.isFinite(y)) return null;
       return element.contains(element.ownerDocument.elementFromPoint(x, y)) ? { x, y } : null;
     }), Boolean, 'The target is not hittable at its visible center');
-    await page.mouse.move(point.x, point.y);
+    if (this.engine === 'webkit') {
+      // A DOM hit can be correct while headless WebKit still maps pointer
+      // coordinates outside the viewport. Confirm real hover before the single click.
+      await this.until(async () => {
+        await page.mouse.move(point.x, point.y);
+        return control.evaluate(el => el.matches(':hover'));
+      }, Boolean, 'WebKit pointer did not reach the visible control');
+    } else await page.mouse.move(point.x, point.y);
     await page.mouse.click(point.x, point.y, { delay: 30 });
   }
   async createNote(page) {

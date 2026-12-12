@@ -36,7 +36,10 @@ export async function newTableItem(t, page, databaseId, title) {
   const before = new Set((await items(t, databaseId)).map(value => value.id));
   await t.action('Type into the actual Table new row input and submit', async () => {
     const input = page.locator('.ax-table-creator input[aria-label="新记录标题"]');
-    await input.fill(title); await input.press('Enter');
+    await t.clickVisibleCenter(page, input);
+    await page.keyboard.insertText(title);
+    t.assert(await input.inputValue() === title, 'Table did not receive the exact new title');
+    await page.keyboard.press('Enter');
   });
   const created = await t.until(() => items(t, databaseId), values => values.some(value => value.title === title && !before.has(value.id)),
     'Table row creation did not persist');

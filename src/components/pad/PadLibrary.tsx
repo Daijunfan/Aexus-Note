@@ -177,6 +177,10 @@ export function PadLibrary({ selectedId, onSelect }: PadLibraryProps = {}) {
   };
   const focusFolder = (id: string | null) => { focusedFolderRef.current = id; setFocusedFolder(id); };
   const toggle = (id: string) => setExpanded((current) => { const next = new Set(current); if (next.has(id)) next.delete(id); else next.add(id); return next; });
+  // Creation can mount the field while the write barrier still owns focus.
+  const focusRename = useCallback((field: HTMLInputElement | null) => {
+    if (field) afterWorkspaceInert(() => { if (field.isConnected) field.focus(); });
+  }, []);
   const installRename = (value: RenameDraft | null) => { renameDraft.current = value; setRenaming(value ? { ...value } : null); };
   const acknowledge = (row: Pick<Row, 'id' | 'folder'>) => ({
     updatedAt: padVersion(row.folder ? catalog.current.folders.find((entry) => entry.id === row.id) : catalog.current.diagrams.find((entry) => entry.id === row.id)),
@@ -373,10 +377,10 @@ export function PadLibrary({ selectedId, onSelect }: PadLibraryProps = {}) {
           aria-label={expanded.has(row.id) ? t('折叠文件夹', 'Collapse folder') : t('展开文件夹', 'Expand folder')}
           onClick={(event) => { event.stopPropagation(); toggle(row.id); }} onDoubleClick={(event) => event.stopPropagation()}><ChevronRight size={10.5} strokeWidth={2.5}/></button>}</span>
         <span className="pad-tree-icon-box" aria-hidden="true">{row.folder ? <FolderSymbol className="pad-library-folder-icon" filled={expanded.has(row.id)}/> : <PadFlowchartSymbol className="pad-library-flow-icon" strokeWidth={currentId === row.id ? 1.44 : 1.24}/>}</span>
-        {renaming?.id === row.id ? <input autoFocus value={renaming.value} placeholder={row.folder ? t('文件夹名称', 'Folder Name') : t('画板名称', 'Pad Name')} aria-label={t('名称', 'Name')} onFocus={event => { if (renaming.value === renaming.original) event.target.select(); }} onClick={(event) => event.stopPropagation()} onChange={(event) => {
+        {renaming?.id === row.id ? <input ref={focusRename} value={renaming.value} placeholder={row.folder ? t('文件夹名称', 'Folder Name') : t('画板名称', 'Pad Name')} aria-label={t('名称', 'Name')} onFocus={event => { if (renaming.value === renaming.original) event.target.select(); }} onClick={(event) => event.stopPropagation()} onChange={(event) => {
           const value = renameDraft.current;
           if (value?.id === row.id) { value.value = event.target.value; setRenaming({ ...value }); }
-        }} onBlur={() => act(commitRename)} onKeyDown={(event) => { event.stopPropagation(); if (event.nativeEvent.isComposing) return; if (event.key === 'Enter') { event.preventDefault(); act(commitRename); } else if (event.key === 'Escape') { event.preventDefault(); installRename(null); } }}/>
+        }} onBlur={() => { if (!document.body.inert) act(commitRename); }} onKeyDown={(event) => { event.stopPropagation(); if (event.nativeEvent.isComposing) return; if (event.key === 'Enter') { event.preventDefault(); act(commitRename); } else if (event.key === 'Escape') { event.preventDefault(); installRename(null); } }}/>
           : <span className="pad-tree-title">{row.title.trim() || t('未命名画板', 'Untitled Pad')}</span>}
         <span onClick={(event) => event.stopPropagation()} className="pad-row-menu"><PadMenu contextPoint={contextMenu?.id === row.id ? contextMenu : undefined} title={t('项目操作', 'Item actions')} label={<Ellipsis size={13}/>}>{(close) => <>
           {row.folder && <>

@@ -16,16 +16,16 @@ export function removeBlock(blocks: PageBlock[], id: string): PageBlock[] {
     columns: block.columns.map(column => ({ ...column, blocks: removeBlock(column.blocks, id) })),
   }));
 }
-function insertBefore(blocks: PageBlock[], target: string, inserted: PageBlock): PageBlock[] {
-  return blocks.flatMap(block => block.id === target ? [inserted, block] : [{ ...block,
-    children: insertBefore(block.children, target, inserted),
-    columns: block.columns.map(column => ({ ...column, blocks: insertBefore(column.blocks, target, inserted) })),
+function insertAt(blocks: PageBlock[], target: string, inserted: PageBlock, after: boolean): PageBlock[] {
+  return blocks.flatMap(block => block.id === target ? (after ? [block, inserted] : [inserted, block]) : [{ ...block,
+    children: insertAt(block.children, target, inserted, after),
+    columns: block.columns.map(column => ({ ...column, blocks: insertAt(column.blocks, target, inserted, after) })),
   }]);
 }
-export function moveBlockBefore(blocks: PageBlock[], id: string, target: string): PageBlock[] {
-  const source = walkBlocks(blocks).find(block => block.id === id);
-  if (!source || id === target || walkBlocks([source]).some(block => block.id === target)) return blocks;
-  return insertBefore(removeBlock(blocks, id), target, source);
+export function moveBlock(blocks: PageBlock[], id: string, target: string, after: boolean): PageBlock[] {
+  const all = walkBlocks(blocks), source = all.find(block => block.id === id);
+  if (!source || !all.some(block => block.id === target) || walkBlocks([source]).some(block => block.id === target)) return blocks;
+  return insertAt(removeBlock(blocks, id), target, source, after);
 }
 export function cloneBlock(block: PageBlock): PageBlock {
   return { ...structuredClone(block), id: newId(), richRuns: block.richRuns.map(run => ({ ...run, id: newId() })),
@@ -38,6 +38,10 @@ export function sliceRuns(runs: TextRun[], from: number, to = Infinity): TextRun
     const text = run.text.slice(Math.max(0, from - start), Math.max(0, Math.min(run.text.length, to - start)));
     return text ? [{ ...run, id: newId(), text }] : [];
   });
+}
+export function blockRuns(block: PageBlock): TextRun[] {
+  if (block.richRuns.length && (!block.text || block.richRuns.map(run => run.text).join('') === block.text)) return block.richRuns;
+  return block.text ? [{ id: newId(), text: block.text, isBold: false, isItalic: false, isUnderline: false, isStrikethrough: false, isInlineCode: false, fontSizeDelta: 0 }] : [];
 }
 export function headingList(blocks: PageBlock[]) {
   return walkBlocks(blocks).filter(block => ['heading1', 'heading2', 'heading3'].includes(block.type))

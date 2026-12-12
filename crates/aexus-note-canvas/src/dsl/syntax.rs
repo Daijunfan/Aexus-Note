@@ -250,22 +250,8 @@ pub(super) fn container(text: &str, keyword: &str, line: usize, column: usize) -
     let (head, raw_attrs) = split_trailing_attributes(after_id, line, column)?;
     let label = unquote(head, line, column)?;
     Ok(Container {
-        label: if label.is_empty() { id.clone() } else { label },
+        label: if label.is_empty() && (keyword == "page" || head.is_empty()) { id.clone() } else { label },
         id, attrs: optional_attributes(raw_attrs, line, column)?, has_brace,
-    })
-}
-
-pub(super) fn diagram_node(text: &str, line: usize, column: usize) -> Parsed<Container> {
-    let rest = text["node ".len()..].trim();
-    let Some(space) = rest.find(char::is_whitespace) else {
-        return Err(Diagnostic::new(line, column, "Expected 'node <id> \"Label\" [...]'."));
-    };
-    let id = rest[..space].trim().to_owned();
-    let (head, raw_attrs) = split_trailing_attributes(rest[space..].trim(), line, column)?;
-    let label = unquote(head, line, column)?;
-    Ok(Container {
-        label: if label.is_empty() { id.clone() } else { label },
-        id, attrs: optional_attributes(raw_attrs, line, column)?, has_brace: false,
     })
 }
 

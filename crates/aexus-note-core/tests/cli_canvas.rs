@@ -171,3 +171,77 @@ fn workspace_ignores_cli_index_flag_and_synchronizes_edge_changes() -> Result<()
     assert_eq!(right["outgoingLinks"][0]["targetNoteId"], first["id"]);
     Ok(())
 }
+
+#[test]
+fn nested_workspace_cards_reopen_with_links_and_local_geometry() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("nested.sqlite");
+    let mut store = AexusStore::open(&path)?;
+    let (first, second) = notes(&mut store)?;
+    let xml = drawio(&first, &second)
+        .replace(r#"id="n1" parent="1""#, r#"id="n1" parent="1" style="rounded=1;container=1;fontStyle=1;""#)
+        .replace(r#"width="160" height="60""#, r#"width="420" height="220""#)
+        .replace(r#"id="n2" parent="1""#, r#"id="n2" parent="n1""#)
+        .replace(r#"x="320" y="60" width="420" height="220""#, r#"x="31" y="48" width="160" height="60""#);
+    let created = store.execute("canvas.create", json!({"title":"Stored diagram", "xmlContent":xml}))?;
+    assert_bindings(&created, &first, &second);
+    let id = created["id"].clone();
+    let source = store.execute("canvas.export", json!({"id":id,"format":"dsl"}))?;
+    let code = source["content"].as_str().unwrap();
+    assert!(code.contains("node n1 "));
+    assert!(code.contains(r#"title: "Stored diagram""#));
+    let changed = aexus_note_canvas::execute("canvas.dsl.compile", json!({
+        "existingXml": xml, "source":code.replace("x:31,", "x:59,")
+    })).unwrap();
+    let saved = store.execute("canvas.update", json!({
+        "id":id, "expectedUpdatedAt":created["updatedAt"], "xmlContent":changed["xml"],
+        // The Draw.io bridge only extracts bindings from wrapper objects.
+        "bindings":[], "directedEdges":[],
+    }))?;
+    drop(store);
+
+    let mut reopened = AexusStore::open(&path)?;
+    let result = reopened.execute("canvas.get", json!({"id":id}))?;
+    assert_eq!(result["xmlContent"],saved["xmlContent"]);
+    assert_bindings(&result, &first, &second);
+    assert_counts(&result, 2, 1, 1);
+    let doc = aexus_note_canvas::execute("canvas.xml.decode", json!({"xml":result["xmlContent"]})).unwrap();
+    assert_eq!(doc["nodes"][1]["parentId"],"n1");
+    assert_eq!(doc["nodes"][1]["frame"]["x"],59.0);
+    assert_eq!(doc["nodes"][0]["linkedNoteId"],first["id"]);
+    let linked = reopened.execute("note.get", json!({"id":first["id"]}))?;
+    assert_eq!(linked["plainText"], "Alpha\nFirst body\n→ Beta");
+    let unbound = aexus_note_canvas::execute("canvas.xml.bind", json!({
+        "xml":result["xmlContent"],"pageId":"page-1","cellId":"n2","noteId":null
+    })).unwrap();
+    let saved = reopened.execute("canvas.update", json!({
+        "id":id, "expectedUpdatedAt":result["updatedAt"], "xmlContent":unbound["xml"],
+        "bindings":result["bindings"], "directedEdges":result["directedEdges"],
+    }))?;
+    assert_eq!(saved["bindings"].as_array().unwrap().len(), 1);
+    assert_eq!(saved["directedEdges"],json!([]));
+    assert_eq!(reopened.execute("note.get",json!({"id":first["id"]}))?["document"],first["document"]);
+    Ok(())
+}
+
+#[test]
+fn nested_private_binding_hides_stale_snapshot_preview_and_title() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut store = AexusStore::open(temp.path().join("private-pad.sqlite"))?;
+    let (first, second) = notes(&mut store)?;
+    let xml = drawio(&first, &second).replace(r#"id="n2" parent="1""#, r#"id="n2" parent="n1""#);
+    let password = Uuid::new_v4().to_string();
+    store.execute("security.setPassword", json!({"password":password}))?;
+    store.execute("note.lock",json!({"id":first["id"],"password":password}))?;
+    let created = store.execute("canvas.create", json!({
+        "xmlContent":xml, "syncEdgesToNoteLinks":false, "bindings":[], "directedEdges":[],
+        "svgPreview":"<svg><text>Left</text></svg>"
+    }))?;
+    assert!(created["svgPreview"].is_null());
+    assert!(!created["xmlContent"].as_str().unwrap().contains("Left"));
+    assert_eq!(created["bindings"].as_array().unwrap().len(), 2);
+    let dsl = store.execute("canvas.export", json!({"id":created["id"],"format":"dsl"}))?;
+    let code = dsl["content"].as_str().unwrap();
+    assert!(code.contains("Locked Note") && code.contains("Right") && !code.contains("Left"));
+    Ok(())
+}

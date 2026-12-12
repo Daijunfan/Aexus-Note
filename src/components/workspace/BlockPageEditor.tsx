@@ -5,15 +5,13 @@ import { save } from '@tauri-apps/plugin-dialog';
 import { writeTextFile } from '@tauri-apps/plugin-fs';
 import { AlignCenter, AlignLeft, Copy, FilePlus2, FileText, ImagePlus, List, Lock, LockOpen, MoreHorizontal, Pin, Plus, RefreshCw, Smile, Sparkles, Star, Table2, Trash2, Type, X } from 'lucide-react';
 import { writeClipboardText } from '../common/clipboard';
-import { registerWorkspaceCommand } from '../../store';
+import { useBlockHistory } from './useBlockHistory';
 import { workspaceRequest as request } from './api';
 import { workspaceApi } from './api';
-import type { BlockPage, PageBlock, WorkspaceDatabase } from './domain';
+import type { BlockPage, WorkspaceDatabase } from './domain';
 import { makeBlock } from './domain';
-import { headingList, moveBlockBefore, walkBlocks } from './blockTreeModel';
+import { headingList, walkBlocks } from './blockTreeModel';
 import { BlockTree } from './BlockTree';
-import type { BlockFocusRequest } from './BlockTree';
-import type { BlockFocusTarget, BlockTextSelection } from './RichBlockInput';
 import { PageBadge, PageBreadcrumbs, PageOutline, SubpageIndex, pageMetrics, usePageRelations } from './PageNavigation';
 import type { PageNavigationProps } from './PageNavigation';
 import { DeferredHeadingsContext } from './BlockEmbeds';
@@ -58,23 +56,11 @@ export function BlockPageEditor({ page, pages, databases, navigation, onOpenPage
 }) {
   const saver = async (value: BlockPage) => { const saved = await workspaceApi.savePage(value); onSaved(saved); return saved; };
   const { draft, change, status, flush } = useDurableDraft(page, saver, onError);
-  const [focused, setFocused] = useState<string | null>(null), [focusTarget, setFocusTarget] = useState<BlockFocusTarget | undefined>(undefined), [outlinePinned, setOutlinePinned] = useState(false);
-  const focusSeq = useRef(0);
-  const focusedRef = useRef<string | null>(null);
-  focusedRef.current = focused;
-  const activeSelectionRef = useRef<{ blockId: string; from: number; to: number } | null>(null);
-  const focusBlock = (id: string | null, target?: BlockFocusRequest) => {
-    setFocused(id);
-    if (id !== null && target !== undefined) {
-      const seq = ++focusSeq.current;
-      setFocusTarget(typeof target === 'string' ? { blockId: id, edge: target, seq } : { blockId: id, from: target.from, to: target.to, seq });
-    } else {
-      setFocusTarget(undefined);
-    }
-  };
-  type HistoryEntry = { blocks: PageBlock[]; focused: string | null; selection?: BlockTextSelection };
-  const blockHistory = useRef<{ undo: HistoryEntry[]; redo: HistoryEntry[]; sig: string; time: number }>({ undo: [], redo: [], sig: '', time: 0 });
-  useEffect(() => { blockHistory.current = { undo: [], redo: [], sig: '', time: 0 }; activeSelectionRef.current = null; }, [page.id]);
+  const articleRef = useRef<HTMLElement>(null);
+  const readOnly = draft.properties.isLocked === '1';
+  const { tree, onKeyDownCapture } = useBlockHistory(draft, change, articleRef, readOnly);
+  const { onFocus: focusBlock, onChange: setBlocks } = tree;
+  const [outlinePinned, setOutlinePinned] = useState(false);
   const [descriptionVisible, setDescriptionVisible] = useState(!!page.properties._description);
   const [propertyOpen, setPropertyOpen] = useState(false), [propertyName, setPropertyName] = useState('');
   const [deleteOpen, setDeleteOpen] = useState(false);
@@ -83,7 +69,7 @@ export function BlockPageEditor({ page, pages, databases, navigation, onOpenPage
   // A manual page adjustment lasts until the shell scale changes or the page closes.
   useLayoutEffect(() => { setPageScale(null); }, [uiScale]);
   const zoom = Math.min(1.4, Math.max(.8, pageScale ?? uiScale));
-  const titleRef = useRef<HTMLTextAreaElement>(null), articleRef = useRef<HTMLElement>(null), owner = useRef(workspaceGeneration());
+  const titleRef = useRef<HTMLTextAreaElement>(null), owner = useRef(workspaceGeneration());
   const retry = async () => { assertWorkspaceGeneration(owner.current); await retryEntityWrites(); assertWorkspaceGeneration(owner.current); await flush(); };
   const [revealBlockId, setRevealBlockId] = useState<string | undefined>(undefined);
   const location = useNavigationHandoff().page;
@@ -136,7 +122,6 @@ export function BlockPageEditor({ page, pages, databases, navigation, onOpenPage
     return () => { active = false; };
   }, [effectiveCover, draft.id, attachmentsRoot]);
   const { children, ancestors } = usePageRelations(draft, navigation.catalog);
-  const readOnly = draft.properties.isLocked === '1';
   const readOnlyRef = useRef(readOnly); readOnlyRef.current = readOnly;
   const changeRef = useRef(change); changeRef.current = change;
   useEffect(() => {
@@ -191,74 +176,8 @@ export function BlockPageEditor({ page, pages, databases, navigation, onOpenPage
     for (const [key, value] of Object.entries(patch)) { if (value === undefined) delete properties[key]; else properties[key] = value; }
     return { ...value, properties };
   });
-  const structureSig = (items: PageBlock[]): string => items.map(item =>
-    `${item.id}:${item.type}:${item.indentLevel}:${item.isChecked ? 1 : 0}:${item.codeLanguage ?? ''}[${structureSig(item.children)}](${item.columns.map(col => structureSig(col.blocks)).join(',')})`
-  ).join('|');
-  const currentSelectionFor = (blockId: string | null): BlockTextSelection | undefined => {
-    const active = activeSelectionRef.current;
-    return blockId && active?.blockId === blockId ? { from: active.from, to: active.to } : undefined;
-  };
-  const setBlocks = (blocks: PageBlock[], beforeSelection?: BlockTextSelection, beforeBlockId?: string, textOnly = false) => {
-    if (readOnly) return;
-    const entryBlockId = beforeBlockId ?? focusedRef.current;
-    const entrySelection = beforeSelection ?? currentSelectionFor(entryBlockId);
-    change(value => {
-      if (value.properties.isLocked === '1') return value;
-      const journal = blockHistory.current, now = Date.now();
-      if (textOnly) {
-        const groupKey = 'text:' + (entryBlockId ?? '');
-        if (journal.sig !== groupKey || now - journal.time > 700) {
-          journal.undo.push({ blocks: value.blocks, focused: entryBlockId, selection: entrySelection });
-          if (journal.undo.length > 60) journal.undo.shift();
-        }
-        journal.redo = [];
-        journal.sig = groupKey;
-        journal.time = now;
-        return { ...value, blocks };
-      }
-      const prevSig = structureSig(value.blocks), nextSig = structureSig(blocks);
-      const isTextOnly = prevSig === nextSig;
-      if (!isTextOnly || journal.sig !== nextSig || now - journal.time > 700) {
-        journal.undo.push({ blocks: value.blocks, focused: entryBlockId, selection: entrySelection });
-        if (journal.undo.length > 60) journal.undo.shift();
-      }
-      journal.redo = [];
-      journal.sig = isTextOnly ? nextSig : '';
-      journal.time = now;
-      return { ...value, blocks };
-    });
-  };
-  const stepBlockHistory = (direction: 'undo' | 'redo'): boolean => {
-    if (readOnly) return false;
-    const journal = blockHistory.current;
-    const source = direction === 'undo' ? journal.undo : journal.redo;
-    const target = direction === 'undo' ? journal.redo : journal.undo;
-    const entry = source.pop();
-    if (!entry) return false;
-    const currentFocused = focusedRef.current;
-    const currentSelection = currentSelectionFor(currentFocused);
-    change(value => {
-      target.push({ blocks: value.blocks, focused: currentFocused, selection: currentSelection });
-      journal.sig = '';
-      return { ...value, blocks: entry.blocks };
-    });
-    focusBlock(entry.focused, entry.selection ?? 'end');
-    return true;
-  };
-  const stepHistoryRef = useRef(stepBlockHistory);
-  stepHistoryRef.current = stepBlockHistory;
-  useEffect(() => {
-    const isPageBodyFocused = () => {
-      const active = document.activeElement;
-      if (!(active instanceof HTMLElement) || !articleRef.current?.contains(active)) return false;
-      if (active instanceof HTMLTextAreaElement && active.closest('.ax-code-block')) return true;
-      return !(active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement);
-    };
-    const offUndo = registerWorkspaceCommand('edit.undo', () => stepHistoryRef.current('undo'), { priority: 40, when: isPageBodyFocused });
-    const offRedo = registerWorkspaceCommand('edit.redo', () => stepHistoryRef.current('redo'), { priority: 40, when: isPageBodyFocused });
-    return () => { offUndo(); offRedo(); };
-  }, []);
-  const context: BlockContext = { pageId: draft.id, pages, databases, allBlocks: draft.blocks, revealBlockId, onOpenPage, onOpenNote, onOpenMap, onError, onCatalogChange };
+  const sources = useMemo<BlockContext['sources']>(() => new Map(), [draft.id]);
+  const context: BlockContext = { sources, pageId: draft.id, pages, databases, allBlocks: draft.blocks, revealBlockId, onOpenPage, onOpenNote, onOpenMap, onError, onCatalogChange };
   const imageStyle = coverImage(effectiveCover, attachmentsRoot);
   const coverKey = draft.coverStyle?.replace(/^blue$/, 'ocean').replace(/^green$/, 'sage').replace(/^purple$/, 'dusk').replace(/^orange$/, 'sunset')
     .replace(/^(amber|yellow)$/, 'sand').replace(/^pink$/, 'rose').replace(/^teal$/, 'aurora').replace(/^gray$/, 'graphite') || 'paper';
@@ -306,17 +225,7 @@ export function BlockPageEditor({ page, pages, databases, navigation, onOpenPage
   </Popover>;
   return <article ref={articleRef} className={`ax-block-page ${readOnly ? 'is-read-only' : ''} ${centered ? 'is-centered' : 'is-full-width'} ${small ? 'is-small-text' : ''} ${outlinePinned && headings.length ? 'outline-pinned' : ''} font-${font}`}
     style={{ '--page-zoom': zoom } as CSSProperties}
-    onKeyDownCapture={event => {
-      if (readOnly || event.nativeEvent.isComposing || event.keyCode === 229) return;
-      if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === 'z') {
-        const target = event.target as HTMLElement | null;
-        if (target?.classList.contains('ax-page-title') || target?.classList.contains('ax-page-description')) return;
-        if (stepBlockHistory(event.shiftKey ? 'redo' : 'undo')) {
-          event.preventDefault();
-          event.stopPropagation();
-        }
-      }
-    }}>
+    data-block-history onKeyDownCapture={onKeyDownCapture}>
     <header className="ax-page-actionbar">
       <PageBreadcrumbs page={draft} ancestors={ancestors} onNavigate={navigation.onNavigate} onOpenNote={navigation.onOpenNote} onError={onError} />
       <div className="ax-page-actions">
@@ -324,7 +233,7 @@ export function BlockPageEditor({ page, pages, databases, navigation, onOpenPage
       {metrics.words > 0 && <span className="ax-page-count">{metrics.words} {t('词', metrics.words === 1 ? 'word' : 'words')}</span>}
       <IconButton icon={readOnly ? Lock : LockOpen} active={readOnly}
         label={readOnly ? t('解锁页面以编辑', 'Unlock page to edit') : t('锁定页面（防止误改）', 'Lock page (read-only)')}
-        onClick={() => { setFocused(null); updateProperties({ isLocked: readOnly ? '0' : '1' }); void flush().catch(onError); }} />
+        onClick={() => { focusBlock(null); updateProperties({ isLocked: readOnly ? '0' : '1' }); void flush().catch(onError); }} />
       <IconButton icon={Star} active={draft.isFavorite} label={draft.isFavorite ? t('取消收藏', 'Remove from Favorites') : t('收藏此页面', 'Add to Favorites')}
         onClick={() => change(value => ({ ...value, isFavorite: !value.isFavorite }))} />
       <Popover label={<MoreHorizontal size={16} />} title={t('页面选项', 'Page Options')} align="end" width={260}>{close => <>
@@ -363,7 +272,8 @@ export function BlockPageEditor({ page, pages, databases, navigation, onOpenPage
               <button className="ax-primary-button">{t('添加', 'Add')}</button></form>}
           </Popover>
             {!descriptionVisible && <button onClick={() => setDescriptionVisible(true)}><List size={13} />{t('添加说明', 'Add Description')}</button>}</div>}
-          <textarea readOnly={readOnly} ref={titleRef} className="ax-page-title" onFocus={() => focusBlock(null)} rows={1} value={draft.title} aria-label={t('页面标题', 'Page title')} placeholder={t('新页面', 'New Page')}
+          <textarea autoFocus={!readOnly && !draft.title && draft.blocks.length === 1 && !draft.blocks[0].text && draft.blocks[0].type === 'paragraph'}
+            readOnly={readOnly} ref={titleRef} className="ax-page-title" onFocus={() => focusBlock(null)} rows={1} value={draft.title} aria-label={t('页面标题', 'Page title')} placeholder={t('新页面', 'New Page')}
             onChange={event => { const raw = event.target.value; const next = (event.nativeEvent as InputEvent)?.isComposing ? raw : raw.replace(/\n/g, ''); change(value => ({ ...value, title: next })); event.currentTarget.style.height = 'auto'; event.currentTarget.style.height = event.currentTarget.scrollHeight + 'px'; }}
             onKeyDown={event => { if (readOnly || event.nativeEvent.isComposing || event.key !== 'Enter') return; event.preventDefault();
               const first = draft.blocks[0] ?? makeBlock(); if (!draft.blocks.length) setBlocks([first]); focusBlock(first.id, 'start'); }} />
@@ -376,10 +286,8 @@ export function BlockPageEditor({ page, pages, databases, navigation, onOpenPage
             creating={navigation.creating} onNavigate={navigation.onNavigate} onOpenNote={navigation.onOpenNote} />
         </header>
         <DeferredHeadingsContext.Provider value={allDeferredHeadings}>
-        <BlockTree readOnly={readOnly} blocks={draft.blocks} onChange={setBlocks} context={context} focusedId={focused} focusTarget={focusTarget}
-          onSelectionChange={(blockId, sel) => { activeSelectionRef.current = { blockId, ...sel }; }}
-          onFocus={(id, target) => { focusBlock(id, target); if (headings.some(heading => heading.id === id)) setActiveHeading(id); }}
-          onMove={(id, targetId) => setBlocks(moveBlockBefore(draft.blocks, id, targetId))} />
+        <BlockTree readOnly={readOnly} blocks={draft.blocks} context={context} {...tree}
+          onFocus={(id, target) => { focusBlock(id, target); if (headings.some(heading => heading.id === id)) setActiveHeading(id); }} />
         </DeferredHeadingsContext.Provider>
         {!readOnly && <div className="ax-page-bottom-insert" aria-hidden="true" onMouseDown={event => {
           event.preventDefault();

@@ -3,10 +3,11 @@ import type { CSSProperties, MutableRefObject, ReactNode } from 'react';
 import { ArrowDown, ArrowUp, Check, ChevronDown, ChevronRight, Copy, GripVertical, IndentDecrease, IndentIncrease, Palette, Plus, Trash2 } from 'lucide-react';
 import type { BlockType, PageBlock } from './domain';
 import { makeBlock, newId, normalizeBlockCodeLanguage } from './domain';
-import { cloneBlock, walkBlocks } from './blockTreeModel';
+import { blockRuns, cloneBlock, sliceRuns, walkBlocks } from './blockTreeModel';
 import { blockCommands, blockTones, slashCategories, slashCommands, SlashMenu } from './BlockMenu';
 import type { BlockCommand, SlashCategory } from './BlockMenu';
 import { CodeBlock, EquationBlock, InlineDatabaseBlock, ReferenceBlock, SimpleTable, SyncedBlock } from './BlockEmbeds';
+import type { BlockChange, BlockFocusRequest, useBlockHistory } from './useBlockHistory';
 import type { BlockContext } from './BlockEmbeds';
 import { RichBlockInput } from './RichBlockInput';
 import type { BlockFocusTarget, BlockTextSelection } from './RichBlockInput';
@@ -16,15 +17,14 @@ const calloutTones = [
   ['blue', '#007AFF'], ['green', '#34C759'], ['yellow', '#E5A900'], ['orange', '#FF9500'],
   ['purple', '#AF52DE'], ['red', '#FF3B30'], ['gray', '#8E8E93'],
 ] as const;
-const blockMime = 'application/x-aexus-page-block';
+const blockMimePrefix = 'application/x-aexus-page-block-';
 const textTypes: BlockType[] = ['paragraph', 'heading1', 'heading2', 'heading3', 'todo', 'bulletList', 'numberedList', 'toggle', 'callout', 'quote'];
-export type BlockFocusRequest = BlockTextSelection | 'start' | 'end';
 interface TreeProps {
-  blocks: PageBlock[]; onChange: (blocks: PageBlock[], beforeSelection?: BlockTextSelection, beforeBlockId?: string, textOnly?: boolean) => void; context: BlockContext;
+  blocks: PageBlock[]; onChange: BlockChange; context: BlockContext;
   focusedId: string | null; focusTarget?: BlockFocusTarget; onFocus: (id: string, target?: BlockFocusRequest) => void;
   onSelectionChange?: (blockId: string, selection: BlockTextSelection) => void;
   depth?: number; readOnly?: boolean;
-  onMove: (id: string, targetId: string) => void;
+  onMove: (id: string, targetId: string, after: boolean) => void;
 }
 interface RowProps {
   treeRef: MutableRefObject<TreeProps>;
@@ -44,15 +44,17 @@ const BlockRow = memo(function BlockRow(props: RowProps) {
   const { treeRef, block, index, number, blockCount, context, depth, readOnly, isFocused, rowFocusTarget, nestedFocusedId, nestedFocusTarget } = props;
   const focusedId = isFocused ? block.id : nestedFocusedId;
   const currentBlocks = () => treeRef.current.blocks;
-  const onChange: TreeProps['onChange'] = (next, beforeSelection, beforeBlockId, textOnly) =>
-    treeRef.current.onChange(next, beforeSelection, beforeBlockId, textOnly);
+  const onChange: TreeProps['onChange'] = (next, beforeSelection, beforeBlockId, textGroup) =>
+    treeRef.current.onChange(next, beforeSelection, beforeBlockId, textGroup);
   const onFocus: TreeProps['onFocus'] = (id, target) => treeRef.current.onFocus(id, target);
-  const onMove: TreeProps['onMove'] = (id, targetId) => treeRef.current.onMove(id, targetId);
+  const onMove: TreeProps['onMove'] = (id, targetId, after) => treeRef.current.onMove(id, targetId, after);
+  // The drag payload is unreadable until drop. Its type can reject a different page or sync source up front.
+  const blockMime = blockMimePrefix + context.pageId.toLowerCase();
   const row = useRef<HTMLDivElement>(null);
   const [menuOpen, setMenuOpen] = useState(false), [slashIndex, setSlashIndex] = useState(0), [slashDismissed, setSlashDismissed] = useState(false);
   const [category, setCategory] = useState<SlashCategory>('all');
   const [commandRevision, setCommandRevision] = useState(0);
-  const [drop, setDrop] = useState(false), [revealed, setRevealed] = useState(false);
+  const [drop, setDrop] = useState<'before' | 'after' | null>(null), [revealed, setRevealed] = useState(false);
   const [previewExpanded, setPreviewExpanded] = useState<boolean>();
   const expanded = (readOnly ? previewExpanded ?? block.isExpanded : block.isExpanded) || revealed;
   useEffect(() => {
@@ -75,8 +77,8 @@ const BlockRow = memo(function BlockRow(props: RowProps) {
     if (!slash) setCategory('all');
     if (props.addedForCommand && (block.text || readOnly || focusedId !== block.id)) props.setCommandBlock(null);
   }, [slash, props.addedForCommand, props.setCommandBlock, block.text, readOnly, focusedId, block.id]);
-  const update = (next: PageBlock, beforeSelection?: BlockTextSelection, beforeBlockId?: string, textOnly = false) =>
-    onChange(treeRef.current.blocks.map(value => value.id === block.id ? next : value), beforeSelection, beforeBlockId, textOnly);
+  const update = (next: PageBlock, beforeSelection?: BlockTextSelection, beforeBlockId?: string, textGroup?: symbol) =>
+    onChange(treeRef.current.blocks.map(value => value.id === block.id ? next : value), beforeSelection, beforeBlockId, textGroup);
   const insert = (created: PageBlock, before = false) => {
     const next = [...treeRef.current.blocks]; next.splice(index + (before ? 0 : 1), 0, created); onChange(next); onFocus(created.id);
   };
@@ -88,18 +90,35 @@ const BlockRow = memo(function BlockRow(props: RowProps) {
   };
   const convert = (type: BlockType, action?: BlockCommand) => {
     const initial = makeBlock(type);
-    const hoistChildren = block.type === 'toggle' && type !== 'toggle' && block.children.length > 0 ? block.children : [];
-    const replacement: PageBlock = {
-      ...block, type, text: action ? '' : block.text, richRuns: action ? [] : block.richRuns,
-      colorTone: type === 'callout' && block.colorTone === 'default' ? 'blue' : block.colorTone,
-      children: hoistChildren.length ? [] : (block.children.length ? block.children : initial.children),
-      columns: block.columns.length ? block.columns : initial.columns,
-      metadata: { ...initial.metadata, ...block.metadata },
-    };
-    if (action?.columnCount && !block.columns.length) {
-      const count = action.columnCount;
-      replacement.columns = Array.from({ length: count }, () => ({ id: newId(), widthRatio: 1 / count, blocks: [makeBlock()] }));
+    if (type === 'columnList' || (type === 'syncedBlock' && !action)) {
+      if (block.type === type) return;
+      if (action?.columnCount === 3) {
+        initial.columns.push({ id: newId(), widthRatio: 1 / 3, blocks: [makeBlock()] });
+        for (const column of initial.columns) column.widthRatio = 1 / 3;
+      }
+      // Keep the row identity on the container. A menu conversion wraps
+      // the original block, while a slash command consumes the typed query.
+      const contents = type === 'columnList' ? initial.columns[0].blocks : initial.children;
+      if (!action) contents[0] = { ...block, id: newId(), indentLevel: 0 };
+      dismiss();
+      update({ ...initial, id: block.id, indentLevel: block.indentLevel });
+      onFocus(contents[0].id, 'end');
+      return;
     }
+    const hoistChildren = block.type === 'columnList' ? block.columns.flatMap(col => col.blocks)
+      : (block.type === 'toggle' || block.type === 'syncedBlock') && type !== block.type ? block.children : [];
+    // A previous version could leave text on the wrapper. Keep it ahead
+    // of the column content, and never flatten an embedded block to a string.
+    const first = block.type === 'columnList' && !block.text && textTypes.includes(type)
+      && hoistChildren[0]?.type === 'paragraph' ? hoistChildren.shift() : undefined;
+    const source = first ?? block;
+    const replacement: PageBlock = {
+      ...source, id: block.id, indentLevel: block.indentLevel, type,
+      text: action ? '' : source.text, richRuns: action ? [] : source.richRuns,
+      colorTone: type === 'callout' && source.colorTone === 'default' ? 'blue' : source.colorTone,
+      children: source.type === type ? source.children : initial.children,
+      columns: [], metadata: { ...initial.metadata, ...source.metadata },
+    };
     dismiss();
     if (action && (type === 'divider' || type === 'tableOfContents')) {
       const next = [...currentBlocks()], paragraph = makeBlock();
@@ -113,32 +132,56 @@ const BlockRow = memo(function BlockRow(props: RowProps) {
       update(replacement); onFocus(block.id);
     }
   };
-  const enter = () => {
+  const enter = (selection: BlockTextSelection) => {
     const isListBlock = ['todo', 'bulletList', 'numberedList'].includes(block.type);
-    if (!block.text.trim() && isListBlock) {
+    const runs = blockRuns(block), text = runs.map(run => run.text).join('');
+    if (!text.trim() && isListBlock) {
       convert('paragraph');
       return;
     }
     const nextType: BlockType = isListBlock ? block.type : 'paragraph';
-    const created = { ...makeBlock(nextType), indentLevel: block.indentLevel };
+    const { from, to } = selection;
+    const created = { ...makeBlock(nextType, text.slice(to)), richRuns: sliceRuns(runs, to), indentLevel: block.indentLevel };
     const next = [...currentBlocks()];
+    if (from < text.length) next[index] = { ...block, text: text.slice(0, from), richRuns: sliceRuns(runs, 0, from) };
     next.splice(index + 1, 0, created);
-    onChange(next);
+    onChange(next, selection, block.id);
     onFocus(created.id, 'start');
   };
-  const backspace = () => {
-    if (block.type !== 'paragraph') { convert('paragraph'); return; }
-    if (currentBlocks().length > 1) remove();
+  const boundary = (key: string, offset: number, leftPosition?: number) => {
+    const backward = key === 'Backspace' || key === 'ArrowLeft' || key === 'ArrowUp';
+    const list = currentBlocks(), neighbor = list[index + (backward ? -1 : 1)];
+    if (key.startsWith('Arrow')) {
+      if (!neighbor || !textTypes.includes(neighbor.type)) return false;
+      onFocus(neighbor.id, { edge: backward ? 'end' : 'start', left: leftPosition });
+      return true;
+    }
+    if (key === 'Backspace' && block.type !== 'paragraph') { convert('paragraph'); return true; }
+    if (key === 'Backspace' && !blockRuns(block).length && list.length > 1) { remove(); return true; }
+    if (!neighbor || !textTypes.includes(neighbor.type)) return false;
+    const start = backward ? index - 1 : index;
+    const left = list[start], right = list[start + 1];
+    if (right.type !== 'paragraph' || right.children.length || right.columns.length || left.type === 'toggle') return false;
+    const before = blockRuns(left), richRuns = [...before, ...blockRuns(right)];
+    const text = richRuns.map(run => run.text).join(''), caret = before.reduce((size, run) => size + run.text.length, 0);
+    const next = [...list];
+    next.splice(start, 2, { ...left, text, richRuns });
+    onChange(next, { from: offset, to: offset }, block.id);
+    onFocus(left.id, { from: caret, to: caret });
+    return true;
   };
   const indent = (delta: number) => update({ ...block, indentLevel: Math.max(0, Math.min(6, block.indentLevel + delta)) });
-  const renderChildren = (children: PageBlock[], callback: (value: PageBlock[], beforeSelection?: BlockTextSelection, beforeBlockId?: string, textOnly?: boolean) => void): ReactNode =>
-    <BlockTree blocks={children} onChange={callback} context={context} focusedId={nestedFocusedId} focusTarget={nestedFocusTarget} onFocus={onFocus} onSelectionChange={(blockId, sel) => treeRef.current.onSelectionChange?.(blockId, sel)} onMove={onMove} depth={depth + 1} readOnly={readOnly} />;
+  const renderChildren = (children: PageBlock[], callback: BlockChange, source?: ReturnType<typeof useBlockHistory>['tree']): ReactNode =>
+    <BlockTree blocks={children} onChange={callback} depth={depth + 1} readOnly={readOnly}
+      context={source ? { ...context, pageId: block.syncedSourceId!, allBlocks: children } : context}
+      focusedId={nestedFocusedId} focusTarget={nestedFocusTarget} onFocus={onFocus}
+      onSelectionChange={(blockId, sel) => treeRef.current.onSelectionChange?.(blockId, sel)} onMove={onMove} {...source} />;
   const calloutTone = block.colorTone === 'default' ? 'blue' : block.colorTone;
   const swatch = calloutTones.find(([tone]) => tone === calloutTone)?.[1]
     ?? (calloutTone === 'pink' ? '#FF2D55' : '#A27452');
   const embed = { block, update, context, focused: isFocused, onRemove: remove, readOnly, unwrap: (children: PageBlock[]) => onChange(treeRef.current.blocks.flatMap(value => value.id === block.id ? children : [value])) };
   const rich = <RichBlockInput key={commandRevision} block={block} readOnly={readOnly} focused={isFocused} focusTarget={rowFocusTarget}
-    onChange={(text, richRuns, beforeSelection) => update({ ...block, text, richRuns }, beforeSelection, block.id, true)}
+    onChange={(text, richRuns, beforeSelection, textGroup) => update({ ...block, text, richRuns }, beforeSelection, block.id, textGroup)}
     onSelectionChange={sel => treeRef.current.onSelectionChange?.(block.id, sel)}
     onMarkdownConvert={(match, remainingText, remainingRuns, beforeSelection) => {
       const initial = makeBlock(match.type);
@@ -168,7 +211,7 @@ const BlockRow = memo(function BlockRow(props: RowProps) {
         onFocus(block.id, 'start');
       }
     }}
-    onFocus={() => onFocus(block.id)} onEnter={enter} onBackspace={backspace} onIndent={indent} onOpenNote={id => treeRef.current.context.onOpenNote?.(id)}
+    onFocus={() => onFocus(block.id)} onEnter={enter} onBoundary={boundary} onIndent={indent} onOpenNote={id => treeRef.current.context.onOpenNote?.(id)}
     onSlashKey={key => {
       if (!slash) return false;
       if (key === 'Escape') { dismiss(); return true; }
@@ -191,33 +234,32 @@ const BlockRow = memo(function BlockRow(props: RowProps) {
       return false;
     }} />;
   return <div ref={row} id={'ax-block-' + block.id} data-block-id={block.id}
-    className={`ax-block-row block-${block.type} tone-${block.colorTone} ink-${block.textColorTone} ${drop ? 'is-drop-target' : ''} ${focusedId === block.id ? 'is-focused' : ''}`}
+    className={`ax-block-row block-${block.type} tone-${block.colorTone} ink-${block.textColorTone} ${drop ? 'is-drop-target drop-' + drop : ''} ${focusedId === block.id ? 'is-focused' : ''}`}
     style={{ marginInlineStart: Math.max(0, block.indentLevel) * 24, '--callout-swatch': swatch } as CSSProperties} onContextMenu={event => {
       if (!readOnly && !(event.target as Element).closest('input,textarea,[contenteditable="true"]')) { event.preventDefault(); setMenuOpen(true); }
-    }} onDragOver={event => { if (!readOnly && event.dataTransfer.types.includes(blockMime)) { event.preventDefault(); event.stopPropagation(); setDrop(true); } }}
-    onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDrop(false); }}
+    }} onDragOver={event => {
+      if (!event.dataTransfer.types.some(type => type.startsWith(blockMimePrefix))) return;
+      event.preventDefault(); event.stopPropagation();
+      if (readOnly || !event.dataTransfer.types.includes(blockMime)) { event.dataTransfer.dropEffect = 'none'; setDrop(null); return; }
+      const bounds = event.currentTarget.getBoundingClientRect();
+      setDrop(event.clientY > bounds.top + bounds.height / 2 ? 'after' : 'before');
+    }}
+    onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDrop(null); }}
     onDrop={event => {
-      if (readOnly || !event.dataTransfer.types.includes(blockMime)) return; event.preventDefault(); event.stopPropagation(); setDrop(false);
-      try { const data: unknown = JSON.parse(event.dataTransfer.getData(blockMime)); const raw = data as { pageId?: string; id?: string };
-        if (raw.pageId === context.pageId && typeof raw.id === 'string') onMove(raw.id, block.id); } catch { /* Ignore unrelated drops. */ }
+      if (!event.dataTransfer.types.some(type => type.startsWith(blockMimePrefix))) return;
+      event.preventDefault(); event.stopPropagation(); setDrop(null);
+      const id = event.dataTransfer.getData(blockMime);
+      if (!readOnly && id) onMove(id, block.id, drop === 'after');
     }}>
     {!readOnly && <div className="ax-block-gutter"><IconButton icon={Plus} label={t('在下方添加块', 'Add block below')} onClick={() => {
         const created = makeBlock(); props.setCommandBlock(created.id); insert(created);
       }} />
-      <div draggable onDragStart={event => { event.stopPropagation(); event.dataTransfer.setData(blockMime, JSON.stringify({ pageId: context.pageId, id: block.id })); event.dataTransfer.effectAllowed = 'move'; }}>
+      <div draggable onDragStart={event => { event.stopPropagation(); event.dataTransfer.setData(blockMime, block.id); event.dataTransfer.effectAllowed = 'move'; }}>
         <Popover open={menuOpen} onOpenChange={setMenuOpen} title={t('块选项', 'Block Options')} label={<GripVertical size={15} />} width={260}>
-          {close => <><div className="ax-menu-heading">{t('转换为', 'Turn Into')}</div>
+          {close => <>{!block.syncedSourceId && <><div className="ax-menu-heading">{t('转换为', 'Turn Into')}</div>
             <div className="ax-block-type-list">{blockCommands().filter(command => command.type !== 'mindMapEmbed').map(command => <MenuRow key={command.type} icon={command.icon} selected={block.type === command.type}
-              onClick={() => {
-                if (command.type === 'columnList' && command.columnCount && !block.columns.length) {
-                  const count = command.columnCount;
-                  update({ ...block, type: 'columnList', columns: Array.from({ length: count }, (_, idx) => ({ id: newId(), widthRatio: 1 / count, blocks: idx === 0 ? [makeBlock('paragraph', block.text)] : [makeBlock()] })) });
-                } else {
-                  convert(command.type);
-                }
-                close();
-              }}>{command.label}</MenuRow>)}</div>
-            <div className="ax-menu-divider" /><MenuRow icon={Copy} onClick={() => { insert(cloneBlock(block)); close(); }}>{t('复制块', 'Duplicate')}</MenuRow>
+              onClick={() => { convert(command.type); close(); }}>{command.label}</MenuRow>)}</div>
+            <div className="ax-menu-divider" /></>}<MenuRow icon={Copy} onClick={() => { insert(cloneBlock(block)); close(); }}>{t('复制块', 'Duplicate')}</MenuRow>
             <MenuRow icon={ArrowUp} disabled={index === 0} onClick={() => { const next = [...currentBlocks()]; [next[index - 1], next[index]] = [next[index], next[index - 1]]; onChange(next); close(); }}>{t('上移', 'Move Up')}</MenuRow>
             <MenuRow icon={ArrowDown} disabled={index === blockCount - 1} onClick={() => { const next = [...currentBlocks()]; [next[index + 1], next[index]] = [next[index], next[index + 1]]; onChange(next); close(); }}>{t('下移', 'Move Down')}</MenuRow>
             <MenuRow icon={IndentIncrease} onClick={() => { indent(1); close(); }}>{t('增加缩进', 'Indent')}</MenuRow>
@@ -232,7 +274,9 @@ const BlockRow = memo(function BlockRow(props: RowProps) {
     <fieldset className="ax-block-content" disabled={readOnly && block.type !== 'inlineDatabase'
       && block.type !== 'tableOfContents' && block.type !== 'columnList' && block.type !== 'toggle'
       && !(block.type === 'subpageLink' && block.targetPageId)}>
-      {block.type === 'divider' ? <hr /> : block.type === 'codeBlock' ? <CodeBlock {...embed} /> : block.type === 'equation' ? <EquationBlock {...embed} />
+      {block.type === 'divider' ? <hr /> : block.type === 'codeBlock' ? <CodeBlock {...embed} focusTarget={rowFocusTarget}
+        onFocus={() => onFocus(block.id)} onSelect={sel => treeRef.current.onSelectionChange?.(block.id, sel)}
+        onEdit={(text, selection, group) => update({ ...block, text, richRuns: [] }, selection, block.id, group)} /> : block.type === 'equation' ? <EquationBlock {...embed} />
         : block.type === 'simpleTable' ? <SimpleTable {...embed} /> : block.type === 'inlineDatabase' ? <InlineDatabaseBlock {...embed} />
         : ['subpageLink', 'mindMapEmbed', 'bookmark', 'tableOfContents'].includes(block.type) ? <ReferenceBlock {...embed} />
         : block.type === 'syncedBlock' ? <SyncedBlock {...embed}>{renderChildren}</SyncedBlock>
@@ -245,7 +289,7 @@ const BlockRow = memo(function BlockRow(props: RowProps) {
                 const remaining = block.columns.filter(value => value.id !== column.id), target = Math.max(0, columnIndex - 1);
                 remaining[target] = { ...remaining[target], blocks: [...remaining[target].blocks, ...column.blocks] }; update({ ...block, columns: remaining });
               }} />}</div>}
-            {renderChildren(column.blocks, (next, sel, bid, textOnly) => update({ ...block, columns: block.columns.map(value => value.id === column.id ? { ...value, blocks: next } : value) }, sel, bid, textOnly))}
+            {renderChildren(column.blocks, (next, sel, bid, textGroup) => update({ ...block, columns: block.columns.map(value => value.id === column.id ? { ...value, blocks: next } : value) }, sel, bid, textGroup))}
           </div>)}</div>
         : <><div className={`ax-text-block ${block.isChecked && block.type === 'todo' ? 'is-completed' : ''}`}>
           {block.type === 'todo' && <button className="ax-block-checkbox" aria-label={t('切换待办状态', 'Toggle to-do')} aria-pressed={block.isChecked}
@@ -265,14 +309,15 @@ const BlockRow = memo(function BlockRow(props: RowProps) {
             })}
           </div>}
         </div>
-          {block.type === 'toggle' && expanded && <div className="ax-toggle-children">{renderChildren(block.children, (children, sel, bid, textOnly) => update({ ...block, children }, sel, bid, textOnly))}</div>}
+          {block.type === 'toggle' && expanded && <div className="ax-toggle-children">{renderChildren(block.children, (children, sel, bid, textGroup) => update({ ...block, children }, sel, bid, textGroup))}</div>}
         </>}
     </fieldset>
     {slash && <SlashMenu anchor={row} commands={commands} selected={selected} category={category}
       onCategory={switchCategory} onHighlight={setSlashIndex} choose={command => convert(command.type, command)} onDismiss={dismiss} />}
   </div>;
 }, (prev, next) => (
-  prev.block === next.block
+  // An acknowledged save returns fresh JSON for every row. Keep unchanged text editors mounted without rerendering their toolbars.
+  (prev.block === next.block || (textTypes.includes(next.block.type) && JSON.stringify(prev.block) === JSON.stringify(next.block)))
   && prev.index === next.index
   && prev.number === next.number
   && prev.blockCount === next.blockCount
@@ -284,8 +329,8 @@ const BlockRow = memo(function BlockRow(props: RowProps) {
   && prev.nestedFocusTarget === next.nestedFocusTarget
   && prev.addedForCommand === next.addedForCommand
   && prev.context.pageId === next.context.pageId
-  && prev.context.pages === next.context.pages
-  && prev.context.databases === next.context.databases
+  && ((textTypes.includes(next.block.type) && next.block.type !== 'toggle')
+    || (prev.context.pages === next.context.pages && prev.context.databases === next.context.databases))
   && prev.context.revealBlockId === next.context.revealBlockId
 ));
 export function BlockTree(props: TreeProps) {

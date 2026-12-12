@@ -91,6 +91,7 @@ export function ItemCard({ item, props, gallery = false, advanced = false, group
     onClick={() => onOpen(item)} onContextMenu={event => { event.preventDefault(); setMenuOpen(true); }} onKeyDown={event => {
       if (event.nativeEvent.isComposing || event.target !== event.currentTarget) return;
       if (event.key === 'Enter') { event.preventDefault(); onOpen(item); }
+      if (event.key === ' ') { event.preventDefault(); toggle(); }
       if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) { event.preventDefault(); setMenuOpen(true); }
     }}
     draggable={!gallery} onDragStart={event => {
@@ -99,10 +100,19 @@ export function ItemCard({ item, props, gallery = false, advanced = false, group
       if (group) event.dataTransfer.setData(groupMime, group.key);
       event.dataTransfer.effectAllowed = 'move';
     }}
-    onDragOver={event => { if (!gallery && event.dataTransfer.types.includes('application/x-aexus-workspace-item')) { event.preventDefault(); event.currentTarget.classList.add('is-drop-target'); } }}
-    onDragLeave={event => event.currentTarget.classList.remove('is-drop-target')}
+    onDragOver={event => {
+      if (gallery || !event.dataTransfer.types.includes('application/x-aexus-workspace-item')) return;
+      event.preventDefault();
+      const rect = event.currentTarget.getBoundingClientRect();
+      event.currentTarget.classList.add('is-drop-target');
+      event.currentTarget.classList.toggle('drop-after', !group && event.clientY > rect.top + rect.height * .55);
+    }}
+    onDragLeave={event => {
+      if (!event.currentTarget.contains(event.relatedTarget as Node | null)) event.currentTarget.classList.remove('is-drop-target', 'drop-after');
+    }}
     onDrop={event => {
-      event.currentTarget.classList.remove('is-drop-target'); if (gallery) return;
+      const after = event.currentTarget.classList.contains('drop-after');
+      event.currentTarget.classList.remove('is-drop-target', 'drop-after'); if (gallery) return;
       const id = event.dataTransfer.getData('application/x-aexus-workspace-item');
       if (!id) return;
       event.preventDefault(); event.stopPropagation();
@@ -111,7 +121,7 @@ export function ItemCard({ item, props, gallery = false, advanced = false, group
       const dragged = props.items.find(value => value.id === id);
       if (!dragged) return;
       if (group) moveToGroup(props, dragged, event.dataTransfer.getData(groupMime), group.key, group.defaults ?? {});
-      else void onMove(id, item.columnId, item.id).catch(onError);
+      else void onMove(id, item.columnId, item.id, after).catch(onError);
     }}>
     {(gallery || item.coverColorHex) && <div className={'ax-card-cover' + (item.coverColorHex ? ' explicit' : '')}>
       {gallery && item.isFlagged && !advanced && <span><Flag size={10} fill="currentColor" />{t('已标旗', 'Flagged')}</span>}

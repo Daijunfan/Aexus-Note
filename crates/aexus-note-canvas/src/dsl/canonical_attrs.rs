@@ -1,4 +1,4 @@
-use super::model::{Group, Node};
+use super::model::{Group, Node, Rect};
 use super::syntax::{escape, number};
 
 fn optional(attrs: &mut Vec<String>, key: &str, value: Option<&str>, quoted: bool) {
@@ -12,6 +12,31 @@ fn note_title(title: &str) -> String {
         format!("note:\"{}\"", escape(title))
     } else {
         format!("note:[[{title}]]")
+    }
+}
+
+fn binding(attrs: &mut Vec<String>, title: &Option<String>, id: &Option<String>) {
+    match (title,id) {
+        (Some(title), Some(id)) => attrs.push(format!("{} | noteId:{id}", note_title(title))),
+        (_, Some(id)) => attrs.push(format!("noteId:{id}")),
+        (Some(title), _) if !title.is_empty() => attrs.push(note_title(title)),
+        _ => {}
+    }
+}
+
+fn geometry(attrs: &mut Vec<String>, frame: &Rect, mindmap: bool) {
+    if mindmap {
+        attrs.push(format!("x:{}", number(frame.x)));
+        attrs.push(format!("y:{}", number(frame.y)));
+        return;
+    }
+    for (key, value) in [("x",frame.x),("y",frame.y),("w",frame.width),("h",frame.height)] {
+        attrs.push(format!("{key}:{value}"));
+    }
+    if frame.relative == Some(true) {
+        attrs.push("relative:true".into());
+        if let Some(x) = frame.offset_x { attrs.push(format!("offsetX:{x}")); }
+        if let Some(y) = frame.offset_y { attrs.push(format!("offsetY:{y}")); }
     }
 }
 
@@ -42,12 +67,7 @@ pub(super) fn node(node: &Node, mindmap: bool) -> String {
         optional(&mut attrs, "assignee", schedule.assignee.as_deref(), true);
         if schedule.is_milestone { attrs.push("milestone:true".into()); }
     }
-    match (&node.linked_note_title, &node.linked_note_id) {
-        (Some(title), Some(id)) => attrs.push(format!("{} | noteId:{id}", note_title(title))),
-        (_, Some(id)) => attrs.push(format!("noteId:{id}")),
-        (Some(title), _) if !title.is_empty() => attrs.push(note_title(title)),
-        _ => {}
-    }
+    binding(&mut attrs, &node.linked_note_title, &node.linked_note_id);
     for (key, value) in [
         ("studyDocId", &node.linked_study_document_id),
         ("excerptId", &node.linked_study_excerpt_id),
@@ -55,14 +75,7 @@ pub(super) fn node(node: &Node, mindmap: bool) -> String {
     ] {
         if let Some(value) = value { attrs.push(format!("{key}:{value}")); }
     }
-    if let Some(frame) = &node.frame {
-        attrs.push(format!("x:{}", number(frame.x)));
-        attrs.push(format!("y:{}", number(frame.y)));
-        if !mindmap {
-            attrs.push(format!("w:{}", number(frame.width)));
-            attrs.push(format!("h:{}", number(frame.height)));
-        }
-    }
+    if let Some(frame) = &node.frame { geometry(&mut attrs, frame, mindmap); }
     optional(&mut attrs, "style", node.style_raw.as_deref(), true);
     if !mindmap {
         if let Some(cell) = &node.cell_id { attrs.push(format!("cellId:\"{}\"", escape(cell))); }
@@ -72,12 +85,8 @@ pub(super) fn node(node: &Node, mindmap: bool) -> String {
 
 pub(super) fn group(group: &Group) -> String {
     let mut attrs = Vec::new();
-    if let Some(frame) = &group.frame {
-        attrs.push(format!("x:{}", number(frame.x)));
-        attrs.push(format!("y:{}", number(frame.y)));
-        attrs.push(format!("w:{}", number(frame.width)));
-        attrs.push(format!("h:{}", number(frame.height)));
-    }
+    if let Some(frame) = &group.frame { geometry(&mut attrs, frame, false); }
+    binding(&mut attrs, &group.linked_note_title, &group.linked_note_id);
     optional(&mut attrs, "fill", group.fill_hex.as_deref(), false);
     optional(&mut attrs, "stroke", group.stroke_hex.as_deref(), false);
     optional(&mut attrs, "style", group.style_raw.as_deref(), true);

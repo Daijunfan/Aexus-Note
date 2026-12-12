@@ -24,7 +24,9 @@ impl Output {
     pub fn emit(mut self, arguments: &GlobalArgs) -> Result<()> {
         format_dates(&mut self.data);
         let text = if arguments.json {
-            serde_json::to_string_pretty(&json!({"ok":true,"data":self.data}))
+            let mut response = json!({"ok":true});
+            response["data"] = self.data;
+            serde_json::to_string_pretty(&response)
                 .map_err(|e| CliError::runtime(e.to_string()))?
         } else if arguments.quiet {
             return Ok(());
@@ -118,16 +120,11 @@ pub fn swift_date(value: &Value) -> String {
 }
 
 /// Project one public DTO only; nested document and property payloads stay intact.
-pub fn select_fields(value:Value,keys:&[&str],omit_null:&[&str])->Value{
-    let Some(object)=value.as_object() else{return value;};
-    let mut result=serde_json::Map::new();
-    for &key in keys{
-        if let Some(field)=object.get(key){
-            if field.is_null()&&omit_null.contains(&key){continue;}
-            result.insert(key.to_owned(),field.clone());
-        }
+pub fn select_fields(mut value:Value,keys:&[&str],omit_null:&[&str])->Value{
+    if let Some(object)=value.as_object_mut(){
+        object.retain(|key,field|keys.contains(&key.as_str()) && !(field.is_null() && omit_null.contains(&key.as_str())));
     }
-    Value::Object(result)
+    value
 }
 
 pub fn redacted_note(value: &Value) -> bool {

@@ -8,11 +8,17 @@ pub(super) struct Rect {
     pub y: f64,
     pub width: f64,
     pub height: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub relative: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub offset_x: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub offset_y: Option<f64>,
 }
 
 impl Default for Rect {
     fn default() -> Self {
-        Self { x: 0.0, y: 0.0, width: 180.0, height: 64.0 }
+        Self { x: 0.0, y: 0.0, width: 180.0, height: 64.0, relative: None, offset_x: None, offset_y: None }
     }
 }
 
@@ -23,6 +29,7 @@ impl Rect {
             y: if y.is_finite() { y } else { 0.0 },
             width: if width.is_finite() && width > 0.0 { width } else { 180.0 },
             height: if height.is_finite() && height > 0.0 { height } else { 64.0 },
+            ..Self::default()
         }
     }
 }
@@ -127,6 +134,10 @@ pub(super) struct Group {
     pub parent_group_id: Option<String>,
     pub label: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub linked_note_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub linked_note_title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub frame: Option<Rect>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fill_hex: Option<String>,
@@ -144,6 +155,8 @@ pub(super) struct Edge {
     pub id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cell_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent_id: Option<String>,
     pub source_id: String,
     pub target_id: String,
     pub label: String,

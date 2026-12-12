@@ -1,13 +1,13 @@
 import { forwardRef, useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Minus, Plus } from 'lucide-react';
 import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent, ReactNode } from 'react';
-import { fitViewport, hitTestEdge, hitTestNode, screenToWorld, viewportCenter, zoomAround } from './geometry';
+import { clamp, fitViewport, hitTestEdge, hitTestNode, screenToWorld, viewportCenter, worldToScreen, zoomAround } from './geometry';
 import { MapEdgeLabel, MapEdgeLayer, MapNodeCard } from './MapObjects';
 import { isTextInput } from './platform';
 import { NODE_WIDTH } from './types';
 import type { MapDocument, MapNode, Point, Selection, Translate, Viewport } from './types';
 
-export interface MapCanvasHandle { fit: () => void; zoom: (delta: number) => void; center: () => Point; focus: () => void }
+export interface MapCanvasHandle { fit: () => void; zoom: (delta: number) => void; newNodePoint: (anchor?: Point) => Point; focus: () => void }
 interface MapCanvasProps {
   map: MapDocument; selection: Selection; editing: Selection; openNoteNodeId: string | null; translate: Translate;
   bindingTitles: ReadonlyMap<string, string>; children?: ReactNode;
@@ -99,10 +99,6 @@ export const MapCanvas = forwardRef<MapCanvasHandle, MapCanvasProps>(function Ma
     publishViewport({ ...resized, pan: { x: current.pan.x + dx, y: current.pan.y + dy } });
   }, [publishViewport]);
   const fit = useCallback(() => { followsContent.current = true; measure(true); }, [measure]);
-  useImperativeHandle(forwardedRef, () => ({
-    fit, zoom: delta => applyViewport(zoomAround(viewportRef.current, viewportRef.current.zoom + delta)),
-    center: () => viewportCenter(viewportRef.current), focus: () => canvas.current?.focus({ preventScroll: true }),
-  }), [fit, applyViewport]);
   useLayoutEffect(() => {
     gesture.current = null; setLiveGesture(null); fit();
   }, [map.id, fit]);
@@ -120,6 +116,28 @@ export const MapCanvas = forwardRef<MapCanvasHandle, MapCanvasProps>(function Ma
       ? { x: (event.clientX - bounds.left) * current.width / bounds.width, y: (event.clientY - bounds.top) * current.height / bounds.height }
       : { x: 0, y: 0 };
   }, []);
+  useImperativeHandle(forwardedRef, () => ({
+    fit, zoom: delta => applyViewport(zoomAround(viewportRef.current, viewportRef.current.zoom + delta)),
+    focus: () => canvas.current?.focus({ preventScroll: true }),
+    newNodePoint: anchor => {
+      const view = viewportRef.current;
+      return anchor ? screenToWorld(localPoint({ clientX: anchor.x, clientY: anchor.y }), view) : viewportCenter(view);
+    },
+  }), [fit, applyViewport, localPoint]);
+  const editingNode = props.editing?.kind === 'node' ? props.editing.id : null;
+  const editScale = editingNode ? Math.max(1, 1 / viewport.zoom) : 1;
+  useLayoutEffect(() => {
+    if (!editingNode) return;
+    const view = viewportRef.current, point = propsRef.current.map.nodes.find(node => node.id === editingNode);
+    if (!point) return;
+    // Keep the inline title visible without moving existing nodes or changing the user's zoom.
+    const screen = worldToScreen(point, view);
+    const side = Math.min(view.width / 2, NODE_WIDTH * Math.max(1, view.zoom) / 2 + 20);
+    const top = Math.min(view.height / 2, 40 * Math.max(1, view.zoom) + 12);
+    const dx = clamp(screen.x, side, view.width - side) - screen.x;
+    const dy = clamp(screen.y, top, Math.max(top, view.height - top - 80)) - screen.y;
+    if (dx || dy) applyViewport({ ...view, pan: { x: view.pan.x + dx, y: view.pan.y + dy } });
+  }, [editingNode, applyViewport]);
   useEffect(() => {
     const target = canvas.current;
     if (!target) return;
@@ -242,10 +260,10 @@ export const MapCanvas = forwardRef<MapCanvasHandle, MapCanvasProps>(function Ma
       selected={props.selection?.kind === 'node' && props.selection.id === node.id}
       target={connectTarget === node.id}
       connecting={connectSource === node.id}
-      editing={props.editing?.kind === 'node' && props.editing.id === node.id}
+      editScale={editingNode === node.id ? editScale : null}
       bindingTitle={props.bindingTitles.get(node.id) ?? ''} noteOpen={props.openNoteNodeId === node.id}
     {...nodeActions[index]} />),
-  [displayNodes, props.selection, props.editing, props.bindingTitles, props.openNoteNodeId, t, connectSource, connectTarget, nodeActions]);
+  [displayNodes, props.selection, editingNode, editScale, props.bindingTitles, props.openNoteNodeId, t, connectSource, connectTarget, nodeActions]);
 
   // Cull only after manual navigation. Round outwards in world space so a
   // full scan is needed only at tile boundaries. The extra 256 units cover
@@ -285,7 +303,7 @@ export const MapCanvas = forwardRef<MapCanvasHandle, MapCanvasProps>(function Ma
       const editing = editingEdge === edge.id;
       return source && target ? <MapEdgeLabel key={edge.id} edge={edge} source={source} target={target} viewport={edgeSpace}
         translate={t} selected={selectedEdge === edge.id} editing={editing}
-        onSelect={() => propsRef.current.onSelect({ kind: 'edge', id: edge.id })} onEdit={() => propsRef.current.onEdit({ kind: 'edge', id: edge.id })}
+        onSelect={() => { if (!editing) canvas.current?.focus({ preventScroll: true }); propsRef.current.onSelect({ kind: 'edge', id: edge.id }); }} onEdit={() => propsRef.current.onEdit({ kind: 'edge', id: edge.id })}
         onCommit={label => propsRef.current.onRenameEdge(edge.id, label)} onCancel={() => propsRef.current.onEdit(null)} /> : null;
     }), [labeledEdges, nodesById, editingEdge, selectedEdge, t, edgeSpace]);
   const offset = 'translate(' + viewport.pan.x + 'px, ' + viewport.pan.y + 'px)';
@@ -305,7 +323,17 @@ export const MapCanvas = forwardRef<MapCanvasHandle, MapCanvasProps>(function Ma
   const gridSize = 'calc(' + extent + ' + ' + (2 * spacing) + 'px)';
   const gridX = viewport.pan.x % liveSpacing - liveSpacing, gridY = viewport.pan.y % liveSpacing - liveSpacing;
   return <div ref={canvas} className={'map-canvas ' + (scale !== 1 ? 'is-zooming ' : '') + (liveGesture?.kind === 'pan' && liveGesture.moved ? 'is-panning' : '')}
-    tabIndex={0} data-workspace-focus="canvas" aria-label={t('图谱画布', 'Map canvas')} onKeyDown={props.onKeyDown}
+    tabIndex={0} data-workspace-focus="canvas" aria-label={t('图谱画布', 'Map canvas')} onKeyDown={event => {
+      const active = gesture.current;
+      if (active && event.key === 'Escape') {
+        event.preventDefault(); event.stopPropagation();
+        gesture.current = null; setLiveGesture(null);
+        if (active.kind === 'pan') applyViewport({ ...viewportRef.current, pan: active.pan });
+        suppressClickUntil.current = performance.now() + 280;
+        return;
+      }
+      props.onKeyDown(event);
+    }}
     onPointerDown={event => beginGesture(event)}
     onPointerMove={moveGesture} onPointerUp={event => endGesture(event)} onPointerCancel={event => endGesture(event, true)}
     onLostPointerCapture={event => endGesture(event, true)}

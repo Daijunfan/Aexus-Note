@@ -19,7 +19,13 @@ pub fn once(tokens: &[String], session: &mut Session) -> Result<()> {
             .map_err(|e| CliError::usage(format!("Invalid RPC payload JSON: {e}")))?,
     };
     let data = session.request(operation, payload)?;
-    crate::output::write_stdout(&json!({"ok":true,"data":data,"error":null}).to_string())
+    crate::output::write_stdout(&success(data).to_string())
+}
+
+fn success(data: Value) -> Value {
+    let mut response = json!({"ok":true,"error":null});
+    response["data"] = data;
+    response
 }
 
 pub fn stdio(tokens: &[String], session: &mut Session) -> Result<()> {
@@ -46,14 +52,15 @@ pub fn stdio(tokens: &[String], session: &mut Session) -> Result<()> {
     Ok(())
 }
 
-fn process(request: Value, session: &mut Session) -> Value {
-    let id = request.get("id").cloned();
+fn process(mut request: Value, session: &mut Session) -> Value {
+    let id = request.get_mut("id").map(Value::take);
+    let payload = request.get_mut("payload").map(Value::take).unwrap_or_else(|| json!({}));
     let result = request.get("operation").or_else(|| request.get("op")).and_then(Value::as_str)
         .filter(|operation| !operation.trim().is_empty())
         .ok_or_else(|| CliError::usage("Each request needs a nonempty string 'operation'."))
-        .and_then(|operation| session.request(operation, request.get("payload").cloned().unwrap_or_else(|| json!({}))));
+        .and_then(|operation| session.request(operation, payload));
     let mut response = match result {
-        Ok(data) => json!({"ok":true,"data":data,"error":null}),
+        Ok(data) => success(data),
         Err(error) => error.envelope(),
     };
     if let Some(id) = id { response["id"] = id; }

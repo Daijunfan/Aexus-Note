@@ -119,13 +119,19 @@ pub(super) fn save_for(conn:&Connection,p:&Value,creating:bool,client:Client)->R
     }
     if let Some(xml)=util::optional_str(p,"xml"){value["xmlContent"]=json!(xml);}
     let(xml,changed)=super::privacy::protect_canvas(conn,util::required_str(&value,"xmlContent")?)?;
-    let inspection=super::canvas_bindings::inspect(&xml)?;
+    let mut inspection=super::canvas_bindings::inspect(&xml)?;
     let reindex = studio || cli_options(conn, &mut value, p, creating)? || xml_changed;
-    let bindings=if studio { p.get("bindings").unwrap_or(&inspection["bindings"]) }
-        else { &inspection["bindings"] };
-    let edges=p.get("directedEdges").unwrap_or(&inspection["directedEdges"]);
+    // The bridge omits older direct mxCell bindings. Only reuse its display
+    // captions for matching bindings, never its partial list of notes or edges.
+    if studio {
+        if let Some(captions)=p.get("bindings"){
+            super::canvas_bindings::apply_captions(&mut inspection["bindings"],captions)?;
+        }
+    }
+    let bindings=&inspection["bindings"];
+    let edges=&inspection["directedEdges"];
     if changed||super::canvas_bindings::has_private(conn,bindings)?||
-        super::canvas_bindings::has_private(conn,&inspection["bindings"])?{value["svgPreview"]=Value::Null;}
+        super::canvas_bindings::has_private(conn,&p["bindings"])?{value["svgPreview"]=Value::Null;}
     value["xmlContent"]=json!(xml);
     if reindex {
         for key in ["nodeCount","edgeCount","pageCount"]{

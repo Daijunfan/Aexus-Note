@@ -1,10 +1,24 @@
-use std::collections::HashSet;
+use std::collections::{HashMap,HashSet};
 use rusqlite::{params,Connection,OptionalExtension};
 use serde_json::{json,Value};
 use crate::{util,Error,Result};
 
 pub(super) fn inspect(xml:&str)->Result<Value>{
     super::pure("canvas.xml.inspect",json!({"xml":xml}))
+}
+
+pub(super) fn apply_captions(bindings:&mut Value,captions:&Value)->Result<()>{
+    fn key(row:&Value)->Option<(&str,&str,&str)>{
+        Some((row["pageId"].as_str()?,row["cellId"].as_str()?,row["noteId"].as_str()?))
+    }
+    let captions=captions.as_array().ok_or_else(||Error::Message("bindings must be an array".into()))?;
+    let labels:HashMap<_,_>=captions.iter().filter_map(|row|Some((key(row)?,row["cellLabel"].as_str()?))).collect();
+    for row in bindings.as_array_mut().into_iter().flatten(){
+        if let Some(label)=key(row).and_then(|key|labels.get(&key)).filter(|label|!label.is_empty()){
+            row["cellLabel"]=json!(label);
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn list(conn:&Connection,p:&Value)->Result<Value>{

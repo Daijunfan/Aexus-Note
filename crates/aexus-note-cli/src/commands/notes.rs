@@ -25,19 +25,16 @@ pub fn run(tokens: &[String], globals: &GlobalArgs, session: &mut Session) -> Re
             data["includeDeleted"] = json!(options.has("deleted"));
             if options.has("pinned") { data["isPinned"] = json!(true); }
             if options.has("quick-note") { data["isQuickNote"] = json!(true); }
-            let mut notes = session.request("note.list", data)?;
-            if let (Some(tag), Some(items)) = (options.value("tag"), notes.as_array_mut()) {
-                let tag = tag.trim().trim_matches('#');
-                if !tag.is_empty(){items.retain(|note| note["tags"].as_array().is_some_and(|tags| tags.iter()
-                    .any(|t| t.as_str().is_some_and(|t| t.eq_ignore_ascii_case(tag)))));}
+            if let Some(tag) = options.value("tag").map(|tag| tag.trim().trim_matches('#')).filter(|tag| !tag.is_empty()) {
+                data["exactTag"] = json!(tag);
             }
+            if globals.json { data["projection"] = json!("documents"); }
+            let mut notes = session.request("note.list", data)?;
             if globals.json {
-                if let Some(items) = notes.as_array_mut() {
-                    for item in items {
-                        let note_id = item["id"].as_str().ok_or_else(|| CliError::runtime("Note summary is missing its id."))?;
-                        *item = crate::output::note(session.request("note.get", json!({"id":note_id}))?);
-                    }
+                for item in notes.as_array_mut().into_iter().flatten() {
+                    *item = crate::output::note(item.take());
                 }
+                return Ok(Output::data(notes));
             }
             let text = list_text(&notes);
             Ok(Output::raw(notes,text))

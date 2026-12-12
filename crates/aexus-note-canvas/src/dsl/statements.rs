@@ -6,11 +6,17 @@ pub(super) fn frame(attrs: &Attributes) -> Option<Rect> {
     let y = attrs.number("y");
     let width = attrs.number("w").or_else(|| attrs.number("width"));
     let height = attrs.number("h").or_else(|| attrs.number("height"));
+    if attrs.flag("relative", false) {
+        return Some(Rect {
+            x:x.unwrap_or_default(), y:y.unwrap_or_default(), width:width.unwrap_or_default(), height:height.unwrap_or_default(),
+            relative:Some(true), offset_x:attrs.number("offsetX"), offset_y:attrs.number("offsetY"),
+        });
+    }
     if x.is_none() && y.is_none() && width.is_none() && height.is_none() { return None; }
     Some(Rect::new(x.unwrap_or(80.0), y.unwrap_or(80.0), width.unwrap_or(180.0), height.unwrap_or(64.0)))
 }
 
-fn uuid(value: Option<&str>) -> Option<String> {
+pub(super) fn uuid(value: Option<&str>) -> Option<String> {
     value.and_then(|value| uuid::Uuid::parse_str(value).ok()).map(|id| id.hyphenated().to_string().to_uppercase())
 }
 
@@ -99,6 +105,7 @@ pub(super) fn edge(
         bend_y: attrs.number("bendY").filter(|value| value.is_finite()),
         style_raw: attrs.value("style"), page_id,
         cell_id: if mindmap { None } else { attrs.value("cellId") },
+        parent_id: None,
     })
 }
 

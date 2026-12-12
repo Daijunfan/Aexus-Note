@@ -58,6 +58,10 @@ interface RecordState {
   value: Persisted; history: Map<number, Persisted>; queue: Promise<void>; pending: PendingWrite[]; error: unknown;
   read: () => Promise<Persisted>; generation: number;
 }
+function rememberVersion(state: RecordState, value: Persisted) {
+  state.history.set(value.updatedAt, value);
+  if (state.history.size > 32) state.history.delete(state.history.keys().next().value!);
+}
 const records = new Map<string, RecordState>();
 onWorkspaceReplacement(() => { records.clear(); });
 const recordKey = (kind: string, id: string) => kind + ':' + id;
@@ -66,7 +70,7 @@ export function remember<T extends Persisted>(kind: string, value: T, read: () =
   const key = recordKey(kind, value.id), existing = records.get(key);
   if (!existing) records.set(key, { value, history: new Map([[value.updatedAt, value]]), queue: Promise.resolve(), pending: [], error: null, read, generation: workspaceGeneration() });
   else {
-    existing.read = read; existing.history.set(value.updatedAt, value); if (existing.history.size > 32) existing.history.delete(existing.history.keys().next().value!);
+    existing.read = read; rememberVersion(existing, value);
     if (!existing.error && !existing.pending.length && value.updatedAt >= existing.value.updatedAt) existing.value = value;
   }
   return renderSnapshot(value);
@@ -74,7 +78,7 @@ export function remember<T extends Persisted>(kind: string, value: T, read: () =
 export function acknowledged<T extends Persisted>(kind: string, id: string): T | undefined { return records.get(recordKey(kind, id))?.value as T | undefined; }
 export function acknowledgeSideEffect<T extends Persisted>(kind: string, value: T): void {
   const state = records.get(recordKey(kind, value.id));
-  if (state) { token(value.updatedAt); state.value = value; state.history.set(value.updatedAt, value); }
+  if (state) { token(value.updatedAt); state.value = value; rememberVersion(state, value); }
 }
 export function versionedSource<T extends Persisted>(kind: string, value: T): T {
   const owner = (value as Snapshot)[ownerKey]; if (owner !== undefined) assertWorkspaceGeneration(owner);
@@ -92,7 +96,7 @@ export function queueWrite<T extends Persisted>(kind: string, id: string, signat
     if (state.error) throw state.error;
     try {
       const saved = await job.send(state.value); assertWorkspaceGeneration(state.generation); token(saved.updatedAt);
-      state.value = saved; state.history.set(saved.updatedAt, saved); state.pending = state.pending.filter(value => value !== job);
+      state.value = saved; rememberVersion(state, saved); state.pending = state.pending.filter(value => value !== job);
       return renderSnapshot(saved as T);
     } catch (error) { state.error = error; throw error; }
   });
@@ -120,7 +124,7 @@ export async function retryEntityWrites(): Promise<void> {
     const fresh = await state.read(); assertWorkspaceGeneration(state.generation); token(fresh.updatedAt); state.value = fresh; state.error = null;
     while (state.pending.length) {
       const next = state.pending[0];
-      try { assertWorkspaceGeneration(state.generation); const saved = await next.send(state.value); assertWorkspaceGeneration(state.generation); token(saved.updatedAt); state.value = saved; state.history.set(saved.updatedAt, saved); state.pending.shift(); }
+      try { assertWorkspaceGeneration(state.generation); const saved = await next.send(state.value); assertWorkspaceGeneration(state.generation); token(saved.updatedAt); state.value = saved; rememberVersion(state, saved); state.pending.shift(); }
       catch (error) { state.error = error; throw error; }
     }
   }

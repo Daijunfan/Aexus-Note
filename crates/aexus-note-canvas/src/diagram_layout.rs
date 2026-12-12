@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use unicode_segmentation::UnicodeSegmentation;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Rect {
     x: f64,
     y: f64,
@@ -26,10 +26,6 @@ impl Rect {
 
     fn json(self) -> Value {
         json!({"x":self.x,"y":self.y,"width":self.width,"height":self.height})
-    }
-
-    fn offset(self, x: f64, y: f64) -> Self {
-        Self { x: self.x + x, y: self.y + y, ..self }
     }
 }
 
@@ -63,7 +59,7 @@ impl Item {
     }
 
     fn output(mut self) -> Value {
-        if let Some(frame) = self.frame {
+        if let Some(frame) = self.frame.filter(|frame| Rect::read(&self.raw["frame"]) != Some(*frame)) {
             self.raw["frame"] = frame.json();
         }
         self.raw
@@ -71,6 +67,27 @@ impl Item {
 
     fn width(&self) -> f64 {
         (text(&self.raw, "title").unwrap_or("").graphemes(true).count() as f64 * 9.0 + 48.0).clamp(140.0, 260.0)
+    }
+
+    // The pure Rust compiler has no browser font metrics. Estimate the wrapped
+    // card label in ems, keeping the existing inset for a normal single line.
+    fn title_inset(&self, width: f64) -> f64 {
+        let Some(title) = text(&self.raw,"title").filter(|s| !s.is_empty()) else { return 44.0; };
+        let style = text(&self.raw,"styleRaw").unwrap_or("");
+        let metric = |key: &str, fallback| style.split(';').find_map(|part| part.strip_prefix(key)?.parse::<f64>().ok()).unwrap_or(fallback);
+        let font = metric("fontSize=",13.0).max(1.0);
+        let spacing = metric("spacing=",8.0);
+        let capacity = ((width - 2.0 * spacing) / font).max(1.0);
+        let mut lines = 1.0;
+        let mut used = 0.0;
+        for word in title.split_whitespace() {
+            let length: f64 = word.graphemes(true).map(|ch| if ch.is_ascii() { 0.56 } else { 1.0 }).sum();
+            if used > 0.0 && used + length > capacity { lines += 1.0; used = 0.0; }
+            let extra = (length / capacity).ceil() - 1.0;
+            lines += extra;
+            used += length - extra * capacity + 0.3;
+        }
+        (lines * font * 1.3 + spacing + 12.0).ceil().max(44.0)
     }
 
     fn diamond(&self) -> bool {
@@ -96,32 +113,44 @@ fn flattened(nodes: &[Value]) -> Result<Vec<Value>, String> {
     Ok(output)
 }
 
-pub(super) fn ordered_groups(groups: &[Item]) -> Vec<usize> {
-    let mut by_id = HashMap::new();
-    for (index, group) in groups.iter().enumerate() {
-        by_id.entry(group.id.as_str()).or_insert(index);
-    }
-    let mut visited = HashSet::new();
-    let mut result = Vec::new();
-    for index in 0..groups.len() {
-        let mut path = Vec::new();
-        let mut active = HashSet::new();
+/// Parent references in Draw.io may point forward in the flat cell list.
+pub(crate) fn parent_order<'a>(items: impl Iterator<Item = (&'a str, Option<&'a str>)>) -> Vec<usize> {
+    let items: Vec<_> = items.collect();
+    let indices: HashMap<_,_> = items.iter().enumerate().map(|(index, (id, _))| (*id, index)).collect();
+    let mut visited = vec![false; items.len()];
+    let mut result = Vec::with_capacity(items.len());
+    for index in 0..items.len() {
+        let start = result.len();
         let mut next = Some(index);
-        while let Some(index) = next {
-            let id = groups[index].id.as_str();
-            if visited.contains(id) || !active.insert(id) {
-                break;
-            }
-            path.push(index);
-            next = groups[index].parent.as_deref().and_then(|parent| by_id.get(parent).copied());
+        while let Some(i) = next {
+            if visited[i] { break; }
+            visited[i] = true;
+            result.push(i);
+            next = items[i].1.and_then(|parent| indices.get(parent).copied());
         }
-        for index in path.into_iter().rev() {
-            if visited.insert(groups[index].id.as_str()) {
-                result.push(index);
-            }
-        }
+        result[start..].reverse();
     }
     result
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Vertex<'a> {
+    pub raw: &'a Value,
+    pub id: &'a str,
+    pub parent: Option<&'a str>,
+    pub group: bool,
+}
+
+pub(crate) fn vertices<'a>(document: &'a Value, page: &str, first: &str) -> Vec<Vertex<'a>> {
+    let mut items = Vec::new();
+    for (field, parent, group) in [("groups", "parentGroupId", true), ("nodes", "parentId", false)] {
+        for raw in document[field].as_array().into_iter().flatten() {
+            if text(raw, "pageId").unwrap_or(first) == page {
+                items.push(Vertex { raw, id: text(raw,"id").unwrap_or(""), parent: text(raw,parent), group });
+            }
+        }
+    }
+    parent_order(items.iter().map(|item| (item.id, item.parent))).into_iter().map(|i| items[i]).collect()
 }
 
 pub(crate) fn resolve(document: &Value) -> Result<Value, String> {

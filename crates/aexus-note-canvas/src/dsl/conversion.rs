@@ -143,6 +143,7 @@ fn mindmap(document: Document) -> Document {
         }
     }
     let nodes: Vec<Node> = flat.iter().cloned().map(|mut node| {
+        if node.title.is_empty() { node.title.clone_from(&node.id); }
         node.parent_id = if node.id == root.id { None } else { parents.get(&node.id).cloned() };
         node.frame = None;
         node.style_raw = None;
@@ -158,11 +159,13 @@ fn mindmap(document: Document) -> Document {
     }).cloned().map(|mut edge| {
         edge.is_dashed = true;
         edge.page_id = None;
+        edge.parent_id = None;
         edge.cell_id = None;
         edge
     }).collect();
     let group_parents: HashMap<&str, Option<&str>> = document.groups.iter()
-        .map(|group| (group.id.as_str(), group.parent_group_id.as_deref())).collect();
+        .map(|group| (group.id.as_str(), group.parent_group_id.as_deref()))
+        .chain(flat.iter().map(|node| (node.id.as_str(), node.parent_id.as_deref()))).collect();
     let mut boundary_ids = HashSet::new();
     let mut boundaries = Vec::new();
     for group in &document.groups {

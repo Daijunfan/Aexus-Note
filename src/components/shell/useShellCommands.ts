@@ -16,7 +16,7 @@ export function useShellCommands(handlers: Record<string, ShellCommand>, onError
   const names = Object.keys(handlers).sort().join('|');
   useEffect(() => {
     const releases = names.split('|').filter(Boolean).map((id) => registerWorkspaceCommand(id, () => {
-      const dialog = document.querySelector('[role="dialog"][aria-modal="true"]');
+      const dialog = document.querySelector('[aria-modal="true"]');
       if (dialog && !(isWorkspaceOverlay(dialog) && overlayCommands.has(id))) {
         if (id === 'edit.undo' || id === 'edit.redo') { document.execCommand(id === 'edit.undo' ? 'undo' : 'redo'); return true; }
         return true;
@@ -45,7 +45,7 @@ export function useShellCommands(handlers: Record<string, ShellCommand>, onError
         event.preventDefault(); run(zoom); return;
       }
       if (desktop || event.repeat) return;
-      const dialog = document.querySelector('[role="dialog"][aria-modal="true"]');
+      const dialog = document.querySelector('[aria-modal="true"]');
       if (dialog) {
         if (!isWorkspaceOverlay(dialog) || !primaryKey(event) || event.altKey || (isMac() && event.ctrlKey)) return;
         const id = event.shiftKey ? key === 'f' && 'edit.searchEverything'

@@ -242,7 +242,7 @@ export function TableView(props: DatabaseViewProps & { summaries?: Record<string
     </div>) : <>
       {!items.length && <p className="ax-table-empty">{t('暂无匹配的数据库记录。可在下方新建记录或调整筛选条件。', 'No matching database records. Add a record below or adjust active filters.')}</p>}
       {items.map(renderRow)}
-      <TableCreator onCreate={onCreate} onError={onError} />
+      <GroupCreator onCreate={onCreate} onError={onError} />
     </>}
     <div className="ax-table-footer" role="row" style={rowStyle}>
       {footer('builtin:isCompleted', 'checked_percent', completed)}{footer('builtin:title', 'count', title)}
@@ -253,21 +253,6 @@ export function TableView(props: DatabaseViewProps & { summaries?: Record<string
       {rollups.map(rollup => footer('rollup:' + rollup.id, 'none', rollup.name))}
     </div>
   </div></div>;
-}
-
-function TableCreator({ onCreate, onError }: Pick<DatabaseViewProps, 'onCreate' | 'onError'>) {
-  const [newTitle, setNewTitle] = useState('');
-  return <form className="ax-table-creator" onSubmit={event => {
-    event.preventDefault();
-    if (!newTitle.trim()) return;
-    const submitted = newTitle;
-    void onCreate({ title: submitted.trim() }).then(created => {
-      if (created) setNewTitle(current => current === submitted ? '' : current);
-    }).catch(onError);
-  }}>
-    <Plus size={12} strokeWidth={2.6} /><input placeholder={t('新建记录…', 'New row…')} value={newTitle}
-      onChange={event => setNewTitle(event.target.value)} aria-label={t('新记录标题', 'New record title')} />
-  </form>;
 }
 
 export function GroupHeader({ group, config, onConfig, onError }: {
@@ -282,15 +267,19 @@ export function GroupHeader({ group, config, onConfig, onError }: {
     {group.items.length > 0 && <span className="ax-muted">{t('已完成 ', '')}{percent}{t('%', '% done')}</span>}</button>;
 }
 
-export function GroupCreator({ group, onCreate, onError }: { group: ItemGroup; onCreate: DatabaseViewProps['onCreate']; onError: DatabaseViewProps['onError'] }) {
+export function GroupCreator({ group, onCreate, onError }: { group?: ItemGroup; onCreate: DatabaseViewProps['onCreate']; onError: DatabaseViewProps['onError'] }) {
   const [title, setTitle] = useState('');
   return <form className="ax-table-creator" onSubmit={event => {
     event.preventDefault();
     if (!title.trim()) return;
-    void onCreate({ ...group.defaults, title: title.trim() }).then(created => {
-      if (created) setTitle(current => current === title ? '' : current);
-    }).catch(onError);
+    setTitle('');
+    void onCreate({ ...group?.defaults, title: title.trim() }).catch(error => {
+      setTitle(current => current || title);
+      onError(error);
+    });
   }}>
-    <Plus size={12} /><input value={title} onChange={event => setTitle(event.target.value)} placeholder={t('在「' + group.title + '」中新建…', 'New in ' + group.title + '…')} />
+    <Plus size={12} strokeWidth={2.6} /><input value={title} onChange={event => setTitle(event.target.value)}
+      aria-label={group ? undefined : t('新记录标题', 'New record title')}
+      placeholder={group ? t('在「' + group.title + '」中新建…', 'New in ' + group.title + '…') : t('新建记录…', 'New row…')} />
   </form>;
 }

@@ -100,27 +100,32 @@ pub(crate) fn summary(conn: &Connection, id: &str) -> Result<Value> {
         .optional()?.ok_or_else(|| Error::Message(format!("Note not found: {id}")))
 }
 
+const CONTENT_COLUMNS: &str = ",n.document_json,n.plain_text";
+
 pub(crate) fn load(conn: &Connection, id: &str) -> Result<Value> {
-    let result = conn.prepare_cached(
-        &format!("SELECT {SUMMARY_COLUMNS},n.document_json,n.plain_text FROM notes n WHERE n.id=?")
-    )?.query_row(
-        [id],
-        |row| Ok((summary_from_row(row)?, blob_column(row, 25)?, row.get::<_,String>(26)?)),
-    ).optional()?.ok_or_else(|| Error::Message(format!("Note not found: {id}")))?;
-    let (mut note, bytes, plain_text) = result;
+    let mut statement = conn.prepare_cached(
+        &format!("SELECT {SUMMARY_COLUMNS}{CONTENT_COLUMNS} FROM notes n WHERE n.id=?")
+    )?;
+    let mut rows = statement.query([id])?;
+    let row = rows.next()?.ok_or_else(|| Error::Message(format!("Note not found: {id}")))?;
+    with_content(row, summary_from_row(row)?)
+}
+
+fn with_content(row: &Row<'_>, mut note: Value) -> Result<Value> {
     if note["isLocked"].as_bool() == Some(true) {
         note["document"] = json!({"schemaVersion":1,"segments":[]});
         note["plainText"] = json!("");
         note["isUnlocked"] = json!(false);
     } else {
-        let doc = match bytes {
+        let id = note["id"].as_str().unwrap_or_default();
+        let doc = match blob_column(row, 25)? {
             Some(data) if !data.is_empty() => serde_json::from_slice::<Value>(&data)
                 .map_err(|e| Error::Message(format!("Corrupted document for note {id}: {e}")))?,
             _ => document::from_text(""),
         };
         document::validate(&doc)?;
         note["document"] = doc;
-        note["plainText"] = json!(plain_text);
+        note["plainText"] = Value::String(row.get(26)?);
     }
     Ok(note)
 }
@@ -151,6 +156,10 @@ fn sidebar_from_row(row: &Row<'_>) -> rusqlite::Result<Value> {
 }
 
 pub(crate) fn list(conn: &Connection, p: &Value) -> Result<Value> {
+    list_rows(conn, p, false)
+}
+
+pub(crate) fn list_rows(conn: &Connection, p: &Value, cli: bool) -> Result<Value> {
     let mut clauses = Vec::new();
     let mut values = Vec::<SqlValue>::new();
     if bool_or(p, "deletedOnly", false) {
@@ -165,6 +174,10 @@ pub(crate) fn list(conn: &Connection, p: &Value) -> Result<Value> {
     if let Some(id) = optional_str(p, "matchingId") {
         clauses.push("UPPER(n.id)=UPPER(?)");
         values.push(id.to_owned().into());
+    }
+    if let Some(ids) = p.get("matchingIds").and_then(Value::as_array) {
+        clauses.push("UPPER(n.id) IN (SELECT UPPER(value) FROM json_each(?))");
+        values.push(serde_json::to_string(ids)?.into());
     }
     for (key, column) in [("isPinned", "n.is_pinned=?"), ("isQuickNote", "n.is_quick_note=?"), ("isLocked", "n.is_locked=?")] {
         if let Some(flag) = p.get(key).and_then(Value::as_bool) {
@@ -193,28 +206,42 @@ pub(crate) fn list(conn: &Connection, p: &Value) -> Result<Value> {
     let title_sort = sort == "title" && !bool_or(p, "deletedOnly", false);
     let sidebar = optional_str(p,"projection") == Some("sidebar");
     let columns = if sidebar { SIDEBAR_COLUMNS } else { SUMMARY_COLUMNS };
-    let mut sql = format!("SELECT {columns} FROM notes n WHERE {predicate} ORDER BY {order}");
-    if !title_sort && (limit != u64::MAX || offset != 0) {
+    // The public CLI exports whole documents, but never the editor's link or
+    // unlock state. Keep RPC and desktop list projections summary-only.
+    let documents = cli && p["projection"] == "documents";
+    let content = if documents { CONTENT_COLUMNS } else { "" };
+    let tag = if cli { optional_str(p,"exactTag") } else { None };
+    let mut sql = format!("SELECT {columns}{content} FROM notes n WHERE {predicate} ORDER BY {order}");
+    if !title_sort && tag.is_none() && (limit != u64::MAX || offset != 0) {
         // All filtering is in SQL. SQLite uses a negative LIMIT for no cap.
         sql.push_str(" LIMIT ? OFFSET ?");
         values.push(SqlValue::Integer(i64::try_from(limit).unwrap_or(-1)));
         values.push(SqlValue::Integer(i64::try_from(offset).unwrap_or(i64::MAX)));
     }
     let mut statement = conn.prepare_cached(&sql)?;
-    let rows = statement.query_map(params_from_iter(values), |row| {
-        if sidebar { sidebar_from_row(row) } else { summary_from_row(row) }
-    })?;
-    let mut notes = rows.collect::<rusqlite::Result<Vec<_>>>()?;
-    if !title_sort { return Ok(Value::Array(notes)); }
+    let mut rows = statement.query(params_from_iter(values))?;
+    let mut notes = Vec::new();
+    while let Some(row) = rows.next()? {
+        let note = if sidebar { sidebar_from_row(row)? } else { summary_from_row(row)? };
+        if let Some(tag) = tag {
+            if !note["tags"].as_array().into_iter().flatten().any(|t|t.as_str().is_some_and(|t|t.eq_ignore_ascii_case(tag))) {
+                continue;
+            }
+        }
+        notes.push(if documents { with_content(row, note)? } else { note });
+    }
+    if !title_sort && tag.is_none() { return Ok(Value::Array(notes)); }
 
     // SQLite NOCASE does not implement our Unicode folding. Fold once per
     // row and apply pagination after the stable, pinned-first title sort.
     let unpinned = |note: &Value| note["isPinned"].as_bool() != Some(true);
     let title = |note: &Value| crate::search::fold(note["title"].as_str().unwrap_or(""));
-    if ascending {
-        notes.sort_by_cached_key(|note| (unpinned(note), title(note)));
-    } else {
-        notes.sort_by_cached_key(|note| (unpinned(note), std::cmp::Reverse(title(note))));
+    if title_sort {
+        if ascending {
+            notes.sort_by_cached_key(|note| (unpinned(note), title(note)));
+        } else {
+            notes.sort_by_cached_key(|note| (unpinned(note), std::cmp::Reverse(title(note))));
+        }
     }
     let offset = usize::try_from(offset).unwrap_or(usize::MAX);
     let limit = usize::try_from(limit).unwrap_or(usize::MAX);

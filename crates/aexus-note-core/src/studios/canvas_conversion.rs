@@ -10,7 +10,8 @@ fn export(conn:&Connection,p:&Value)->Result<Value>{
         "xml"|"drawio"=>util::required_str(&diagram,"xmlContent")?.to_owned(),
         "json"=>serde_json::to_string_pretty(&diagram)?,
         "dsl"|"svg"=>{
-            let document=super::pure("canvas.xml.decode",json!({"xml":diagram["xmlContent"]}))?;
+            let mut document=super::pure("canvas.xml.decode",json!({"xml":diagram["xmlContent"]}))?;
+            document["title"]=diagram["title"].clone();
             let result=super::pure(if format=="svg"{"canvas.dsl.svg"}else{"canvas.dsl.format"},json!({"document":document}))?;
             util::required_str(&result,format)?.to_owned()
         }

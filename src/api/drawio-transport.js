@@ -59,7 +59,7 @@
   var identifierPattern = /^(?:(?:aexus-note|note|aexus-folder|folder):)?[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
 
   function isTextInput(element) {
-    if (!element || element.nodeType !== 1) return false;
+    if (!element || element.nodeType !== 1 || element.classList.contains('mxTypingShim')) return false;
     var tag = String(element.tagName || '').toUpperCase();
     if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
     if (tag === 'INPUT') {

@@ -18,7 +18,7 @@ interface PadMenuProps {
 }
 
 /** Arrowless, viewport-clamped menu matching WorkspaceDropdownKit. */
-export function PadMenu({ title, label, children, width = 248, maxHeight: heightLimit = 560, className = '', disabled, contextPoint, onPresent, mode = 'menu' }: PadMenuProps) {
+export function PadMenu({ title, label, children, width = 248, maxHeight: heightLimit, className = '', disabled, contextPoint, onPresent, mode = 'menu' }: PadMenuProps) {
   const isPadActive = useWorkspaceStore((state) => state.section === 'pad');
   const [open, setOpen] = useState(false);
   const [point, setPoint] = useState<{x: number; y: number} | null>(null);
@@ -40,7 +40,7 @@ export function PadMenu({ title, label, children, width = 248, maxHeight: height
       const vw = viewport?.width ?? window.innerWidth;
       const vh = viewport?.height ?? window.innerHeight;
       const menuWidth = Math.min(width, vw - 16);
-      const maxHeight = Math.min(heightLimit, Math.max(100, vh - 56));
+      const maxHeight = Math.min(heightLimit ?? (mode === 'popover' ? 680 : 560), Math.max(100, vh - 56));
       const menuHeight = Math.min(element.scrollHeight, maxHeight);
       const below = vh - anchor.bottom - 12;
       const top = below >= menuHeight || below >= anchor.top - 12
@@ -66,7 +66,7 @@ export function PadMenu({ title, label, children, width = 248, maxHeight: height
       observer.disconnect(); cancelAnimationFrame(frame);
       if (placement !== null) cancelAnimationFrame(placement);
     };
-  }, [open, width, heightLimit, point]);
+  }, [open, width, heightLimit, mode, point]);
 
   useEffect(() => {
     if (!open) return;

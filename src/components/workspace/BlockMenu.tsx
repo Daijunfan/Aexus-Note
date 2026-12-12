@@ -31,7 +31,7 @@ export function blockCommands(): BlockCommand[] {
     { type: 'callout', label: t('标注块', 'Callout'), description: t('带自定义图标与配色的高亮提示框', 'Highlighted box with custom icon & tint'), category: 'basic', aliases: 'callout tip info alert 提示 高亮框', icon: Lightbulb },
     { type: 'quote', label: t('引用', 'Quote'), description: t('引用或摘录内容 (>)', 'Editorial block quotation (>)'), category: 'basic', aliases: 'quote blockquote 引用', icon: Quote, badge: '>' },
     { type: 'divider', label: t('分割线', 'Divider'), description: t('插入简洁的水平分割线 (---)', 'Crisp horizontal rule (---)'), category: 'basic', aliases: 'divider hr line 分割线', icon: Minus, badge: '---' },
-    { type: 'simpleTable', label: t('简易表格', 'Table'), description: t('可编辑的行列表格（支持表头）', 'Editable simple table with header row'), category: 'basic', aliases: 'table grid rows columns 表格 简易表格', icon: Table2 },
+    { type: 'simpleTable', label: t('简易表格', 'Table'), description: t('可编辑的行列表格（支持表头）', 'Editable simple table with header row'), category: 'basic', aliases: 'table grid rows 表格 简易表格', icon: Table2 },
     { type: 'columnList', label: t('多栏布局', 'Columns'), description: t('并排的 2 栏或 3 栏布局', 'Side-by-side 2 or 3 column layout'), category: 'layout', aliases: 'columns 2col 3col split grid 分栏 两列 三列', icon: Columns3 },
     { type: 'inlineDatabase', label: t('内嵌数据库', 'Inline Database'), description: t('嵌入多视图表格 / 看板 / 时间线数据库', 'Embed a multi-view Table / Board / Timeline database'), category: 'database', aliases: 'database db table board kanban timeline 数据库 看板 表格', icon: Table2 },
     { type: 'subpageLink', label: t('子页面链接', 'Subpage Link'), description: t('新建或关联嵌套子页面', 'Create or link a nested child page'), category: 'embeds', aliases: 'page subpage child 子页面 页面', icon: FileText },

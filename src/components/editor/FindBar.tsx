@@ -8,7 +8,8 @@ import type { FindRange } from "./find";
 import { useLanguage } from "../common/useLanguage";
 
 interface Match extends FindRange { editor: Editor; id: string; index: number }
-export function FindBar({ editors, segments, focusRequest, readOnly, onClose }: {
+export function FindBar({ editors, segments, focusRequest, readOnly, onReplace, onClose }: {
+  onReplace: (edit: () => void) => void;
   editors: ReadonlyMap<string, Editor>; segments: readonly unknown[]; focusRequest: number; readOnly: boolean; onClose: () => void;
 }) {
   const t = useLanguage();
@@ -55,13 +56,25 @@ export function FindBar({ editors, segments, focusRequest, readOnly, onClose }: 
     if (readOnly || !matches.length) return;
     const chosen = all ? matches : current ? [current] : [];
     const groups = new Map<Editor, Match[]>();
-    for (const match of chosen) groups.set(match.editor, [...(groups.get(match.editor) ?? []), match]);
-    for (const [editor, ranges] of groups) {
-      if (!editor.isEditable || editor.isDestroyed || editor.view.composing) continue;
-      const tr = editor.state.tr;
-      for (const range of ranges.slice().sort((left, right) => right.from - left.from)) tr.insertText(replacement, range.from, range.to);
-      editor.view.dispatch(tr);
+    for (const match of chosen) {
+      const ranges = groups.get(match.editor);
+      if (ranges) ranges.push(match);
+      else groups.set(match.editor, [match]);
     }
+    onReplace(() => {
+      for (const [editor, ranges] of groups) {
+        if (editor.isDestroyed || !editor.isEditable || editor.view.composing) continue;
+        const tr = editor.state.tr;
+        for (const range of ranges.reverse()) tr.insertText(replacement, range.from, range.to);
+        editor.view.dispatch(tr);
+        if (!all) {
+          // Resume after the replacement, even if it contains the search term.
+          const end = current.from + replacement.length;
+          const before = findRanges(editor, query).filter(range => range.from < end).length;
+          setActive(selected - current.index + before);
+        }
+      }
+    });
   };
   const expanded = showReplace && !readOnly;
   return <div className="ax-editor-find-shell ax-editor-collapse" data-open={open} inert={!open} aria-hidden={!open}>
@@ -74,7 +87,7 @@ export function FindBar({ editors, segments, focusRequest, readOnly, onClose }: 
           <button className="ax-editor-find-toggle" type="button" disabled={readOnly} aria-label={t("展开/收起替换", "Toggle Replace")} aria-expanded={expanded}
             onClick={() => setShowReplace(value => !value)}><ChevronRight size={13} /></button>
           <div className="ax-editor-search-field"><Search size={13} /><input ref={input} value={query} placeholder={t("在笔记中查找…", "Find in note…")} aria-label={t("查找内容", "Find Text")}
-            onChange={event => setQuery(event.target.value)} onKeyDown={event => {
+            onChange={event => { setQuery(event.target.value); setActive(0); }} onKeyDown={event => {
               if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
               if (event.key === "Enter") { event.preventDefault(); move(event.shiftKey ? -1 : 1); }
             }} /><span className="ax-editor-find-count" aria-live="polite">{query && (matches.length

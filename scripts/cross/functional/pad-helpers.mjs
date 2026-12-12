@@ -13,7 +13,8 @@ export async function frameFor(page) {
 export async function padReady(t, page, title) {
   await page.locator('.pad-workspace-header h2', { hasText: title }).waitFor();
   await page.locator('.pad-loading-cover').waitFor({ state: 'hidden', timeout: Math.max(t.h.args.timeout, 30000) });
-  await t.until(() => page.getByRole('toolbar', { name: '画布工具', exact: true }).getByRole('button', { name: '圆角卡片', exact: true }).isEnabled(),
+  // The code split can move shape buttons into a menu. Select is present at every width.
+  await t.until(() => page.getByRole('toolbar', { name: '画布工具', exact: true }).getByRole('button', { name: '选择', exact: true }).isEnabled(),
     Boolean, 'Actual offline Draw.io frame never became interactive', Math.max(t.h.args.timeout, 30000));
   const frame = await frameFor(page), url = new URL(frame.url());
   t.assert(['127.0.0.1', 'localhost'].includes(url.hostname) && /drawio/i.test(url.pathname), 'Draw.io is not served from actual local offline resources');
@@ -85,7 +86,7 @@ export async function xmlFacts(page, xml) {
         const parent = cell.parentElement, wrapper = parent && !['root', 'mxGraphModel'].includes(parent.tagName) ? parent : null;
         const geometry = cell.querySelector('mxGeometry');
         return { id: wrapper?.getAttribute('id') || cell.getAttribute('id'), value: wrapper?.getAttribute('label') || cell.getAttribute('value') || '',
-          vertex: cell.getAttribute('vertex') === '1', edge: cell.getAttribute('edge') === '1', source: cell.getAttribute('source'), target: cell.getAttribute('target'),
+          parentId: cell.getAttribute('parent'), vertex: cell.getAttribute('vertex') === '1', edge: cell.getAttribute('edge') === '1', source: cell.getAttribute('source'), target: cell.getAttribute('target'),
           style: cell.getAttribute('style') || '', geometry: geometry ? Object.fromEntries([...geometry.attributes].map(attr => [attr.name, attr.value])) : null,
           wrapper: wrapper ? Object.fromEntries([...wrapper.attributes].map(attr => [attr.name, attr.value])) : null };
       });

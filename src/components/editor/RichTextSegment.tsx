@@ -3,8 +3,9 @@ import type { MouseEvent as ReactMouseEvent } from "react";
 import { EditorContent, useEditor } from "@tiptap/react";
 import { Extension } from "@tiptap/core";
 import type { Editor, JSONContent } from "@tiptap/core";
-import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
-import { Plugin, TextSelection } from "@tiptap/pm/state";
+import { Fragment, Slice, type Node as ProseMirrorNode } from "@tiptap/pm/model";
+import { Plugin, TextSelection, type Transaction } from "@tiptap/pm/state";
+import { AddMarkStep, RemoveMarkStep } from "@tiptap/pm/transform";
 import { CalendarClock, CheckCheck, Clipboard, Columns3, Copy, Link2, ListChecks, Mic, Minus, Paperclip, PenTool, Plus, Scissors, Sigma, Square, Table2, Trash2 } from "lucide-react";
 import { withWorkspaceWriteBarrier } from "../../store";
 import { canonicalEditorTextColor } from "../../styles/theme";
@@ -35,6 +36,11 @@ import type { SmartMenuItem } from "./SmartMenu";
 import type { EditorCommandName, JsonRecord, NoteEditorProps } from "./types";
 
 const CLIPBOARD_TYPE = "com.aexus.notes.paragraphs";
+function breaksHistory(tr: Transaction) {
+  return tr.getMeta(BREAK_HISTORY_META) === true ||
+    (tr.steps.length > 0 && tr.steps.every(step => step instanceof AddMarkStep || step instanceof RemoveMarkStep));
+}
+
 export interface SegmentFlushHandle {
   flush: () => boolean;
   discard: () => void;
@@ -59,6 +65,7 @@ export interface RichTextSegmentProps {
   onFlushRegister?: (id: string, handle: SegmentFlushHandle) => () => void;
   onCompositionSettled?: (committed: boolean) => void;
   onFocus: (id: string) => void;
+  onHistoryBoundary: () => void;
   onCommand: (command: EditorCommandName, value?: unknown, editor?: Editor) => void;
   onTask: (target: TaskTarget) => void;
   onOpenNote: NonNullable<NoteEditorProps["onOpenNote"]>;
@@ -146,6 +153,22 @@ function clipboardHtml(html: string) {
   return { paragraphs, formatted, plain: paragraphs.map(paragraphText).join("\n"), root: template.content };
 }
 
+function insertRichParagraphs(editor: Editor, content: JSONContent[], inline: boolean) {
+  const { schema, selection: { $from, $to }, tr } = editor.state;
+  if (content.length < 2 || !$from.depth || !$to.depth) {
+    editor.chain().insertContent(inline ? content[0]?.content ?? [] : content).setMeta(BREAK_HISTORY_META, true).run();
+    return;
+  }
+  // Join the clipboard edges to the existing prefix and suffix. Closed blocks
+  // would split both off into unwanted paragraphs and put the caret after them.
+  const keepStart = $from.parentOffset > 0 || (isList($from.parent.attrs.style) && content[0].attrs?.style === "body");
+  const start = keepStart ? $from.pos : $from.before();
+  const slice = new Slice(Fragment.fromJSON(schema, content), keepStart ? 1 : 0, 1);
+  tr.replace(start, $to.pos, slice);
+  tr.setSelection(TextSelection.create(tr.doc, start + slice.size));
+  editor.view.dispatch(tr.setMeta(BREAK_HISTORY_META, true).scrollIntoView());
+}
+
 function insertPlainMultiline(editor: Editor, plain: string) {
   if (!plain || editor.isDestroyed || !editor.isEditable || editor.view.composing) return;
   const { $from } = editor.state.selection;
@@ -216,8 +239,7 @@ export function RichTextSegment(props: RichTextSegmentProps) {
   const compositionTimer = useRef<number | null>(null);
   const compositionRaf = useRef<number | null>(null);
   const pendingBeforeSel = useRef<{ from: number; to: number } | null>(null);
-  const pendingPreBreak = useRef<{ doc: ProseMirrorNode; beforeSelection: { from: number; to: number } } | null>(null);
-  const lastSelection = useRef<{ from: number; to: number }>({ from: 1, to: 1 });
+  const typing = useRef<"insert" | "backspace" | "delete" | null>(null);
   const [trigger, setTrigger] = useState<SmartTrigger | null>(null);
   const [anchor, setAnchor] = useState<DOMRect | null>(null);
   const [selected, setSelected] = useState(0);
@@ -261,7 +283,7 @@ export function RichTextSegment(props: RichTextSegmentProps) {
     if (compositionTimer.current !== null) { window.clearTimeout(compositionTimer.current); compositionTimer.current = null; }
     if (compositionRaf.current !== null) { cancelAnimationFrame(compositionRaf.current); compositionRaf.current = null; }
     pendingBeforeSel.current = null;
-    pendingPreBreak.current = null;
+    typing.current = null;
   };
   const emitDoc = (pmDoc: ProseMirrorNode, breakHistory: boolean, beforeSelection: { from: number; to: number }): boolean => {
     if (lastEmittedPmDoc.current === pmDoc) return false;
@@ -277,16 +299,12 @@ export function RichTextSegment(props: RichTextSegmentProps) {
   const flushPendingEmit = (target?: Editor | null): boolean => {
     const instance = target ?? editorRef.current;
     if (!instance || instance.isDestroyed || instance.view.composing || !instance.isEditable) return false;
-    let emitted = false;
-    const pre = pendingPreBreak.current;
-    if (pre) {
-      pendingPreBreak.current = null;
-      emitted = emitDoc(pre.doc, false, pre.beforeSelection) || emitted;
-    }
-    if (pendingEmitTimer.current !== null || lastEmittedPmDoc.current !== instance.state.doc) {
-      emitted = emitDoc(instance.state.doc, false, pendingBeforeSel.current ?? preDocSelection.current) || emitted;
-    }
-    return emitted;
+    return emitDoc(instance.state.doc, false, pendingBeforeSel.current ?? preDocSelection.current);
+  };
+  const endTyping = (instance: Editor) => {
+    flushPendingEmit(instance);
+    typing.current = null;
+    latest.current.onHistoryBoundary();
   };
   const discardPendingEmit = (target?: Editor | null) => {
     clearPendingEmit();
@@ -298,15 +316,27 @@ export function RichTextSegment(props: RichTextSegmentProps) {
       lastProp.current = "";
     }
   };
-  const scheduleEmit = (editor: Editor, breakHistory = false) => {
-    if (editor.isDestroyed || editor.view.composing || !editor.isEditable) return;
-    if (breakHistory) {
-      const pre = pendingPreBreak.current;
-      pendingPreBreak.current = null;
-      if (pre) emitDoc(pre.doc, false, pre.beforeSelection);
-      emitDoc(editor.state.doc, true, preDocSelection.current);
+  const scheduleEmit = (editor: Editor, transaction: Transaction) => {
+    if (editor.isDestroyed || !editor.isEditable) return;
+    const before = preDocSelection.current;
+    if (editor.view.composing) {
+      pendingBeforeSel.current ??= before;
       return;
     }
+    const after = editor.state.selection.from;
+    const kind = breaksHistory(transaction) ? null : after > before.from ? "insert" : after < before.from ? "backspace" : "delete";
+    // A change of edit direction can occur before the 140 ms draft flush.
+    // Publish the previous document first, keeping repeated deletions together.
+    if (!kind || (typing.current && typing.current !== kind)) {
+      emitDoc(transaction.before, false, pendingBeforeSel.current ?? before);
+      latest.current.onHistoryBoundary();
+    }
+    typing.current = kind;
+    if (!kind) {
+      emitDoc(editor.state.doc, true, before);
+      return;
+    }
+    pendingBeforeSel.current ??= before;
     if (pendingEmitTimer.current !== null) window.clearTimeout(pendingEmitTimer.current);
     pendingEmitTimer.current = window.setTimeout(() => {
       pendingEmitTimer.current = null;
@@ -370,15 +400,7 @@ export function RichTextSegment(props: RichTextSegmentProps) {
               // Run-ID repair and math marks are appended to the original edit.
               // They see the post-edit selection and must not overwrite its undo anchor.
               if (tr.docChanged && !tr.getMeta("appendedTransaction")?.docChanged) {
-                const prevSel = { from: oldState.selection.from, to: oldState.selection.to };
-                if (tr.getMeta(BREAK_HISTORY_META) === true) {
-                  if ((pendingEmitTimer.current !== null || (lastEmittedPmDoc.current && lastEmittedPmDoc.current !== oldState.doc)) && !pendingPreBreak.current) {
-                    pendingPreBreak.current = { doc: oldState.doc, beforeSelection: pendingBeforeSel.current ?? prevSel };
-                  }
-                } else if (pendingBeforeSel.current === null) {
-                  pendingBeforeSel.current = prevSel;
-                }
-                preDocSelection.current = prevSel;
+                preDocSelection.current = { from: oldState.selection.from, to: oldState.selection.to };
               }
               return null;
             },
@@ -398,19 +420,26 @@ export function RichTextSegment(props: RichTextSegmentProps) {
     onMount: ({ editor: instance }) => {
       editorRef.current = instance;
       lastEmittedPmDoc.current = instance.state.doc;
-      const sel = { from: instance.state.selection.from, to: instance.state.selection.to };
-      lastSelection.current = sel;
-      preDocSelection.current = sel;
+      preDocSelection.current = { from: instance.state.selection.from, to: instance.state.selection.to };
     },
     onFocus: () => latest.current.onFocus(latest.current.segmentId),
     onBlur: () => { flushPendingEmit(); },
+    onTransaction: ({ editor: instance, transaction }) => {
+      // A format shortcut at a caret changes stored marks without moving it.
+      if (!transaction.docChanged && transaction.storedMarksSet && !applyingExternalRef.current && !instance.view.composing) {
+        endTyping(instance);
+      }
+    },
     onUpdate: ({ editor: instance, transaction }) => {
-      scheduleEmit(instance, transaction.getMeta(BREAK_HISTORY_META) === true);
-      lastSelection.current = { from: instance.state.selection.from, to: instance.state.selection.to };
+      scheduleEmit(instance, transaction);
       updateTrigger(instance, true);
     },
-    onSelectionUpdate: ({ editor: instance }) => {
-      lastSelection.current = { from: instance.state.selection.from, to: instance.state.selection.to };
+    onSelectionUpdate: ({ editor: instance, transaction }) => {
+      // Moving the caret or selecting text starts a new typing group. Otherwise
+      // Undo can erase both the prior typing and its replacement.
+      if (transaction.selectionSet && !transaction.docChanged && !applyingExternalRef.current && !instance.view.composing) {
+        endTyping(instance);
+      }
       updateTrigger(instance, false);
     },
     editorProps: {
@@ -488,7 +517,7 @@ export function RichTextSegment(props: RichTextSegmentProps) {
               } else {
                 const content = paragraphsToTipTap(paragraphs).content ?? [];
                 const inline = (Array.isArray(raw) || payload.isInlineFragment === true) && content.length === 1;
-                instance.chain().insertContent(inline ? content[0].content ?? [] : content).setMeta(BREAK_HISTORY_META, true).run();
+                insertRichParagraphs(instance, content, inline);
               }
               event.preventDefault(); return true;
             }
@@ -529,8 +558,7 @@ export function RichTextSegment(props: RichTextSegmentProps) {
           // Prefer the system text if layout, hidden nodes or unsupported markup would change it.
           if (parsed?.formatted && parsed.plain.replace(/\u00a0/g, " ") === plain.replace(/\u00a0/g, " ")) {
             const content = paragraphsToTipTap(parsed.paragraphs).content ?? [];
-            const fragment = content.length === 1 ? content[0].content ?? [] : content;
-            if (fragment.length) instance.chain().insertContent(fragment).setMeta(BREAK_HISTORY_META, true).run();
+            if (content.length) insertRichParagraphs(instance, content, content.length === 1);
             else insertPlainMultiline(instance, plain);
           } else insertPlainMultiline(instance, plain);
           event.preventDefault(); return true;
@@ -547,7 +575,7 @@ export function RichTextSegment(props: RichTextSegmentProps) {
           const single = !plain.includes("\n") && content.length === 1;
           const inline = single && text(record(paragraphs[0]).style) === "body";
           if (midSentence && !inline) insertPlainMultiline(instance, plain);
-          else instance.chain().insertContent(inline ? content[0].content ?? [] : content).setMeta(BREAK_HISTORY_META, true).run();
+          else insertRichParagraphs(instance, content, inline);
         }
         event.preventDefault(); return true;
       },
@@ -629,8 +657,6 @@ export function RichTextSegment(props: RichTextSegmentProps) {
     } finally {
       applyingExternalRef.current = false;
     }
-    pendingBeforeSel.current = null;
-    pendingPreBreak.current = null;
     preDocSelection.current = { from: editor.state.selection.from, to: editor.state.selection.to };
     lastEmittedPmDoc.current = editor.state.doc;
     lastEmittedParagraphs.current = props.paragraphs;

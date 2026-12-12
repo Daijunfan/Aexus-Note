@@ -297,4 +297,49 @@ export const mapCases = [
     const restored = await t.until(readBinding(nodes[1]), value => value?.mapNoteId === detached.mapNoteId, 'Undo did not restore the same detached note identity');
     t.evidence('node_context_bindings', { linked, detached, cleared, restored });
   }},
+  { id: 'G06', title: 'Map context position, repeated creation, rename keyboard focus and drag cancellation', async run(t) {
+    const { page, id, nodes } = await mapFixture(t);
+    const canvas = page.locator('.map-canvas');
+    const field = page.getByRole('textbox', { name: '节点标题', exact: true });
+    const view = await observedTransform(page, nodes[0]);
+    const point = { x: Math.round(view.canvas.width * 0.74), y: Math.round(view.canvas.height * 0.18) };
+    await t.action('Create a node at an off-center canvas context click', async () => {
+      await canvas.click({ button: 'right', position: point });
+      await page.locator('.map-popover').getByRole('button', { name: '新建节点', exact: true }).click();
+      await field.fill('At cursor'); await field.press('Enter');
+    });
+    const graph = await t.until(() => topology(t, id), value => value.nodes.some(node => node.title === 'At cursor'), 'Context node did not save');
+    const node = graph.nodes.find(value => value.title === 'At cursor');
+    const actual = await observedTransform(page, node);
+    t.assert(Math.abs(actual.left - point.x) < 2 && Math.abs(actual.top - point.y) < 2, 'Context menu ignored the pointer location');
+    await t.action('Reopen and cancel the node title, then abort an in-progress node drag', async () => {
+      await page.keyboard.press('F2'); await field.fill('Cancelled'); await field.press('Escape');
+      await field.waitFor({ state: 'hidden' });
+      t.assert(await canvas.evaluate(el => document.activeElement === el), 'Canvas did not recover focus after Escape');
+      const x = actual.canvas.x + actual.left, y = actual.canvas.y + actual.top;
+      await page.mouse.move(x,y); await page.mouse.down();
+      await page.mouse.move(x-96, y+80, { steps: 8 }); await page.keyboard.press('Escape'); await page.mouse.up();
+    });
+    await t.flush(page);
+    t.assert(same((await topology(t,id)).nodes, graph.nodes), 'Cancelled gesture or rename changed saved graph');
+    const reverted = await observedTransform(page, node);
+    t.assert(Math.abs(reverted.left - actual.left) < 1 && Math.abs(reverted.top - actual.top) < 1, 'Cancelled drag left a stale preview');
+    await t.action('Double-click empty space just under a card without overlapping it', async () => {
+      const card = await mapNode(page, nodes[0].id).boundingBox();
+      await page.mouse.dblclick(card.x + card.width / 2, card.y + card.height + 9);
+      await field.fill('Below'); await field.press('Enter');
+    });
+    await t.action('Create four more nodes with the toolbar and check they remain readable', async () => {
+      for (const title of ['One','Two','Three','Four']) {
+        await page.locator('.map-header').getByRole('button', { name: '新建节点', exact: true }).click();
+        await field.fill(title); await field.press('Enter');
+      }
+    });
+    const saved = await t.until(() => topology(t, id), value => value.nodes.length === 8 && value.nodes.some(node => node.title === 'Four'), 'Rapid node creation lost an edit');
+    const fresh = await reloadMap(t, id);
+    const boxes = await fresh.locator('.map-node').evaluateAll(cards => cards.map(el => el.getBoundingClientRect().toJSON()));
+    t.assert(boxes.every((box, i) => boxes.slice(i+1).every(other => box.right <= other.left || box.left >= other.right ||
+      box.bottom <= other.top || box.top >= other.bottom)), 'New nodes overlap after reload');
+    t.evidence('node_positions_after_reload', saved.nodes.map(({ title,x,y }) => ({title,x,y})));
+  }},
 ];

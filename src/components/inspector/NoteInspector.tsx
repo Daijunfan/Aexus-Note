@@ -1,3 +1,4 @@
+import { flushSync } from 'react-dom';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowDownLeft, ArrowUpRight, BarChart3, History, FileText, Tag, GitBranch, Layers, Link, ListTodo, ListTree, Lock, Network, RectangleVertical, Table2, Workflow, X } from 'lucide-react';
 import { DocRichtextSymbol } from '../sidebar/ui';
@@ -63,6 +64,7 @@ export function NoteInspector({ noteId, note: noteValue, document: liveDocument,
   };
   const navigate = async (id: string | null, kind: string, { eventName, detail, subId }: NavigationOptions = {}) => {
     await onBeforeMutation?.();
+    onClose?.();
     if (onOpenEntity && id) await onOpenEntity(id, kind, subId);
     else {
       const itemKind = kind === 'workspaceItem' || kind === 'item';
@@ -83,7 +85,7 @@ export function NoteInspector({ noteId, note: noteValue, document: liveDocument,
     if (eventName) requestAnimationFrame(() => window.dispatchEvent(new CustomEvent(eventName, { detail })));
   };
   const openNote = (id: string) => {
-    if (onOpenNote) onOpenNote(id);
+    if (onOpenNote) { onClose?.(); onOpenNote(id); }
     else void navigate(id, 'note').catch(report);
   };
   const openMap = () => {
@@ -150,7 +152,11 @@ export function NoteInspector({ noteId, note: noteValue, document: liveDocument,
     finally { if (mounted.current && currentId.current === sourceId) setCompiling(false); }
   };
   const scrollToHeading = (paragraphId: string) => {
-    window.dispatchEvent(new CustomEvent('aexus:editor-scroll', { detail: { noteId, paragraphId } }));
+    // The narrow drawer makes the underlying editor inert until this commit.
+    if (onClose) flushSync(onClose);
+    const handled = !window.dispatchEvent(new CustomEvent('aexus:editor-scroll', { cancelable: true, detail: { noteId, paragraphId } }));
+    // Gallery has no visible editor. Open the note at this heading through normal navigation.
+    if (!handled) void navigate(noteId, 'notes', { subId: paragraphId }).catch(report);
   };
   const noteRow = (item: RelatedNote, incoming: boolean) => <button className="ax-inspector-link-row"
     key={item.id} type="button" onClick={() => openNote(item.id)} title={item.contextSnippet || item.title}>
@@ -181,7 +187,7 @@ export function NoteInspector({ noteId, note: noteValue, document: liveDocument,
       <InspectorSection title={t('大纲', 'Outline')} icon={ListTree}>
         {headings.length === 0 ? <p className="ax-inspector-empty">{t('暂无标题大纲', 'No headings yet')}</p>
           : <div className="ax-inspector-outline">{headings.map((heading) => <button type="button" key={heading.id}
-            className={`ax-inspector-heading-row${heading.level === 0 ? ' is-title' : ''}`}
+            className={`ax-inspector-heading-row${heading.level === 0 ? ' is-title' : ''}`} title={heading.text}
             style={{ paddingLeft: `${Math.min(heading.level, 3) * 10}px` }} onClick={() => scrollToHeading(heading.id)}>
             <span className="ax-inspector-heading-dot" /><span>{heading.text}</span>
           </button>)}</div>}

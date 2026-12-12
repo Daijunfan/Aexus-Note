@@ -24,6 +24,19 @@ async function addShape(t, page, kind = '圆角卡片') {
     await menu.getByRole('menuitem', { name: kind, exact: true }).click();
   });
 }
+async function point(p, name) {
+  const label = (await frameFor(p)).locator('.geDiagramContainer').getByText(name, { exact: true }).first();
+  await label.waitFor({ state: 'visible' });
+  const b = await label.boundingBox();
+  return { x: b.x + b.width / 2, y: b.y + b.height / 2 };
+}
+async function drag(p, name, target) {
+  const origin = await point(p, name);
+  await p.mouse.move(origin.x, origin.y);
+  await p.mouse.down();
+  try { await p.mouse.move(target.x, target.y, { steps: 18 }); }
+  finally { await p.mouse.up(); }
+}
 export const padCases = [
   { id: 'P01', title: 'Blank Pad quick start, real Draw.io insert, XML snapshot and DSL projection', async run(t) {
     const { page, id, value } = await newPad(t);
@@ -90,8 +103,15 @@ export const padCases = [
     const { page, id } = await newPad(t);
     await applyDSL(t, page, source(t)); await t.flush(page);
     const before = await t.until(() => canvas(t, id), value => value.nodeCount === 2, 'Valid DSL prerequisite did not persist');
-    const editor = await codePanel(t, page), valid = await editor.inputValue();
-    await t.action('Type genuinely invalid DSL into actual source editor', () => editor.fill('aexus-canvas v1\nkind: diagram\npage broken "Broken" {\n  node n "unterminated'));
+    const editor = await codePanel(t, page);
+    // The first save completes before the iframe finishes mounting the applied graph.
+    const valid = await t.until(() => editor.inputValue(), s => s.includes('style:') && s.includes('Alpha'),
+      'The applied source never returned from the XML projection');
+    await t.action('Type genuinely invalid DSL into actual source editor', async () => {
+      const invalid = 'aexus-canvas v1\nkind: diagram\npage broken "Broken" {\n  node n "unterminated';
+      await editor.fill(invalid);
+      t.assert(await editor.inputValue() === invalid, 'The editor lost the invalid text before validation');
+    });
     await page.locator('.pad-code-diagnostics button.error').first().waitFor();
     const diagnostics = await page.locator('.pad-code-diagnostics').innerText();
     t.assert(/\d+:\d+/.test(diagnostics), 'Actual invalid DSL diagnostics lack line and column');
@@ -322,7 +342,8 @@ export const padCases = [
     const library = page.locator('.pad-library');
     const rename = async value => {
       const field = library.getByRole('textbox', { name: '名称' });
-      await field.fill(value);
+      await t.until(() => field.evaluate(el => el === document.activeElement), Boolean, 'Creating a Pad did not focus the name');
+      await page.keyboard.type(value);
       t.assert(await field.inputValue() === value, 'Pad initialization interrupted the inline edit');
       await field.press('Enter'); await field.waitFor({ state: 'hidden' });
     };
@@ -349,5 +370,211 @@ export const padCases = [
     const bindings = await t.rpc('canvas.binding.list', { diagramId: compiled });
     t.assert(bindings.some(value => value.noteId === note.id), 'New Pad did not preserve its source note binding');
     t.evidence('pad_sidebar', { folder: folder.id, created: created.id, compiled });
+  }},
+  { id: 'P09', title: 'Nest cards by dragging, undo, move with their parent and detach after reopening', async run(t) {
+    const header = 'Research meeting and review of December 2026 dependencies';
+    const cell = (id, x, style, y = 70) => '<mxCell id="' + id + '" vertex="1" parent="1" value="' + (id === 'Parent' ? header : id) + '" style="' + style +
+      'whiteSpace=wrap;html=1;"><mxGeometry x="' + x + '" y="' + y + '" width="168" height="62" as="geometry"/></mxCell>';
+    const xmlContent = '<mxfile><diagram id="sheet" name="Sheet A"><mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/>' +
+      cell('Parent', 40, 'rounded=1;spacing=8;fontSize=13;') + cell('Child', 300, 'rounded=1;') + cell('Fixed', 560, 'container=0;') +
+      cell('Second', 300, 'rounded=1;', 225) + cell('Third', 560, 'rounded=1;', 225) +
+      '</root></mxGraphModel></diagram></mxfile>';
+    const { id } = await t.rpc('canvas.create', { title: t.prefix, xmlContent, autoBindNewNodes: false });
+    const page = await reloadPad(t, id);
+    const read = async (p, parentId) => {
+      await t.flush(p);
+      const data = await canvas(t, id);
+      const cells = vertices(await xmlFacts(p, data.xmlContent));
+      const node = key => cells.find(c => c.id === key);
+      t.assert(cells.length === 5 && node('Child')?.parentId === parentId, 'Unexpected stored parent, expected ' + parentId);
+      return { child: node('Child'), parent: node('Parent'), cells };
+    };
+    const history = async name => {
+      await t.clickVisibleCenter(page, page.getByRole('button', { name: '更多节点流图操作', exact: true }));
+      await t.clickVisibleCenter(page, page.getByRole('menuitem', { name: new RegExp('^' + name) }));
+    };
+    await t.action('Drop one equal-size card into another using the actual iframe', async () => {
+      await drag(page, 'Child', await point(page, header));
+      const { parent, child } = await read(page, 'Parent');
+      const a = parent.geometry, b = child.geometry;
+      t.assert(/container=1/.test(parent.style) && +b.y > 0 && +b.y + +b.height <= +a.height && +b.x + +b.width <= +a.width,
+        'Parent title or child is clipped');
+      const titleVisible = await (await frameFor(page)).evaluate(() => {
+        const g = window.AexusDrawioBridge.ui.editor.graph;
+        const title = g.view.getState(g.model.getCell('Parent')).text.boundingBox;
+        return title.y + title.height <= g.view.getState(g.model.getCell('Child')).y;
+      });
+      t.assert(titleVisible, 'Wrapped parent title hidden by a nested card');
+      await history('撤销');
+      t.assert(!/container=1/.test((await read(page, '1')).parent.style), 'Undo left the container conversion behind');
+      await history('重做');
+      await read(page, 'Parent');
+    });
+    const fresh = await reloadPad(t, id);
+    await t.action('Drop two more siblings onto the title without burying existing cards', async () => {
+      for (const name of ['Second', 'Third']) await drag(fresh, name, await point(fresh, header));
+      const { cells, parent } = await read(fresh, 'Parent');
+      const rows = cells.filter(c => c.parentId === 'Parent').map(c => c.geometry).sort((a, b) => a.y - b.y);
+      t.assert(rows.length === 3 && rows.every((row, i) => +row.y >= (i ? +rows[i-1].y + +rows[i-1].height : 24) &&
+        +row.y + +row.height <= +parent.geometry.height), 'Nested siblings overlap or cover their parent title');
+      await t.capture(fresh, 'siblings');
+    });
+    const origin = await point(fresh, header), nested = await point(fresh, 'Child');
+    await drag(fresh, header, { x: origin.x + 55, y: origin.y - 60 });
+    await read(fresh, 'Parent');
+    const moved = await point(fresh, 'Child'), owner = await point(fresh, header);
+    t.assert(Math.abs(moved.x - nested.x) > 20 && Math.abs((moved.x - nested.x) - (owner.x - origin.x)) < 2,
+      'Child did not travel with its parent');
+    await fresh.mouse.click(owner.x + 260, owner.y - 40);
+    await drag(fresh, 'Child', await point(fresh, 'Fixed'));
+    await read(fresh, '1');
+    const code = await codePanel(t, fresh);
+    t.assert((await code.inputValue()).includes('title: "' + t.prefix + '"'), 'Opening code substituted the page name for the Pad title');
+  }},
+  { id: 'P10', title: 'Retain unapplied code per Pad through close and navigation without writing invalid XML', async run(t) {
+    const { page, id } = await newPad(t);
+    const xml = (await canvas(t, id)).xmlContent;
+    const editor = await codePanel(t, page);
+    const draft = (await editor.inputValue()) + '\nunfinished ' + t.prefix;
+    await editor.fill(draft);
+    await t.clickVisibleCenter(page, page.getByRole('button', { name: '关闭代码', exact: true }));
+    t.assert(await (await codePanel(t, page)).inputValue() === draft, 'Closing the panel dropped unsaved code');
+    const other = await t.rpc('canvas.create', { title: t.prefix + '-other' });
+    await t.navigate(page, 'pad', other.id); await padReady(t, page, other.title);
+    await t.until(() => editor.inputValue(), s => s.includes(other.title) && !s.includes('unfinished'), 'Draft leaked to another Pad');
+    await t.navigate(page, 'pad', id); await padReady(t, page, t.prefix);
+    t.assert(await editor.inputValue() === draft, 'Returning lost the unfinished draft');
+    t.assert((await canvas(t, id)).xmlContent === xml, 'Unapplied code wrote XML');
+  }},
+  { id: 'P11', title: 'Select, detach and explicitly unbind a nested legacy Note without touching its body', async run(t) {
+    const note = await t.rpc('note.create', { text: 'Owner\n' + t.prefix });
+    const xmlContent = '<mxfile><diagram id="sheet" name="Sheet"><mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/>' +
+      '<mxCell id="host" vertex="1" parent="1" value="Host" style="container=1;rounded=1;verticalAlign=top;"><mxGeometry x="100" y="120" width="340" height="180" as="geometry"/></mxCell>' +
+      '<mxCell id="nested" vertex="1" parent="host" value="Owner" aexusNoteId="' + note.id +
+      '" aexusNoteTitle="Owner" aexusLinkedNoteTitle="Owner" data-aexus-note-title="Owner" style="rounded=1;strokeWidth=1.6;"><mxGeometry x="30" y="60" width="160" height="52" as="geometry"/></mxCell></root></mxGraphModel></diagram></mxfile>';
+    const { id } = await t.rpc('canvas.create', { title: t.prefix, xmlContent, autoBindNewNodes: false });
+    const page = await reloadPad(t, id);
+    const frame = await frameFor(page);
+    const child = frame.locator('.geDiagramContainer').getByText('Owner', { exact: true }).first();
+    await child.click();
+    const binding = page.getByRole('button', { name: '笔记绑定操作', exact: true });
+    await binding.waitFor();
+    await t.clickVisibleCenter(page, page.getByRole('button', { name: '样式排版', exact: true }));
+    const style = page.locator('.pad-style-inspector');
+    await style.waitFor();
+    t.assert(await style.locator('.pad-style-weight[aria-pressed=true]').count() === 1, 'Multiple active stroke widths');
+    await t.capture(page, 'arrange');
+    await t.clickVisibleCenter(page, style.getByRole('button', { name: '移出容器', exact: true }));
+    await t.flush(page);
+    const data = await canvas(t, id);
+    const moved = vertices(await xmlFacts(page, data.xmlContent)).find(row => row.id === 'nested');
+    t.assert(moved.parentId === '1' && +moved.geometry.x === 130 && +moved.geometry.y === 180 &&
+      moved.wrapper.aexusNoteId === note.id, 'Detaching moved the shape, lost its binding or failed to remove the parent');
+    await t.clickVisibleCenter(page, binding);
+    await t.clickVisibleCenter(page, page.getByRole('menuitem', { name: '解除绑定', exact: true }));
+    await t.until(() => t.rpc('canvas.binding.list', { diagramId: id }), rows => !rows.length, 'Legacy binding returned after unlinking');
+    t.assert(!(await canvas(t, id)).xmlContent.includes(note.id), 'Unbound note ID remains in serialized content');
+    const code = await (await codePanel(t, page)).inputValue();
+    t.assert(!code.includes('note:[['), 'An unlinked title remained as a live DSL reference');
+    await applyDSL(t, page, code.replace('"Host"', '"Host Edited"'));
+    await t.until(() => canvas(t, id), v => v.xmlContent.includes('Host Edited'), 'Edit after unlink did not apply');
+    t.assert(!(await t.rpc('canvas.binding.list', { diagramId: id })).length, 'Editing the host resurrected its child binding');
+    t.assert(noteText(await t.rpc('note.get', { id: note.id })).includes(t.prefix), 'Note body did not survive unbinding');
+  }},
+  { id: 'P12', title: 'Edit a nested DSL shape and append an unpositioned sibling without changing the first card', async run(t) {
+    const { page, id } = await newPad(t);
+    const editor = await codePanel(t, page);
+    await applyDSL(t, page, 'aexus-canvas v1\nkind: diagram\ntitle: "' + t.prefix +
+      '"\nnode outer "Parent" [shape:rect] {\n  node first "First" [shape:roundedRect, fill:#AAFF00]\n}');
+    const projected = await t.until(() => editor.inputValue(), s => s.includes('container=1') && s.includes('fillColor=#AAFF00'),
+      'New parent was not projected as a container');
+    const initial = vertices(await xmlFacts(page, (await canvas(t, id)).xmlContent)).find(v => v.id === 'first');
+    await applyDSL(t, page, projected.replace('shape:roundedRect', 'shape:ellipse').replace('fill:#AAFF00', 'fill:#EE00EE')
+      .replace(/\n\s*}/, '\n  node second "Second"\n}'));
+    const saved = await t.until(() => canvas(t, id), v => v.xmlContent.includes('Second'), 'Sibling did not persist');
+    const rows = vertices(await xmlFacts(page, saved.xmlContent));
+    const [outer, first, second] = ['outer', 'first', 'second'].map(key => rows.find(v => v.id === key));
+    t.assert(first.parentId === outer.id && second.parentId === outer.id && same(first.geometry, initial.geometry) &&
+      +first.geometry.y + +first.geometry.height <= +second.geometry.y &&
+      +second.geometry.y + +second.geometry.height <= +outer.geometry.height, 'Siblings moved, overlapped or escaped the parent');
+    t.assert(first.style.includes('ellipse') && first.style.includes('fillColor=#EE00EE'), 'Raw style erased the semantic changes');
+    const reloaded = await reloadPad(t, id);
+    const line = (await (await codePanel(t, reloaded)).inputValue()).split('\n').find(row => row.includes('node first '));
+    t.assert(line?.includes('shape:ellipse') && line.includes('fill:#EE00EE'), 'Reopening lost the child shape or fill');
+  }},
+  { id: 'P13', title: 'Resolve group and node notes and expand a third level without covering a sibling', async run(t) {
+    const group = await t.rpc('note.create', { text: t.prefix + 'Group' });
+    const root = await t.rpc('note.create', { text: t.prefix + 'Root' });
+    const { page, id } = await newPad(t);
+    const editor = await codePanel(t, page);
+    await applyDSL(t, page, 'aexus-canvas v1\nkind: diagram\ntitle: "' + t.prefix +
+      '"\ngroup lane "' + group.title + '" [note:[[' + group.title + ']]] {\n  node host "' + root.title +
+      '" [shape:rect, note:[[' + root.title + ']]] {\n    node first "First Child"\n  }\n}');
+    const loaded = await t.until(() => editor.inputValue(), s => s.includes(group.id) && s.includes(root.id),
+      'The unique group or node title did not resolve');
+    await applyDSL(t, page, loaded.replace(/(node first .*?\])\n/, '$1\n    node second "Second Child"\n'));
+    const second = await t.until(() => editor.inputValue(), s => /node second .*?style:/.test(s), 'Missing second child');
+    await applyDSL(t, page, second.replace(/(node first .*?\])\n/, '$1 {\n      node deep "Grandchild"\n    }\n'));
+    const saved = await t.until(() => canvas(t, id), d => d.xmlContent.includes('Grandchild'), 'Missing grandchild');
+    const cells = vertices(await xmlFacts(page, saved.xmlContent));
+    const byId = id => cells.find(c => c.id === id);
+    const a = byId('first').geometry, b = byId('second').geometry, g = byId('deep').geometry;
+    t.assert(byId('deep').parentId === 'first' && +g.y + +g.height <= +a.height &&
+      +a.y + +a.height <= +b.y && +b.y + +b.height <= +byId('host').geometry.height, 'Third level overlapped the adjacent card');
+    const bindings = await t.rpc('canvas.binding.list', { diagramId: id });
+    t.assert([group, root].every(n => bindings.some(b => b.noteId === n.id)), 'Incremental DSL edit lost a note binding');
+  }},
+  { id: 'P14', title: 'Preserve sibling order, header hit areas and circular bounds when growing a branch', async run(t) {
+    const cell = (name, x, y, style = 'rounded=1;') =>
+      `<mxCell id="${name}" value="${name}" vertex="1" parent="1" style="${style}html=1;"><mxGeometry x="${x}" y="${y}" width="148" height="${name === 'Circle' ? 148 : 60}" as="geometry"/></mxCell>`;
+    const xmlContent = '<mxfile><diagram id="sheet" name="Sheet"><mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/>' +
+      cell('Root', 40, 80, 'container=1;rounded=1;') + cell('Branch', 320, 80) + cell('Sibling', 520, 80) +
+      cell('Leaf', 320, 250) + cell('Circle', 520, 250, 'ellipse;aspect=fixed;') + '</root></mxGraphModel></diagram></mxfile>';
+    const { id } = await t.rpc('canvas.create', { title: t.prefix, xmlContent, autoBindNewNodes: false });
+    const page = await reloadPad(t, id);
+    const read = async () => {
+      await t.flush(page);
+      const cells = vertices(await xmlFacts(page, (await canvas(t, id)).xmlContent));
+      return Object.fromEntries(cells.map(c => [c.id, c]));
+    };
+    await drag(page, 'Branch', await point(page, 'Root'));
+    await drag(page, 'Sibling', await point(page, 'Root'));
+    const before = await read();
+    t.assert(before.Sibling.parentId === 'Root' && before.Branch.parentId === 'Root', 'The first card obscured the container title');
+    await drag(page, 'Leaf', await point(page, 'Branch'));
+    const { Branch, Sibling, Leaf } = await read();
+    t.assert(Leaf.parentId === 'Branch' && Branch.geometry.y === before.Branch.geometry.y &&
+      +Branch.geometry.y + +Branch.geometry.height <= +Sibling.geometry.y, 'Growing a branch reordered or covered its sibling');
+    await t.capture(page, 'branch');
+    for (const shortcut of ['ControlOrMeta+z', 'ControlOrMeta+Shift+z']) {
+      await page.keyboard.press(shortcut);
+      const selected = await (await frameFor(page)).evaluate(() => window.AexusDrawioBridge.ui.editor.graph.getSelectionCells().map(cell => cell.id));
+      t.assert(same(selected, ['Leaf']), 'Undo or redo selected a sibling displaced by layout');
+    }
+    await page.keyboard.press('Escape');
+    await drag(page, 'Branch', await point(page, 'Circle'));
+    const moved = await read(), parent = moved.Circle.geometry, child = moved.Branch.geometry;
+    t.assert(moved.Branch.parentId === 'Circle' && moved.Leaf.parentId === 'Branch', 'Reparenting lost the branch');
+    const radius = parent.width / 2;
+    const farthest = (start, length) => Math.max(Math.abs(start - radius), Math.abs(+start + +length - radius));
+    t.assert(parent.width === parent.height && Math.hypot(farthest(child.x, child.width), farthest(child.y, child.height)) <= radius,
+      'The fixed circle was distorted or a card crossed its outline');
+    await t.capture(page, 'circle');
+  }},
+  { id: 'P15', title: 'Quick shapes remain individually reachable for direct drag nesting', async run(t) {
+    const { page, id } = await newPad(t);
+    await page.getByRole('button', { name: '添加形状', exact: true }).click();
+    await addShape(t, page, '胶囊');
+    await t.flush(page);
+    const read = async () => vertices(await xmlFacts(page, (await canvas(t, id)).xmlContent));
+    const [first, second] = await read();
+    const a = first.geometry, b = second.geometry;
+    t.assert(+a.y + +a.height <= +b.y || +b.y + +b.height <= +a.y || +a.x + +a.width <= +b.x ||
+      +b.x + +b.width <= +a.x, 'Quick shape insertion hid an existing target');
+    await t.capture(page, 'separate');
+    await drag(page, '起止 / 阶段', await point(page, '核心模块'));
+    await t.flush(page);
+    t.assert((await read()).find(c => c.id === second.id)?.parentId === first.id, 'New toolbar shapes failed to nest');
+    await t.capture(page, 'nested');
   }},
 ];

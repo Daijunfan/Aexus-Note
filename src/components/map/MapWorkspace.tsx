@@ -1,3 +1,4 @@
+import { freeNodePosition } from './geometry';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CodeXml, FilePlus2, FileText, Link, Link2Off, Pencil, Plus, Redo2, StickyNote, Trash2, Undo2, X } from 'lucide-react';
 import { MapFitSymbol, MapLayoutSymbol, TopologySymbol } from './MapSymbols';
@@ -31,7 +32,7 @@ import { mapVisibility, projectMap, projectNoteSummary, useMapVisibility } from 
 import './map.css';
 
 type Menu =
-  | { kind: 'context'; anchor: PopoverAnchor; nodeId?: string }
+  | { kind: 'context'; anchor: Point; nodeId?: string }
   | { kind: 'binding'; anchor: PopoverAnchor; nodeId: string }
   | { kind: 'color'; anchor: PopoverAnchor; selection: NonNullable<Selection> }
   | { kind: 'overflow'; anchor: PopoverAnchor };
@@ -196,7 +197,7 @@ function MapWorkspaceOwner({ selectedId, onSelect, onOpenNote, onActionNoteChang
     if (!map) return;
     const newId = crypto.randomUUID().toUpperCase();
     run(state.mutate(current => {
-      const created = { ...newMapNode(current.nodes, t('新节点', 'New Node'), point), id: newId };
+      const created = { ...newMapNode(current.nodes, t('新节点', 'New Node'), freeNodePosition(point, current.nodes)), id: newId };
       const edges = sourceId && current.nodes.some(node => node.id === sourceId)
         ? [...current.edges, newMapEdge(sourceId, created.id)] : current.edges;
       return { ...current, nodes: [...current.nodes, created], edges };
@@ -204,8 +205,7 @@ function MapWorkspaceOwner({ selectedId, onSelect, onOpenNote, onActionNoteChang
     setSelection({ kind: 'node', id: newId }); setEditing({ kind: 'node', id: newId });
   };
   const addAtCenter = () => {
-    const point = canvas.current?.center() ?? { x: 0, y: 0 }, count = map?.nodes.length ?? 0;
-    createNode({ x: point.x + ((count % 5) - 2) * 32, y: point.y + ((Math.floor(count / 5) % 3) - 1) * 26 });
+    if (canvas.current) createNode(canvas.current.newNodePoint());
   };
   const connectNodes = (sourceId: string, targetId: string) => {
     if (!map || sourceId === targetId) return;
@@ -333,7 +333,7 @@ function MapWorkspaceOwner({ selectedId, onSelect, onOpenNote, onActionNoteChang
     else if (event.key === 'Escape') {
       event.preventDefault(); event.stopPropagation();
       if (editing) setEditing(null); else if (openNodeId) run(flush().then(() => setOpenNodeId(null))); else setSelection(null);
-    } else if (event.key === 'F2' && selection) { event.preventDefault(); event.stopPropagation(); editSelection(selection); }
+    } else if ((event.key === 'F2' || (event.key === 'Enter' && event.target === event.currentTarget)) && selection) { event.preventDefault(); event.stopPropagation(); editSelection(selection); }
   };
   actions.current = { undo: () => travelHistory('undo'), redo: () => travelHistory('redo'), create: addAtCenter, remove: () => run(removeSelection()) };
   useEffect(() => {
@@ -407,7 +407,7 @@ function MapWorkspaceOwner({ selectedId, onSelect, onOpenNote, onActionNoteChang
       {!masked && <MapCanvas ref={canvas} map={map} selection={selection} editing={editing} openNoteNodeId={openNodeId} translate={t} bindingTitles={bindingTitles}
         onSelect={setSelection} onEdit={editSelection}
         onRenameNode={commitNodeTitle}
-        onRenameEdge={(edgeId, label) => { setEditing(null); run(updateEdge(edgeId, { label })); }}
+        onRenameEdge={(edgeId, label) => { setEditing(null); if (map.edges.find(edge => edge.id === edgeId)?.label !== label) run(updateEdge(edgeId, { label })); }}
         onMoveNode={(nodeId, point) => run(updateNode(nodeId, point))} onCreateNode={createNode} onConnect={connectNodes}
         onOpenNote={toggleNote} onContext={(point, nodeId) => { if (nodeId) setSelection({ kind: 'node', id: nodeId }); setMenu({ kind: 'context', anchor: point, nodeId }); }}
         onKeyDown={onCanvasKey}>
@@ -464,7 +464,7 @@ function MapWorkspaceOwner({ selectedId, onSelect, onOpenNote, onActionNoteChang
         <div className="map-menu-divider" /><button className="map-menu-row is-destructive" onClick={() => run(removeSelection({ kind: 'node', id: contextNode.id }))}><Trash2 size={14} /><span>{t('删除节点', 'Delete Node')}</span></button>
       </> : <>
         <button className="map-menu-row" onClick={() => {
-          if (menu.kind === 'context' && canvas.current) createNode(canvas.current.center());
+          if (menu.kind === 'context' && canvas.current) createNode(canvas.current.newNodePoint(menu.anchor));
           else addAtCenter();
           setMenu(null);
         }}><Plus size={14} /><span>{t('新建节点', 'New Node')}</span></button>

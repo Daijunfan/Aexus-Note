@@ -146,7 +146,8 @@ window.ICON_SERVICE_PATH = null;
 
   function isHtmlTextInputFocused() {
     var el = document.activeElement;
-    if (!el || el === document.body) return false;
+    // The invisible typing shim owns canvas focus until Draw.io starts editing.
+    if (!el || el === document.body || el.classList.contains('mxTypingShim')) return false;
     var tag = (el.tagName || '').toUpperCase();
     if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
     if (tag === 'INPUT') {
@@ -170,10 +171,10 @@ window.ICON_SERVICE_PATH = null;
     setTimeout(notifyHtmlInputFocusIfNeeded, 0);
   }, true);
 
-  window.addEventListener('compositionstart', function () {
+  window.addEventListener('compositionstart', function (event) {
     isIMEComposing = true;
     var ui = window.AexusDrawioBridge && window.AexusDrawioBridge.ui;
-    if (ui && ui.editor && ui.editor.graph && !isHtmlTextInputFocused()) {
+    if (ui && ui.editor && ui.editor.graph && !isHtmlTextInputFocused() && event.target !== ui.typingShim) {
       var graph = ui.editor.graph;
       if (!graph.isEditing() && !graph.isSelectionEmpty()) {
         var cell = graph.getSelectionCell();
@@ -270,6 +271,7 @@ window.ICON_SERVICE_PATH = null;
   function stampCellNoteIdSilently(cell, noteId, explicitLabel) {
     if (!cell || !noteId) return;
     var normalizedId = String(noteId).toUpperCase();
+    if (getCellNoteId(cell) !== normalizedId && !cell.aexusNoteId) removeCellNoteIdSilently(cell);
     if (cell.value != null && mxUtils.isNode(cell.value)) {
       if (explicitLabel !== undefined && explicitLabel !== null) {
         cell.value.setAttribute('label', explicitLabel);
@@ -285,9 +287,15 @@ window.ICON_SERVICE_PATH = null;
     }
   }
 
+  // A dangling title is a live DSL reference: compiling it would silently
+  // rebind a note the user just removed. Clear both legacy storage locations.
+  var bindingKeys = ['aexusNoteId', 'aexusNoteTitle', 'aexusLinkedNoteTitle', 'data-aexus-note-title'];
   function removeCellNoteIdSilently(cell) {
-    if (!cell || !cell.value || !mxUtils.isNode(cell.value)) return;
-    cell.value.removeAttribute('aexusNoteId');
+    var value = cell.value;
+    for (var i = 0; i < bindingKeys.length; i++) {
+      delete cell[bindingKeys[i]];
+      if (value && mxUtils.isNode(value)) value.removeAttribute(bindingKeys[i]);
+    }
   }
 
   // 8-Layer Primary Entity Vertex Classifier
@@ -470,7 +478,6 @@ window.ICON_SERVICE_PATH = null;
     _spacePanActive: false,
     _toolBeforeSpace: null,
     _connectSourceCellId: null,
-    _insertCascadeStep: 0,
     _autoFitCanvas: false,
     _snapshotDirty: false,
 
@@ -527,6 +534,7 @@ window.ICON_SERVICE_PATH = null;
       this.setChromeStyle(this.chromeStyle);
       this._installTrackpadPinchZoom(ui);
       this._installFreeformKeyboardShortcuts(ui);
+      this._installNodeNesting(ui.editor.graph);
       this._installGraphListeners(ui);
       this._installContextMenuItems(ui);
       this._interceptSaveAndExport(ui);
@@ -1250,6 +1258,19 @@ window.ICON_SERVICE_PATH = null;
         var localFile = new LocalFile(ui, effectiveXml, title, true);
         ui.fileLoaded(localFile);
         this._ensureAllPageRootsMaterialized();
+        // Older diagrams stored the binding on mxCell itself. Keep a single
+        // owner so editing or unbinding cannot resurrect the old attribute.
+        if (effectiveXml.indexOf('aexusNoteId') !== -1) {
+          var cells = [];
+          if (ui.pages && ui.pages.length) {
+            for (var p = 0; p < ui.pages.length; p++) this._collectSubtreeFromCell(ui.pages[p].root, cells);
+          } else this._collectSubtreeFromCell(ui.editor.graph.model.root, cells);
+          cells.forEach(function (cell) {
+            if (!cell.vertex || !cell.aexusNoteId) return;
+            if (!getCellNoteId(cell)) stampCellNoteIdSilently(cell, cell.aexusNoteId);
+            delete cell.aexusNoteId;
+          });
+        }
 
         if (ui.editor && ui.editor.graph) {
           ui.editor.graph.mathEnabled = true;
@@ -1280,7 +1301,6 @@ window.ICON_SERVICE_PATH = null;
       }
 
       this._connectSourceCellId = null;
-      this._insertCascadeStep = 0;
       if (typeof options.chromeStyle === 'string') {
         this.setChromeStyle(options.chromeStyle);
       } else {
@@ -1654,6 +1674,127 @@ window.ICON_SERVICE_PATH = null;
         graph.view.invalidate(cell, false, false);
       }
       return true;
+    },
+
+    _installNodeNesting: function (graph) {
+      var model = graph.getModel();
+      var nativeTarget = graph.isValidDropTarget;
+      function canHost(cell) {
+        if (!model.isVertex(cell) || !cell.geometry || cell.geometry.relative ||
+            graph.isSwimlane(cell) || graph.isPart(cell) || graph.isCellCollapsed(cell) ||
+            graph.isCellLocked(cell) || graph.getLockedGroupAncestor(cell)) return false;
+        var style = graph.getCurrentCellStyle(cell);
+        return style.container != 0 && style.dropTarget != 0 && !style.childLayout &&
+          !/(^|;)group(;|$)/.test(cell.style) && !graph.isTransparentBounds(cell) &&
+          !isTextCaptionCellStyle(cell.style);
+      }
+
+      // Use draw.io's own target highlight, Alt bypass, cycle check and coordinate conversion.
+      graph.isValidDropTarget = function (cell, cells, evt) {
+        return nativeTarget.apply(this, arguments) || (canHost(cell) && cells.some(function (child) {
+          return model.isVertex(child) && !graph.isPart(child) && child.geometry && !child.geometry.relative;
+        }));
+      };
+
+      // Only select the reparented cards on undo/redo. Ancestors and
+      // siblings that moved to make room are not part of the user's drag.
+      var nativeSelection = graph.getSelectionCellsForChanges;
+      graph.getSelectionCellsForChanges = function (changes) {
+        var selection = nativeSelection.apply(this, arguments);
+        var moved = new Set();
+        changes.forEach(function (change) {
+          if (change instanceof mxChildChange && change.previous && change.parent &&
+              change.previous !== change.parent && model.isVertex(change.child) &&
+              (canHost(change.previous) || canHost(change.parent))) moved.add(change.child);
+        });
+        return moved.size ? selection.filter(function (cell) { return moved.has(cell); }) : selection;
+      };
+
+      // A card reserves a title strip and a small inset. Keep the drop point
+      // whenever it fits, otherwise use the next free space below its siblings.
+      function fit(parent, children, expanding) {
+        var style = graph.getCurrentCellStyle(parent);
+        if (!graph.isContainer(parent)) graph.setCellStyles('container', '1', [parent]);
+        if (style.verticalAlign !== 'top' && !style.verticalLabelPosition) {
+          graph.setCellStyles('verticalAlign', 'top', [parent]);
+        }
+        var bounds = graph.getBoundingBoxFromGeometry(children);
+        var x = Math.max(10, bounds.x);
+        var state = graph.view.getState(parent);
+        var label = state && state.text && state.text.boundingBox;
+        var top = graph.convertValueToString(parent) ? 32 : 10;
+        if (label) {
+          var spacing = mxUtils.getNumber(style, 'spacing', 2) + mxUtils.getNumber(style, 'spacingTop', 0);
+          top = Math.max(top, Math.ceil(label.height / graph.view.scale + spacing + 10));
+        }
+        var y = Math.max(top, bounds.y);
+        var cards = model.getChildVertices(parent).filter(function (cell) {
+          return cell.geometry && !cell.geometry.relative && !graph.isPart(cell);
+        });
+        var moving = new Set(children);
+        var siblings = cards.filter(function (cell) {
+          var g = cell.geometry;
+          return !moving.has(cell) && g.x < x + bounds.width + 10 && g.x + g.width + 10 > x;
+        }).sort(function (a, b) { return a.geometry.y - b.geometry.y; });
+        // Growing a branch must not push it below the next row. Make room
+        // beneath it instead, preserving order and any gaps the user left.
+        var push = expanding && !siblings.some(function (cell) { return graph.isCellLocked(cell); });
+        var bottom = y + bounds.height + 10;
+        siblings.forEach(function (cell) {
+          var g = cell.geometry;
+          if (g.y >= bottom) return;
+          if (push && g.y > bounds.y) {
+            graph.cellsMoved([cell], 0, bottom - g.y, false, false);
+            bottom += g.height + 10;
+          } else {
+            y = Math.max(y, g.y + g.height + 10);
+            bottom = y + bounds.height + 10;
+          }
+        });
+        if (x !== bounds.x || y !== bounds.y) graph.cellsMoved(children, x - bounds.x, y - bounds.y, false, false);
+        var size = parent.geometry.clone();
+        var area = graph.getBoundingBoxFromGeometry(cards);
+        // Keep the card stack inside the inscribed rectangle of a curved
+        // or diamond outline. Fixed-aspect circles stay circular.
+        var scale = style.shape === 'ellipse' ? Math.SQRT2 : style.shape === 'rhombus' ? 2 : 1;
+        if (scale > 1) {
+          size.width = Math.max(size.width, Math.ceil((area.width + 20) * scale));
+          size.height = Math.max(size.height, Math.ceil((area.height + 20) * scale), area.height + 2 * top);
+          if (style.aspect === 'fixed') size.width = size.height = Math.max(size.width, size.height);
+          var dx = (size.width - area.width) / 2 - area.x;
+          var dy = (size.height - area.height) / 2 - area.y;
+          if (dx || dy) graph.cellsMoved(cards, dx, dy, false, false);
+          if (style.shape === 'rhombus' && label) {
+            var inset = Math.ceil(Math.min(0.18, (label.width / graph.view.scale + 8) / (2 * size.width)) * size.height);
+            if (inset > mxUtils.getNumber(style, 'spacingTop', 0)) graph.setCellStyles('spacingTop', String(inset), [parent]);
+          }
+        } else {
+          size.width = Math.max(size.width, area.x + area.width + 10);
+          size.height = Math.max(size.height, area.y + area.height + 10);
+        }
+        if (size.width !== parent.geometry.width || size.height !== parent.geometry.height) {
+          model.setGeometry(parent, size);
+        }
+      }
+
+      // Perform promotion and ancestor growth in draw.io's move transaction
+      // so one Undo restores the original layout, style and hierarchy.
+      graph.addListener(mxEvent.MOVE_CELLS, function (_, event) {
+        var moved = event.getProperty('cells');
+        var parent = event.getProperty('target');
+        // When rearranging within one container draw.io omits the drop target.
+        if (!parent && moved.length && model.isVertex(moved[0].parent) && graph.isContainer(moved[0].parent)) parent = moved[0].parent;
+        if (!parent || !canHost(parent)) return;
+        var children = moved.filter(function (cell) {
+          return cell.parent === parent && model.isVertex(cell) && !cell.geometry.relative && !graph.isPart(cell);
+        });
+        if (!children.length) return;
+        fit(parent, children);
+        while (canHost(parent.parent) && graph.isContainer(parent.parent)) {
+          fit(parent.parent, [parent], true);
+          parent = parent.parent;
+        }
+      });
     },
 
     _installGraphListeners: function (ui) {
@@ -2175,10 +2316,16 @@ window.ICON_SERVICE_PATH = null;
       var pageMeta = this._currentPageMeta();
       var pagesList = this._serializePagesList();
       var zoomPct = this._currentZoomPercent();
+      var actions = this.ui.actions;
+      var arrange = ['duplicate', 'group', 'ungroup', 'removeFromGroup', 'toFront', 'toBack', 'layers'].filter(function (name) {
+        var action = actions.get(name);
+        return action && action.isEnabled();
+      });
       if (cells.length === 0) {
         postMessageToNative('selectionChanged', {
           diagramId: this.diagramId,
           selectionCount: 0,
+          arrange: arrange,
           cellId: null,
           noteId: null,
           hasLiveBoundNote: false,
@@ -2210,6 +2357,7 @@ window.ICON_SERVICE_PATH = null;
       postMessageToNative('selectionChanged', {
         diagramId: this.diagramId,
         selectionCount: cells.length,
+        arrange: arrange,
         cellId: primary.id,
         noteId: nid,
         hasLiveBoundNote: hasLiveBound,
@@ -3196,7 +3344,7 @@ window.ICON_SERVICE_PATH = null;
         var vNid = extractElementNoteId(val);
         if (!vNid || !targetSet[vNid]) return val;
         var cloned = val.cloneNode(true);
-        cloned.removeAttribute('aexusNoteId');
+        bindingKeys.forEach(function (key) { cloned.removeAttribute(key); });
         removed++;
         return cloned;
       };
@@ -4288,21 +4436,29 @@ window.ICON_SERVICE_PATH = null;
       };
 
       var spec = presets[shapeKind] || presets.roundedCard;
-      var sc = graph.view.scale || 1;
-      var tr = graph.view.translate || { x: 0, y: 0 };
-      var c = graph.container;
-      var scrollLeft = (c && c.scrollLeft) || 0;
-      var scrollTop = (c && c.scrollTop) || 0;
-      var cw = (c && c.clientWidth) || 900;
-      var ch = (c && c.clientHeight) || 640;
-
-      var cascade = (this._insertCascadeStep % 6) * 22;
-      this._insertCascadeStep++;
-
-      var worldCenterX = (scrollLeft + cw * 0.5) / sc - tr.x;
-      var worldCenterY = (scrollTop + ch * 0.46) / sc - tr.y;
-      var x = Math.round((worldCenterX - spec.w * 0.5 + cascade) / 10) * 10;
-      var y = Math.round((worldCenterY - spec.h * 0.5 + cascade) / 10) * 10;
+      // Find the nearest unoccupied row or column. A fixed cascade hides
+      // earlier labels and makes it impossible to target them in a drag.
+      var shape = new mxRectangle(0, 0, spec.w, spec.h);
+      var center = graph.getCenterInsertPoint(shape);
+      var occupied = graph.getChildVertices(parent).map(function (cell) { return cell.geometry; })
+        .filter(function (g) { return g && !g.relative; });
+      var gap = 20;
+      function freeOffset(axis, size, cross, breadth) {
+        var slots = occupied.filter(function (g) {
+          return g[cross] < center[cross] + shape[breadth] + gap && g[cross] + g[breadth] + gap > center[cross];
+        }).sort(function (a, b) { return a[axis] - b[axis]; });
+        var forward = center[axis], back = center[axis];
+        for (var i = 0; i < slots.length; i++) {
+          var next = slots[i], prev = slots[slots.length - 1 - i];
+          if (next[axis] < forward + shape[size] + gap) forward = Math.max(forward, next[axis] + next[size] + gap);
+          if (prev[axis] + prev[size] + gap > back) back = Math.min(back, prev[axis] - shape[size] - gap);
+        }
+        return forward - center[axis] <= center[axis] - back ? forward - center[axis] : back - center[axis];
+      }
+      var x = center.x, y = center.y;
+      var dx = freeOffset('x', 'width', 'y', 'height');
+      var dy = freeOffset('y', 'height', 'x', 'width');
+      if (Math.abs(dx) < Math.abs(dy)) x += dx; else y += dy;
 
       var titleText = (typeof options.title === 'string' && options.title.trim().length > 0)
         ? options.title.trim()
@@ -4322,7 +4478,7 @@ window.ICON_SERVICE_PATH = null;
       if (inserted) {
         this.setToolMode('select');
         graph.setSelectionCell(inserted);
-        graph.scrollCellToVisible(inserted, true);
+        graph.scrollCellToVisible(inserted, false);
       }
       return inserted ? inserted.id : null;
     },
@@ -4528,6 +4684,7 @@ window.ICON_SERVICE_PATH = null;
         case 'duplicate':
         case 'group':
         case 'ungroup':
+        case 'removeFromGroup':
         case 'toBack':
         case 'toFront':
         case 'editStyle':
