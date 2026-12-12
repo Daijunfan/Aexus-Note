@@ -97,7 +97,7 @@ pub(super) fn save_for(conn:&Connection,p:&Value,creating:bool,client:Client)->R
         let order=conn.query_row("SELECT coalesce(max(sort_order),-1)+1 FROM drawio_diagrams",[],|r|r.get::<_,i64>(0))?;
         json!({"id":id,"folderId":null,"padFolderId":null,"title":"Untitled Diagram","xmlContent":BLANK_XML,
             "svgPreview":null,"icon":"square.on.circle","accentHex":"#F08705","isPinned":false,
-            "autoBindNewNodes":true,"syncEdgesToNoteLinks":true,"nodeCount":0,"edgeCount":0,"pageCount":1,
+            "autoBindNewNodes":false,"syncEdgesToNoteLinks":true,"nodeCount":0,"edgeCount":0,"pageCount":1,
             "sortOrder":order,"createdAt":now,"updatedAt":now})
     }else{get(conn,&id)?};
     let previous_timestamp=value["updatedAt"].as_f64().ok_or_else(||Error::Message("Diagram updatedAt is invalid".into()))?;
@@ -148,7 +148,7 @@ pub(super) fn save_for(conn:&Connection,p:&Value,creating:bool,client:Client)->R
     conn.execute(sql,params![id,value["folderId"].as_str(),value["title"].as_str().unwrap_or("Untitled Diagram"),
         value["xmlContent"].as_str(),value["svgPreview"].as_str(),value["icon"].as_str().unwrap_or("square.on.circle"),
         value["accentHex"].as_str().unwrap_or("#F08705"),value["isPinned"].as_bool().unwrap_or(false),
-        value["autoBindNewNodes"].as_bool().unwrap_or(true),value["syncEdgesToNoteLinks"].as_bool().unwrap_or(true),
+        value["autoBindNewNodes"].as_bool().unwrap_or(false),value["syncEdgesToNoteLinks"].as_bool().unwrap_or(true),
         value["nodeCount"].as_i64(),value["edgeCount"].as_i64(),value["pageCount"].as_i64(),
         value["sortOrder"].as_i64().unwrap_or(0),value["createdAt"].as_f64(),updated_at,value["padFolderId"].as_str()])?;
     if reindex { super::canvas_bindings::replace(conn,&id,bindings)?; }

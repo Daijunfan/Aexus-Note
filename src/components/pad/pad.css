@@ -208,7 +208,7 @@ button.pad-danger-button { color: white; background: #e63d34; }
 .pad-search-field input { flex: 1; min-width: 0; border: 0; outline: 0; padding: 0; background: transparent; color: var(--pad-ink); font-size: 12px; }
 .pad-picker-list { height: 130px; overflow: auto; padding: 2px; }
 .pad-picker-list > button { display: flex; align-items: center; width: 100%; gap: 7px; padding: 7px 6px; border-radius: 5px; text-align: left; font-size: 12px; }
-.pad-picker-list > button > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pad-picker-list > button > span, .pad-picker-action > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pad-picker-list > button:hover, .pad-picker-action:hover { background: var(--pad-hover); }
 .pad-picker-list > p { color: var(--pad-tertiary); font-size: 12px; padding: 8px; }
 .pad-picker-action { display: flex; align-items: center; gap: 7px; padding: 8px 7px; border-radius: 6px; text-align: left; font-size: 12px; }

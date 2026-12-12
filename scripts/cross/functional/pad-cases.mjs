@@ -285,6 +285,9 @@ export const padCases = [
     await t.action('Unbind actual node from existing Notes note without deleting the note', async () => {
       await fresh.getByRole('button', { name: '笔记绑定操作', exact: true }).click();
       await fresh.getByRole('menuitem', { name: '解除绑定', exact: true }).click();
+      const prompt = fresh.getByRole('dialog', { name: '解除笔记绑定？' });
+      t.assert((await prompt.innerText()).includes('原笔记会保留'), 'Unbinding did not explain that the Notes copy stays');
+      await prompt.getByRole('button', { name: '解除绑定', exact: true }).click();
     });
     await t.until(() => t.rpc('canvas.binding.list', { diagramId: id }), values => !array(values).some(value => value.noteId === note.id), 'Actual unbind did not remove stored binding');
     const retained = await t.rpc('note.get', { id: note.id });
@@ -355,6 +358,7 @@ export const padCases = [
     });
     const folder = (await t.rpc('canvas.folder.list')).find(value => value.name === t.prefix);
     const created = await canvas(t, await t.selected(page));
+    t.assert(!created.autoBindNewNodes, 'The sidebar enabled automatic note creation');
     t.assert(folder && created.padFolderId === folder.id && created.title === t.prefix + '-canvas', 'Inline rename or parent folder was not persisted');
     await padReady(t, page, created.title);
     const tools = page.getByRole('toolbar', { name: '画布工具' });
@@ -472,6 +476,7 @@ export const padCases = [
       moved.wrapper.aexusNoteId === note.id, 'Detaching moved the shape, lost its binding or failed to remove the parent');
     await t.clickVisibleCenter(page, binding);
     await t.clickVisibleCenter(page, page.getByRole('menuitem', { name: '解除绑定', exact: true }));
+    await page.getByRole('dialog', { name: '解除笔记绑定？' }).getByRole('button', { name: '解除绑定', exact: true }).click();
     await t.until(() => t.rpc('canvas.binding.list', { diagramId: id }), rows => !rows.length, 'Legacy binding returned after unlinking');
     t.assert(!(await canvas(t, id)).xmlContent.includes(note.id), 'Unbound note ID remains in serialized content');
     const code = await (await codePanel(t, page)).inputValue();
@@ -576,5 +581,46 @@ export const padCases = [
     await t.flush(page);
     t.assert((await read()).find(c => c.id === second.id)?.parentId === first.id, 'New toolbar shapes failed to nest');
     await t.capture(page, 'nested');
+  }},
+  { id: 'P16', title: 'Pad-only note lifetime, right-click confirmation and explicit creation in Notes', async run(t) {
+    const { page, id } = await newPad(t);
+    const padNotes = () => t.rpc('canvas.detached.list', { diagramId: id });
+    const notes = () => t.rpc('note.list');
+    const before = (await notes()).length;
+    const click = name => page.getByRole('button', { name, exact: true }).click();
+    await addShape(t, page); await t.flush(page);
+    t.assert((await notes()).length === before && !(await padNotes()).length && !(await canvas(t,id)).xmlContent.includes('aexusNoteId'),
+      'A plain shape created a note or stored a binding');
+    await click('Pad 独立笔记');
+    const editor = page.locator('.pad-floating-note-window .ax-editor-prosemirror').first();
+    await editor.click(); await editor.press('ControlOrMeta+a'); await editor.press('ArrowRight');
+    await editor.press('Enter'); await page.keyboard.insertText(t.prefix);
+    await click('关闭笔记小窗 (Esc)'); await t.flush(page);
+    const [local] = await padNotes();
+    t.assert(local && noteText(local).includes(t.prefix) && (await notes()).length === before && (await canvas(t,id)).xmlContent.includes(local.id), 'A Pad-only note leaked into Notes or was not saved');
+    const frame = await frameFor(page);
+    const menu = async () => {
+      const pt = await point(page, local.title);
+      await page.mouse.click(pt.x, pt.y, { button: 'right' });
+      await frame.getByText('解除笔记绑定', { exact: true }).first().click();
+    };
+    await menu();
+    const prompt = page.getByRole('dialog', { name: '解除笔记绑定？' });
+    t.assert((await prompt.innerText()).includes('永久删除'), 'Missing deletion warning');
+    await t.capture(page, 'warning');
+    await prompt.getByRole('button', { name: '取消' }).click(); await t.flush(page);
+    t.assert((await padNotes())[0].id === local.id && (await canvas(t,id)).xmlContent.includes(local.id), 'Cancel removed the binding');
+    await menu();
+    await prompt.getByRole('button', { name: '解除绑定', exact: true }).click();
+    await prompt.waitFor({ state: 'hidden' });
+    t.assert(!(await padNotes()).length && !(await canvas(t,id)).xmlContent.includes(local.id), 'Unbinding retained an orphaned Pad-only note');
+    await click('绑定笔记');
+    const title = t.prefix + '-ordinary';
+    await page.getByRole('textbox', { name: '搜索笔记', exact: true }).fill(title);
+    await click('在 Notes 中新建「' + title + '」');
+    await page.getByRole('button', { name: '在 Notes 页面中打开' }).waitFor();
+    await click('关闭笔记小窗 (Esc)'); await t.flush(page);
+    const stored = await notes(), normal = stored.find(n => n.title === title);
+    t.assert(stored.length === before + 1 && normal && (await canvas(t,id)).xmlContent.includes(normal.id), 'Explicit Notes creation did not bind exactly one note');
   }},
 ];

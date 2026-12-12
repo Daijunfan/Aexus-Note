@@ -19,7 +19,7 @@
     'renamePageById', 'removePageById', 'flushSnapshotNow', 'restoreSnapshotDirty',
     'updateNoteTitleFromNative', 'redactLockedNotesAcrossAllPages',
     'unbindNotesFromAllPages', 'autoBindAllUnboundPrimaryVertices',
-    'createAndBindNoteForCell', 'bindCellToExistingNote', 'unbindCell',
+    'bindCellToExistingNote', 'unbindCell',
     'insertNotesOnCanvas', 'projectNoteSpecOntoCell', 'expandDownstreamChildren',
     'focusAndSelectCell', 'spotlightTarget', 'getTopologicalWalkthroughSteps',
     'runAutoLayout', 'setToolMode', 'setAdvancedShapesDrawerVisible',

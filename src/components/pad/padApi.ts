@@ -22,7 +22,8 @@ export const padApi = {
   detachedNote: (id: string) => request<PadNoteSummary>('canvas.detached.get', { id }),
   createDetachedNote: (diagramId: string, title: string) => request<PadNoteSummary>('canvas.detached.create', { diagramId, title }),
   updateDetachedNote: (id: string, patch: Record<string, unknown>, expectedUpdatedAt: number) => request<PadNoteSummary>('canvas.detached.update', { ...patch, id, expectedUpdatedAt }),
-  removeDetachedNote: (id: string, expectedUpdatedAt: number, options: {ifUnreferenced?: boolean; preserveForUndo?: boolean} = {}) => request<{deleted: boolean; id: string; reason?: string; retainedForUndo?: boolean}>('canvas.detached.delete', { id, expectedUpdatedAt, ifUnreferenced: true, ...options }),
+  removeDetachedNote: (id: string, expectedUpdatedAt: number) =>
+    request<{deleted: boolean}>('canvas.detached.delete', { id, expectedUpdatedAt, ifUnreferenced: true }),
   validate: (source: string) => request<{diagnostics?: PadCodeDiagnostic[]; valid?: boolean}>('canvas.dsl.validate', { source }),
   compile: (source: string, existingXml: string) => request<unknown>('canvas.dsl.compile', { source, existingXml, xmlContent: existingXml }),
   toDSL: async (xmlContent: string, title?: string, isCurrent?: () => boolean): Promise<string> => {

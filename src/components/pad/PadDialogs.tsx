@@ -39,20 +39,21 @@ export function PadTextDialog({ title, initialValue, description, submitLabel, t
       {description && <p className="pad-dialog-description">{description}</p>}
       {initialValue !== undefined && <input className="pad-text-field" autoFocus value={value} aria-label={title} disabled={busy} onChange={(event) => setValue(event.target.value)} onFocus={(event) => event.target.select()}/>}
       {error && <p className="pad-inline-error" role="alert">{error}</p>}
-      <footer><button type="button" disabled={busy} onClick={onClose}>{t('取消', 'Cancel')}</button><button type="submit" data-autofocus={initialValue === undefined ? 'true' : undefined} className={danger ? 'pad-danger-button' : 'pad-primary-button'} disabled={busy || (initialValue !== undefined && !value.trim())}>{busy ? t('处理中…', 'Working…') : submitLabel}</button></footer>
+      <footer><button type="button" data-autofocus={danger || undefined} disabled={busy} onClick={onClose}>{t('取消', 'Cancel')}</button><button type="submit" data-autofocus={initialValue === undefined && !danger ? 'true' : undefined} className={danger ? 'pad-danger-button' : 'pad-primary-button'} disabled={busy || (initialValue !== undefined && !value.trim())}>{busy ? t('处理中…', 'Working…') : submitLabel}</button></footer>
     </form>
   </PadModal>;
 }
 
 const noteBatch = 48;
 
-export function PadNotePicker({ catalogError, loading, notes, t, onClose, onPick, onCreate, accentHex }: {
-  catalogError: string | null; loading: boolean; notes: PadNoteSummary[]; t: Translate; accentHex?: string; onClose: () => void; onPick: (note: PadNoteSummary) => Promise<void>;
+export function PadNotePicker({ catalogError, loading, notes, defaultTitle, t, onClose, onPick, onCreate, accentHex }: {
+  catalogError: string | null; loading: boolean; notes: PadNoteSummary[]; defaultTitle: string; t: Translate; accentHex?: string; onClose: () => void; onPick: (note: PadNoteSummary) => Promise<void>;
   onCreate: (title: string, detached: boolean) => Promise<void>;
 }) {
   const [query, setQuery] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const title = query.trim() || defaultTitle.trim() || t('新节点', 'New Node');
   const needle = query.trim().toLocaleLowerCase();
   const matching = useMemo(() => needle ? notes.filter(note => note.title.toLocaleLowerCase().includes(needle)) : notes, [notes, needle]);
   const [limit, setLimit] = useState(noteBatch);
@@ -85,8 +86,8 @@ export function PadNotePicker({ catalogError, loading, notes, t, onClose, onPick
         {catalogError ? <p role="alert">{catalogError}</p> : !matching.length && <p>{loading
           ? t('正在读取笔记…', 'Loading notes…') : t('没有匹配的笔记', 'No matching notes')}</p>}
       </div>
-      <button type="button" className="pad-picker-action" disabled={busy} onClick={() => act(() => onCreate(query.trim() || t('无标题笔记', 'Untitled Note'), false))}><FileText size={14}/>{query.trim() ? t(`新建 Notes 笔记「${query.trim()}」`, `Create Notes note “${query.trim()}”`) : t('新建 Notes 笔记', 'Create a Notes note')}</button>
-      <button type="button" className="pad-picker-action" disabled={busy} onClick={() => act(() => onCreate(query.trim() || t('无标题节点笔记', 'Untitled Node Note'), true))}><LockKeyhole size={14}/>{query.trim() ? t(`新建 Pad 独立笔记「${query.trim()}」`, `Create Pad-only note “${query.trim()}”`) : t('新建 Pad 独立笔记', 'Create a Pad-only note')}</button>
+      <button type="button" className="pad-picker-action" disabled={busy} onClick={() => act(() => onCreate(title, false))}><FileText size={14}/><span>{t(`在 Notes 中新建「${title}」`, `Create in Notes · ${title}`)}</span></button>
+      <button type="button" className="pad-picker-action" disabled={busy} onClick={() => act(() => onCreate(title, true))}><LockKeyhole size={14}/><span>{t(`仅在 Pad 中新建「${title}」`, `Create in Pad only · ${title}`)}</span></button>
       {error && <p className="pad-inline-error" role="alert">{error}</p>}
     </div>
   </PadModal>;

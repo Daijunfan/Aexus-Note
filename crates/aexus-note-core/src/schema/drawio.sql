@@ -3,7 +3,7 @@ CREATE TABLE IF NOT EXISTS drawio_diagrams (
     id TEXT PRIMARY KEY, folder_id TEXT REFERENCES folders(id) ON DELETE SET NULL,
     title TEXT NOT NULL, xml_content TEXT NOT NULL, svg_preview TEXT,
     icon TEXT NOT NULL DEFAULT 'square.on.circle', accent_hex TEXT NOT NULL DEFAULT '#F08705',
-    is_pinned INTEGER NOT NULL DEFAULT 0, auto_bind_new_nodes INTEGER NOT NULL DEFAULT 1,
+    is_pinned INTEGER NOT NULL DEFAULT 0, auto_bind_new_nodes INTEGER NOT NULL DEFAULT 0,
     sync_edges_to_links INTEGER NOT NULL DEFAULT 1, node_count INTEGER NOT NULL DEFAULT 0,
     edge_count INTEGER NOT NULL DEFAULT 0, page_count INTEGER NOT NULL DEFAULT 1,
     sort_order INTEGER NOT NULL DEFAULT 0, created_at REAL NOT NULL, updated_at REAL NOT NULL

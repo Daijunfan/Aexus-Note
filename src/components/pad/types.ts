@@ -39,6 +39,14 @@ export interface PadBinding {
   updatedAt?: number;
 }
 
+export interface PadBindingTarget {
+  cellId: string;
+  pageId: string;
+  noteId?: string;
+  plainTitle: string;
+  unbind?: boolean;
+}
+
 export interface PadPage { id: string; name: string; index: number }
 export interface PadFloatingNoteTarget { noteId: string; cellId?: string; shapeLabel?: string; pageId?: string }
 export type PadTool = 'select' | 'pan' | 'connect';
@@ -115,7 +123,7 @@ export type DrawioMethod =
   | 'syncNoteMetadataOverlays' | 'updateNoteTitleFromNative' | 'redactLockedNotesAcrossAllPages'
   | 'focusAndSelectCell' | 'spotlightTarget' | 'flushSnapshotNow' | 'restoreSnapshotDirty'
   | 'captureCurrentSvgPreview' | 'exportRasterPng' | 'getTopologicalWalkthroughSteps'
-  | 'createAndBindNoteForCell' | 'projectNoteSpecOntoCell' | 'expandDownstreamChildren'
+  | 'projectNoteSpecOntoCell' | 'expandDownstreamChildren'
   | 'setAdvancedShapesDrawerVisible' | 'toggleAdvancedShapesDrawer' | 'fitCanvas' | 'isComposing';
 
 export interface PadCodeDiagnostic { line: number; column: number; severity: 'error' | 'warning'; message: string }

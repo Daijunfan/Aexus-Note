@@ -32,15 +32,9 @@ export async function newPad(t) {
     await page.locator('.pad-modal').getByRole('button', { name: '创建', exact: true }).click();
   });
   const id = await t.until(() => t.selected(page), value => typeof value === 'string' && !before.has(value), 'Actual Pad creation did not select a new ID');
-  let value = await canvas(t, id);
+  const value = await canvas(t, id);
   await padReady(t, page, value.title);
-  if (value.autoBindNewNodes) {
-    await t.action('Disable automatic note creation through the actual Pad menu for isolated canvas testing', async () => {
-      await page.getByRole('button', { name: '更多节点流图操作', exact: true }).click();
-      await page.getByRole('menuitemcheckbox', { name: '关闭自动创建笔记', exact: true }).click();
-    });
-    value = await t.until(() => canvas(t, id), value => value.autoBindNewNodes === false, 'Explicit Pad test setup did not persist auto-bind preference');
-  }
+  t.assert(value.autoBindNewNodes === false, 'A newly created Pad must be unbound by default');
   t.h.created.push({ case: t.result.id, engine: t.engine, kind: 'canvas', id });
   return { page, id, value };
 }

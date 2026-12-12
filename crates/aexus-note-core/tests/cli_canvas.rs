@@ -145,6 +145,31 @@ fn cli_metadata_preserves_cached_rows_but_identical_explicit_xml_reindexes() -> 
 }
 
 #[test]
+fn workspace_pad_creates_notes_only_when_requested() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut store = AexusStore::open(temp.path().join("pad.sqlite"))?;
+    let blank = store.execute("canvas.create", json!({}))?;
+    assert_eq!(blank["autoBindNewNodes"], false);
+    let template = store.execute("canvas.template.create", json!({"name":"scientificPipeline"}))?;
+    assert_eq!(template["autoBindNewNodes"], false);
+    assert_eq!(template["createdNoteIds"], json!([]));
+    assert_eq!(template["bindings"], json!([]));
+    assert_eq!(store.execute("note.list", json!({}))?, json!([]));
+
+    let (first, _) = notes(&mut store)?;
+    let outline = store.execute("note.compileToCanvas", json!({"id":first["id"]}))?;
+    assert_eq!(outline["autoBindNewNodes"], false);
+    assert_eq!(outline["bindings"][0]["noteId"], first["id"]);
+
+    let opted_in = store.execute("canvas.create", json!({"autoBindNewNodes":true}))?;
+    assert_eq!(opted_in["autoBindNewNodes"], true);
+    let linked = store.execute("canvas.template.create", json!({"name":"scientificPipeline","createLinkedNotes":true}))?;
+    assert!(!linked["createdNoteIds"].as_array().unwrap().is_empty());
+    assert_eq!(linked["autoBindNewNodes"], false);
+    Ok(())
+}
+
+#[test]
 fn workspace_ignores_cli_index_flag_and_synchronizes_edge_changes() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let mut store = AexusStore::open(temp.path().join("studio.sqlite"))?;

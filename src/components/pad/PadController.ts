@@ -9,7 +9,7 @@ import { padVersion } from './padVersion';
 import { compilePadSource } from './padDSL';
 import { captureProtectedDraft, readProtectedPad } from './padVisibility';
 import { assertPadStore, padRequest as request, padStoreVersion } from './padStore';
-import type { DrawioEvent, DrawioMethod, PadDiagram, PadFloatingNoteTarget, PadPage, PadSelection, PadSnapshot, PadTool } from './types';
+import type { DrawioEvent, DrawioMethod, PadBindingTarget, PadDiagram, PadFloatingNoteTarget, PadPage, PadSelection, PadSnapshot, PadTool } from './types';
 import { dispatchPadEvent } from './padBridgeEvents';
 
 export interface PadState {
@@ -33,7 +33,7 @@ export interface PadState {
   floatingNote: PadFloatingNoteTarget | null;
   noteId: string | null;
   noteDetached: boolean;
-  pickCellId: string | null;
+  bindingTarget: PadBindingTarget | null;
   metadataRevision: number;
   privacyPending: boolean;
   visibilityRevision: number;
@@ -121,7 +121,7 @@ export class PadController {
     this.acceptingSnapshots = false; this.unconfirmedSnapshot = null; this.pendingReplacement = null; this.focusTarget = null;
     this.writes.invalidate(new Error('The note store was replaced.'));
     this.notes.invalidate(); this.detachFrameListeners?.(); this.detachFrameListeners = null; this.bridge?.dispose(); this.bridge = null; this.frame = null; this.frameTouched = true;
-    this.state = { ...this.state, catalog: [], diagram: null, floatingNote: null, noteId: null, noteDetached: false, pickCellId: null,
+    this.state = { ...this.state, catalog: [], diagram: null, floatingNote: null, noteId: null, noteDetached: false, bindingTarget: null,
       selection: emptySelection, pages: [], pageId: '', advancedShapesOpen: false, engineReady: false, visualReady: false, saving: false, loading: false, error: '', failure: null };
     for (const listener of this.listeners) listener();
   }
@@ -208,7 +208,7 @@ export class PadController {
     catalog: [], diagram: null, selection: emptySelection, pages: [], pageId: '', zoom: 100,
     privacyPending: false, visibilityRevision: 0, frameRevision: 0,
     tool: 'select', advancedShapesOpen: false, showGrid: true, engineReady: false, visualReady: false, liveCanvasHasNodes: false, loading: false,
-    saving: false, error: '', failure: null, noteReveal: 0, floatingNote: null, noteId: null, noteDetached: false, pickCellId: null, metadataRevision: 0,
+    saving: false, error: '', failure: null, noteReveal: 0, floatingNote: null, noteId: null, noteDetached: false, bindingTarget: null, metadataRevision: 0,
   };
 
   constructor(options: PadControllerOptions) {
@@ -303,7 +303,7 @@ export class PadController {
     const capture = this.acceptingSnapshots && this.state.visualReady && bridge !== null;
     this.acceptingSnapshots = false; this.privacyFrame = null;
     if (this.frame) { this.frame.inert = true; this.frame.style.visibility = 'hidden'; }
-    this.patch({ privacyPending: true, visualReady: false, selection: emptySelection, pickCellId: null, loading: false });
+    this.patch({ privacyPending: true, visualReady: false, selection: emptySelection, bindingTarget: null, loading: false });
     const current = () => this.isCurrent && epoch === this.visibilityEpoch && this.state.diagram?.id === diagram.id;
     if (capture && bridge) {
       this.privacyCapture = captureProtectedDraft(bridge, diagram.id, [...this.revokedIds]).then((draft) => {
@@ -388,7 +388,7 @@ export class PadController {
       if (!this.isCurrent || generation !== this.loadGeneration) return false;
       this.acceptingSnapshots = false;
       this.markCanvasActivity();
-      this.patch({ diagram, floatingNote: null, noteId: null, noteDetached: false, pickCellId: null, selection: emptySelection, pages: [], visualReady: false, error: '', failure: null });
+      this.patch({ diagram, floatingNote: null, noteId: null, noteDetached: false, bindingTarget: null, selection: emptySelection, pages: [], visualReady: false, error: '', failure: null });
       if (isPadUnavailable(diagram)) { this.focusTarget = null; return true; }
       if (this.state.engineReady) await this.mountDiagram();
       return true;
@@ -517,7 +517,7 @@ export class PadController {
   async applyPreferences(): Promise<void> {
     if (!this.isCurrent || isPadUnavailable(this.state.diagram) || !this.bridge || !this.state.engineReady) return;
     await this.bridge.call('setLanguage', this.options.language);
-    await this.bridge.call('setDiagramPreferences', { darkMode: this.options.dark, language: this.options.language, autoBindNewNodes: this.state.diagram?.autoBindNewNodes ?? true, heatmapMode: this.notes.heatmap, chromeStyle: 'freeformClean', showGrid: this.state.showGrid, gridSize: 10 });
+    await this.bridge.call('setDiagramPreferences', { darkMode: this.options.dark, language: this.options.language, autoBindNewNodes: this.state.diagram?.autoBindNewNodes ?? false, heatmapMode: this.notes.heatmap, chromeStyle: 'freeformClean', showGrid: this.state.showGrid, gridSize: 10 });
   }
 
   run = async (method: DrawioMethod, args: unknown[] = []): Promise<unknown> => {

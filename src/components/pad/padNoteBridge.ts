@@ -131,8 +131,8 @@ export class PadNoteBridge {
   isDetached(id: string): boolean { return this.detachedIds.has(key(id)); }
 
   /** Existing Notes dropped onto the canvas never qualify for automatic trashing. */
-  rememberExisting(note: PadNoteSummary): void {
-    this.remember(note, false);
+  rememberExisting(note: PadNoteSummary, detached = false): void {
+    this.remember(note, detached);
   }
 
   rememberCreated(note: PadNoteSummary): void {
@@ -333,10 +333,13 @@ export class PadNoteBridge {
           if (known.isDeleted && type === 'nodesRestored' && !this.isDetached(known.id)) await padApi.restoreNote(known.id, padVersion(known));
           continue;
         }
+        // Undo or old clipboard data can refer to a deleted Pad-only note.
+        // A restored reference never grants permission to create a Notes note.
+        if (type === 'nodesRestored') { pending.delete(key(id)); purged.push(id); continue; }
         const source = this.get(stringValue(node.clonedFromNoteId));
         const text = source && !source.isDeleted && !source.isLocked ? source.snippet ?? '' : '';
         const title = stringValue(node.plainTitle).trim() || 'New Node';
-        const note = await padApi.createNote(id, title, type === 'nodesCreated' ? text : '', diagram.folderId);
+        const note = await padApi.createNote(id, title, text, diagram.folderId);
         this.rememberCreated(note);
         if (key(note.id) !== key(id)) await bridge.call('bindCellToExistingNote', stringValue(node.cellId), note.id, isPrivateNote(note) ? '' : note.title);
       }

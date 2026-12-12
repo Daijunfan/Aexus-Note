@@ -177,7 +177,7 @@ export function PadStyleInspector({
           {selection.cellId && <button type="button" className="pad-style-action" disabled={disabled} onClick={() => dismissAfter(onExpandOutline)}><GitBranch size={11} aria-hidden="true"/><span>{t('展开大纲子节点', 'Expand Outline')}</span></button>}
         </div>}
       </> : <div className="pad-style-note-actions is-unbound">
-        <button type="button" className="pad-style-action" disabled={disabled} onClick={() => dismissAfter(onNewNote)}><CopyPlus size={11} aria-hidden="true"/><span>{t('新建关联笔记', 'New Note')}</span></button>
+        <button type="button" className="pad-style-action" disabled={disabled} onClick={() => dismissAfter(onNewNote)}><CopyPlus size={11} aria-hidden="true"/><span>{t('新建到 Notes', 'New in Notes')}</span></button>
         <button type="button" className="pad-style-action" disabled={disabled} onClick={() => dismissAfter(onBindNote)}><Link2 size={11} aria-hidden="true"/><span>{t('绑定已有笔记…', 'Bind Note…')}</span></button>
       </div>}
     </section></>}

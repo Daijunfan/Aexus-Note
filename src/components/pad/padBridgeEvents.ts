@@ -139,8 +139,15 @@ export async function dispatchPadEvent(controller: PadController, event: DrawioE
       return;
     }
     case 'requestPickExistingNoteForCell':
-      controller.patch({ pickCellId: stringValue(payload.cellId) || null });
+    case 'requestUnbindNoteForCell': {
+      const cellId = stringValue(payload.cellId), noteId = stringValue(payload.noteId) || undefined;
+      const unbind = type === 'requestUnbindNoteForCell';
+      if (cellId && (!unbind || noteId)) controller.patch({ bindingTarget: {
+        cellId, noteId, pageId: stringValue(payload.pageId) || state.pageId,
+        plainTitle: noteId ? '' : stringValue(payload.plainTitle), unbind,
+      } });
       return;
+    }
     case 'saveExportedFile': await controller.options.onExport(payload); return;
     case 'exportVectorPdf': await controller.options.onExportPdf(payload); return;
     case 'manualSaveTriggered': await controller.flush(); return;

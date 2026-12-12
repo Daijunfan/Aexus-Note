@@ -44,7 +44,7 @@ export function PadTemplateGallery({ t, onClose, onSelect }: PadTemplateGalleryP
   const alive = useRef(true);
   const busyRef = useRef(false);
   const [storeVersion] = useState(padStoreVersion);
-  const [createLinked, setCreateLinked] = useState(true);
+  const [createLinked, setCreateLinked] = useState(false);
   const [pending, setPending] = useState<PadBuiltInTemplateId | null>(null);
   const [error, setError] = useState('');
   const busy = pending !== null;

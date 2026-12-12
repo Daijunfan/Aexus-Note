@@ -7,7 +7,7 @@ use crate::{document,localization,notes,settings,util,Error,Result};
 pub(super) fn create(conn:&Connection,p:&Value)->Result<Value>{
     let name=util::required_str(p,"name")?;
     let linked=match p.get("createLinkedNotes"){
-        None=>true,
+        None=>false,
         Some(value)=>value.as_bool().ok_or_else(||Error::Message("createLinkedNotes must be a boolean".into()))?,
     };
     let english=localization::is_english(conn,p)?;

@@ -40,7 +40,7 @@ pub(crate) fn compile(
         return Err(Error::Message("direction must be leftToRight or topToBottom.".into()));
     }
     let split = boolean(payload, "splitHeadingsIntoSubNotes", false)?;
-    let auto_bind = boolean(payload, "autoBindNewNodes", true)?;
+    let auto_bind = boolean(payload, "autoBindNewNodes", false)?;
     let sync_edges = boolean(payload, "syncEdgesToNoteLinks", true)?;
     let title = readable_note["title"].as_str().unwrap_or("");
     let folder_id = util::required_str(&current, "folderId")?;

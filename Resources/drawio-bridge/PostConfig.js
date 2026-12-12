@@ -458,7 +458,7 @@ window.ICON_SERVICE_PATH = null;
     ui: null,
     diagramId: null,
     language: normalizeLangCode((typeof urlParams !== 'undefined' && urlParams['lang']) || (typeof mxLanguage !== 'undefined' && mxLanguage) || 'zh'),
-    autoBindNewNodes: true,
+    autoBindNewNodes: false,
     heatmapMode: false,
     chromeStyle: 'freeformClean',
     toolMode: 'select',
@@ -1211,9 +1211,7 @@ window.ICON_SERVICE_PATH = null;
       if (typeof options.language === 'string' && options.language.length > 0) {
         this.setLanguage(options.language);
       }
-      if (typeof options.autoBindNewNodes === 'boolean') {
-        this.autoBindNewNodes = options.autoBindNewNodes;
-      }
+      this.autoBindNewNodes = options.autoBindNewNodes === true;
       if (typeof options.heatmapMode === 'boolean') {
         this.heatmapMode = options.heatmapMode;
       }
@@ -2514,6 +2512,14 @@ window.ICON_SERVICE_PATH = null;
         var shapeTitle = getCellEffectivePlainTitle(graph, target);
         var pageMeta = self._currentPageMeta();
 
+        // Route both menus through the same picker and confirmation in Pad.
+        var requestBinding = function (unbind) {
+          postMessageToNative(unbind ? 'requestUnbindNoteForCell' : 'requestPickExistingNoteForCell', {
+            diagramId: self.diagramId, pageId: pageMeta.pageId, cellId: target.id,
+            noteId: noteId, plainTitle: shapeTitle
+          });
+        };
+
         if (hasLiveBoundNote) {
           menu.addItem(L('打开关联笔记 (双击)', 'Open Bound Note (Double-Click)'), null, function () {
             postMessageToNative('openBoundNote', {
@@ -2532,14 +2538,10 @@ window.ICON_SERVICE_PATH = null;
             });
           });
           menu.addItem(L('更换绑定笔记…', 'Change Bound Note…'), null, function () {
-            postMessageToNative('requestPickExistingNoteForCell', {
-              diagramId: self.diagramId,
-              cellId: target.id,
-              plainTitle: shapeTitle
-            });
+            requestBinding(false);
           });
           menu.addItem(L('解除笔记绑定', 'Unbind Note'), null, function () {
-            self.unbindCell(target.id);
+            requestBinding(true);
           });
           menu.addItem(L('编辑文字 (F2)', 'Edit Text (F2)'), null, function () {
             self.editCellLabel(target.id);
@@ -2560,19 +2562,12 @@ window.ICON_SERVICE_PATH = null;
             });
           });
         } else {
-          menu.addItem(L('绑定笔记…', 'Bind Note…'), null, function () {
-            postMessageToNative('requestPickExistingNoteForCell', {
-              diagramId: self.diagramId,
-              cellId: target.id,
-              plainTitle: shapeTitle
-            });
-          });
-          menu.addItem(L('新建并绑定笔记', 'Create & Bind New Note'), null, function () {
-            self.createAndBindNoteForCell(target.id);
+          menu.addItem(L('绑定或新建笔记…', 'Bind or Create Note…'), null, function () {
+            requestBinding(false);
           });
           if (noteId) {
             menu.addItem(L('清除失效绑定', 'Clear Broken Binding'), null, function () {
-              self.unbindCell(target.id);
+              requestBinding(true);
             });
           }
         }
@@ -3536,50 +3531,14 @@ window.ICON_SERVICE_PATH = null;
       return createdNodes.length;
     },
 
-    createAndBindNoteForCell: function (cellId) {
-      if (!this.ui) return null;
-      var graph = this.ui.editor.graph;
-      var cell = cellId ? graph.getModel().getCell(cellId) : graph.getSelectionCell();
-      if (!cell || !graph.getModel().isVertex(cell)) return null;
-
-      var existing = getCellNoteId(cell);
-      if (existing && this._hasLiveBoundNote(existing)) return existing;
-
-      var freshId = generateUUIDv4();
-      var rawLabel = getCellRawLabel(graph, cell);
-      var cleanTitle = getCellEffectivePlainTitle(graph, cell);
-      var pageMeta = this._currentPageMeta();
-
-      stampCellNoteIdSilently(cell, freshId);
-      this._markPendingBoundNoteId(freshId);
-      this._markPageDirty(this.ui.currentPage);
-      this.refreshAllCellOverlays();
-      this._emitSelectionState();
-
-      postMessageToNative('nodesCreated', {
-        diagramId: this.diagramId,
-        nodes: [{
-          diagramId: this.diagramId,
-          pageId: pageMeta.pageId,
-          pageName: pageMeta.pageName,
-          cellId: cell.id,
-          label: rawLabel,
-          plainTitle: cleanTitle,
-          noteId: freshId,
-          clonedFromNoteId: null
-        }]
-      });
-      this.scheduleSnapshotSync();
-      return freshId;
-    },
-
-    bindCellToExistingNote: function (cellId, noteId, noteTitle) {
+    bindCellToExistingNote: function (cellId, noteId, noteTitle, expectedNoteId) {
       if (!this.ui || !noteId) return false;
       var graph = this.ui.editor.graph;
       var cell = cellId ? graph.getModel().getCell(cellId) : graph.getSelectionCell();
       if (!cell || !graph.getModel().isVertex(cell)) return false;
 
       var prevNid = getCellNoteId(cell);
+      if (expectedNoteId !== undefined && (prevNid || null) !== expectedNoteId) return false;
       var normId = String(noteId).toUpperCase();
       var currentRaw = getCellRawLabel(graph, cell);
       var nextLabel = currentRaw;
@@ -3603,12 +3562,13 @@ window.ICON_SERVICE_PATH = null;
       return true;
     },
 
-    unbindCell: function (cellId) {
+    unbindCell: function (cellId, expectedNoteId) {
       if (!this.ui) return false;
       var graph = this.ui.editor.graph;
       var cell = cellId ? graph.getModel().getCell(cellId) : graph.getSelectionCell();
       if (!cell) return false;
       var prevNid = getCellNoteId(cell);
+      if (!prevNid || prevNid !== expectedNoteId) return false;
       removeCellNoteIdSilently(cell);
       if (prevNid && this._pendingCreatedNoteIds && !this._collectAllBoundNoteIdsAcrossAllPages()[prevNid]) {
         delete this._pendingCreatedNoteIds[prevNid];
