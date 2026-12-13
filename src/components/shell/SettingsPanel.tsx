@@ -17,6 +17,7 @@ import { isMac, message, primaryKey } from '../common/models';
 import type { AppPreferences } from '../common/models';
 import { contrastingAccentColor } from '../../styles/theme';
 import { SettingsPicker, SettingsSlider } from './SettingsControls';
+import { UpdateSection } from './UpdateSection';
 import './settings.css';
 
 interface Props {
@@ -84,6 +85,8 @@ export function SettingsPanel({ standalone = false, authentication, value, error
   const [restore, setRestore] = useState(false);
   const [actionError, setActionError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [updating, setUpdating] = useState(false);
+  const effectiveBusy = busy || updating;
   const databaseCopy = useDatabaseCopy({ active: tab === 3, busy, setBusy, onError: setActionError });
   const master = useMasterPassword();
   useEffect(() => {
@@ -243,6 +246,9 @@ export function SettingsPanel({ standalone = false, authentication, value, error
             </Row>
             <Row title={t('按日期分组', 'Group Notes by Date')}>{toggle('groupByDate', t('按日期分组', 'Group Notes by Date'))}</Row>
           </Section>
+          <Section title={t('软件更新', 'Software Update')}>
+            <UpdateSection disabled={busy} onBusyChange={setUpdating} onBeforeMutation={onBeforeMutation} onNotice={onNotice} />
+          </Section>
         </>}
         {tab === 1 && <>
           <Section title={t('字体与缩放', 'Typography & Zoom')}>
@@ -351,7 +357,7 @@ export function SettingsPanel({ standalone = false, authentication, value, error
   return <>
     {standalone ? <main className="ax-dialog ax-settings-dialog ax-settings-window" aria-label={title}>
       <div className="ax-dialog-content">{content}</div>
-    </main> : <Dialog title={title} onClose={onClose} className="ax-settings-dialog" busy={busy}>{content}</Dialog>}
+    </main> : <Dialog title={title} onClose={onClose} className="ax-settings-dialog" busy={effectiveBusy}>{content}</Dialog>}
     {databaseCopy.dialog}
     {passwordMode && <PasswordDialog mode={passwordMode} passwordHint={master.hint} onClose={() => setPasswordMode(null)} onSubmit={savePassword} />}
     {restore && <ConfirmDialog title={t('恢复工作区备份', 'Restore Workspace Backup')}

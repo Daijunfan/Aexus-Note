@@ -2,6 +2,7 @@
 //!
 //! A store is a serial writer session. SQLite WAL allows independent processes
 //! and read connections to coexist; every mutating request commits atomically.
+use std::fs;
 use std::path::{Path, PathBuf};
 
 use rusqlite::Connection;
@@ -105,6 +106,65 @@ impl AexusStore {
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// Flush WAL state and write a standalone pre-update SQLite snapshot beside the workspace.
+    /// Keeps only the 3 newest pre-update snapshots to bound disk usage.
+    pub fn prepare_for_update(&self, current_version: &str) -> Result<PathBuf> {
+        let _ = self.conn.query_row("PRAGMA wal_checkpoint(TRUNCATE);", [], |row| row.get::<_, i64>(0));
+        let parent = self.path.parent().unwrap_or_else(|| Path::new("."));
+        let backup_dir = parent.join("pre-update-backups");
+        fs::create_dir_all(&backup_dir)?;
+        let sanitized: String = current_version
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' { c } else { '_' })
+            .collect();
+        let version_tag = if sanitized.is_empty() { "unknown" } else { &sanitized };
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        let temp_path = backup_dir.join(format!(".aexus_notes-v{version_tag}-{stamp}.sqlite.tmp"));
+        let final_path = backup_dir.join(format!("aexus_notes-v{version_tag}-{stamp}.sqlite"));
+        let _ = fs::remove_file(&temp_path);
+        let write_result = (|| -> Result<()> {
+            let mut dest = Connection::open(&temp_path)?;
+            {
+                let backup = rusqlite::backup::Backup::new(&self.conn, &mut dest)?;
+                backup.run_to_completion(256, std::time::Duration::from_millis(10), None)?;
+            }
+            let _ = dest.query_row("PRAGMA journal_mode = DELETE;", [], |row| row.get::<_, String>(0));
+            drop(dest);
+            fs::rename(&temp_path, &final_path)?;
+            Ok(())
+        })();
+        if write_result.is_err() {
+            let _ = fs::remove_file(&temp_path);
+            let _ = fs::remove_file(format!("{}-wal", temp_path.display()));
+            let _ = fs::remove_file(format!("{}-shm", temp_path.display()));
+            write_result?;
+        }
+        // Retain only the 3 newest pre-update snapshots.
+        if let Ok(entries) = fs::read_dir(&backup_dir) {
+            let mut snapshots: Vec<(std::time::SystemTime, PathBuf)> = entries
+                .filter_map(|entry| entry.ok())
+                .filter_map(|entry| {
+                    let path = entry.path();
+                    let name = path.file_name()?.to_str()?;
+                    if name.starts_with("aexus_notes-v") && name.ends_with(".sqlite") {
+                        let modified = entry.metadata().ok()?.modified().ok()?;
+                        Some((modified, path))
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            snapshots.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+            for (_, stale) in snapshots.into_iter().skip(3) {
+                let _ = fs::remove_file(stale);
+            }
+        }
+        Ok(final_path)
     }
 
     pub fn projection_revision(&self) -> u64 { self.revision }

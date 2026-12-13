@@ -365,6 +365,90 @@
   line-height: 1.2;
   text-align: start;
 }
+.ax-settings-dialog .ax-update-row { align-items: center; gap: 12px; }
+.ax-settings-dialog .ax-update-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.ax-settings-dialog .ax-update-status {
+  font-size: 11.5px;
+  color: var(--ax-text-secondary);
+}
+.ax-settings-dialog .ax-update-status.is-available {
+  color: var(--ax-accent-ink, var(--ax-accent));
+  font-weight: 500;
+}
+.ax-settings-dialog .ax-update-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.ax-settings-dialog .ax-update-actions .ax-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+.ax-settings-dialog .ax-setting-control .ax-button.ax-button-primary {
+  background: var(--ax-accent);
+  color: var(--ax-accent-contrast, #1d1d1f);
+  border-color: transparent;
+  font-weight: 600;
+}
+.ax-settings-dialog .ax-setting-control .ax-button.ax-button-primary:hover:not(:disabled) {
+  background: var(--ax-accent);
+  filter: brightness(0.95);
+}
+.ax-settings-dialog .ax-update-progress-row { padding-top: 6px; padding-bottom: 10px; }
+.ax-settings-dialog .ax-update-progress-wrap {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.ax-settings-dialog .ax-update-progress-label {
+  font-size: 12px;
+  color: var(--ax-text-secondary);
+}
+.ax-settings-dialog .ax-update-progress-track {
+  position: relative;
+  width: 100%;
+  height: 5px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: var(--form-control);
+}
+.ax-settings-dialog .ax-update-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--ax-accent);
+  transition: width 120ms ease-out;
+}
+.ax-settings-dialog .ax-update-progress-fill.is-indeterminate {
+  width: 36%;
+  animation: ax-update-indeterminate 1.2s ease-in-out infinite;
+}
+@keyframes ax-update-indeterminate {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(300%); }
+}
+.ax-settings-dialog .ax-spin { animation: ax-update-spin 0.9s linear infinite; }
+@keyframes ax-update-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+.ax-settings-dialog .ax-update-error-row { align-items: center; gap: 10px; }
+.ax-settings-dialog .ax-update-caption-row { padding-top: 6px; padding-bottom: 8px; }
+.ax-settings-dialog .ax-update-caption {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--ax-text-secondary);
+}
 .ax-settings-dialog .ax-settings-tabs button:focus-visible,
 .ax-settings-dialog .ax-settings-segmented button:focus-visible,
 .ax-settings-dialog .ax-settings-accents button:focus-visible,

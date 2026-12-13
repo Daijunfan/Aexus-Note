@@ -21,6 +21,7 @@ mod session_monitor;
 mod settings_window;
 mod speech;
 mod ui_bootstrap;
+mod updater;
 mod workspace;
 
 use tauri::Manager;
@@ -112,6 +113,7 @@ pub fn run() {
         .manage(note_output::QuickNoteWindowState::default())
         .manage(session_monitor::SessionMonitor::default())
         .manage(speech::SpeechState::default())
+        .manage(updater::UpdaterState::default())
         .register_asynchronous_uri_scheme_protocol("aexus-drawio", |context, request, responder| {
             let handle = context.app_handle().clone();
             let resources = handle.try_state::<protocol::DrawioResources>()
@@ -223,6 +225,10 @@ pub fn run() {
                 menu::set_menu_language,
                 menu::set_window_theme,
                 menu::set_window_floating,
+                updater::updater_check,
+                updater::updater_install,
+                updater::updater_cancel,
+                updater::updater_open_release_page,
                 $($extra,)*
             ]
         };

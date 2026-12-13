@@ -69,8 +69,9 @@ export interface ActivityRailProps {
   language?: string;
   onLanguageChange?: (language: RailLanguage) => Promise<void>;
   onError?: (message: string) => void;
+  updateVersion?: string | null;
 }
-export function ActivityRail({ section, onSectionChange, onSettings, sidebarExpanded = true, language, onLanguageChange, onError }: ActivityRailProps) {
+export function ActivityRail({ section, onSectionChange, onSettings, sidebarExpanded = true, language, onLanguageChange, onError, updateVersion }: ActivityRailProps) {
   const l = useSidebarLabels();
   const utilityKey = isMacPlatform() ? '⌃' : 'Ctrl+Alt+';
   const [menuAnchor, setMenuAnchor] = useState<MenuAnchor | null>(null);
@@ -167,7 +168,9 @@ export function ActivityRail({ section, onSectionChange, onSettings, sidebarExpa
           setTrashCount(0);
           setMenuAnchor(current => current ? null : anchor);
         }}><span><CircleEllipsis strokeWidth={secondary || menuAnchor ? 2.1 : 1.7} aria-hidden="true" /></span></button>
-      <button type="button" className="ax-rail-utility" title={l('偏好设置', 'Settings') + ' (' + primaryKey() + ',)'} aria-label={l('偏好设置', 'Settings')}
+      <button type="button" className={'ax-rail-utility' + (updateVersion ? ' has-update-badge' : '')}
+        title={(updateVersion ? l(`有新版本 v${updateVersion} 可用 · `, `Update v${updateVersion} available · `) : '') + l('偏好设置', 'Settings') + ' (' + primaryKey() + ',)'}
+        aria-label={updateVersion ? l(`偏好设置（有新版本 v${updateVersion}）`, `Settings (Update v${updateVersion} available)`) : l('偏好设置', 'Settings')}
         onClick={() => onSettings ? onSettings() : onSectionChange('settings')}><span><Settings strokeWidth={1.7} aria-hidden="true" /></span></button>
     </div>
     {languageError && <div className="ax-sidebar-rail-error" role="alert" title={languageError}>{l('语言切换失败', 'Language change failed')}</div>}

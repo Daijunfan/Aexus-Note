@@ -17,7 +17,9 @@ import { PasswordDialog } from './components/notes/PasswordDialog';
 import { ConfirmDialog } from './components/common/Dialog';
 import { useLanguage } from './components/common/useLanguage';
 import { items, message, record, text } from './components/common/models';
-import { request } from './api';
+import { checkForAppUpdate, request } from './api';
+import type { AppUpdateInfo } from './api';
+import { isTauri } from '@tauri-apps/api/core';
 import { GlobalSearch } from './components/shell/GlobalSearch';
 import { SettingsPanel } from './components/shell/SettingsPanel';
 import { ShortcutDialog } from './components/shell/ShortcutDialog';
@@ -153,6 +155,26 @@ function WorkspaceApp() {
     return () => window.removeEventListener('keydown', dismiss);
   }, [drawerOpen, closeInspector]);
   const more = useMoreActions(app);
+  const [updateVersion, setUpdateVersion] = useState<string | null>(null);
+  useEffect(() => {
+    if (!isTauri()) return;
+    let active = true;
+    const onChecked = (event: Event) => {
+      const detail = (event as CustomEvent<AppUpdateInfo>).detail;
+      if (active && detail) setUpdateVersion(detail.hasUpdate ? detail.latestVersion : null);
+    };
+    window.addEventListener('aexus:update-checked', onChecked);
+    const timer = window.setTimeout(() => {
+      void checkForAppUpdate().then((info) => {
+        if (active) setUpdateVersion(info.hasUpdate ? info.latestVersion : null);
+      }).catch(() => undefined);
+    }, 5000);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+      window.removeEventListener('aexus:update-checked', onChecked);
+    };
+  }, []);
   const showDrawer = panel.present && !dockInspector;
   const inspector = panel.present && session.note && !session.revalidatingMask ? <NoteInspector onClose={drawerOpen ? () => closeInspector(false) : undefined} noteId={session.note.id} note={session.note} document={session.note.document} revision={state.revision} onOpenNote={app.openNote} onOpenEntity={app.openEntity} onNotice={app.notify} onChanged={state.refresh} onError={app.onError} /> : null;
   return <div ref={host} className={`ax-app${state.focusMode ? ' ax-focus-mode' : ''}`} data-section={section}
@@ -164,7 +186,7 @@ function WorkspaceApp() {
     }}>
     <Toolbar sidebarVisible={sidebarVisible} inspectorVisible={section === 'pad' ? padSplitVisible : inspectorVisible} canEdit={canEdit} showEditorTools={showEditor && (section !== 'tags' || !!session.note)} showInspectorToggle={section === 'pad' || inspectorApplicable} showNewNote={section !== 'pages' || !sidebarVisible} zoomScale={preferences.value.zoomScale} searchOpen={state.isGlobalSearchOpen} searchQuery={activeQuery} searchCount={scopedNoteSearchIds?.size ?? 0} onClearSearch={() => setSearchQuery('')} canGoBack={state.canNavigateBack} nodeFlowLabel={nodeFlowOrigin ? nodeFlowDisplayLabel(nodeFlowOrigin) || t('节点流图', 'Node Flow') : undefined} onSidebar={app.toggleSidebar} onInspector={toggleInspector} onBack={app.goBack} onNew={() => app.run(() => app.create('notes'))} onSearch={app.toggleSearch} onEditorCommand={app.command} onConvertToPage={() => app.run(app.noteActions.convertToPage)} onCompileToPad={() => app.run(app.noteActions.compileToPad)} canConvertToPage={canEdit && !session.note?.isLocked && !session.revalidatingMask} moreItems={more} />
     <div className="ax-workspace ax-shell-client">
-      {!state.focusMode && <div className="ax-rail-host" inert={drawerOpen} style={{ width: metrics.railWidth }} data-workspace-focus="sidebar"><ActivityRail language={preferences.value.language} onLanguageChange={language => preferences.update({ language })} section={section} sidebarExpanded={sidebarVisible} onSectionChange={app.selectRail} onSettings={app.openSettings} onError={app.onError} /></div>}
+      {!state.focusMode && <div className="ax-rail-host" inert={drawerOpen} style={{ width: metrics.railWidth }} data-workspace-focus="sidebar"><ActivityRail language={preferences.value.language} onLanguageChange={language => preferences.update({ language })} section={section} sidebarExpanded={sidebarVisible} onSectionChange={app.selectRail} onSettings={app.openSettings} onError={app.onError} updateVersion={updateVersion} /></div>}
       <aside ref={sidebarHost} className="ax-sidebar-host" hidden={!sidebarVisible} inert={!sidebarVisible || drawerOpen} aria-hidden={!sidebarVisible} style={{ '--ax-sidebar-width': `${metrics.width}px` } as CSSProperties} data-workspace-focus="sidebar"><Sidebar library={library} onLibraryChange={setLibrary} section={section} attachmentKind={app.filter.attachmentKind ?? null} selectedId={selectedId} revision={state.revision} onSelect={app.onOpen} onReserveSectionIntent={app.reserveSectionIntent} onSectionChange={app.changeSection} onChanged={state.refresh} onError={app.onError} onFilterChange={app.setFilter} onBeforeMutation={app.beforeMutation} onCreationDestinationChange={app.setCreationDestination} onVisibleNotesChange={app.setVisibleNoteIds} defaultSort={preferences.value.defaultSort} sortDirection={preferences.value.sortDirection} newNoteStartsWith={preferences.value.newNoteStartsWith} noteQuery={searchQuery} noteSearchIds={noteSearchIds} onNoteQueryChange={setSearchQuery} onNoteDestinationChange={setNotesDestination} /></aside>
       {sidebarVisible && <div className="ax-sidebar-resizer" inert={drawerOpen} role="separator" aria-label={t('调整侧边栏宽度', 'Resize Sidebar')} aria-orientation="vertical" aria-valuemin={minWidth} aria-valuemax={metrics.maxWidth} aria-valuenow={metrics.width} tabIndex={0}
         onPointerDown={(event) => {

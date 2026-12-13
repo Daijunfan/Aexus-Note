@@ -6,8 +6,8 @@ A cross-platform desktop workspace for macOS and Windows, built with Tauri v2, R
 
 Prebuilt installers are published on [GitHub Releases](https://github.com/Daijunfan/Aexus-Note/releases):
 
-- **macOS (Apple Silicon `arm64`)**: `Aexus-Note-<version>-macos-arm64.dmg`
-- **Windows (`x64`)**: `Aexus-Note-<version>-windows-x64-setup.exe`
+- **macOS (Apple Silicon `arm64`)**: [Aexus-Note-macos-arm64.dmg](https://github.com/Daijunfan/Aexus-Note/releases/latest/download/Aexus-Note-macos-arm64.dmg)
+- **Windows (`x64`)**: [Aexus-Note-windows-x64-setup.exe](https://github.com/Daijunfan/Aexus-Note/releases/latest/download/Aexus-Note-windows-x64-setup.exe)
 
 Both installers bundle the offline Draw.io Pad engine and the matching `aexus` CLI binary (`Aexus-Note.app/Contents/MacOS/aexus` on macOS, `aexus.exe` next to `Aexus-Note.exe` on Windows).
 
@@ -54,7 +54,7 @@ Run `npm run tauri -- dev` for interactive desktop development.
 - **macOS**:
   ```sh
   ./scripts/build-app.sh --install
-  ./scripts/build-dmg.sh /Applications/Aexus-Note.app /tmp/Aexus-Note-2.0.4-macos-arm64.dmg
+  ./scripts/build-dmg.sh /Applications/Aexus-Note.app /tmp/Aexus-Note-2.0.5-macos-arm64.dmg
   ```
   Produces `Aexus-Note.app` with `Contents/MacOS/aexus` bundled, verifies an ad-hoc signature, installs to `/Applications/Aexus-Note.app` and `~/.local/bin/aexus`, and creates a verified compressed DMG.
 - **Windows** (PowerShell on Windows):

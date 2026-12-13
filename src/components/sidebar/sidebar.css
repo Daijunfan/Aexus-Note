@@ -136,7 +136,8 @@
 .ax-rail-entry.is-collapsed-selection .ax-rail-entry-pill { color: var(--sb-text); }
 .ax-rail-utilities { margin-top: auto; display: flex; flex-direction: column; gap: calc(8px * var(--rail-scale, 1)); padding-top: 14px; padding-bottom: 12px; }
 .ax-rail-utility { position: relative; display: flex; align-items: center; justify-content: center; width: 100%; height: calc(42px * var(--rail-scale, 1)); }
-.ax-workspace:has(.ax-tags-sidebar[data-tag-filter]) .ax-rail-utility[aria-haspopup]::after {
+.ax-workspace:has(.ax-tags-sidebar[data-tag-filter]) .ax-rail-utility[aria-haspopup]::after,
+.ax-rail-utility.has-update-badge::after {
   content: ""; position: absolute; top: 4px; right: 9px; width: 7.5px; height: 7.5px;
   border-radius: 50%; background: var(--sb-accent); box-shadow: 0 0 0 1.5px var(--sb-rail);
 }

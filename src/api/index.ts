@@ -23,3 +23,12 @@ export { decodeRichTextFile, decodeRichTextFolder, exportNoteRtf } from './rich-
 export type { DecodedRichText, ConvertedRichTextDocuments, NativeRtfFile } from './rich-text';
 export { getNativeSpeechCapabilities, listenNativeSpeechUpdates, startNativeSpeech, cancelNativeSpeech, NativeSpeechError } from './speech';
 export type { SpeechTarget, NativeSpeechCapabilities, SpeechUpdate, SpeechStartOptions } from './speech';
+export {
+  checkForAppUpdate,
+  getCachedAppUpdateInfo,
+  installAppUpdate,
+  cancelAppUpdate,
+  openUpdateReleasePage,
+  listenAppUpdateProgress,
+} from './updater';
+export type { AppUpdateInfo, AppUpdateProgress, AppUpdateStage, AppUpdateInstallResult } from './updater';

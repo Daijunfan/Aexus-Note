@@ -112,6 +112,10 @@ jobs:
           Copy-Item -LiteralPath $exe.FullName -Destination $dest -Force
           $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $dest).Hash.ToLowerInvariant()
           "$hash  $destName" | Set-Content -LiteralPath "$dest.sha256" -Encoding ascii
+          $aliasName = "Aexus-Note-windows-x64-setup.exe"
+          $aliasDest = Join-Path $outDir $aliasName
+          Copy-Item -LiteralPath $dest -Destination $aliasDest -Force
+          "$hash  $aliasName" | Set-Content -LiteralPath "$aliasDest.sha256" -Encoding ascii
           Write-Output "Built $dest ($($exe.Length) bytes) sha256=$hash"
         env:
           VERSION: ${{ needs.prepare-release.outputs.version }}
@@ -134,6 +138,8 @@ jobs:
           gh release upload $env:TAG `
             (Join-Path $outDir "Aexus-Note-$env:VERSION-windows-x64-setup.exe") `
             (Join-Path $outDir "Aexus-Note-$env:VERSION-windows-x64-setup.exe.sha256") `
+            (Join-Path $outDir "Aexus-Note-windows-x64-setup.exe") `
+            (Join-Path $outDir "Aexus-Note-windows-x64-setup.exe.sha256") `
             --clobber
 
   macos-arm64:
@@ -186,6 +192,9 @@ jobs:
           dmg_name="Aexus-Note-${VERSION}-macos-arm64.dmg"
           ./scripts/build-dmg.sh "target/release/bundle/macos/Aexus-Note.app" "${out_dir}/${dmg_name}"
           (cd "${out_dir}" && shasum -a 256 "${dmg_name}" > "${dmg_name}.sha256")
+          alias_name="Aexus-Note-macos-arm64.dmg"
+          cp "${out_dir}/${dmg_name}" "${out_dir}/${alias_name}"
+          (cd "${out_dir}" && shasum -a 256 "${alias_name}" > "${alias_name}.sha256")
 
       - name: Upload workflow artifact
         uses: actions/upload-artifact@v4
@@ -204,4 +213,61 @@ jobs:
           gh release upload "${TAG}" \
             "${out_dir}/Aexus-Note-${VERSION}-macos-arm64.dmg" \
             "${out_dir}/Aexus-Note-${VERSION}-macos-arm64.dmg.sha256" \
+            "${out_dir}/Aexus-Note-macos-arm64.dmg" \
+            "${out_dir}/Aexus-Note-macos-arm64.dmg.sha256" \
             --clobber
+
+  publish-manifest:
+    name: Publish latest.json Update Manifest
+    needs: [prepare-release, windows-x64, macos-arm64]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Generate and upload latest.json
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.prepare-release.outputs.tag }}
+          VERSION: ${{ needs.prepare-release.outputs.version }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          work="${RUNNER_TEMP}/manifest"
+          mkdir -p "${work}"
+          gh release view "${TAG}" --repo "${REPO}" --json tagName,url,publishedAt,body,assets > "${work}/release.json"
+          gh release download "${TAG}" --repo "${REPO}" \
+            --pattern "Aexus-Note-${VERSION}-macos-arm64.dmg.sha256" \
+            --pattern "Aexus-Note-${VERSION}-windows-x64-setup.exe.sha256" \
+            --dir "${work}"
+          python3 - "${work}" "${VERSION}" <<'PY'
+          import json, pathlib, sys
+          work = pathlib.Path(sys.argv[1])
+          version = sys.argv[2]
+          release = json.loads((work / "release.json").read_text(encoding="utf-8"))
+          assets = {a["name"]: a for a in release.get("assets", [])}
+          def entry(platform_asset):
+              asset = assets[platform_asset]
+              sha_text = (work / f"{platform_asset}.sha256").read_text(encoding="utf-8").strip()
+              sha = sha_text.split()[0].lower()
+              assert len(sha) == 64 and all(c in "0123456789abcdef" for c in sha), f"bad sha256: {sha}"
+              return {
+                  "assetName": asset["name"],
+                  "url": asset["url"],
+                  "sha256": sha,
+                  "size": asset["size"],
+              }
+          manifest = {
+              "version": version,
+              "tag": release["tagName"],
+              "publishedAt": release.get("publishedAt"),
+              "releaseUrl": release["url"],
+              "notes": release.get("body") or "",
+              "platforms": {
+                  "macos-arm64": entry(f"Aexus-Note-{version}-macos-arm64.dmg"),
+                  "windows-x64": entry(f"Aexus-Note-{version}-windows-x64-setup.exe"),
+              },
+          }
+          out = work / "latest.json"
+          out.write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+          print(out.read_text(encoding="utf-8"))
+          PY
+          gh release upload "${TAG}" --repo "${REPO}" "${work}/latest.json" --clobber
+          gh release edit "${TAG}" --repo "${REPO}" --latest
