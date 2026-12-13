@@ -79,7 +79,7 @@ export function PadTemplateGallery({ t, onClose, onSelect }: PadTemplateGalleryP
 
   return createPortal(<div className="pad-template-backdrop" onPointerDown={(event) => event.stopPropagation()}>
     <div ref={panel} className="pad-template-gallery" role="dialog" aria-modal="true" aria-labelledby={titleId} aria-describedby={descriptionId} aria-busy={busy} data-workspace-focus="dialog" tabIndex={-1} onKeyDown={(event) => {
-      if (event.nativeEvent.isComposing) return;
+      if (event.nativeEvent.isComposing || event.keyCode === 229) return;
       if (event.key === 'Escape') {
         event.preventDefault(); event.stopPropagation();
         if (!busyRef.current) onClose();

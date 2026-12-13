@@ -621,7 +621,8 @@ export function RichBlockInput({ block, focused, focusTarget, readOnly = false, 
           if (href) editor.chain().focus().extendMarkRange('link').setLink({ href }).run();
           else editor.chain().focus().extendMarkRange('link').unsetLink().run();
           close();
-        }}><input value={linkDraft} onChange={event => setLinkDraft(event.target.value)} placeholder="https://" aria-label={t('链接地址', 'Link URL')} />
+        }}><input value={linkDraft} onChange={event => setLinkDraft(event.target.value)} placeholder="https://" aria-label={t('链接地址', 'Link URL')}
+          onKeyDown={event => { if (event.key === 'Enter' && (event.nativeEvent.isComposing || event.keyCode === 229)) event.preventDefault(); }} />
           <button className="ax-primary-button">{t('应用', 'Apply')}</button></form>}</Popover>
     </div>}
     <EditorContent editor={editor} />

@@ -60,8 +60,11 @@ fn welcome(en: bool) -> Value {
             block("divider",""),
             block("quote",text(en,"清晰的结构让复杂的研究与工程自然收敛。","Clear structure lets complex research and engineering converge naturally.")),
         ],
-        "properties":if en {json!({"Workspace":"Aexus Core","Edition":"Native macOS"})}
-            else {json!({"工作区":"Aexus Core","版本":"原生 macOS"})}
+        "properties":if en {
+            json!({"Workspace":"Aexus Core","Edition":if cfg!(target_os = "macos") {"Native macOS"} else {"Native Desktop"}})
+        } else {
+            json!({"工作区":"Aexus Core","版本":if cfg!(target_os = "macos") {"原生 macOS"} else {"原生桌面版"}})
+        }
     })
 }
 

@@ -47,13 +47,6 @@ fn with_document<T>(
     if metadata.len() > MAX_PDF_BYTES {
         return Err(format!("The PDF attachment exceeds the {} MB native processing limit.", MAX_PDF_BYTES / (1024 * 1024)));
     }
-    let mut engine = ENGINE.lock()
-        .map_err(|_| "The native PDF engine failed during an earlier operation; restart the application before retrying PDF extraction.".to_owned())?;
-    if engine.is_none() {
-        *engine = Some(Pdfium::load(library_path)?);
-    }
-    let api = engine.as_ref()
-        .ok_or_else(|| "The native PDF engine could not be initialized.".to_owned())?;
     let file = File::open(path)
         .map_err(|error| format!("Cannot read the PDF attachment: {error}"))?;
     let mut bytes = Vec::with_capacity((metadata.len() as usize).min(64 * 1024 * 1024));
@@ -63,5 +56,12 @@ fn with_document<T>(
     if (bytes.len() as u64) > MAX_PDF_BYTES {
         return Err(format!("The PDF attachment exceeds the {} MB native processing limit.", MAX_PDF_BYTES / (1024 * 1024)));
     }
+    let mut engine = ENGINE.lock()
+        .map_err(|_| "The native PDF engine failed during an earlier operation; restart the application before retrying PDF extraction.".to_owned())?;
+    if engine.is_none() {
+        *engine = Some(Pdfium::load(library_path)?);
+    }
+    let api = engine.as_ref()
+        .ok_or_else(|| "The native PDF engine could not be initialized.".to_owned())?;
     operation(api, &bytes)
 }

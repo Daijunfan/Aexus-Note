@@ -1,6 +1,6 @@
 use super::{required,store,string};
 use crate::{Error,Result};
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 use serde_json::{json,Value};
 
 pub(crate) fn unwrap_entity(payload:&Value,key:&str)->Result<Value>{
@@ -38,7 +38,9 @@ pub(crate) fn check(conn:&Connection,payload:&Value,entity:&str,id:&str)->Result
     if payload.get("expectedUpdatedAt").is_none(){return Ok(());}
     let table=match entity{"page"=>"block_pages","note"=>"notes","database"=>"workspace_databases","item"=>"workspace_items",
         _=>return Err(Error::Message(format!("Unsupported version owner: {entity}")))};
-    let actual=conn.query_row(&format!("SELECT updated_at FROM {table} WHERE id=?1"),[id],|row|row.get::<_,f64>(0))?;
+    let actual=conn.query_row(&format!("SELECT updated_at FROM {table} WHERE id=?1"),[id],|row|row.get::<_,f64>(0))
+        .optional()?
+        .ok_or_else(||Error::Message(format!("{entity} not found: {id}")))?;
     crate::util::check_expected(payload,entity,id,actual)
 }
 

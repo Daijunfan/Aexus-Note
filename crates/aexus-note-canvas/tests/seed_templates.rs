@@ -111,13 +111,13 @@ fn scientific_mathjax_binding_preserves_html_body_and_visual_preview() {
         "body": "Raw multimodal corpus preprocessing, tokenization, and tensor normalization."
     }));
     assert_eq!(bound["modules"], unbound["modules"], "Binding must not rewrite native note text.");
-    assert_eq!(bound["title"], "Scientific Paper Pipeline (MathJax)");
+    assert_eq!(bound["title"], "科研方法流水线 (MathJax)");
     assert_eq!(bound["pageName"], "Scientific Pipeline");
-    assert_eq!(bound["bindingPageName"], "Scientific Paper Pipeline (MathJax)");
+    assert_eq!(bound["bindingPageName"], "科研方法流水线 (MathJax)");
     assert_eq!(bound["bindings"], json!([{
         "cellId": "s1", "label": "Data Ingestion & Representation",
         "noteId": "01234567-89AB-4CDE-8FAB-0123456789AB",
-        "pageId": "page-1", "pageName": "Scientific Paper Pipeline (MathJax)"
+        "pageId": "page-1", "pageName": "科研方法流水线 (MathJax)"
     }]));
     assert!(unbound["svg"].is_string(), "A populated template has a native SVG preview.");
     assert_eq!(bound["svg"], unbound["svg"], "A note binding changes no visible geometry or label.");

@@ -758,8 +758,10 @@ export function RichTextSegment(props: RichTextSegmentProps) {
     });
     const probePos = coords?.pos ?? editor.state.selection.from;
     const hitIdx = paragraphs.findIndex(item => probePos >= item.pos && probePos <= item.pos + item.size);
-    const chosenIdx = [hitIdx, hitIdx - 1, hitIdx + 1].find(idx => idx >= 0 && idx < paragraphs.length && paragraphs[idx].isChecklist);
-    if (chosenIdx !== undefined) {
+    const chosenIdx = hitIdx >= 0
+      ? (paragraphs[hitIdx].isChecklist ? hitIdx : undefined)
+      : paragraphs.findIndex(item => item.isChecklist && (Math.abs(probePos - item.pos) <= 2 || Math.abs(probePos - (item.pos + item.size)) <= 2));
+    if (chosenIdx !== undefined && chosenIdx >= 0) {
       const target = paragraphs[chosenIdx];
       checklistTarget = { editor, paragraphId: target.id, position: target.pos, anchor: new DOMRect(event.clientX, event.clientY, 1, 1) };
     }

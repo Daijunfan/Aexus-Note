@@ -32,13 +32,10 @@ pub(crate) fn execute(conn: &Connection, operation: &str, payload: &Value) -> Re
             if let Some(object)=patch.as_object_mut() {
                 for key in ["isDeleted","pageTrashRootId","createdAt","parentNoteId","parentPageId","folderId"] { object.remove(key); }
             }
-            let mut value = save(conn,&input::prepare(existing,&patch)?)?;
-            if value["properties"]["_syncedSource"].as_str()==Some("true") {
-                let affected = synced::propagate(conn,id,&array(&value,"blocks"))?;
-                value["propagatedMirrors"] = json!(affected.iter().map(|(page_id, previous_updated_at, updated_at)| json!({
-                    "id": page_id, "previousUpdatedAt": previous_updated_at, "updatedAt": updated_at
-                })).collect::<Vec<_>>());
-            }
+            let prepared = input::prepare(existing, &patch)?;
+            reject_nested_synced_source(&prepared)?;
+            let mut value = save(conn, &prepared)?;
+            attach_propagated_mirrors(conn, id, &mut value)?;
             Ok(value)
         }
         "pages.delete" | "pages.restore" | "pages.purge" | "pages.duplicate" => {
@@ -205,7 +202,10 @@ fn collect_page_todos(
 ) {
     for block in list {
         let owner_id = if string(block, "type") == Some("syncedBlock") {
-            string(block, "syncedSourceId").unwrap_or(source_page_id)
+            string(block, "syncedSourceId")
+                .map(str::trim)
+                .filter(|sid| !sid.is_empty())
+                .unwrap_or(source_page_id)
         } else {
             source_page_id
         };
@@ -222,7 +222,10 @@ fn collect_page_todos(
                 let replace = match collected.get(&key) {
                     None => true,
                     Some(existing) => (existing.locked && !locked)
-                        || (existing.locked == locked && updated_at > existing.updated_at),
+                        || (existing.locked == locked
+                            && (updated_at > existing.updated_at
+                                || ((updated_at - existing.updated_at).abs() <= f64::EPSILON
+                                    && page_id < existing.page_id.as_str()))),
                 };
                 if replace {
                     collected.insert(key, PageTodoRow {
@@ -258,8 +261,7 @@ fn todos(conn: &Connection, payload: &Value) -> Result<Vec<Value>> {
     let limit = payload.get("limit").and_then(Value::as_u64).map(|v| (v as usize).min(200)).unwrap_or(12);
     let mut statement = conn.prepare(
         "SELECT id, blocks_json, properties_json, updated_at FROM block_pages \
-         WHERE is_deleted=0 AND is_template=0 AND instr(blocks_json, '\"todo\"') > 0 \
-         ORDER BY updated_at DESC, id ASC"
+         WHERE is_deleted=0 AND is_template=0 AND instr(blocks_json, '\"todo\"') > 0"
     )?;
     let mut rows = statement.query([])?;
     let mut collected = std::collections::HashMap::new();
@@ -294,8 +296,18 @@ fn todos(conn: &Connection, payload: &Value) -> Result<Vec<Value>> {
     })).collect())
 }
 
+pub(super) fn reject_nested_synced_source(page: &Value) -> Result<()> {
+    if page["properties"]["_syncedSource"].as_str() == Some("true")
+        && page.get("blocks").and_then(Value::as_array).is_some_and(|list| list.iter().any(blocks::contains_synced_block))
+    {
+        return Err(Error::Message("Cannot nest a synced block inside a synced source".into()));
+    }
+    Ok(())
+}
+
 pub(crate) fn create(conn:&Connection,input:&Value)->Result<Value>{
     let prepared=input::prepare(json!({}),input)?;
+    reject_nested_synced_source(&prepared)?;
     let input=&prepared;
     let id=string(input,"id").map(str::to_owned).unwrap_or_else(crate::util::new_id);
     let exists:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM block_pages WHERE id=?1)",[&id],|r|r.get(0))?;
@@ -326,9 +338,9 @@ pub(crate) fn save(conn:&Connection,input:&Value)->Result<Value>{
     if properties.as_object().is_some_and(|map|map.values().any(|v|!v.is_string())){
         return Err(Error::Message("Page property values must be strings".into()));
     }
-    if properties["_syncedSource"].as_str()!=Some("true") {
-        hydrate_synced_mirrors(conn,id,&mut blocks,&mut std::collections::HashMap::new())?;
-    }
+    let mut visiting = std::collections::HashSet::new();
+    visiting.insert(id.to_owned());
+    hydrate_synced_mirrors(conn, id, &mut blocks, &mut std::collections::HashMap::new(), &mut visiting)?;
     let now=crate::util::now();
     conn.execute(
         "INSERT INTO block_pages (id,parent_page_id,parent_note_id,folder_id,title,icon,cover_style,is_favorite,is_template,is_full_width,is_deleted,blocks_json,properties_json,linked_note_id,sort_order,created_at,updated_at,page_trash_root_id)
@@ -352,12 +364,13 @@ fn hydrate_synced_mirrors(
     page_id: &str,
     blocks: &mut [Value],
     cache: &mut std::collections::HashMap<String, Option<Vec<Value>>>,
+    visiting: &mut std::collections::HashSet<String>,
 ) -> Result<()> {
     for block in blocks {
         if string(block, "type") == Some("syncedBlock") {
             if let Some(source_id) = string(block, "syncedSourceId")
                 .map(str::trim)
-                .filter(|sid| !sid.is_empty() && *sid != page_id)
+                .filter(|sid| !sid.is_empty() && *sid != page_id && !visiting.contains(*sid))
                 .map(str::to_owned)
             {
                 if !cache.contains_key(&source_id) {
@@ -366,13 +379,22 @@ fn hydrate_synced_mirrors(
                         [&source_id],
                         |row| Ok((decode_json(row.get(0)?, 0)?, decode_json(row.get(1)?, 1)?)),
                     ).optional()?;
-                    let canonical = resolved.and_then(|(src_blocks, props)| {
+                    let canonical = if let Some((src_blocks, props)) = resolved {
                         if props["_syncedSource"].as_str() == Some("true") {
-                            src_blocks.as_array().cloned()
+                            if let Some(mut nested) = src_blocks.as_array().cloned() {
+                                visiting.insert(source_id.clone());
+                                hydrate_synced_mirrors(conn, &source_id, &mut nested, cache, visiting)?;
+                                visiting.remove(&source_id);
+                                Some(nested)
+                            } else {
+                                None
+                            }
                         } else {
                             None
                         }
-                    });
+                    } else {
+                        None
+                    };
                     cache.insert(source_id.clone(), canonical);
                 }
                 if let Some(Some(canonical)) = cache.get(&source_id) {
@@ -382,12 +404,12 @@ fn hydrate_synced_mirrors(
             }
         }
         if let Some(children) = block.get_mut("children").and_then(Value::as_array_mut) {
-            hydrate_synced_mirrors(conn, page_id, children, cache)?;
+            hydrate_synced_mirrors(conn, page_id, children, cache, visiting)?;
         }
         if let Some(columns) = block.get_mut("columns").and_then(Value::as_array_mut) {
             for column in columns {
                 if let Some(col_blocks) = column.get_mut("blocks").and_then(Value::as_array_mut) {
-                    hydrate_synced_mirrors(conn, page_id, col_blocks, cache)?;
+                    hydrate_synced_mirrors(conn, page_id, col_blocks, cache, visiting)?;
                 }
             }
         }
@@ -395,15 +417,28 @@ fn hydrate_synced_mirrors(
     Ok(())
 }
 
+pub(super) fn attach_propagated_mirrors(conn: &Connection, id: &str, value: &mut Value) -> Result<()> {
+    if value["properties"]["_syncedSource"].as_str() == Some("true") {
+        let affected = synced::propagate(conn, id, &array(value, "blocks"))?;
+        value["propagatedMirrors"] = json!(affected.iter().map(|(page_id, previous_updated_at, updated_at)| json!({
+            "id": page_id, "previousUpdatedAt": previous_updated_at, "updatedAt": updated_at
+        })).collect::<Vec<_>>());
+    }
+    Ok(())
+}
+
 fn embed_database(conn:&Connection,payload:&Value)->Result<Value>{
     let id=string(payload,"pageId").or_else(||string(payload,"id")).ok_or_else(||Error::Message("Missing pageId".into()))?;
     let mut page=get(conn,id)?;
+    let english = crate::localization::is_english(conn, payload)?;
     let database=if let Some(database_id)=string(payload,"databaseId"){
         crate::workspace::store::database(conn,database_id)?
     }else{
         crate::workspace::blueprint::create(conn,&json!({
-            "title":string(payload,"title").unwrap_or("内嵌任务看板"),"parentPageId":id,
-            "icon":"rectangle.split.3x1","colorHex":string(payload,"colorHex").unwrap_or("#007AFF")
+            "title":string(payload,"title").unwrap_or(if english { "Inline Task Board" } else { "内嵌任务看板" }),
+            "parentPageId":id,
+            "icon":"rectangle.split.3x1","colorHex":string(payload,"colorHex").unwrap_or("#007AFF"),
+            "language":payload.get("language"),"systemLocale":payload.get("systemLocale")
         }))?
     };
     let mut block=blocks::paragraph("");

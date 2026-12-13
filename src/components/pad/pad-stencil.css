@@ -75,7 +75,7 @@
 }
 .pad-stencil-drawer[aria-checked="true"] > i { background: var(--pad-accent); }
 .pad-stencil-drawer[aria-checked="true"] > i::after { transform: translateX(11px); }
-.pad-stencil-drawer[aria-checked="true"] > svg { color: var(--pad-accent); }
+.pad-stencil-drawer[aria-checked="true"] > svg { color: var(--pad-accent-ink); }
 @media (prefers-reduced-motion: reduce) {
   .pad-stencil .pad-stencil-tile, .pad-stencil-drawer > i::after { transition: none; }
 }

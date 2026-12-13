@@ -49,7 +49,7 @@ export function usePadCommands(controller: PadController, active: boolean, onCre
     releases.push(registerWorkspaceCommand('file.print', async () => {
       const snapshot = controller.getSnapshot();
       const inSplit = Boolean(document.activeElement?.closest('.pad-split-pane'));
-      const inFloating = Boolean(document.activeElement?.closest('.pad-floating-note'));
+      const inFloating = Boolean(document.activeElement?.closest('.pad-floating-note-window'));
       const targetId = inSplit ? snapshot.noteId : inFloating ? snapshot.floatingNote?.noteId ?? null : null;
       const targetDetached = inSplit ? snapshot.noteDetached : targetId ? controller.notes.isDetached(targetId) : false;
       const note = targetId ? controller.notes.get(targetId) : undefined;

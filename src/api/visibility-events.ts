@@ -47,7 +47,7 @@ export function notifyNoteVisibilityInvalidated(
 
 let browserRefreshPending = false;
 
-const PURGE_OPERATIONS = new Set(['note.purge', 'tree.purge', 'trash.purge', 'trash.empty', 'trash.expire']);
+const PURGE_OPERATIONS = new Set(['note.purge', 'pages.purge', 'tree.purge', 'trash.purge', 'trash.empty', 'trash.expire']);
 
 /** Forward purge/delete eviction only for committed delete, purge, or retention operations. */
 export function dispatchNoteEviction(

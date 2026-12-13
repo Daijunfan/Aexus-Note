@@ -94,7 +94,7 @@
 .ax-template-custom-form fieldset { min-width: 0; border: 0; padding: 0; margin: 0; }
 .ax-template-custom-form legend { padding: 0; margin: 0 0 8px; font-size: 12.5px; font-weight: 600; }
 .ax-templates-dialog .ax-template-icon-picker { display: grid; grid-template-columns: repeat(9, 36px); gap: 7px; justify-content: start; }
-.ax-template-icon-picker > button { display: flex; align-items: center; justify-content: center; width: 36px; height: 36px; padding: 0; border: .75px solid var(--aexus-hairline); border-radius: 8px; background: var(--aexus-control); color: var(--template-accent); cursor: pointer; transition: background 120ms, transform 120ms; }
+.ax-template-icon-picker > button { display: flex; align-items: center; justify-content: center; width: 36px; height: 36px; padding: 0; border: .75px solid var(--aexus-hairline); border-radius: 8px; background: var(--aexus-control); color: var(--ax-accent-ink); cursor: pointer; transition: background 120ms, transform 120ms; }
 .ax-template-icon-picker > button:hover:not(:disabled):not([aria-pressed="true"]) { border-color: var(--aexus-glass-border); background: var(--aexus-hover); color: var(--ax-text); }
 .ax-template-icon-picker > button[aria-pressed="true"] { border-color: var(--template-accent); background: var(--template-accent); color: var(--template-on-accent); }
 .ax-template-icon-picker > button:active:not(:disabled) { transform: scale(.93); }
@@ -105,7 +105,7 @@
 .ax-template-custom-card > div > div { min-width: 0; }
 .ax-template-custom-card .ax-template-hero { width: 34px; height: 34px; border-radius: 10px; }
 .ax-template-custom-card strong { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 13.5px; font-weight: 600; }
-.ax-template-custom-card small { display: block; margin-top: 2px; color: var(--template-accent); font-size: 10.5px; font-weight: 500; }
+.ax-template-custom-card small { display: block; margin-top: 2px; color: var(--ax-accent-ink); font-size: 10.5px; font-weight: 500; }
 .ax-template-custom-card p { margin: 10px 0 0; font-size: 11.5px; line-height: 1.3; color: var(--ax-text-secondary); overflow-wrap: anywhere; }
 .ax-templates-dialog > .ax-dialog-footer { gap: 10px; padding: 13px 20px; background: var(--ax-sidebar-bg); border-top: .5px solid var(--aexus-hairline); }
 .ax-template-footer-spacer { flex: 1; min-width: 12px; }

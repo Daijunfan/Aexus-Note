@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react';
-import { EDITOR_TEXT_COLORS } from '../../styles/colors';
+import { EDITOR_TEXT_COLORS, normalizeHexColor as normalizeColorHex } from '../../styles/colors';
 
 export type SmartColorPaletteKind = 'textColor' | 'highlight';
 
@@ -74,14 +74,8 @@ const HEX_TO_SEQUOIA_HIGHLIGHT: Readonly<Record<string, string>> = {
 
 export function normalizeHexColor(raw: string | null | undefined): string | null {
   if (!raw) return null;
-  const cleaned = raw.trim().replace(/^#/, '').toUpperCase();
-  if (/^[0-9A-F]{3}$/.test(cleaned)) {
-    return '#' + cleaned.split('').map(ch => ch + ch).join('');
-  }
-  if (/^[0-9A-F]{6}$/.test(cleaned)) {
-    return '#' + cleaned;
-  }
-  return null;
+  const normalized = normalizeColorHex(raw, true);
+  return normalized && normalized.length === 7 ? normalized : null;
 }
 
 export function resolveNoteHighlightPatch(rawHex: string | null): { highlight: string | null; highlightHex: string | null } {
@@ -197,10 +191,6 @@ function commit(kind: SmartColorPaletteKind, next: SmartColorSwatch[]): void {
   listeners.forEach(listener => listener());
 }
 
-export function getOrderedStripSwatches(kind: SmartColorPaletteKind): readonly SmartColorSwatch[] {
-  return snapshot[kind];
-}
-
 export function getCustomSwatches(kind: SmartColorPaletteKind): readonly SmartColorSwatch[] {
   return state[kind].filter(item => item.isCustom);
 }
@@ -230,6 +220,23 @@ export function recordColorUsage(kind: SmartColorPaletteKind, rawHex: string, na
         if (!list[i].isPinned) {
           list.splice(i, 1);
           break;
+        }
+      }
+    }
+  }
+  const visible = sortSwatches(list, nowSec);
+  if (!visible.some(item => item.hex === hex)) {
+    const pinnedCount = list.filter(item => item.isPinned).length;
+    const unpinnedSlots = Math.max(0, MAX_VISIBLE - pinnedCount);
+    if (unpinnedSlots > 0) {
+      const target = list.find(item => item.hex === hex);
+      if (target && !target.isPinned) {
+        const visibleUnpinned = visible.filter(item => !item.isPinned);
+        const keptUnpinned = [target, ...visibleUnpinned.filter(item => item.hex !== hex)].slice(0, unpinnedSlots);
+        const orderByHex = new Map(keptUnpinned.map((item, idx) => [item.hex, idx]));
+        for (const item of list) {
+          if (item.isPinned) continue;
+          item.manualOrder = orderByHex.has(item.hex) ? orderByHex.get(item.hex)! : null;
         }
       }
     }
@@ -266,11 +273,16 @@ export function reorderStripColor(kind: SmartColorPaletteKind, rawHex: string, t
   const visible = [...sortSwatches(state[kind])];
   const fromIndex = visible.findIndex(item => item.hex === hex);
   if (fromIndex < 0) return;
-  const clamped = Math.min(Math.max(0, targetIndex), Math.max(0, visible.length - 1));
+  const pinnedCount = visible.filter(item => item.isPinned).length;
+  const isPinned = visible[fromIndex].isPinned;
+  const minIndex = isPinned ? 0 : pinnedCount;
+  const maxIndex = isPinned ? Math.max(0, pinnedCount - 1) : Math.max(pinnedCount, visible.length - 1);
+  const clamped = Math.min(Math.max(minIndex, targetIndex), maxIndex);
   if (fromIndex === clamped) return;
   const [moved] = visible.splice(fromIndex, 1);
   visible.splice(clamped, 0, moved);
-  const orderByHex = new Map(visible.map((item, idx) => [item.hex, idx]));
+  const partition = visible.slice(minIndex, maxIndex + 1);
+  const orderByHex = new Map(partition.map((item, idx) => [item.hex, idx]));
   const next = state[kind].map(item => orderByHex.has(item.hex) ? { ...item, manualOrder: orderByHex.get(item.hex)! } : item);
   commit(kind, next);
 }

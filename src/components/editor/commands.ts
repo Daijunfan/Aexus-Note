@@ -3,7 +3,7 @@ import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { TextSelection } from "@tiptap/pm/state";
 import { resolveTypography } from "../../styles/theme";
 import { resolveNoteHighlightPatch } from "../common/smartColorPalette";
-import { headingLevel, isList, makeParagraph, newId, number, record, text } from "./model";
+import { headingLevel, isList, makeParagraph, number, record, text } from "./model";
 import { BREAK_HISTORY_META } from "./smartInput";
 import type { EditorCommandName, JsonRecord } from "./types";
 
@@ -359,9 +359,4 @@ export function runEditorCommand(editor: Editor, command: EditorCommandName, val
     }
     default: return false;
   }
-}
-
-export function normalizeParagraphId(attrs: JsonRecord): JsonRecord {
-  const id = text(attrs.id) || newId();
-  return { ...attrs, id };
 }

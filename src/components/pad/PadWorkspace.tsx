@@ -479,7 +479,7 @@ function PadWorkspaceSession({ selectedId, onSelect, onOpenNote, onSplitVisibili
   const narrow = stageWidth < 760;
   const floating = state.floatingNote;
   const mainNoteId = noteVisible ? state.noteId : floating?.noteId ?? null;
-  const mainDetached = mainNoteId === state.noteId ? state.noteDetached : controller.notes.isDetached(mainNoteId ?? '');
+  const mainDetached = Boolean(mainNoteId && (controller.notes.isDetached(mainNoteId) || (mainNoteId === state.noteId && state.noteDetached)));
   const renderFloatingNote = (body: ReactNode, title: string) => floating && active && canvas.current ? createPortal(
     <PadFloatingNoteWindow target={floating} detached={mainDetached} title={title} t={t}
       onClose={() => guard(() => withWorkspaceWriteBarrier(() => controller.patch({ floatingNote: null })))}
@@ -555,7 +555,7 @@ function PadWorkspaceSession({ selectedId, onSelect, onOpenNote, onSplitVisibili
                 <span className={`pad-binding-doc-icon ${controller.notes.isDetached(state.selection.noteId) ? 'is-detached' : ''}`} aria-hidden="true">{selectedNote && isPrivateNote(selectedNote) ? <LockKeyhole size={12.5}/> : <FileText size={12.5}/>}</span>
                 <span className="pad-binding-label">{safeBoundTitle}</span>
                 <span className="pad-binding-sep" aria-hidden="true"/>
-                <button type="button" disabled={bindingBusy} className={`pad-binding-chip ${controller.notes.isDetached(state.selection.noteId) ? 'is-purple' : 'is-accent'}`} onClick={() => guard(async () => { await withWorkspaceWriteBarrier(() => { controller.patch({ noteId: state.selection.noteId ?? null, noteDetached: controller.notes.isDetached(state.selection.noteId ?? '') }); setNoteVisible(true); }); })}>{t('编辑笔记', 'Edit Note')}</button>
+                <button type="button" disabled={bindingBusy} className={`pad-binding-chip ${controller.notes.isDetached(state.selection.noteId) ? 'is-purple' : 'is-accent'}`} onClick={() => guard(async () => { await withWorkspaceWriteBarrier(() => { controller.patch({ noteId: state.selection.noteId ?? null, noteDetached: controller.notes.isDetached(state.selection.noteId ?? ''), floatingNote: null }); setNoteVisible(true); }); })}>{t('编辑笔记', 'Edit Note')}</button>
                 <PadMenu title={t('笔记绑定操作', 'Note binding actions')} label={<Link2 size={12.5}/>}>{(close) => <>
                   <PadMenuItem icon={<Link2 size={14}/>} disabled={bindingBusy} onClick={() => { close(); pickNote(); }}>{t('绑定其他笔记…', 'Bind another note…')}</PadMenuItem>
                   <PadMenuItem icon={<Unlink size={14}/>} disabled={bindingBusy} danger={controller.notes.isDetached(state.selection.noteId ?? '')} onClick={() => {

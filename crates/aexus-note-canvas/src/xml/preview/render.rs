@@ -1,10 +1,7 @@
 use super::{colors, exact_integer, ParsedPreview, PreviewBox};
+use crate::xml::escape_attribute;
 use std::collections::{BTreeMap, BTreeSet};
 use unicode_segmentation::UnicodeSegmentation;
-
-fn escape_attribute(value: &str) -> String {
-    crate::xml::escape_text(value).replace('"', "&quot;")
-}
 
 fn dimension(distance: f64, minimum: f64) -> String {
     let pixels = distance.ceil().max(minimum);

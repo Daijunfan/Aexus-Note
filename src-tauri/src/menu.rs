@@ -649,6 +649,16 @@ fn handle_menu_command(app: &AppHandle, id: &str) {
                 }
                 return;
             }
+            "view.zoomIn" | "view.zoomOut" | "view.actualSize" => {
+                if let Err(error) = app.emit_to(
+                    crate::settings_window::LABEL,
+                    "aexus://menu",
+                    MenuAction { id: id.to_owned() },
+                ) {
+                    eprintln!("Unable to deliver Settings command {id}: {error}");
+                }
+                return;
+            }
             "view.language.system" | "view.language.zhHans" | "view.language.en" => {
                 if let Err(error) = app.emit_to("main", "aexus://menu", MenuAction { id: id.to_owned() }) {
                     eprintln!("Unable to deliver menu command {id}: {error}");

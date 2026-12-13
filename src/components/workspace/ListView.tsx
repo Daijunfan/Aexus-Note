@@ -1,12 +1,13 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Check, CheckCircle2, ChevronDown, ChevronRight, Circle, FileText, Flag, Info, ListChecks, Plus, Trash2, X } from 'lucide-react';
 import type { CSSProperties, KeyboardEvent } from 'react';
+import { registerWorkspaceFlush } from '../../store';
 import type { DatabaseViewProps, WorkspaceItem } from './domain';
 import { isTextTarget, newId, priorityColors } from './domain';
 import { ListDate, ListQuickAdd, StagePicker } from './ListQuickAdd';
 import { ComputedCell } from './ComputedCell';
 import { formatDueDate, startOfDay } from './dates';
-import { groupItems, stageName } from './query';
+import { stageName } from './query';
 import { IconButton, t } from './ui';
 import { GroupCreator, GroupHeader } from './TableView';
 import './listParity.css';
@@ -28,8 +29,15 @@ export function ListView(props: DatabaseViewProps & { searching?: boolean }) {
     setEditing(null);
     if (item && next && next !== item.title) void onSave({ ...item, title: next }).catch(onError);
   };
+  const commitEditRef = useRef(commitEdit);
+  commitEditRef.current = commitEdit;
+  useEffect(() => {
+    if (!editing || readOnly) return;
+    return registerWorkspaceFlush(() => { commitEditRef.current(); }, { priority: -5 });
+  }, [editing, readOnly]);
   const beginEdit = (item: WorkspaceItem) => { if (editing && editing !== item.id) commitEdit(); setSelected(item.id); editTitle.current = item.title; editSession.current = item.id; setEditing(item.id); };
-  const visible = advanced ? (props.groups ?? groupItems(items, database, config)).filter(group => !group.collapsed).flatMap(group => group.items)
+  const groups = props.groups ?? [];
+  const visible = advanced ? groups.filter(group => !group.collapsed).flatMap(group => group.items)
     : [...items.filter(item => !item.isCompleted), ...(completedOpen ? items.filter(item => item.isCompleted) : [])];
   const keyboard = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.nativeEvent.isComposing || event.keyCode === 229 || event.metaKey || event.ctrlKey || event.altKey || isTextTarget(event.target)) return;
@@ -110,7 +118,7 @@ export function ListView(props: DatabaseViewProps & { searching?: boolean }) {
     }} onFocusFirst={() => {
       if (visible[0]) { setSelected(visible[0].id); root.current?.focus(); }
     }} />}
-    <div className="ax-list-scroll">{advanced ? (props.groups ?? groupItems(items, database, config)).map(group => <section className="ax-list-group" key={group.key}>
+    <div className="ax-list-scroll">{advanced ? groups.map(group => <section className="ax-list-group" key={group.key}>
       <GroupHeader group={group} config={config} onConfig={props.onConfig} onError={onError} />
       {!group.collapsed && <>{group.items.map(renderRow)}{!readOnly && group.assignable !== false && <GroupCreator group={group} onCreate={onCreate} onError={onError} />}</>}
     </section>) : <>

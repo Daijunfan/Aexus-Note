@@ -3,7 +3,6 @@ import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent, MouseEvent, Po
 import { ArrowLeft, BarChart3, CalendarClock, Check, ChevronDown, ChevronLeft, ChevronRight, Link2, Plus } from 'lucide-react';
 import type { DatabaseConfig, DatabaseViewProps, TimelineScale, WorkspaceItem } from './domain';
 import { newId } from './domain';
-import { groupItems } from './query';
 import type { ItemGroup } from './query';
 import { Popover, t } from './ui';
 import { DateCompletionButton, WorkspaceContextMenu } from './CalendarView';
@@ -100,7 +99,7 @@ export function TimelineView(props: DatabaseViewProps) {
   const contextItem = context ? items.find(item => item.id === context.itemId) : undefined;
   const contextSpan = contextItem ? resolvedTimelineSpan(contextItem, config) : null;
   const grouped = !!config.groupBy.field && config.groupBy.field !== 'none';
-  const groups = useMemo(() => props.groups ?? groupItems(items, database, config), [props.groups, items, database, config]);
+  const groups = props.groups ?? [];
   const rows = useMemo(() => {
     const result: TimelineRow[] = [];
     let top = 46;

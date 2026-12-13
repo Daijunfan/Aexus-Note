@@ -67,7 +67,7 @@
 .ax-gallery-folder > span { overflow: hidden; text-overflow: ellipsis; }
 .ax-gallery-tag { overflow: hidden; text-overflow: ellipsis; margin-left: auto; flex: 0 1 auto; color: var(--ax-accent-ink, #966700); font-size: 10px; font-weight: 500; }
 .ax-gallery-preview-error { position: absolute; bottom: 7px; left: 10px; max-width: calc(100% - 20px); font-size: 8px; color: var(--ax-text-tertiary, #00000042); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ax-gallery-context { position: fixed; width: min(248px, calc(100vw - 16px)); max-height: min(560px, calc(100vh - 16px)); overflow: auto; z-index: 1100; }
+.ax-gallery-context { position: fixed; width: min(248px, calc(100vw - 16px)); max-height: min(560px, calc(100vh - 16px)); overflow: auto; }
 .ax-gallery-action-error { flex: none; padding: 8px 12px; border-radius: 8px; background: color-mix(in srgb, var(--ax-destructive, #ff3b30) 8%, transparent); color: var(--ax-destructive, #ff3b30); font-size: 12px; overflow-wrap: anywhere; }
 .ax-gallery-empty { display: flex; align-items: center; justify-content: center; }
 .ax-gallery-empty .ax-empty-icon { display: flex; align-items: center; justify-content: center; width: 64px; height: 64px; border-radius: 50%; color: var(--ax-accent, #e5a900); background: color-mix(in srgb, var(--ax-accent, #e5a900) 11%, transparent); }

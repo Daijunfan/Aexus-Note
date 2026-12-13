@@ -7,19 +7,61 @@ use std::cmp::Ordering;
 use std::collections::HashSet;
 use unicode_normalization::{char::is_combining_mark,UnicodeNormalization};
 
+struct PreparedGroup<'a> {
+    or: bool,
+    rules: Vec<&'a Value>,
+    subgroups: Vec<PreparedGroup<'a>>,
+}
+
+fn prepare_group<'a>(group: &'a Value, depth: usize) -> Option<PreparedGroup<'a>> {
+    if depth > 128 { return None; }
+    let rules = group.get("rules").and_then(Value::as_array)
+        .map(|list| list.iter().filter(|rule| active(rule)).collect::<Vec<_>>())
+        .unwrap_or_default();
+    let subgroups = group.get("subgroups").and_then(Value::as_array)
+        .map(|list| list.iter().filter_map(|sub| prepare_group(sub, depth + 1)).collect::<Vec<_>>())
+        .unwrap_or_default();
+    if rules.is_empty() && subgroups.is_empty() { return None; }
+    Some(PreparedGroup { or: string(group, "conjunction") == Some("or"), rules, subgroups })
+}
+
+fn matches_prepared(context: &Context, item: &Value, group: &PreparedGroup<'_>) -> bool {
+    if group.or {
+        group.rules.iter().any(|rule| matches_rule(context, item, rule))
+            || group.subgroups.iter().any(|sub| matches_prepared(context, item, sub))
+    } else {
+        group.rules.iter().all(|rule| matches_rule(context, item, rule))
+            && group.subgroups.iter().all(|sub| matches_prepared(context, item, sub))
+    }
+}
+
 pub(super) fn query(context:&Context,search:&str,show_completed:bool)->Vec<Value>{
     let search=fold(search);
+    let properties = context.database.get("properties").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]);
+    let prepared_filter = prepare_group(&context.config["filterGroup"], 0);
     let mut items=context.items.iter().filter(|item|{
         if !show_completed&&boolean(item,"isCompleted",false){return false;}
         if !search.is_empty(){
-            let mut texts=vec![string(item,"title").unwrap_or("").to_owned(),string(item,"notes").unwrap_or("").to_owned()];
-            texts.extend(array(item,"tags").iter().filter_map(Value::as_str).map(str::to_owned));
-            for schema in array(&context.database,"properties"){
-                if let Some(id)=string(&schema,"id"){texts.push(super::export::property_text(&property_value(&item["propertyValues"][id],Some(&schema))));}
+            let mut matched = fold(string(item, "title").unwrap_or("")).contains(&search)
+                || fold(string(item, "notes").unwrap_or("")).contains(&search);
+            if !matched {
+                if let Some(tags) = item.get("tags").and_then(Value::as_array) {
+                    matched = tags.iter().filter_map(Value::as_str).any(|tag| fold(tag).contains(&search));
+                }
             }
-            if !texts.iter().any(|text|fold(text).contains(&search)){return false;}
+            if !matched {
+                for schema in properties {
+                    if let Some(id) = string(schema, "id") {
+                        if fold(&super::export::property_text(&property_value(&item["propertyValues"][id], Some(schema)))).contains(&search) {
+                            matched = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            if !matched { return false; }
         }
-        matches_group(context,item,&context.config["filterGroup"],0)
+        prepared_filter.as_ref().is_none_or(|group| matches_prepared(context, item, group))
     }).cloned().collect::<Vec<_>>();
     let rules=array(&context.config,"sortRules");
     let status_columns = std::cell::OnceCell::new();
@@ -51,22 +93,6 @@ fn active(rule:&Value)->bool{
     if !boolean(rule,"isEnabled",true){return false;}
     let op=string(rule,"op").unwrap_or("contains");
     ["empty","not_empty","isEmpty","isNotEmpty"].contains(&op)||!operand(rule).trim().is_empty()
-}
-
-fn active_group(group:&Value,depth:usize)->bool{
-    depth<128&&(array(group,"rules").iter().any(active)||array(group,"subgroups").iter().any(|g|active_group(g,depth+1)))
-}
-
-fn matches_group(context:&Context,item:&Value,group:&Value,depth:usize)->bool{
-    if depth>128{return false;}
-    let rules=array(group,"rules").into_iter().filter(active).collect::<Vec<_>>();
-    let groups=array(group,"subgroups").into_iter().filter(|g|active_group(g,depth+1)).collect::<Vec<_>>();
-    if rules.is_empty()&&groups.is_empty(){return true;}
-    if string(group,"conjunction")==Some("or"){
-        rules.iter().any(|rule|matches_rule(context,item,rule))||groups.iter().any(|g|matches_group(context,item,g,depth+1))
-    }else{
-        rules.iter().all(|rule|matches_rule(context,item,rule))&&groups.iter().all(|g|matches_group(context,item,g,depth+1))
-    }
 }
 
 fn operand(rule:&Value)->String{

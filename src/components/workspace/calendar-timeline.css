@@ -235,7 +235,7 @@
 .ax-workspace .ax-timeline.is-compact .ax-timeline-scale-tabs > button { padding-left: 7px; padding-right: 7px; }
 
 /* Portal menus stay outside every scrolling or clipped canvas. */
-.ax-workspace.ax-date-menu-layer { position: fixed; inset: 0; z-index: 1600; pointer-events: none; background: transparent; }
+.ax-workspace.ax-date-menu-layer { position: fixed; inset: 0; z-index: var(--z-picker, 1600); pointer-events: none; background: transparent; }
 .ax-workspace .ax-date-context-menu {
   position: fixed; width: max-content; min-width: 180px; max-width: min(280px, calc(100vw - 16px));
   max-height: min(560px, calc(100dvh - 56px)); padding: 5px; overflow: auto; pointer-events: auto;

@@ -84,7 +84,7 @@ fn sprint(en: bool, localized: bool) -> Value {
             (0.5,vec![
                 block("heading2",text(en,"发布验收标准","Release Criteria")),
                 todo(text(en,"核心模块单元测试 100% 绿灯","Core module tests 100% green"),true),
-                todo(text(en,"深浅色 Aexus Notes 质感走查通过","Light & dark macOS visual polish review passed"),false),
+                todo(text(en,"深浅色 Aexus Notes 质感走查通过",if cfg!(target_os = "macos") {"Light & dark macOS visual polish review passed"} else {"Light & dark desktop visual polish review passed"}),false),
             ]),
         ]),
         block("divider",""),

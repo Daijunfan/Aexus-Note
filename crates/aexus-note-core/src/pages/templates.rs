@@ -23,6 +23,7 @@ pub(super) fn catalog(conn: &Connection, payload: &Value) -> Result<Value> {
 pub(super) fn apply(conn: &Connection, payload: &Value) -> Result<Value> {
     let template_id = string(payload, "templateId").or_else(|| string(payload, "id"))
         .ok_or_else(|| Error::Message("Missing templateId".into()))?;
+    let english = crate::localization::is_english(conn, payload)?;
     let blueprint = if uuid::Uuid::parse_str(template_id).is_ok() {
         let page = get(conn, template_id)?;
         if boolean(&page, "isDeleted", false) || !boolean(&page, "isTemplate", false) {
@@ -32,13 +33,14 @@ pub(super) fn apply(conn: &Connection, payload: &Value) -> Result<Value> {
             "isFullWidth":page["isFullWidth"],"previewBlocks":page["blocks"],"defaultProperties":page["properties"],
             "createsStandaloneDatabase":false,"embedsInlineDatabase":false})
     } else {
-        crate::showcase::localized_blueprint(template_id, crate::localization::is_english(conn, payload)?)?
+        crate::showcase::localized_blueprint(template_id, english)?
     };
     let title = string(payload, "title").or_else(|| string(payload, "titleOverride"))
         .or_else(|| string(&blueprint, "title")).unwrap_or("Untitled");
     if boolean(&blueprint, "createsStandaloneDatabase", false) && string(payload, "targetPageId").is_none() {
         return crate::workspace::blueprint::create(conn, &json!({
-            "title":title,"icon":blueprint["icon"],"colorHex":blueprint["tintHex"],"folderId":payload.get("folderId")
+            "title":title,"icon":blueprint["icon"],"colorHex":blueprint["tintHex"],"folderId":payload.get("folderId"),
+            "language":payload.get("language"),"systemLocale":payload.get("systemLocale")
         }));
     }
     let block_list = array(&blueprint, "previewBlocks").into_iter().map(|mut block| {
@@ -62,10 +64,17 @@ pub(super) fn apply(conn: &Connection, payload: &Value) -> Result<Value> {
         create(conn, &draft)?
     };
     if boolean(&blueprint, "embedsInlineDatabase", false) {
-        let suffix = if string(payload, "targetPageId").is_some() { "任务看板" } else { "冲刺看板" };
+        let suffix = if english {
+            if string(payload, "targetPageId").is_some() { "Task Board" } else { "Sprint Board" }
+        } else if string(payload, "targetPageId").is_some() {
+            "任务看板"
+        } else {
+            "冲刺看板"
+        };
         let database = crate::workspace::blueprint::create(conn, &json!({
             "title":format!("{title} · {suffix}"),"icon":"rectangle.split.3x1",
-            "colorHex":blueprint["tintHex"],"parentPageId":page["id"]
+            "colorHex":blueprint["tintHex"],"parentPageId":page["id"],
+            "language":payload.get("language"),"systemLocale":payload.get("systemLocale")
         }))?;
         let mut inline = blocks::paragraph(required(&database, "title")?);
         inline["type"] = json!("inlineDatabase");

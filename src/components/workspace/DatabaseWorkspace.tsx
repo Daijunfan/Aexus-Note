@@ -7,7 +7,6 @@ import type { InlineDatabaseOptions } from './InlineDatabaseActions';
 import type { LucideIcon } from 'lucide-react';
 import type { DatabaseViewProps, RowTemplate, SavedView, ViewType, WorkspaceDatabase, WorkspaceItem } from './domain';
 import { activeView, makeView, newId, retainActiveView, selectView, swatches, viewTypes } from './domain';
-import { addDays, startOfDay } from './dates';
 import { useDatabase } from './useDatabase';
 import { projectedGroups } from './query';
 import { QueryControls } from './QueryControls';
@@ -52,9 +51,15 @@ export function DatabaseWorkspace({ id, compact = false, readOnly = false, onOpe
   const titleDraftRef = useRef({ editing: false, title: '', database: null as WorkspaceDatabase | null, readOnly: false, onDatabase: data.onDatabase, onError });
   const titleCanceledRef = useRef(false);
   titleDraftRef.current = { editing: editingTitle, title, database, readOnly, onDatabase: data.onDatabase, onError };
+  const startTitleRename = () => {
+    if (readOnly) return;
+    titleCanceledRef.current = false;
+    setEditingTitle(true);
+  };
   const commitTitleRename = () => {
     const state = titleDraftRef.current;
     if (!state.editing || state.readOnly || !state.database) return;
+    titleDraftRef.current = { ...state, editing: false };
     if (titleCanceledRef.current) {
       titleCanceledRef.current = false;
       setEditingTitle(false);
@@ -89,7 +94,13 @@ export function DatabaseWorkspace({ id, compact = false, readOnly = false, onOpe
   }, [location, id, loading, database, data.allItems, compact, readOnly, onError]);
   useEffect(() => { if (database) { setTitle(database.title); onTitle?.(database.title); } }, [database?.title, onTitle]);
   if (loading && !database) return <div className="ax-loading" role="status">{t('正在载入数据库…', 'Loading database…')}</div>;
-  if (!database) return <div className="ax-workspace-error" role="alert">{error || t('数据库不存在。', 'Database not found.')}</div>;
+  if (!database) return <div className="ax-workspace-error" role="alert">
+    <span>{error || t('数据库不存在。', 'Database not found.')}</span>
+    {data.hasFailedWrite && <div className="ax-control-line" style={{ marginTop: 10 }}>
+      <button className="ax-secondary-button" onClick={() => void data.retry().catch(onError)}>{t('重新载入并重试编辑', 'Reload and Retry Edits')}</button>
+      <button className="ax-text-button" onClick={() => void data.discardAll().catch(onError)}>{t('放弃更改', 'Discard Changes')}</button>
+    </div>}
+  </div>;
   const config = readOnly && previewConfig ? previewConfig : database.advancedConfig;
   const current = activeView(config);
   const saveConfig = (next: typeof config) => {
@@ -98,29 +109,24 @@ export function DatabaseWorkspace({ id, compact = false, readOnly = false, onOpe
   };
   const create = async (values: Partial<WorkspaceItem>, template?: RowTemplate | null) => {
     const selected = template === undefined ? config.templates.find(value => value.id === config.defaultTemplateId) : template;
-    const defaults: Partial<WorkspaceItem> = selected ? {
-      title: selected.defaultTitle, notes: selected.defaultNotes, columnId: selected.defaultColumnId ?? undefined,
-      priority: selected.defaultPriority, isFlagged: selected.defaultIsFlagged, tags: [...selected.defaultTags],
-      propertyValues: structuredClone(selected.defaultPropertyValuesByKey),
-      subtasks: selected.defaultSubtasks.map((text, index) => ({ id: newId(), title: text, isCompleted: false, sortOrder: index })),
-      dueDate: selected.dueDateOffsetDays == null ? null : addDays(startOfDay(), selected.dueDateOffsetDays),
-    } : {};
-    const merged = { ...defaults, ...values, propertyValues: { ...defaults.propertyValues, ...values.propertyValues } };
+    if (selected) {
+      const overrides: Partial<WorkspaceItem> = { ...values };
+      if (overrides.title !== undefined) overrides.title = overrides.title.trim();
+      const item = await data.onApplyTemplate(selected.id, overrides);
+      return item ? data.currentItem(item.id) ?? item : undefined;
+    }
+    const merged: Partial<WorkspaceItem> = { ...values };
     merged.title = merged.title?.trim() || t('无标题', 'Untitled');
     if (!merged.columnId) merged.columnId = database.columns.find(column => column.isDefaultNewItemStage && !column.isCompletedStage)?.id
       ?? [...database.columns].sort((a, b) => a.sortOrder - b.sortOrder).find(column => !column.isCompletedStage)?.id
       ?? database.columns[0]?.id;
     const item = await data.onCreate(merged);
-    if (item && selected?.defaultDurationDays) {
-      const startDate = item.dueDate ?? startOfDay();
-      await data.onTimeline(item, { startDate, endDate: addDays(startDate, Math.max(1, selected.defaultDurationDays) - 1) });
-    }
     return item ? data.currentItem(item.id) ?? item : undefined;
   };
   const defaultTemplate = config.templates.find(template => template.id === config.defaultTemplateId);
   const createFromTemplate = (template: RowTemplate | null) => { void create({}, template).catch(onError); };
   const props: DatabaseViewProps = {
-    database, items: data.items, config, compact, readOnly, onOpenNote, groups: data.result ? projectedGroups(data.result.groups, data.items, config, database) : undefined, onOpen: item => { if (!readOnly) setEditing(item); },
+    database, items: data.items, config, compact, readOnly, onOpenNote, groups: data.result ? projectedGroups(data.result.groups, data.items, config, database) : [], onOpen: item => { if (!readOnly) setEditing(item); },
     onSave: readOnly ? async () => undefined : data.onSave, onCreate: readOnly ? async () => undefined : create,
     onDelete: readOnly ? async () => undefined : data.onDelete, onConfig: readOnly ? async next => { saveConfig(next); } : data.onConfig,
     onMove: readOnly ? async () => undefined : data.onMove, onTimeline: readOnly ? async () => undefined : data.onTimeline, onDatabase: readOnly ? async () => undefined : data.onDatabase,
@@ -155,12 +161,12 @@ export function DatabaseWorkspace({ id, compact = false, readOnly = false, onOpe
       {editingTitle && !readOnly ? <input className="ax-database-title-input" autoFocus value={title} onChange={event => setTitle(event.target.value)}
         onBlur={commitTitleRename}
         onKeyDown={event => { if (event.nativeEvent.isComposing || event.keyCode === 229) return; if (event.key === 'Enter') event.currentTarget.blur();
-          if (event.key === 'Escape') { titleCanceledRef.current = true; setTitle(database.title); setEditingTitle(false); } }} />
-        : <button className="ax-database-title" title={t('重命名数据库', 'Rename database')} onClick={() => { if (!readOnly) { titleCanceledRef.current = false; setEditingTitle(true); } }}>{database.title || t('无标题数据库', 'Untitled Database')}</button>}
+          if (event.key === 'Escape') { titleDraftRef.current = { ...titleDraftRef.current, editing: false }; titleCanceledRef.current = true; setTitle(database.title); setEditingTitle(false); } }} />
+        : <button className="ax-database-title" title={t('重命名数据库', 'Rename database')} onClick={startTitleRename}>{database.title || t('无标题数据库', 'Untitled Database')}</button>}
       <span className="ax-count-badge">{compact || data.items.length === data.allItems.length ? data.allItems.length : data.items.length + '/' + data.allItems.length}</span><span className="ax-header-spacer" />
       {data.saving > 0 && <span className="ax-save-status" role="status">{t('保存中…', 'Saving…')}</span>}
       {compact ? <InlineDatabaseActions database={database} count={data.allItems.length} options={inline}
-        readOnly={readOnly} onRename={() => setEditingTitle(true)} onError={onError}
+        readOnly={readOnly} onRename={startTitleRename} onError={onError}
         onCreate={async value => { await create({ title: value }, null); }} /> : !readOnly && <div className="ax-new-split">
         {defaultTemplate ? <button className="ax-primary-button" onClick={() => createFromTemplate(defaultTemplate)}><Plus size={13} />{t('新建', 'New')}</button>
           : <RecordTitlePopover className="ax-primary-button" triggerTitle={t('新建', 'New')} databaseTitle={database.title}
@@ -173,7 +179,7 @@ export function DatabaseWorkspace({ id, compact = false, readOnly = false, onOpe
         </Popover></div>}
       {!compact && !readOnly && onDeleteDatabase && <Popover align="end" label={<MoreHorizontal size={16} />} title={t('数据库选项', 'Database Options')}>
         {close => <>{navigation && <>{navigation}<div className="ax-menu-divider" /></>}
-          <MenuRow icon={Pencil} onClick={() => { setEditingTitle(true); close(); }}>{t('重命名', 'Rename')}</MenuRow>
+          <MenuRow icon={Pencil} onClick={() => { startTitleRename(); close(); }}>{t('重命名', 'Rename')}</MenuRow>
           <MenuRow icon={Trash2} danger onClick={() => { setConfirmDelete(true); close(); }}>{t('删除数据库', 'Delete Database')}</MenuRow></>}
       </Popover>}
     </header>
@@ -246,7 +252,7 @@ export function DatabaseWorkspace({ id, compact = false, readOnly = false, onOpe
     </Modal>}
     {!readOnly && confirmDelete && onDeleteDatabase && <Modal title={t('删除数据库？', 'Delete Database?')} onClose={() => setConfirmDelete(false)} footer={<>
       <button className="ax-secondary-button" onClick={() => setConfirmDelete(false)}>{t('取消', 'Cancel')}</button>
-      <button className="ax-danger-button" onClick={() => { setConfirmDelete(false); onDeleteDatabase(database.id, !!error || data.hasFailedWrite); }}>{(error || data.hasFailedWrite) ? t('丢弃更改并删除', 'Discard & Delete') : t('删除', 'Delete')}</button></>}>
+      <button className="ax-danger-button" onClick={() => { setConfirmDelete(false); onDeleteDatabase(database.id, data.hasFailedWrite); }}>{data.hasFailedWrite ? t('丢弃更改并删除', 'Discard & Delete') : t('删除', 'Delete')}</button></>}>
       <p>{t('此数据库中的所有记录也会被删除。', 'All records in this database will also be deleted.')}</p><strong>{database.title}</strong>
     </Modal>}
   </section>;

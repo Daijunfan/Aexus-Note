@@ -1,5 +1,17 @@
+import { useSyncExternalStore } from 'react';
+import { registerWorkspaceFlush } from '../../store';
+import { isEnglishDocument } from '../common/useLanguage';
 import { object } from './domain';
 import { assertWorkspaceGeneration, onWorkspaceReplacement, workspaceGeneration } from './lifecycle';
+
+function persistenceText(zh: string, en: string): string {
+  return isEnglishDocument() ? en : zh;
+}
+
+export function isMissingEntityError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error ?? '');
+  return /\b(workspace item|workspace database|block page|page|item)\s+not\s+found\b|query returned no rows/i.test(message);
+}
 
 export interface Persisted { id: string; updatedAt: number; [key: string]: unknown }
 export interface EntityDelta { fields: Record<string, unknown>; dictionaries: Record<string, { values: Record<string, unknown>; deleted: string[] }> }
@@ -50,10 +62,10 @@ export function payloadDelta(entity: Persisted, delta: EntityDelta): Record<stri
   return fields;
 }
 export function token(value: number): number {
-  if (!Number.isFinite(value)) throw new Error('The workspace entity has no finite save token. Reload it before saving.');
+  if (!Number.isFinite(value)) throw new Error(persistenceText('工作区条目缺少有效的保存版本标记，请重新载入后再保存。', 'The workspace entity has no finite save token. Reload it before saving.'));
   return value;
 }
-interface PendingWrite { signature: string; supersede?: boolean; delta?: EntityDelta; send: (current: Persisted) => Promise<Persisted> }
+interface PendingWrite { signature: string; supersede?: boolean; delta?: EntityDelta; inFlight?: boolean; settled?: boolean; send: (current: Persisted) => Promise<Persisted> }
 interface RecordState {
   value: Persisted; history: Map<number, Persisted>; queue: Promise<void>; pending: PendingWrite[]; error: unknown;
   read: () => Promise<Persisted>; generation: number;
@@ -64,7 +76,41 @@ function rememberVersion(state: RecordState, value: Persisted) {
 }
 const records = new Map<string, RecordState>();
 const dirtyDrafts = new Map<string, Set<symbol>>();
-onWorkspaceReplacement(() => { records.clear(); dirtyDrafts.clear(); });
+let failedRevision = 0;
+const failedListeners = new Set<() => void>();
+type ResetMode = 'discard' | 'prepare-retry' | 'after-retry';
+type ResetListener = (mode: ResetMode, predicate: (key: string, value: Persisted) => boolean) => void | Promise<void>;
+const resetListeners = new Set<ResetListener>();
+export function onEntityReset(listener: ResetListener): () => void {
+  resetListeners.add(listener);
+  return () => { resetListeners.delete(listener); };
+}
+export async function notifyEntityReset(mode: ResetMode, predicate: (key: string, value: Persisted) => boolean): Promise<void> {
+  const tasks: Promise<void>[] = [];
+  for (const listener of [...resetListeners]) {
+    const out = listener(mode, predicate);
+    if (out) tasks.push(out);
+  }
+  if (tasks.length) await Promise.all(tasks);
+}
+function notifyFailedState() {
+  failedRevision += 1;
+  for (const listener of failedListeners) listener();
+}
+function setRecordError(state: RecordState, next: unknown) {
+  if (state.error === next) return;
+  state.error = next;
+  notifyFailedState();
+}
+export function useHasFailedWorkspaceWrites(): boolean {
+  useSyncExternalStore(
+    listener => { failedListeners.add(listener); return () => { failedListeners.delete(listener); }; },
+    () => failedRevision,
+    () => failedRevision,
+  );
+  return hasFailedWrites();
+}
+onWorkspaceReplacement(() => { records.clear(); dirtyDrafts.clear(); notifyFailedState(); });
 const recordKey = (kind: string, id: string) => kind + ':' + id;
 export function beginDirtyDraft(kind: string, id: string, ownerToken: symbol): void {
   const key = recordKey(kind, id);
@@ -199,8 +245,9 @@ export function reconcileClean<T extends Persisted>(kind: string, id: string, ca
   if (!state) return undefined;
   if (state.error != null) {
     if (state.pending.every(job => job.supersede) && deltaEmpty(entityDelta(state.value, candidate))) {
+      for (const job of state.pending) job.settled = true;
       state.pending = [];
-      state.error = null;
+      setRecordError(state, null);
       return renderSnapshot(state.value as T);
     }
     return undefined;
@@ -208,36 +255,52 @@ export function reconcileClean<T extends Persisted>(kind: string, id: string, ca
   if (state.pending.length > 0) return undefined;
   return deltaEmpty(entityDelta(state.value, candidate)) ? renderSnapshot(state.value as T) : undefined;
 }
+function retireRecord(key: string, state: RecordState) {
+  for (const job of state.pending) job.settled = true;
+  state.pending = [];
+  setRecordError(state, null);
+  records.delete(key);
+  dirtyDrafts.delete(key);
+}
 export async function deleteEntity(kind: string, id: string, remove: (expectedUpdatedAt: number) => Promise<void>): Promise<void> {
   const key = recordKey(kind, id);
   const state = records.get(key);
-  if (!state) throw new Error('Reload the workspace entity before deleting.');
+  if (!state) throw new Error(persistenceText('删除前请先重新载入该工作区条目。', 'Reload the workspace entity before deleting.'));
   await serializeState(state, async () => {
     assertWorkspaceGeneration(state.generation);
     let expectedUpdatedAt = token(state.value.updatedAt);
-    if (state.error != null) {
-      const fresh = await state.read();
-      assertWorkspaceGeneration(state.generation);
-      expectedUpdatedAt = token(fresh.updatedAt);
-      state.value = fresh;
-      rememberVersion(state, fresh);
+    try {
+      if (state.error != null) {
+        const fresh = await state.read();
+        assertWorkspaceGeneration(state.generation);
+        expectedUpdatedAt = token(fresh.updatedAt);
+        state.value = fresh;
+        rememberVersion(state, fresh);
+      }
+      await remove(expectedUpdatedAt);
+    } catch (error) {
+      if (isMissingEntityError(error)) {
+        retireRecord(key, state);
+        return;
+      }
+      throw error;
     }
-    await remove(expectedUpdatedAt);
     assertWorkspaceGeneration(state.generation);
-    state.pending = [];
-    state.error = null;
-    records.delete(key);
-    dirtyDrafts.delete(key);
+    retireRecord(key, state);
   });
 }
 export function pruneEntities(predicate: (key: string, value: Persisted) => boolean): void {
+  let clearedError = false;
   for (const [key, state] of [...records.entries()]) {
     if (!predicate(key, state.value)) continue;
+    if (state.error != null) clearedError = true;
+    for (const job of state.pending) job.settled = true;
     state.pending = [];
     state.error = null;
     records.delete(key);
     dirtyDrafts.delete(key);
   }
+  if (clearedError) notifyFailedState();
 }
 export function acknowledged<T extends Persisted>(kind: string, id: string): T | undefined { return records.get(recordKey(kind, id))?.value as T | undefined; }
 export function acknowledgeSideEffect<T extends Persisted>(kind: string, value: T): void {
@@ -266,30 +329,45 @@ export function queueWrite<T extends Persisted>(
   kind: string, id: string, signature: string, send: (current: T) => Promise<T>, options?: { supersede?: boolean; delta?: EntityDelta },
 ): Promise<T> {
   const state = records.get(recordKey(kind, id));
-  if (!state) return Promise.reject(new Error('Reload the workspace entity before saving.'));
+  if (!state) return Promise.reject(new Error(persistenceText('保存前请先重新载入该工作区条目。', 'Reload the workspace entity before saving.')));
   const supersede = options?.supersede === true;
   if (state.error && state.pending.some(value => value.signature === signature)) {
-    if (supersede) state.pending = state.pending.filter(value => !value.supersede || value.signature === signature);
+    if (supersede) {
+      state.pending = state.pending.filter(value => {
+        const keep = Boolean(value.inFlight || !value.supersede || value.signature === signature);
+        if (!keep) value.settled = true;
+        return keep;
+      });
+    }
     return Promise.reject(state.error);
   }
   const job: PendingWrite = { signature, supersede, delta: options?.delta, send: current => send(current as T) };
   if (supersede && state.error) {
-    state.pending = state.pending.filter(value => !value.supersede);
+    state.pending = state.pending.filter(value => {
+      const keep = Boolean(value.inFlight || !value.supersede);
+      if (!keep) value.settled = true;
+      return keep;
+    });
   }
   state.pending.push(job);
   return serializeState(state, async () => {
     assertWorkspaceGeneration(state.generation);
+    if (job.settled) return renderSnapshot(state.value as T);
     if (state.error) throw state.error;
+    job.inFlight = true;
     try {
       const saved = await job.send(state.value); assertWorkspaceGeneration(state.generation); token(saved.updatedAt);
-      state.value = saved; rememberVersion(state, saved); state.pending = state.pending.filter(value => value !== job);
+      state.value = saved; rememberVersion(state, saved);
+      job.settled = true;
+      state.pending = state.pending.filter(value => value !== job);
       return renderSnapshot(saved as T);
-    } catch (error) { state.error = error; throw error; }
+    } catch (error) { setRecordError(state, error); throw error; }
+    finally { job.inFlight = false; }
   });
 }
 export async function afterWrites<T>(kind: string, id: string, action: (current: Persisted) => Promise<T>): Promise<T> {
   const state = records.get(recordKey(kind, id));
-  if (!state) throw new Error('Reload the workspace entity before this action.');
+  if (!state) throw new Error(persistenceText('执行此操作前请先重新载入该工作区条目。', 'Reload the workspace entity before this action.'));
   await state.queue; assertWorkspaceGeneration(state.generation); if (state.error) throw state.error;
   const result = await action(state.value); assertWorkspaceGeneration(state.generation); return result;
 }
@@ -318,50 +396,99 @@ export async function retryEntityWritesFor(predicate?: (key: string, value: Pers
     await serializeState(state, async () => {
       if (!state.error) return;
       assertWorkspaceGeneration(state.generation);
-      const fresh = await state.read(); assertWorkspaceGeneration(state.generation); token(fresh.updatedAt); state.value = fresh; rememberVersion(state, fresh); state.error = null;
+      const fresh = await state.read(); assertWorkspaceGeneration(state.generation); token(fresh.updatedAt);
+      rememberVersion(state, fresh);
+      let current = fresh;
       let lastSupersede = -1;
       for (let i = state.pending.length - 1; i >= 0; i -= 1) {
         if (state.pending[i].supersede) { lastSupersede = i; break; }
       }
       if (lastSupersede > 0) {
-        state.pending = state.pending.filter((job, index) => !job.supersede || index === lastSupersede);
+        state.pending = state.pending.filter((job, index) => {
+          const keep = !job.supersede || index === lastSupersede;
+          if (!keep) job.settled = true;
+          return keep;
+        });
       }
       while (state.pending.length) {
         const next = state.pending[0];
-        try { assertWorkspaceGeneration(state.generation); const saved = await next.send(state.value); assertWorkspaceGeneration(state.generation); token(saved.updatedAt); state.value = saved; rememberVersion(state, saved); state.pending.shift(); }
-        catch (error) { state.error = error; throw error; }
+        next.inFlight = true;
+        try {
+          assertWorkspaceGeneration(state.generation);
+          const saved = await next.send(current);
+          assertWorkspaceGeneration(state.generation);
+          token(saved.updatedAt);
+          current = saved;
+          state.value = saved;
+          rememberVersion(state, saved);
+          next.settled = true;
+          state.pending = state.pending.filter(value => value !== next);
+        } catch (error) {
+          setRecordError(state, error);
+          throw error;
+        } finally {
+          next.inFlight = false;
+        }
       }
+      setRecordError(state, null);
     });
   }
 }
-export async function discardEntityWrite(kind: string, id: string): Promise<Persisted | undefined> {
-  const state = records.get(recordKey(kind, id));
+export async function discardEntityWrite(kind: string, id: string): Promise<Persisted | 'missing' | undefined> {
+  const key = recordKey(kind, id);
+  const state = records.get(key);
   if (!state) return undefined;
   return serializeState(state, async () => {
     assertWorkspaceGeneration(state.generation);
     if (!state.error && !state.pending.length) return state.value;
-    const fresh = await state.read();
+    let fresh: Persisted;
+    try {
+      fresh = await state.read();
+    } catch (error) {
+      if (isMissingEntityError(error)) {
+        retireRecord(key, state);
+        return 'missing' as const;
+      }
+      throw error;
+    }
     assertWorkspaceGeneration(state.generation);
     token(fresh.updatedAt);
     state.value = fresh;
     rememberVersion(state, fresh);
+    for (const job of state.pending) job.settled = true;
     state.pending = [];
-    state.error = null;
+    setRecordError(state, null);
     return fresh;
   });
 }
-export async function discardEntityWrites(targetKeys?: string[]): Promise<void> {
-  const filter = targetKeys ? new Set(targetKeys) : null;
-  return discardEntityWritesFor(filter ? (key => filter.has(key)) : undefined);
-}
 export async function discardEntityWritesFor(predicate?: (key: string, value: Persisted) => boolean): Promise<void> {
-  for (const [key, state] of records.entries()) {
+  const match = predicate ?? (() => true);
+  for (const [key, state] of [...records.entries()]) {
     if (!state.error && !state.pending.length) continue;
-    if (predicate && !predicate(key, state.value)) continue;
+    if (!match(key, state.value)) continue;
     await serializeState(state, async () => {
       if (!state.error && !state.pending.length) return;
       assertWorkspaceGeneration(state.generation);
-      const fresh = await state.read(); assertWorkspaceGeneration(state.generation); token(fresh.updatedAt); state.value = fresh; rememberVersion(state, fresh); state.pending = []; state.error = null;
+      let fresh: Persisted;
+      try {
+        fresh = await state.read();
+      } catch (error) {
+        if (isMissingEntityError(error)) {
+          retireRecord(key, state);
+          await notifyEntityReset('discard', candidate => candidate === key);
+          return;
+        }
+        throw error;
+      }
+      assertWorkspaceGeneration(state.generation); token(fresh.updatedAt); state.value = fresh; rememberVersion(state, fresh);
+      for (const job of state.pending) job.settled = true;
+      state.pending = [];
+      setRecordError(state, null);
+      await notifyEntityReset('discard', candidate => candidate === key);
     });
   }
 }
+
+// Keep unresolved entity writes (including unmounted synced blocks inside collapsed
+// toggles or remounted inline databases) in the workspace close & navigation barrier.
+registerWorkspaceFlush(() => flushEntityWrites(), { priority: 10 });

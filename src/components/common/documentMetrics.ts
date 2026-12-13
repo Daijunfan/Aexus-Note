@@ -58,13 +58,6 @@ function characters(text: string): Intl.Segments {
   return characterSegmenter.segment(text);
 }
 
-export function graphemeCount(text: string): number {
-  let count = 0;
-  const iterator = characters(text)[Symbol.iterator]();
-  while (!iterator.next().done) count += 1;
-  return count;
-}
-
 /** Count Latin words by whitespace and each CJK character individually, consistently across all text. */
 export function textCounts(text: string): DocumentCounts {
   // Pure ASCII without CRLF has one grapheme per code unit and no CJK characters.

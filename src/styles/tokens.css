@@ -150,14 +150,19 @@
   --ease-press: cubic-bezier(0.2, 0.8, 0.2, 1);
   --ease-snappy: cubic-bezier(0.2, 0.8, 0.2, 1);
   --ease-panel: cubic-bezier(0.2, 0.75, 0.25, 1);
+
+  /* Canonical overlay stacking scale: base < floating panels < inline menus < modals < modal popovers < pickers < toasts */
   --z-base: 0;
   --z-sticky: 10;
-  --z-floating: 30;
   --z-drawer: 50;
   --z-overlay: 70;
-  --z-menu: 90;
-  --z-tooltip: 110;
-  --z-toast: 130;
+  --z-floating: 900;
+  --z-inline-menu: 1240;
+  --z-modal: 1350;
+  --z-modal-nested: 1400;
+  --z-popover: 1500;
+  --z-picker: 1600;
+  --z-toast: 1700;
 
   --notes-accent: #e5a900;
   --notes-accent-rgb: 229, 169, 0;

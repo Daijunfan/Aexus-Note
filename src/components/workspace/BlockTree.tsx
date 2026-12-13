@@ -66,7 +66,9 @@ const BlockRow = memo(function BlockRow(props: RowProps) {
   const typedSlash = query !== null && !/[ \n]/.test(query) && Array.from(query).length <= 24;
   const slash = !readOnly && focusedId === block.id && textTypes.includes(block.type) && !slashDismissed
     && (typedSlash || (props.addedForCommand && !block.text));
-  const commands = slash ? slashCommands(query ?? '', category) : [];
+  const commands = slash
+    ? slashCommands(query ?? '', category).filter(command => !(context.insideSynced && command.type === 'syncedBlock'))
+    : [];
   const selected = Math.min(slashIndex, Math.max(0, commands.length - 1));
   const switchCategory = (next: SlashCategory) => { setCategory(next); setSlashIndex(0); };
   const dismiss = () => {
@@ -90,7 +92,12 @@ const BlockRow = memo(function BlockRow(props: RowProps) {
     onChange(next.length ? next : [makeBlock()]);
     const target = list[index - 1] ?? list[index + 1]; if (target) onFocus(target.id, 'end');
   };
+  const hasSyncedDescendant = (candidate: PageBlock): boolean =>
+    candidate.type === 'syncedBlock'
+    || candidate.children.some(hasSyncedDescendant)
+    || candidate.columns.some(column => column.blocks.some(hasSyncedDescendant));
   const convert = (type: BlockType, action?: BlockCommand) => {
+    if (type === 'syncedBlock' && (context.insideSynced || hasSyncedDescendant(block))) return;
     const initial = makeBlock(type);
     if (type === 'columnList' || (type === 'syncedBlock' && !action)) {
       if (block.type === type) return;
@@ -181,9 +188,10 @@ const BlockRow = memo(function BlockRow(props: RowProps) {
     return true;
   };
   const indent = (delta: number) => update({ ...block, indentLevel: Math.max(0, Math.min(6, block.indentLevel + delta)) });
-  const renderChildren = (children: PageBlock[], callback: BlockChange, source?: ReturnType<typeof useBlockHistory>['tree']): ReactNode =>
+  const renderChildren = (children: PageBlock[], callback: BlockChange, source?: ReturnType<typeof useBlockHistory>['tree'], beforeFlush?: Set<() => void>): ReactNode =>
     <BlockTree blocks={children} onChange={callback} depth={depth + 1} readOnly={readOnly}
-      context={source ? { ...context, pageId: block.syncedSourceId!, allBlocks: children } : context}
+      context={source ? { ...context, pageId: block.syncedSourceId!, allBlocks: children, beforeFlush, insideSynced: true }
+        : block.type === 'syncedBlock' ? { ...context, insideSynced: true } : context}
       focusedId={nestedFocusedId} focusTarget={nestedFocusTarget} onFocus={onFocus}
       onSelectionChange={(blockId, sel) => treeRef.current.onSelectionChange?.(blockId, sel)} onMove={onMove} {...source} />;
   const calloutTone = block.colorTone === 'default' ? 'blue' : block.colorTone;
@@ -246,7 +254,8 @@ const BlockRow = memo(function BlockRow(props: RowProps) {
   return <div ref={row} id={'ax-block-' + block.id} data-block-id={block.id}
     className={`ax-block-row block-${block.type} tone-${block.colorTone} ink-${block.textColorTone} ${drop ? 'is-drop-target drop-' + drop : ''} ${focusedId === block.id ? 'is-focused' : ''}`}
     style={{ marginInlineStart: Math.max(0, block.indentLevel) * 24, '--callout-swatch': swatch } as CSSProperties} onContextMenu={event => {
-      if (!readOnly && !(event.target as Element).closest('input,textarea,[contenteditable="true"]')) { event.preventDefault(); setMenuOpen(true); }
+      if (event.defaultPrevented) return;
+      if (!readOnly && !(event.target as Element).closest('input,textarea,[contenteditable="true"]')) { event.preventDefault(); event.stopPropagation(); setMenuOpen(true); }
     }} onDragOver={event => {
       if (!event.dataTransfer.types.some(type => type.startsWith(blockMimePrefix))) return;
       event.preventDefault(); event.stopPropagation();
@@ -267,7 +276,7 @@ const BlockRow = memo(function BlockRow(props: RowProps) {
       <div draggable onDragStart={event => { event.stopPropagation(); event.dataTransfer.setData(blockMime, block.id); event.dataTransfer.effectAllowed = 'move'; }}>
         <Popover open={menuOpen} onOpenChange={setMenuOpen} title={t('块选项', 'Block Options')} label={<GripVertical size={15} />} width={260}>
           {close => <>{!block.syncedSourceId && <><div className="ax-menu-heading">{t('转换为', 'Turn Into')}</div>
-            <div className="ax-block-type-list">{blockCommands().filter(command => command.type !== 'mindMapEmbed').map(command => <MenuRow key={command.type} icon={command.icon} selected={block.type === command.type}
+            <div className="ax-block-type-list">{blockCommands().filter(command => command.type !== 'mindMapEmbed' && !((context.insideSynced || hasSyncedDescendant(block)) && command.type === 'syncedBlock')).map(command => <MenuRow key={command.type} icon={command.icon} selected={block.type === command.type}
               onClick={() => { convert(command.type); close(); }}>{command.label}</MenuRow>)}</div>
             <div className="ax-menu-divider" /></>}<MenuRow icon={Copy} onClick={() => { insert(cloneBlock(block)); close(); }}>{t('复制块', 'Duplicate')}</MenuRow>
             <MenuRow icon={ArrowUp} disabled={index === 0} onClick={() => { const next = [...currentBlocks()]; [next[index - 1], next[index]] = [next[index], next[index - 1]]; onChange(next); close(); }}>{t('上移', 'Move Up')}</MenuRow>

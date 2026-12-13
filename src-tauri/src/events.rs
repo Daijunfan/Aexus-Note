@@ -16,7 +16,7 @@ struct DataChanged<'a> {
 }
 
 pub(crate) fn is_purge_operation(operation: &str) -> bool {
-    matches!(operation, "note.purge" | "tree.purge" | "trash.purge" | "trash.empty" | "trash.expire")
+    matches!(operation, "note.purge" | "tree.purge" | "trash.purge" | "trash.empty" | "trash.expire" | "pages.purge")
 }
 
 pub(crate) fn purged_note_ids(operation: &str, value: &serde_json::Value) -> Option<Vec<String>> {

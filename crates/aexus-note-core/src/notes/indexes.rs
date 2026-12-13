@@ -199,15 +199,15 @@ fn insert_id_links(conn: &Connection, id: &str, references: Vec<document::Refere
     let mut nocase = conn.prepare_cached("SELECT id,title FROM notes WHERE UPPER(id)=UPPER(?1)")?;
     for reference in references {
         let Some(target) = reference.target_id else { continue; };
-        let resolved = exact
+        let resolved = match exact
             .query_row([&target], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
             .optional()?
-            .or_else(|| {
-                nocase.query_row([&target], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
-                    .optional()
-                    .ok()
-                    .flatten()
-            });
+        {
+            Some(found) => Some(found),
+            None => nocase
+                .query_row([&target], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
+                .optional()?,
+        };
         if let Some((target_id, title)) = resolved {
             if target_id.eq_ignore_ascii_case(id) || !seen.insert(target_id.to_ascii_uppercase()) {
                 continue;

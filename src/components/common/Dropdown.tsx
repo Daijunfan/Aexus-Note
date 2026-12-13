@@ -174,7 +174,7 @@ export function Dropdown({
       onMouseDown={event => { if (!resignFirstResponderOnOpen) event.preventDefault(); }}
       onClick={event => { initial.current = event.detail === 0 ? 'first' : 'pointer'; setOpen(value => !value); }}
       onKeyDown={event => {
-        if (event.nativeEvent.isComposing || (event.key !== 'ArrowDown' && event.key !== 'ArrowUp')) return;
+        if (event.nativeEvent.isComposing || event.keyCode === 229 || (event.key !== 'ArrowDown' && event.key !== 'ArrowUp')) return;
         event.preventDefault(); event.stopPropagation();
         initial.current = event.key === 'ArrowUp' ? 'last' : 'first';
         setOpen(true);

@@ -55,7 +55,10 @@ export function SmartFolderEditor({ folder, initialTag, onClose, onSave }: Props
   }, []);
   const update = (index: number, rule: Rule) => setRules(previous => previous.map((value, current) => current === index ? rule : value));
   const keyboard = (event: KeyboardEvent<HTMLFormElement>) => {
-    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (event.nativeEvent.isComposing || event.keyCode === 229) {
+      if (event.key === 'Enter') event.preventDefault();
+      return;
+    }
     if (event.key === 'Escape' && !busy && !menu) { event.preventDefault(); onClose(); }
     if (event.key !== 'Tab') return;
     const controls = Array.from(formRef.current?.querySelectorAll<HTMLElement>('input:not(:disabled), button:not(:disabled)') ?? []);

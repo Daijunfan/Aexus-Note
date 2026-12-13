@@ -4,7 +4,7 @@ import type { ReactNode } from 'react';
 import { ArrowUpRight, Copy, FileText, Globe, Link2, Network, Plus, RefreshCw, Table2, Trash2 } from 'lucide-react';
 import katex from 'katex';
 import { writeClipboardText } from '../common/clipboard';
-import { workspaceApi } from './api';
+import { reconcilePageDraft, workspaceApi } from './api';
 import type { BlockPage, PageBlock, WorkspaceDatabase } from './domain';
 import { BLOCK_CODE_LANGUAGES, defaultColumns, defaultConfig, makeBlock, newId } from './domain';
 import type { BlockFocusTarget, BlockTextSelection } from './RichBlockInput';
@@ -29,6 +29,7 @@ type SharedSource = ReturnType<typeof sharedSource>;
 export interface BlockContext {
   sources: Map<string, Promise<SharedSource>>;
   beforeFlush?: Set<() => void>;
+  insideSynced?: boolean;
   pageId: string; pages: BlockPage[]; databases: WorkspaceDatabase[]; allBlocks: PageBlock[]; revealBlockId?: string;
   onOpenPage: (id: string) => void; onOpenNote?: (id: string) => void; onOpenMap: (id: string) => void;
   onError: (error: unknown) => void; onCatalogChange: () => void;
@@ -51,6 +52,8 @@ export function CodeBlock({ block, update, context, focused = false, readOnly = 
   const composingRef = useRef(false);
   const composingValueRef = useRef<string | null>(null);
   const composeStartSel = useRef<BlockTextSelection>({ from: 0, to: 0 });
+  const mountedRef = useRef(true);
+  useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; }; }, []);
   const latestCodeRef = useRef({ readOnly, text: block.text, onEdit });
   latestCodeRef.current = { readOnly, text: block.text, onEdit };
   const flushComposing = () => {
@@ -58,15 +61,13 @@ export function CodeBlock({ block, update, context, focused = false, readOnly = 
     composingRef.current = false;
     const finalValue = composingValueRef.current;
     composingValueRef.current = null;
+    if (mountedRef.current) setComposingText(null);
     if (finalValue !== null && !latestCodeRef.current.readOnly && finalValue !== latestCodeRef.current.text) {
       latestCodeRef.current.onEdit(finalValue, composeStartSel.current, Symbol());
     }
   };
   useEffect(() => registerWorkspaceFlush(() => {
-    if (composingRef.current) {
-      flushComposing();
-      setComposingText(null);
-    }
+    flushComposing();
   }, { priority: -5 }), []);
   useEffect(() => {
     const registry = context.beforeFlush;
@@ -143,6 +144,7 @@ export function CodeBlock({ block, update, context, focused = false, readOnly = 
       }}
       onChange={event => {
         if (composingRef.current || (event.nativeEvent as InputEvent).isComposing) {
+          composingRef.current = true;
           composingValueRef.current = event.currentTarget.value;
           setComposingText(event.currentTarget.value);
           return;
@@ -192,12 +194,15 @@ export function CodeBlock({ block, update, context, focused = false, readOnly = 
         onEdit(nextText, { from, to }, Symbol());
       }} /></div></div>;
 }
-export function EquationBlock({ block, update }: BlockEmbedProps) {
-  const [editing, setEditing] = useState(!block.text);
+export function EquationBlock({ block, update, readOnly }: BlockEmbedProps) {
+  const [editing, setEditing] = useState(!block.text && !readOnly);
   const result = useMemo(() => { try { return katex.renderToString(block.text, { displayMode: true, throwOnError: false, trust: false, strict: 'ignore' }); } catch { return ''; } }, [block.text]);
-  return <div className="ax-equation-block"><button className="ax-equation-preview" onClick={() => setEditing(value => !value)} aria-label={t('编辑公式', 'Edit equation')}>
-    {block.text ? <span dangerouslySetInnerHTML={{ __html: result }} /> : <span className="ax-muted">{t('添加 LaTeX 公式…', 'Add a LaTeX equation…')}</span>}
-  </button>{editing && <textarea value={block.text} rows={2} aria-label="LaTeX" spellCheck={false}
+  const showEditor = editing && !readOnly;
+  const preview = block.text ? <span dangerouslySetInnerHTML={{ __html: result }} /> : <span className="ax-muted">{t('添加 LaTeX 公式…', 'Add a LaTeX equation…')}</span>;
+  return <div className="ax-equation-block">{readOnly
+    ? <div className="ax-equation-preview">{preview}</div>
+    : <button className="ax-equation-preview" onClick={() => setEditing(value => !value)} aria-label={t('编辑公式', 'Edit equation')}>{preview}</button>}
+    {showEditor && <textarea value={block.text} rows={2} aria-label="LaTeX" spellCheck={false}
     placeholder="E = mc^2" onChange={event => update({ ...block, text: event.target.value, richRuns: [] })} />}</div>;
 }
 function tableRows(block: PageBlock): string[][] {
@@ -206,20 +211,20 @@ function tableRows(block: PageBlock): string[][] {
   } catch { /* Invalid imported table metadata remains untouched until a deliberate edit. */ }
   return [['', '', ''], ['', '', ''], ['', '', '']];
 }
-export function SimpleTable({ block, update }: BlockEmbedProps) {
+export function SimpleTable({ block, update, readOnly }: BlockEmbedProps) {
   const rows = tableRows(block), count = Math.max(1, ...rows.map(row => row.length));
-  const save = (next: string[][]) => update({ ...block, metadata: { ...block.metadata, tableRowsJSON: JSON.stringify(next) } });
-  return <div className="ax-simple-table"><div className="ax-simple-table-tools">
+  const save = (next: string[][]) => { if (!readOnly) update({ ...block, metadata: { ...block.metadata, tableRowsJSON: JSON.stringify(next) } }); };
+  return <div className="ax-simple-table">{!readOnly && <div className="ax-simple-table-tools">
     <label className="ax-check-line"><input type="checkbox" checked={block.metadata.tableHasHeaderRow !== '0'}
       onChange={event => update({ ...block, metadata: { ...block.metadata, tableHasHeaderRow: event.target.checked ? '1' : '0' } })} />{t('标题行', 'Header row')}</label>
     <button onClick={() => save([...rows, Array.from({ length: count }, () => '')])}><Plus size={12} />{t('行', 'Row')}</button>
     <button onClick={() => save(rows.map(row => [...row, '']))}><Plus size={12} />{t('列', 'Column')}</button>
-  </div><div className="ax-simple-table-scroll"><table><tbody>{rows.map((row, rowIndex) => <tr key={rowIndex} className={rowIndex === 0 && block.metadata.tableHasHeaderRow !== '0' ? 'is-heading' : ''}>
-    {Array.from({ length: count }, (_, columnIndex) => <td key={columnIndex}><input value={row[columnIndex] ?? ''} aria-label={t(`第 ${rowIndex + 1} 行，第 ${columnIndex + 1} 列`, `Row ${rowIndex + 1}, column ${columnIndex + 1}`)}
+  </div>}<div className="ax-simple-table-scroll"><table><tbody>{rows.map((row, rowIndex) => <tr key={rowIndex} className={rowIndex === 0 && block.metadata.tableHasHeaderRow !== '0' ? 'is-heading' : ''}>
+    {Array.from({ length: count }, (_, columnIndex) => <td key={columnIndex}><input value={row[columnIndex] ?? ''} readOnly={readOnly} aria-label={t(`第 ${rowIndex + 1} 行，第 ${columnIndex + 1} 列`, `Row ${rowIndex + 1}, column ${columnIndex + 1}`)}
       onChange={event => save(rows.map((candidate, index) => index === rowIndex ? Array.from({ length: count }, (_, column) => column === columnIndex ? event.target.value : candidate[column] ?? '') : candidate))} />
-      {rowIndex === 0 && count > 1 && <button className="ax-table-remove-column" title={t('删除列', 'Remove column')}
+      {!readOnly && rowIndex === 0 && count > 1 && <button className="ax-table-remove-column" title={t('删除列', 'Remove column')}
         onClick={() => save(rows.map(candidate => candidate.filter((_, index) => index !== columnIndex)))}><Trash2 size={10} /></button>}</td>)}
-    <td className="ax-simple-table-row-action">{rows.length > 1 && <IconButton icon={Trash2} label={t('删除行', 'Remove row')} onClick={() => save(rows.filter((_, index) => index !== rowIndex))} />}</td>
+    {!readOnly && <td className="ax-simple-table-row-action">{rows.length > 1 && <IconButton icon={Trash2} label={t('删除行', 'Remove row')} onClick={() => save(rows.filter((_, index) => index !== rowIndex))} />}</td>}
   </tr>)}</tbody></table></div></div>;
 }
 export function InlineDatabaseBlock(props: BlockEmbedProps) {
@@ -299,7 +304,7 @@ export function ReferenceBlock({ block, update, context, readOnly }: BlockEmbedP
       const child = await workspaceApi.createPage({ parentPageId: context.pageId, title: block.text || '', blocks: [makeBlock()] });
       update({ ...block, targetPageId: child.id, text: child.title }); context.onCatalogChange(); context.onOpenPage(child.id);
     };
-    return <div className="ax-page-reference"><button className="ax-reference-main" onClick={() => void open().catch(context.onError)}><EntityIcon icon={page?.icon} size={16} />
+    return <div className="ax-page-reference"><button className="ax-reference-main" disabled={readOnly && !block.targetPageId} onClick={() => void open().catch(context.onError)}><EntityIcon icon={page?.icon} size={16} />
       <strong>{page?.title || block.text || t('无标题子页面', 'Untitled Subpage')}</strong><ArrowUpRight size={12} /></button>
       {!readOnly && <Popover label={<Link2 size={12} />} title={t('关联已有页面', 'Link Existing Page')}>{close => context.pages.filter(value => value.id !== context.pageId).map(candidate =>
         <MenuRow key={candidate.id} icon={FileText} onClick={() => { update({ ...block, targetPageId: candidate.id, text: candidate.title }); close(); }}>{candidate.title || t('无标题', 'Untitled')}</MenuRow>)}</Popover>}</div>;
@@ -309,9 +314,9 @@ export function ReferenceBlock({ block, update, context, readOnly }: BlockEmbedP
     <small>{t('旧版思维导图功能已移除，此引用块仅作只读保留。', 'The legacy Mind Map feature has been removed. This reference is read-only.')}</small></div></div>;
   const raw = block.bookmarkURL?.trim() ?? '', url = raw.includes('://') ? raw : raw ? 'https://' + raw : '';
   const safeURL = /^https?:\/\//i.test(url) ? url : '';
-  return <div className="ax-bookmark-block"><Globe size={20} /><div><input value={block.text} placeholder={t('书签标题', 'Bookmark title')}
-    aria-label={t('书签标题', 'Bookmark title')} onChange={event => update({ ...block, text: event.target.value })} />
-    <input value={block.bookmarkURL ?? ''} placeholder="https://example.com" aria-label={t('书签网址', 'Bookmark URL')} onChange={event => update({ ...block, bookmarkURL: event.target.value })} /></div>
+  return <div className="ax-bookmark-block"><Globe size={20} /><div><input value={block.text} readOnly={readOnly} placeholder={t('书签标题', 'Bookmark title')}
+    aria-label={t('书签标题', 'Bookmark title')} onChange={event => { if (!readOnly) update({ ...block, text: event.target.value }); }} />
+    <input value={block.bookmarkURL ?? ''} readOnly={readOnly} placeholder="https://example.com" aria-label={t('书签网址', 'Bookmark URL')} onChange={event => { if (!readOnly) update({ ...block, bookmarkURL: event.target.value }); }} /></div>
     {safeURL && <a href={safeURL} target="_blank" rel="noopener noreferrer" aria-label={t('打开网页', 'Open web page')}><ArrowUpRight size={15} /></a>}</div>;
 }
 // Older conversions left the original rich text on the wrapper.
@@ -319,17 +324,16 @@ function syncedChildren(block: PageBlock, children: PageBlock[]) {
   return block.text ? [{ ...makeBlock('paragraph', block.text), richRuns: block.richRuns }, ...children] : children;
 }
 type SyncedBlockProps = BlockEmbedProps & {
-  children: (blocks: PageBlock[], onChange: BlockChange, source?: ReturnType<typeof useBlockHistory>['tree']) => ReactNode;
+  children: (blocks: PageBlock[], onChange: BlockChange, source?: ReturnType<typeof useBlockHistory>['tree'], beforeFlush?: Set<() => void>) => ReactNode;
 };
 function SyncedContent({ source, block, update, context, children, unwrap, readOnly }: SyncedBlockProps & { source: SharedSource }) {
-  // The core propagates a saved hidden source to every mirror in the same transaction.
+  // Scope IME beforeFlush strictly to inputs inside this synced source (never draining unrelated host inputs).
+  const syncedBeforeFlushRef = useRef(new Set<() => void>());
   const runBeforeFlush = () => {
-    if (context.beforeFlush) {
-      for (const callback of context.beforeFlush) callback();
-    }
+    for (const callback of syncedBeforeFlushRef.current) callback();
   };
   const saver = (next: BlockPage) => workspaceApi.savePage(next);
-  const { draft, change, flush, cancelTimer, reset, draftVersion, reconcileRetried, status } = useDurableDraft(source.page, saver, context.onError, undefined, source.state, 'page', runBeforeFlush);
+  const { draft, change, flush, cancelTimer, setSuppressUnmountFlush, discard, reset, reconcileRetried, status } = useDurableDraft(source.page, saver, context.onError, undefined, source.state, 'page', runBeforeFlush, reconcilePageDraft);
   const root = useRef<HTMLDivElement>(null);
   const { tree, onKeyDownCapture, clearHistory } = useBlockHistory(draft, change, root, !!readOnly, source.journal);
   const owner = useRef(workspaceGeneration());
@@ -337,7 +341,10 @@ function SyncedContent({ source, block, update, context, children, unwrap, readO
   const resetRef = useRef(reset); resetRef.current = reset;
   const draftBlocksKey = useMemo(() => JSON.stringify(draft.blocks), [draft.blocks]);
   const hostChildrenKey = useMemo(() => JSON.stringify(block.children), [block.children]);
+  const lastHostChildrenKeyRef = useRef(hostChildrenKey);
   useEffect(() => {
+    if (hostChildrenKey === lastHostChildrenKeyRef.current) return;
+    lastHostChildrenKeyRef.current = hostChildrenKey;
     if (status !== 'saved' || hasPendingOrFailedWrite('page', draft.id)) return;
     if (hostChildrenKey === draftBlocksKey) return;
     let cancelled = false;
@@ -351,22 +358,34 @@ function SyncedContent({ source, block, update, context, children, unwrap, readO
     return () => { cancelled = true; };
   }, [hostChildrenKey, draftBlocksKey, status, draft.id, draft.updatedAt, source]);
   const retry = async () => {
+    cancelTimer();
     assertWorkspaceGeneration(owner.current);
-    const beforeVersion = draftVersion();
-    const beforeDraft = draft;
     await retryEntityWrites(['page:' + draft.id]);
     assertWorkspaceGeneration(owner.current);
     const ack = acknowledged<BlockPage>('page', draft.id);
-    if (ack && reconcileRetried(ack, beforeVersion, beforeDraft)) {
-      source.page = ack;
-      clearHistoryRef.current();
+    if (ack) {
+      const outcome = reconcileRetried(ack);
+      if (outcome === 'clean' || outcome === 'merged') {
+        clearHistoryRef.current();
+      }
+      if (outcome === 'clean') source.page = ack;
     }
     await flush();
   };
   const discardChanges = async () => {
     cancelTimer();
     assertWorkspaceGeneration(owner.current);
-    const fresh = (await discardEntityWrite('page', draft.id)) as BlockPage | undefined ?? await workspaceApi.page(draft.id);
+    const discarded = await discardEntityWrite('page', draft.id);
+    assertWorkspaceGeneration(owner.current);
+    if (discarded === 'missing') {
+      setSuppressUnmountFlush(true);
+      context.sources.delete(draft.id);
+      clearHistory();
+      discard();
+      context.onCatalogChange();
+      return;
+    }
+    const fresh = (discarded as BlockPage | undefined) ?? await workspaceApi.page(draft.id);
     assertWorkspaceGeneration(owner.current);
     clearHistory();
     reset(fresh);
@@ -393,7 +412,7 @@ function SyncedContent({ source, block, update, context, children, unwrap, readO
           void flush().then(() => { const children = syncedChildren(block, draft.blocks.map(cloneBlock)); if (unwrap) unwrap(children); else update({ ...block, text: '', richRuns: [], syncedSourceId: null, children }); }).catch(context.onError); close();
         }}>{t('取消此处同步', 'Unsync Here')}</MenuRow></>}
     </Popover>}</header>
-    {children(draft.blocks, tree.onChange, tree)}
+    {children(draft.blocks, tree.onChange, tree, syncedBeforeFlushRef.current)}
   </div>;
 }
 export function SyncedBlock({ block, update, context, children, unwrap, readOnly }: SyncedBlockProps) {
@@ -419,8 +438,14 @@ export function SyncedBlock({ block, update, context, children, unwrap, readOnly
     : <div className="ax-synced-block" role="status">{failed
       ? <button onClick={() => setFailed(false)}>{t('重试载入同步块', 'Retry loading synced block')}</button>
       : t('正在载入同步块…', 'Loading synced block…')}</div>;
+  const containsNestedSynced = (list: PageBlock[]): boolean => list.some(child =>
+    child.type === 'syncedBlock' || containsNestedSynced(child.children) || child.columns.some(col => containsNestedSynced(col.blocks)));
+  const hasNestedSynced = containsNestedSynced(block.children);
   const activate = async () => {
     const blocks = syncedChildren(block, block.children);
+    if (context.insideSynced || containsNestedSynced(blocks)) {
+      throw new Error(t('同步块内不能嵌套其他同步块。', 'Cannot nest a synced block inside another synced block.'));
+    }
     const page = await workspaceApi.createPage({ title: 'Synced Block ' + newId().slice(0, 8), properties: { _syncedSource: 'true' },
       blocks: blocks.length ? blocks : [makeBlock()] });
     const created = sharedSource(page);
@@ -428,6 +453,6 @@ export function SyncedBlock({ block, update, context, children, unwrap, readOnly
     update({ ...block, text: '', richRuns: [], syncedSourceId: page.id, children: page.blocks }); setSource(created);
   };
   return <div className="ax-synced-block"><header><RefreshCw size={12} /><strong>{t('同步块', 'Synced Block')}</strong><span />
-    {!readOnly && <button className="ax-text-button" onClick={() => void withWorkspaceWriteBarrier(activate).catch(context.onError)}>{t('启用跨页面同步', 'Enable Page Sync')}</button>}</header>
+    {!readOnly && !context.insideSynced && !hasNestedSynced && <button className="ax-text-button" onClick={() => void withWorkspaceWriteBarrier(activate).catch(context.onError)}>{t('启用跨页面同步', 'Enable Page Sync')}</button>}</header>
     {children(block.children, (next, selection, id, group) => update({ ...block, children: next }, selection, id, group))}</div>;
 }

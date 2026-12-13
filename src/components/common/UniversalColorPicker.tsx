@@ -95,6 +95,11 @@ export function UniversalColorPicker({
   onCloseRef.current = onClose;
 
   useEffect(() => {
+    const focusable = () => Array.from(panelRef.current?.querySelectorAll<HTMLElement>(
+      'input:not([disabled]), button:not([disabled]), [tabindex="0"]',
+    ) ?? []).filter(node => node.getClientRects().length);
+    const initial = panelRef.current?.querySelector<HTMLElement>('.ax-color-picker-hex') ?? focusable()[0];
+    initial?.focus({ preventScroll: true });
     const onPointerDown = (event: PointerEvent) => {
       if (event.target instanceof Node && !panelRef.current?.contains(event.target) && !triggerRef?.current?.contains(event.target)) onCloseRef.current();
     };
@@ -104,13 +109,30 @@ export function UniversalColorPicker({
         event.preventDefault();
         event.stopPropagation();
         onCloseRef.current();
+        triggerRef?.current?.focus({ preventScroll: true });
+        return;
+      }
+      if (event.key === 'Tab') {
+        const nodes = focusable();
+        if (!nodes.length) { event.preventDefault(); return; }
+        const first = nodes[0], last = nodes[nodes.length - 1];
+        const active = document.activeElement as HTMLElement | null;
+        const inside = !!active && !!panelRef.current?.contains(active);
+        if (!inside) { (event.shiftKey ? last : first).focus({ preventScroll: true }); event.preventDefault(); event.stopPropagation(); return; }
+        if (event.shiftKey && active === first) { last.focus({ preventScroll: true }); event.preventDefault(); event.stopPropagation(); }
+        else if (!event.shiftKey && active === last) { first.focus({ preventScroll: true }); event.preventDefault(); event.stopPropagation(); }
       }
     };
+    const onDismiss = () => onCloseRef.current();
     document.addEventListener('pointerdown', onPointerDown, true);
     document.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('resize', onDismiss);
+    window.addEventListener('blur', onDismiss);
     return () => {
       document.removeEventListener('pointerdown', onPointerDown, true);
       document.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('resize', onDismiss);
+      window.removeEventListener('blur', onDismiss);
     };
   }, [triggerRef]);
 
@@ -219,7 +241,7 @@ export function UniversalColorPicker({
     >
       <div className="ax-color-picker-header">
         <span>{title ?? t('自定义颜色', 'Custom Color')}</span>
-        <button type="button" className="ax-color-picker-close" aria-label={t('关闭', 'Close')} onClick={onClose}>
+        <button type="button" className="ax-color-picker-close" aria-label={t('关闭', 'Close')} onClick={() => { onClose(); triggerRef?.current?.focus({ preventScroll: true }); }}>
           <X size={13} />
         </button>
       </div>
@@ -315,18 +337,19 @@ export function UniversalColorPicker({
               const parsed = normalizeHexColor(hexDraft) ?? latestHex.current;
               (onCommit ?? onChange)(parsed);
               onClose();
+              triggerRef?.current?.focus({ preventScroll: true });
             }
           }}
         />
         {onReset && (
-          <button type="button" className="ax-color-picker-btn" onClick={() => { onReset(); onClose(); }}>
+          <button type="button" className="ax-color-picker-btn" onClick={() => { onReset(); onClose(); triggerRef?.current?.focus({ preventScroll: true }); }}>
             {t('重置', 'Reset')}
           </button>
         )}
         <button
           type="button"
           className="ax-color-picker-btn is-primary"
-          onClick={() => { (onCommit ?? onChange)(latestHex.current); onClose(); }}
+          onClick={() => { (onCommit ?? onChange)(latestHex.current); onClose(); triggerRef?.current?.focus({ preventScroll: true }); }}
         >
           {t('确定', 'Done')}
         </button>

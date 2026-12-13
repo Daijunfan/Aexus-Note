@@ -166,7 +166,9 @@ export function TemplatesDialog({ revision, sourceNoteId, onClose, onCreated, on
         </label></div>}
       </header>
       {error && <p role="alert" className="ax-inline-error ax-template-error">{error}</p>}
-      {creating ? <div className="ax-template-custom-studio"><form id="ax-new-template" className="ax-template-custom-form" onSubmit={event => { event.preventDefault(); void saveTemplate(); }}>
+      {creating ? <div className="ax-template-custom-studio"><form id="ax-new-template" className="ax-template-custom-form"
+        onKeyDown={event => { if (event.key === 'Enter' && (event.nativeEvent.isComposing || event.keyCode === 229)) event.preventDefault(); }}
+        onSubmit={event => { event.preventDefault(); void saveTemplate(); }}>
         <label>{t('模板名称', 'Template Name')}<span className="ax-template-input"><FileText size={14} aria-hidden="true" />
           <input ref={nameField} value={name} disabled={busy} placeholder={t('例如：每周研发同步', 'e.g., Weekly Engineering Sync')} onChange={event => setName(event.target.value)} /></span></label>
         <label>{t('简介', 'Description')}<span className="ax-template-input"><AlignLeft size={14} aria-hidden="true" />

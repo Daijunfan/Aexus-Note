@@ -1,13 +1,10 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
-import {
-  BookOpen, CalendarDays, ChevronRight, Compass, FileText, GraduationCap, Leaf,
-  Lightbulb, LockKeyhole, Plus, Scale, Sparkles, Sun, Table2, Target,
-} from 'lucide-react';
-import type { LucideIcon } from 'lucide-react';
+import { ChevronRight, FileText, Plus } from 'lucide-react';
 import { request } from '../../api';
 import { withWorkspaceWriteBarrier } from '../../store';
 import { Dropdown } from '../common/Dropdown';
+import { PageBadge } from '../common/PageBadge';
 import { ErrorState } from '../common/ResourceState';
 import { formatForDisplay } from '../common/formulaDisplay';
 import { message, preferences } from '../common/models';
@@ -25,32 +22,6 @@ interface Props {
   onOpen: (id: string, kind?: string) => void;
   onChanged: () => void;
   onError: (message: string) => void;
-}
-
-const icons: Record<string, LucideIcon> = {
-  sun: Sun, cloudsun: Sun, 'sun.max.fill': Sun, calendardays: CalendarDays, calendar: CalendarDays,
-  target: Target, bookopen: BookOpen, book: BookOpen, 'book.pages': BookOpen,
-  clipboardlist: Table2, database: Table2, tablecells: Table2, leaf: Leaf, sprout: Leaf, 'leaf.fill': Leaf,
-  microscope: Sparkles, 'sparkles.rectangle.stack': Sparkles, graduationcap: GraduationCap,
-  'graduationcap.fill': GraduationCap, compass: Compass, safari: Compass, scale: Scale, 'scalemass.fill': Scale,
-  sparkles: Lightbulb, lightbulb: Lightbulb, 'lightbulb.fill': Lightbulb, 'lock.doc': LockKeyhole, 'doc.text': FileText,
-};
-function PageBadge({ kind, icon = '', locked = false }: { kind: Kind; icon?: string; locked?: boolean }) {
-  const name = locked ? 'lock.doc' : icon.trim();
-  if (!name.startsWith('icon:') && !name.includes('.') && /[^\x00-\x7F]/.test(name)) return <>{name}</>;
-  const symbol = name.startsWith('icon:') ? name.split(':')[1].toLowerCase() : name;
-  const Icon = Object.hasOwn(icons, symbol) ? icons[symbol] : undefined;
-  if (Icon) return <Icon size={14} strokeWidth={2.2} />;
-  return <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-    {kind === 'notes' ? <>
-      <rect x="1.6" y="2" width="10.8" height="10" rx="1.25" strokeWidth="1.25" />
-      <path fill="currentColor" d="M2 2.3h10v1.85H2z" />
-      <path d="M3.7 6h6.6M3.7 7.7h6.6M3.7 9.4h4.1" strokeWidth=".85" />
-    </> : <>
-      <rect x="2.6" y="1.2" width="8.8" height="11.6" rx="1.15" strokeWidth="1.3" />
-      <path d="M4.3 3.6h1.8m1.7 0h1.9M4.3 5.45h1.1m2.4 0h1.9M4.3 10.4V7.55h5.4v2.85L8 8.8 6.65 10l-1-.75Z" strokeWidth=".8" />
-    </>}
-  </svg>;
 }
 
 function StackedPages() {
@@ -157,7 +128,7 @@ function SubpageIndex({ noteId, revision, readOnly, zoomScale, active = true, on
         trigger={<><Plus size={11} strokeWidth={3} aria-hidden="true" />{t('新建子页', 'Add Subpage')}</>}
         items={[
           { id: 'subnote', label: t('新建子笔记', 'New Subnote'), icon: <FileText size={14} />, onSelect: () => void create('notes') },
-          { id: 'subpage', label: t('新建子页面', 'New Subpage'), icon: <PageBadge kind="notion" />, onSelect: () => void create('notion') },
+          { id: 'subpage', label: t('新建子页面', 'New Subpage'), icon: <PageBadge size={14} />, onSelect: () => void create('notion') },
         ]} />}
     </header>
     <div className="ax-subpages-content" data-collapsed={!expanded || undefined} inert={!expanded} aria-hidden={!expanded || undefined}>
@@ -166,7 +137,7 @@ function SubpageIndex({ noteId, revision, readOnly, zoomScale, active = true, on
           const title = formatForDisplay(child.title) || t('无标题页面', 'Untitled Page');
           return <li key={child.kind + ':' + child.id}>
             <button type="button" className="ax-subpages-row" aria-label={title} onClick={() => onOpen(child.id, child.kind)}>
-              <span className="ax-subpages-badge" aria-hidden="true"><PageBadge kind={child.kind} icon={child.icon} locked={child.isLocked} /></span>
+              <span className="ax-subpages-badge" aria-hidden="true"><PageBadge icon={child.isLocked ? 'lock.doc' : (child.icon.trim() || (child.kind === 'notes' ? 'note.text' : ''))} size={14} /></span>
               <span className="ax-subpages-name" style={{ fontSize: 12.5 * scale }}>{title}</span>
               <span className="ax-subpages-kind">{child.kind === 'notes' ? t('笔记', 'Note') : t('页面', 'Page')}</span>
               <ChevronRight size={11} strokeWidth={2.5} aria-hidden="true" />

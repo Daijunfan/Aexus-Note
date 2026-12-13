@@ -79,8 +79,15 @@ export function FloatingPanel({ anchor, contextElement, anchorElement, getCaret,
   }, [anchor, update]);
   useEffect(() => {
     if (!anchor) return;
+    const onFocusIn = (event: FocusEvent) => {
+      if (event.target instanceof Element && event.target.closest('[aria-modal="true"]')) onClose();
+    };
     window.addEventListener("resize", onClose); window.addEventListener("blur", onClose);
-    return () => { window.removeEventListener("resize", onClose); window.removeEventListener("blur", onClose); };
+    document.addEventListener("focusin", onFocusIn, true);
+    return () => {
+      window.removeEventListener("resize", onClose); window.removeEventListener("blur", onClose);
+      document.removeEventListener("focusin", onFocusIn, true);
+    };
   }, [anchor, onClose]);
   const dismiss = useDismiss(context, { outsidePressEvent: "mousedown" });
   const semantics = useRole(context, { role });

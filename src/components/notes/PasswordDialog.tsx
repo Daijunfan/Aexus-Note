@@ -34,7 +34,9 @@ export function PasswordDialog({ mode, title: customTitle, passwordHint, onClose
     }
   };
   return <Dialog title={title} onClose={onClose} busy={busy} footer={<><button type="button" className="ax-button" disabled={busy} onClick={onClose}>{t('取消', 'Cancel')}</button><button type="submit" form="ax-password-form" className="ax-button ax-primary" disabled={busy || !password || (creating && !repeat) || (mode === 'change' && !oldPassword)}>{busy ? t('处理中…', 'Working…') : title}</button></>}>
-    <form id="ax-password-form" className="ax-form-stack" onSubmit={(event) => { event.preventDefault(); void submit(); }}>
+    <form id="ax-password-form" className="ax-form-stack"
+      onKeyDown={(event) => { if (event.key === 'Enter' && (event.nativeEvent.isComposing || event.keyCode === 229)) event.preventDefault(); }}
+      onSubmit={(event) => { event.preventDefault(); void submit(); }}>
       {mode === 'change' && <label>{t('当前密码', 'Current password')}<input data-autofocus className="ax-field" type="password" autoComplete="current-password" value={oldPassword} onChange={(event) => setOldPassword(event.target.value)} /></label>}
       <label>{creating ? t('新密码', 'New password') : t('密码', 'Password')}<input data-autofocus={mode !== 'change' || undefined} className="ax-field" type="password" autoComplete={creating ? 'new-password' : 'current-password'} value={password} onChange={(event) => setPassword(event.target.value)} /></label>
       {creating && <><label>{t('再次输入密码', 'Confirm password')}<input className="ax-field" type="password" autoComplete="new-password" value={repeat} onChange={(event) => setRepeat(event.target.value)} /></label><label>{t('密码提示（可选）', 'Password hint (optional)')}<input className="ax-field" value={hint} onChange={(event) => setHint(event.target.value)} /></label></>}

@@ -21,8 +21,8 @@ import { ensureQuickNote, useQuickNoteLauncher } from './useQuickNoteLauncher';
 import { useInitialNoteSelection } from './useInitialNoteSelection';
 import type { ShellCommand } from './useShellCommands';
 import type { EditorCommandName } from '../editor/types';
-import { EDITOR_MENU_COMMANDS } from './commandMaps';
-import { makeRichText, TEXT_COLORS } from '../editor/model';
+import { assignEditorCommandHandlers } from './commandMaps';
+import { makeRichText } from '../editor/model';
 import { backupWorkspace, exportAllNotes, importNoteFiles, importNoteFolderSummary, importNotePath } from '../common/files';
 import { isTextInput, message, record, text } from '../common/models';
 import { isEnglishDocument } from '../common/useLanguage';
@@ -451,22 +451,7 @@ export function useAppController() {
     'help.loadShowcase': async () => { await withWorkspaceWriteBarrier(async () => { const result = record(await request('help.loadShowcase', { language: preferences.value.language, systemLocale: navigator.language })); const id = text(result.targetNoteId) || text(result.noteId) || text(result.id); if (id) { setViewMode('list'); state.navigateTo('notes', id); } state.refresh(); }); },
     'view.language.system': () => preferences.update({ language: 'system' }), 'view.language.zhHans': () => preferences.update({ language: 'zhHans' }), 'view.language.en': () => preferences.update({ language: 'en' }),
   };
-  for (const [id, name] of Object.entries(EDITOR_MENU_COMMANDS)) handlers[id] = () => {
-    const active = document.activeElement;
-    if ((name === 'undo' || name === 'redo') && active instanceof HTMLElement && /^(INPUT|TEXTAREA)$/.test(active.tagName)) {
-      document.execCommand(name);
-      return true;
-    }
-    const handled = command(name);
-    if (!handled && (name === 'undo' || name === 'redo')) return true;
-    return handled;
-  };
-  for (const color of ['purple', 'pink', 'orange', 'mint', 'blue', 'none']) handlers['format.highlight.' + color] = () => command('highlight', color === 'none' ? null : color);
-  for (const view of ['Table', 'Board', 'List']) handlers['format.database' + view] = () => command('database', view.toLowerCase());
-  const colorAliases: Record<string, string> = { red: 'crimson', orange: 'coral', green: 'emerald', blue: 'cobalt', pink: 'rose' };
-  for (const name of ['graphite', 'red', 'orange', 'amber', 'green', 'teal', 'blue', 'indigo', 'purple', 'pink']) handlers['format.color.' + name] = () => command('textColor', TEXT_COLORS.find((color) => color[0] === (colorAliases[name] ?? name))?.[2]);
-  handlers['format.color.default'] = () => command('textColor', null);
-  handlers['format.color.custom'] = () => command('format');
+  assignEditorCommandHandlers(handlers, command, { swallowUnhandledUndoRedo: true });
   useShellCommands(handlers, onError);
   useMainWindowNavigation({
     onOpen: openEntity, onSelectTag: selectTag, onError,

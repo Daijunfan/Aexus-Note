@@ -9,12 +9,21 @@ pub(super) fn execute(conn:&Connection,operation:&str,payload:&Value)->Result<Va
         "blocks.synced.create"=>{
             let page_id=string(payload,"pageId").or_else(||string(payload,"id")).ok_or_else(||Error::Message("Missing pageId".into()))?;
             let mut host=get(conn,page_id)?;
+            if host["properties"]["_syncedSource"].as_str()==Some("true"){
+                return Err(Error::Message("Cannot create a synced block inside another synced source".into()));
+            }
             let ids=array(payload,"blockIds").iter().filter_map(Value::as_str).map(str::to_owned).collect::<Vec<_>>();
             let first=ids.first().ok_or_else(||Error::Message("Select at least one block".into()))?;
             let mut host_blocks=array(&host,"blocks");
             let mut canonical=Vec::new();
             for id in &ids{
+                if blocks::target_crosses_synced_mirror(&host_blocks, id, true) {
+                    return Err(Error::Message("Cannot create a synced block from blocks inside an existing synced mirror".into()));
+                }
                 let mut block=blocks::find(&host_blocks,id).ok_or_else(||Error::Message(format!("Block not found: {id}")))?;
+                if blocks::contains_synced_block(&block) {
+                    return Err(Error::Message("Cannot nest a synced block inside another synced block".into()));
+                }
                 blocks::fresh_ids(&mut block);canonical.push(block);
             }
             let source_id=crate::util::new_id();
@@ -41,6 +50,9 @@ pub(super) fn execute(conn:&Connection,operation:&str,payload:&Value)->Result<Va
             let content=payload.get("blocks").and_then(Value::as_array).cloned()
                 .ok_or_else(||Error::Message("Synced blocks must be an array".into()))?;
             let content=if content.is_empty(){vec![blocks::paragraph("")]}else{content};
+            if content.iter().any(blocks::contains_synced_block) {
+                return Err(Error::Message("Cannot nest a synced block inside a synced source".into()));
+            }
             source["blocks"]=json!(content);
             let source=save(conn,&source)?;
             let affected=propagate(conn,id,&array(&source,"blocks"))?;
@@ -55,8 +67,15 @@ pub(super) fn execute(conn:&Connection,operation:&str,payload:&Value)->Result<Va
             let page_id=string(payload,"pageId").or_else(||string(payload,"targetPageId")).ok_or_else(||Error::Message("Missing pageId".into()))?;
             if string(&source,"id")==Some(page_id){return Err(Error::Message("A synced source cannot contain its own mirror".into()));}
             let mut target=get(conn,page_id)?;
+            if target["properties"]["_syncedSource"].as_str()==Some("true"){
+                return Err(Error::Message("Cannot link a synced block inside another synced source".into()));
+            }
             let mut list=array(&target,"blocks");
-            if !blocks::insert(&mut list,&wrapper(&source),string(payload,"afterBlockId"),"after"){
+            let after_id=string(payload,"afterBlockId");
+            if after_id.is_some_and(|anchor| blocks::target_crosses_synced_mirror(&list, anchor, false)) {
+                return Err(Error::Message("Cannot link a synced block inside an existing synced mirror".into()));
+            }
+            if !blocks::insert(&mut list,&wrapper(&source),after_id,"after"){
                 return Err(Error::Message("Anchor block not found".into()));
             }
             target["blocks"]=Value::Array(list);save(conn,&target)
@@ -65,6 +84,9 @@ pub(super) fn execute(conn:&Connection,operation:&str,payload:&Value)->Result<Va
             let page_id=required(payload,"pageId")?;
             let id=string(payload,"syncedBlockId").or_else(||string(payload,"blockId")).ok_or_else(||Error::Message("Missing syncedBlockId".into()))?;
             let mut page=get(conn,page_id)?;let mut list=array(&page,"blocks");
+            if page["properties"]["_syncedSource"].as_str()!=Some("true") && blocks::target_crosses_synced_mirror(&list, id, false) {
+                return Err(Error::Message("Cannot unlink a nested synced block inside another synced mirror".into()));
+            }
             let block=blocks::find(&list,id).ok_or_else(||Error::Message(format!("Block not found: {id}")))?;
             if string(&block,"type")!=Some("syncedBlock"){return Err(Error::Message("Block is not a synced mirror".into()));}
             let mut content=array(&block,"children");
@@ -130,17 +152,45 @@ pub(super) fn propagate(conn:&Connection,source_id:&str,content:&[Value])->Resul
         }
         changed
     }
-    let mut affected=Vec::new();
-    for mut page in super::containing_text(conn,source_id,Some(source_id),false)?{
-        if page["properties"]["_syncedSource"].as_str()==Some("true"){continue;}
-        let mut list=array(&page,"blocks");
-        if replace(&mut list,source_id,content){
-            let previous_updated_at=page["updatedAt"].as_f64().unwrap_or(0.0);
-            page["blocks"]=Value::Array(list);
-            let saved=save(conn,&page)?;
-            let updated_at=saved["updatedAt"].as_f64().unwrap_or(0.0);
-            affected.push((required(&saved,"id")?.to_owned(), previous_updated_at, updated_at));
+    fn record_affected(affected: &mut Vec<(String, f64, f64)>, page_id: String, previous_updated_at: f64, updated_at: f64) {
+        if let Some(entry) = affected.iter_mut().find(|(id, _, _)| id == &page_id) {
+            entry.2 = updated_at;
+        } else {
+            affected.push((page_id, previous_updated_at, updated_at));
         }
     }
+    fn propagate_recursive(
+        conn: &Connection,
+        source_id: &str,
+        content: &[Value],
+        visited: &mut std::collections::HashSet<String>,
+        affected: &mut Vec<(String, f64, f64)>,
+    ) -> Result<()> {
+        if !visited.insert(source_id.to_owned()) {
+            return Ok(());
+        }
+        for mut page in super::containing_text(conn, source_id, Some(source_id), false)? {
+            let page_id = required(&page, "id")?.to_owned();
+            if page_id == source_id {
+                continue;
+            }
+            let is_source = page["properties"]["_syncedSource"].as_str() == Some("true");
+            let mut list = array(&page, "blocks");
+            if replace(&mut list, source_id, content) {
+                let previous_updated_at = page["updatedAt"].as_f64().unwrap_or(0.0);
+                page["blocks"] = Value::Array(list);
+                let saved = save(conn, &page)?;
+                let updated_at = saved["updatedAt"].as_f64().unwrap_or(0.0);
+                record_affected(affected, page_id.clone(), previous_updated_at, updated_at);
+                if is_source {
+                    propagate_recursive(conn, &page_id, &array(&saved, "blocks"), visited, affected)?;
+                }
+            }
+        }
+        Ok(())
+    }
+    let mut visited = std::collections::HashSet::new();
+    let mut affected = Vec::new();
+    propagate_recursive(conn, source_id, content, &mut visited, &mut affected)?;
     Ok(affected)
 }

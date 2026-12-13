@@ -196,7 +196,7 @@ impl AexusStore {
         let read_only = is_read_only(&operation) && !(operation == "doctor" && util::bool_or(&payload,"pruneLinks",false));
         let publishes_files=(payload.get("path").is_some()||payload.get("directory").is_some()) && (operation.ends_with(".export")||operation=="note.exportAll");
         let kind = match operation.as_str() {
-            "note.purge" | "tree.purge" | "trash.purge" | "trash.empty" => RequestKind::Purge,
+            "note.purge" | "tree.purge" | "trash.purge" | "trash.empty" | "pages.purge" => RequestKind::Purge,
             _ if !read_only => RequestKind::Write,
             _ if publishes_files => RequestKind::Export,
             _ => RequestKind::Read,

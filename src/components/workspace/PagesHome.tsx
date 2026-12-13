@@ -58,7 +58,6 @@ export function PagesHome({ pages, notes, onCreatePage, onCreateDatabase, busy, 
   const [showsTasks, setShowsTasks] = useState(false);
   const [todos, setTodos] = useState<PageTodoSummary[] | null>(null);
   const [saving, setSaving] = useState(false);
-  const revision = useWorkspaceStore(state => state.revision);
   useEffect(() => {
     if (!showsTasks) return;
     let current = true;
@@ -68,7 +67,7 @@ export function PagesHome({ pages, notes, onCreatePage, onCreateDatabase, busy, 
       if (current) { setTodos(prev => prev ?? []); onError(error); }
     });
     return () => { current = false; };
-  }, [pages, revision, showsTasks, onError]);
+  }, [pages, showsTasks, onError]);
 
   const recent = useMemo(() => {
     const pageById = new Map(pages.map(page => [page.id, page]));

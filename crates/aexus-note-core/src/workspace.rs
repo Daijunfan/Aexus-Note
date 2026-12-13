@@ -31,14 +31,26 @@ pub(crate) fn execute(conn: &Connection, operation: &str, payload: &Value) -> Re
             if value.get("defaultView").is_none(){
                 if let Some(kind)=value.get("defaultViewType").cloned(){value["defaultView"]=kind;}
             }
+            let mut old_properties: Option<Vec<Value>> = None;
             if operation.ends_with(".update") {
                 let existing = store::database(conn, required(&value, "id")?)?;
+                old_properties = Some(array(&existing, "properties"));
                 value = merge(existing, &value);
             }else if let Some(id)=string(&value,"id"){
                 let exists:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM workspace_databases WHERE id=?1)",[id],|row|row.get(0))?;
                 if exists{return Err(Error::Message(format!("Workspace database already exists: {id}")));}
             }
-            store::save_database(conn, &value)
+            let saved = store::save_database(conn, &value)?;
+            let updated_props = payload.get("properties").is_some()
+                || payload.get("propertySpecs").is_some()
+                || payload.get("database").is_some_and(|d| d.get("properties").is_some() || d.get("propertySpecs").is_some());
+            if operation.ends_with(".update") && updated_props {
+                let db_id = required(&saved, "id")?;
+                if mutations::reconcile_select_options(conn, db_id, old_properties.as_deref(), &saved)? {
+                    return store::database(conn, db_id);
+                }
+            }
+            Ok(saved)
         }
         "workspace.database.delete" => {
             let id = required(payload, "id")?;

@@ -81,7 +81,7 @@
 .ax-workspace .ax-page-properties > div > span {width:105px;color:var(--page-muted)}
 .ax-workspace .ax-page-properties input {flex:1;border:0;background:transparent;padding:3px 5px}
 .ax-workspace .ax-page-properties .ax-icon-button {opacity:0}
-.ax-workspace .ax-page-properties > div:hover .ax-icon-button {opacity:1}
+.ax-workspace .ax-page-properties > div:hover .ax-icon-button,.ax-workspace .ax-page-properties > div:focus-within .ax-icon-button {opacity:1}
 .ax-workspace .ax-add-page-property {color:var(--page-muted);font-size:11px;opacity:0;padding:3px 5px}
 .ax-workspace .ax-page-hero:hover .ax-add-page-property,.ax-workspace .ax-page-hero:focus-within .ax-add-page-property {opacity:1}
 .ax-workspace .ax-cover-picker {display:grid;grid-template-columns:1fr 1fr;gap:8px;padding:8px}
@@ -226,6 +226,7 @@
   white-space:nowrap; font-size:10px; color:var(--slash-muted); font-weight:500; overflow:auto hidden; scrollbar-width:none;
   box-shadow:inset 0 .75px var(--ws-border); background:var(--ws-subtle);
 }
+.ax-workspace.ax-slash-menu .ax-slash-legend::-webkit-scrollbar { display:none }
 .ax-workspace.ax-slash-menu .ax-slash-legend span {display:flex; align-items:center; gap:4px}
 .ax-workspace.ax-slash-menu .ax-slash-legend strong {
   margin-inline-start:auto; padding:1px 7px; border-radius:20px; font-size:11px; line-height:15px; font-weight:600;
@@ -261,7 +262,7 @@
 .ax-workspace .ax-simple-table table {border-collapse:collapse;min-width:100%;font-size:13px}
 .ax-workspace .ax-simple-table td {position:relative;border:1px solid var(--page-border);padding:0;min-width:120px}
 .ax-workspace .ax-simple-table input {display:block;min-width:110px;width:100%;padding:7px 9px;border:0;border-radius:0;background:transparent;line-height:1.5}
-.ax-workspace .ax-simple-table tr.is-heading td:not(:last-child) {background:var(--page-elevated);font-weight:600}
+.ax-workspace .ax-simple-table tr.is-heading td:not(.ax-simple-table-row-action) {background:var(--page-elevated);font-weight:600}
 .ax-workspace .ax-simple-table td.ax-simple-table-row-action {min-width:24px;width:24px;border:0;opacity:0}
 .ax-workspace .ax-simple-table tr:hover td.ax-simple-table-row-action,.ax-workspace .ax-simple-table tr:focus-within td.ax-simple-table-row-action {opacity:1}
 .ax-workspace .ax-table-remove-column {position:absolute;right:1px;top:1px;width:14px;height:14px;opacity:0;color:var(--page-muted)}
@@ -271,13 +272,15 @@
 .ax-workspace .ax-reference-main {display:flex;align-items:center;gap:9px;min-width:0;flex:1;padding:7.5px 10px;text-align:left}
 .ax-workspace .ax-reference-main > strong {flex:1;font-size:calc(15px * var(--page-zoom,1));font-weight:600}
 .ax-workspace .ax-page-reference:hover {border-color:color-mix(in srgb,var(--page-blue) 40%,transparent)}
-.ax-workspace .ax-map-reference > svg {color:#af52de;background:#af52de22;border-radius:7px;width:32px;height:32px;padding:6px}
+.ax-workspace .ax-map-reference > svg {color:#8E33BE;background:#af52de22;border-radius:7px;width:32px;height:32px;padding:6px}
 .ax-workspace .ax-bookmark-block > svg {color:var(--page-blue);background:color-mix(in srgb,var(--page-blue) 12%,transparent);width:30px;height:30px;padding:7px;border-radius:6px}
 .ax-workspace .ax-map-reference > div,.ax-workspace .ax-bookmark-block > div {flex:1;min-width:0;display:flex;flex-direction:column;gap:3px}
 .ax-workspace .ax-map-reference input,.ax-workspace .ax-bookmark-block input {width:100%;border:0;background:transparent;padding:0;font-size:13.5px;font-weight:600}
 .ax-workspace .ax-bookmark-block input:nth-child(2) {font-size:11.5px;font-weight:400;font-family:ui-monospace,monospace;color:var(--page-muted)}
 .ax-workspace .ax-map-reference small {font-size:11.5px;color:var(--page-muted)}
-.ax-workspace .ax-map-reference > button {color:#af52de;font-size:11px;flex:none}
+.ax-workspace .ax-map-reference > button {color:#8E33BE;font-size:11px;flex:none}
+:root:is([data-theme="dark"],[data-resolved-theme="dark"]) .ax-workspace .ax-map-reference > :is(svg,button) {color:#D88CFF}
+@media(prefers-color-scheme:dark){:root:not([data-theme="light"]):not([data-theme="dark"]) .ax-workspace .ax-map-reference > :is(svg,button),:root[data-theme="system"] .ax-workspace .ax-map-reference > :is(svg,button) {color:#D88CFF}}
 .ax-workspace .ax-bookmark-block > a {color:var(--page-muted);padding:4px}
 .ax-workspace .ax-page-toc {display:flex;flex-direction:column;gap:5px;padding:12px;border:.65px solid var(--page-border);border-radius:8px;background:var(--page-elevated);margin-block:3px}
 .ax-workspace .ax-page-toc > strong {font-size:11px;font-weight:700;color:var(--page-muted);margin-bottom:2px}
@@ -290,8 +293,6 @@
 .ax-workspace .ax-synced-block .ax-block-gutter {left:-21px;max-width:20px}
 .ax-workspace .ax-synced-block .ax-block-gutter > .ax-icon-button {display:none}
 .ax-workspace .ax-inline-database {position:relative;display:flex;flex-direction:column;height:440px;max-width:100%;overflow:hidden;border:.75px solid var(--page-border);border-radius:9px;margin-block:4px;background:var(--ws-canvas)}
-.ax-workspace .ax-inline-database-actions {height:24px;display:flex;justify-content:flex-end;padding:0 7px;flex:none}
-.ax-workspace .ax-inline-database-actions > button {min-height:22px;font-size:10px}
 .ax-workspace .ax-embed-placeholder {display:flex;flex-direction:column;gap:10px;padding:14px;border:1px dashed var(--page-border);border-radius:10px;background:var(--page-elevated);margin-block:4px}
 .ax-workspace .ax-embed-placeholder > div:first-child {display:flex;align-items:center;gap:8px;font-size:13.5px}
 .ax-workspace .ax-embed-placeholder > div:first-child > svg {color:var(--page-blue)}

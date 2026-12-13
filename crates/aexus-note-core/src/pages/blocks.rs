@@ -165,30 +165,99 @@ pub(crate) fn insert(blocks:&mut Vec<Value>,block:&Value,anchor:Option<&str>,pos
     false
 }
 
+pub(super) fn target_crosses_synced_mirror(blocks: &[Value], target_id: &str, reject_mirror_self: bool) -> bool {
+    fn visit(blocks: &[Value], target_id: &str, reject_mirror_self: bool, under_mirror: bool) -> bool {
+        for block in blocks {
+            let is_mirror = string(block, "type") == Some("syncedBlock")
+                && string(block, "syncedSourceId").is_some_and(|s| !s.trim().is_empty());
+            if string(block, "id") == Some(target_id) {
+                return under_mirror || (reject_mirror_self && is_mirror);
+            }
+            let next_under = under_mirror || is_mirror;
+            if let Some(children) = block.get("children").and_then(Value::as_array) {
+                if visit(children, target_id, reject_mirror_self, next_under) {
+                    return true;
+                }
+            }
+            if let Some(columns) = block.get("columns").and_then(Value::as_array) {
+                for column in columns {
+                    if let Some(col_blocks) = column.get("blocks").and_then(Value::as_array) {
+                        if visit(col_blocks, target_id, reject_mirror_self, next_under) {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        false
+    }
+    visit(blocks, target_id, reject_mirror_self, false)
+}
+
+pub(super) fn contains_synced_block(block: &Value) -> bool {
+    if string(block, "type") == Some("syncedBlock") {
+        return true;
+    }
+    if let Some(children) = block.get("children").and_then(Value::as_array) {
+        if children.iter().any(contains_synced_block) {
+            return true;
+        }
+    }
+    if let Some(columns) = block.get("columns").and_then(Value::as_array) {
+        for column in columns {
+            if let Some(col_blocks) = column.get("blocks").and_then(Value::as_array) {
+                if col_blocks.iter().any(contains_synced_block) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
 pub(super) fn execute(conn:&Connection,operation:&str,payload:&Value)->Result<Value>{
     let page_id=string(payload,"pageId").or_else(||string(payload,"id")).ok_or_else(||Error::Message("Missing pageId".into()))?;
     let mut page=super::get(conn,page_id)?;
     let mut blocks=array(&page,"blocks");
+    let is_synced_source = page["properties"]["_syncedSource"].as_str() == Some("true");
     let anchor=string(payload,"anchorId").or_else(||string(payload,"afterBlockId"));
     let position=string(payload,"position").unwrap_or("after");
     match operation{
         "blocks.insert"=>{
+            if !is_synced_source && anchor.is_some_and(|a| target_crosses_synced_mirror(&blocks, a, position == "insideEnd")) {
+                return Err(Error::Message("Cannot insert blocks inside a synced block mirror; edit the synced source instead".into()));
+            }
             let mut block=payload.get("block").cloned().unwrap_or_else(||paragraph(string(payload,"text").unwrap_or("")));
+            if is_synced_source && contains_synced_block(&block) {
+                return Err(Error::Message("Cannot nest a synced block inside another synced source".into()));
+            }
             if block.get("id").is_none(){block["id"]=json!(crate::util::new_id());}
             if !insert(&mut blocks,&block,anchor,position){return Err(Error::Message("Anchor block not found".into()));}
         }
         "blocks.delete"=>{
             let id=required(payload,"blockId")?;
+            if !is_synced_source && target_crosses_synced_mirror(&blocks, id, false) {
+                return Err(Error::Message("Cannot delete a block inside a synced block mirror; edit the synced source instead".into()));
+            }
             if remove(&mut blocks,id).is_none(){return Err(Error::Message(format!("Block not found: {id}")));}
         }
         "blocks.duplicate"=>{
             let id=required(payload,"blockId")?;
+            if !is_synced_source && target_crosses_synced_mirror(&blocks, id, false) {
+                return Err(Error::Message("Cannot duplicate a block inside a synced block mirror; edit the synced source instead".into()));
+            }
             let mut duplicate=find(&blocks,id).ok_or_else(||Error::Message(format!("Block not found: {id}")))?;
             fresh_ids(&mut duplicate);
             insert(&mut blocks,&duplicate,Some(id),"after");
         }
         "blocks.move"=>{
             let id=required(payload,"blockId")?;
+            if !is_synced_source && (
+                target_crosses_synced_mirror(&blocks, id, false)
+                || anchor.is_some_and(|a| target_crosses_synced_mirror(&blocks, a, position == "insideEnd"))
+            ) {
+                return Err(Error::Message("Cannot move blocks across a synced block mirror boundary; edit the synced source instead".into()));
+            }
             let block=remove(&mut blocks,id).ok_or_else(||Error::Message(format!("Block not found: {id}")))?;
             if !insert(&mut blocks,&block,anchor,position){return Err(Error::Message("Cannot move block into itself or a missing anchor".into()));}
         }
@@ -197,10 +266,8 @@ pub(super) fn execute(conn:&Connection,operation:&str,payload:&Value)->Result<Va
     if blocks.is_empty(){blocks.push(paragraph(""));}
     page["blocks"]=Value::Array(blocks);
     // Only the editor body is changed; current page placement remains intact.
-    let saved=super::save(conn,&page)?;
-    if saved["properties"]["_syncedSource"].as_str()==Some("true"){
-        super::synced::propagate(conn,page_id,&array(&saved,"blocks"))?;
-    }
+    let mut saved=super::save(conn,&page)?;
+    super::attach_propagated_mirrors(conn, page_id, &mut saved)?;
     Ok(saved)
 }
 

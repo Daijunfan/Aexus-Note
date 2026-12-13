@@ -8,7 +8,7 @@ import { flushWorkspaceChanges, registerWorkspaceFlush } from '../../store';
 import { writeClipboardText } from '../common/clipboard';
 import { useBlockHistory } from './useBlockHistory';
 import { workspaceRequest as request } from './api';
-import { workspaceApi } from './api';
+import { reconcilePageDraft, workspaceApi } from './api';
 import type { BlockPage, WorkspaceDatabase } from './domain';
 import { makeBlock } from './domain';
 import { headingList, walkBlocks } from './blockTreeModel';
@@ -18,6 +18,7 @@ import type { PageNavigationProps } from './PageNavigation';
 import { DeferredHeadingsContext } from './BlockEmbeds';
 import type { BlockContext } from './BlockEmbeds';
 import { IconButton, MenuRow, Modal, Popover, t } from './ui';
+import { ImeInput, ImeTextarea } from './DeferredField';
 import { useDurableDraft } from './useDurableDraft';
 import { acknowledged, discardEntityWrite, hasPendingOrFailedWrite, renderSnapshot, retryEntityWrites } from './persistence';
 import { consumePageLocation, useNavigationHandoff } from './navigation';
@@ -60,6 +61,8 @@ export function BlockPageEditor({ page, pages, databases, navigation, onOpenPage
   onDelete: (discardCurrentDraft?: boolean) => Promise<void>; onDuplicate: () => void; onConvert: () => void; onError: (error: unknown) => void;
   onApplyTemplate: () => void; onEmbedDatabase: () => void; onNotice: (message: string) => void;
 }) {
+  const mountedRef = useRef(true);
+  useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; }; }, []);
   const beforeFlushRef = useRef(new Set<() => void>());
   const titleComposingRef = useRef(false);
   const titleComposingValueRef = useRef<string | null>(null);
@@ -71,6 +74,7 @@ export function BlockPageEditor({ page, pages, databases, navigation, onOpenPage
     titleComposingRef.current = false;
     const raw = titleComposingValueRef.current;
     titleComposingValueRef.current = null;
+    if (mountedRef.current) setTitleComposingText(null);
     if (raw !== null && !latestTitleRef.current.readOnly) {
       const next = raw.replace(/\n/g, '');
       if (next !== latestTitleRef.current.title) latestTitleRef.current.change(value => ({ ...value, title: next }));
@@ -81,7 +85,7 @@ export function BlockPageEditor({ page, pages, databases, navigation, onOpenPage
     for (const callback of beforeFlushRef.current) callback();
   };
   const saver = async (value: BlockPage) => { const saved = await workspaceApi.savePage(value); onSaved(saved); return saved; };
-  const { draft, change, status, flush, cancelTimer, setSuppressUnmountFlush, discard, reset, draftVersion, reconcileRetried, syncExternal } = useDurableDraft(page, saver, onError, 400, undefined, 'page', runBeforeFlush);
+  const { draft, change, status, flush, cancelTimer, setSuppressUnmountFlush, discard, reset, reconcileRetried, syncExternal } = useDurableDraft(page, saver, onError, 400, undefined, 'page', runBeforeFlush, reconcilePageDraft);
   const articleRef = useRef<HTMLElement>(null);
   const readOnly = draft.properties.isLocked === '1';
   latestTitleRef.current = { readOnly, title: draft.title, change };
@@ -120,17 +124,17 @@ export function BlockPageEditor({ page, pages, databases, navigation, onOpenPage
     }
   }, { priority: -5 }), []);
   const retry = async () => {
+    cancelTimer();
     assertWorkspaceGeneration(owner.current);
-    const beforeVersion = draftVersion();
-    const beforeDraft = draft;
     await retryEntityWrites(['page:' + draft.id]);
     assertWorkspaceGeneration(owner.current);
     const ack = acknowledged<BlockPage>('page', draft.id);
     if (ack) {
-      if (reconcileRetried(ack, beforeVersion, beforeDraft)) {
+      const outcome = reconcileRetried(ack);
+      if (outcome === 'clean' || outcome === 'merged') {
         clearHistoryRef.current();
-        onSaved(ack);
       }
+      if (outcome === 'clean') onSaved(ack);
     }
     await flush();
   };
@@ -140,7 +144,16 @@ export function BlockPageEditor({ page, pages, databases, navigation, onOpenPage
     titleComposingValueRef.current = null;
     setTitleComposingText(null);
     assertWorkspaceGeneration(owner.current);
-    const fresh = (await discardEntityWrite('page', draft.id)) as BlockPage | undefined ?? await workspaceApi.page(draft.id);
+    const discarded = await discardEntityWrite('page', draft.id);
+    assertWorkspaceGeneration(owner.current);
+    if (discarded === 'missing') {
+      setSuppressUnmountFlush(true);
+      clearHistoryRef.current();
+      discard();
+      onCatalogChange();
+      return;
+    }
+    const fresh = (discarded as BlockPage | undefined) ?? await workspaceApi.page(draft.id);
     assertWorkspaceGeneration(owner.current);
     clearHistoryRef.current();
     reset(fresh);
@@ -406,6 +419,7 @@ export function BlockPageEditor({ page, pages, databases, navigation, onOpenPage
             onChange={event => {
               const raw = event.target.value;
               if (titleComposingRef.current || (event.nativeEvent as InputEvent)?.isComposing) {
+                titleComposingRef.current = true;
                 titleComposingValueRef.current = raw;
                 setTitleComposingText(raw);
                 return;
@@ -415,10 +429,10 @@ export function BlockPageEditor({ page, pages, databases, navigation, onOpenPage
             }}
             onKeyDown={event => { if (readOnly || event.nativeEvent.isComposing || event.keyCode === 229 || event.key !== 'Enter') return; event.preventDefault();
               const first = draft.blocks[0] ?? makeBlock(); if (!draft.blocks.length) setBlocks([first]); focusBlock(first.id, 'start'); }} />
-          {descriptionVisible && <textarea ref={descriptionRef} className="ax-page-description" readOnly={readOnly} rows={1} value={draft.properties._description ?? ''} placeholder={t('添加页面说明…', 'Add a description…')}
-            aria-label={t('页面说明', 'Page description')} onChange={event => { updateProperties({ _description: event.target.value }); }} />}
+          {descriptionVisible && <ImeTextarea textareaRef={descriptionRef} className="ax-page-description" readOnly={readOnly} rows={1} value={draft.properties._description ?? ''} beforeFlush={beforeFlushRef.current} placeholder={t('添加页面说明…', 'Add a description…')}
+            aria-label={t('页面说明', 'Page description')} onValueChange={next => { updateProperties({ _description: next }); }} />}
           {(propertyEntries.length > 0 || propertyOpen) && <div className="ax-page-properties">{propertyEntries.map(([key, value]) => <div key={key}><span>{key}</span>
-            <input readOnly={readOnly} value={value} placeholder={t('空', 'Empty')} aria-label={key} onChange={event => updateProperties({ [key]: event.target.value })} />
+            <ImeInput readOnly={readOnly} value={value} beforeFlush={beforeFlushRef.current} placeholder={t('空', 'Empty')} aria-label={key} onValueChange={next => updateProperties({ [key]: next })} />
             {!readOnly && <IconButton icon={X} label={t('移除属性', 'Remove property')} onClick={() => updateProperties({ [key]: undefined })} />}</div>)}</div>}
           <SubpageIndex entries={children} readOnly={readOnly} onCreateChild={navigation.onCreateChild}
             creating={navigation.creating} onNavigate={navigation.onNavigate} onOpenNote={navigation.onOpenNote} />

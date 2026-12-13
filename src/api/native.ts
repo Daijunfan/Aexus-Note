@@ -1,5 +1,4 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
-import { flushSync } from 'react-dom';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import type { UnlistenFn } from '@tauri-apps/api/event';
@@ -169,8 +168,10 @@ async function installIntegration(): Promise<() => void> {
         || payload.operation === 'blocks.update'
         || payload.operation === 'workspace.item.update'
         || payload.operation === 'workspace.view.update'
-        || payload.operation === 'canvas.save'
-        || payload.operation === 'topology.save'
+        || payload.operation === 'canvas.update'
+        || payload.operation === 'canvas.detached.update'
+        || payload.operation === 'topology.update'
+        || payload.operation === 'topology.detached.update'
       );
       if (ownContentSave) {
         if (refreshFrame !== null) return;
@@ -305,7 +306,7 @@ async function installIntegration(): Promise<() => void> {
       // A committing writer cannot include this new editor. Retire any old
       // projection now, but keep listeners and the readiness lease throughout.
       if (!retiredWhileBlocked) {
-        flushSync(() => notifyStoreReplaced('workspace.ready'));
+        notifyStoreReplaced('workspace.ready');
         retiredWhileBlocked = true;
       }
       await new Promise<void>((resolve) => window.setTimeout(resolve, 100));
@@ -315,7 +316,7 @@ async function installIntegration(): Promise<() => void> {
     await closeCoordinator.waitUntilIdle();
     // Only force a post-readiness teardown if readiness had to wait out an in-flight replacement.
     if (retiredWhileBlocked) {
-      flushSync(() => notifyStoreReplaced('workspace.ready'));
+      notifyStoreReplaced('workspace.ready');
     }
     releaseReadiness();
   } catch (error) {

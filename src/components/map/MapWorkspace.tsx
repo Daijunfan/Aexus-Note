@@ -63,7 +63,8 @@ function MapWorkspaceOwner({ selectedId, onSelect, onOpenNote, onActionNoteChang
   const catalogReady = catalogVisibility === visibility;
   const masked = state.checkingVisibility || (visibility > 0 && !catalogReady);
   const maskedRef = useRef(masked); maskedRef.current = masked;
-  const map = useMemo(() => state.map ? (catalogReady ? projectMap(state.map, notes) : state.map) : null, [state.map, notes, catalogReady]);
+  const projectedNotes = useMemo(() => notes.map(projectNoteSummary), [notes, t]);
+  const map = useMemo(() => state.map ? (catalogReady ? projectMap(state.map, projectedNotes) : state.map) : null, [state.map, projectedNotes, catalogReady, t]);
   const [message, setMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [splitWidth, setSplitWidth] = useState(420);
@@ -175,7 +176,7 @@ function MapWorkspaceOwner({ selectedId, onSelect, onOpenNote, onActionNoteChang
     if (!title || maskedRef.current || visibility !== mapVisibility() || !store.current()) return;
     const current = state.current();
     if (!current || current.id !== id) return;
-    const node = projectMap(current, notes).nodes.find(value => value.id === nodeId);
+    const node = projectMap(current, projectedNotes).nodes.find(value => value.id === nodeId);
     // mutate records history and sends a versioned write even for an unchanged document.
     if (!node || !canRenameNode(node) || title === node.title) return;
     run(state.mutate(doc => ({
@@ -274,7 +275,7 @@ function MapWorkspaceOwner({ selectedId, onSelect, onOpenNote, onActionNoteChang
       }
       // Unbinding must not republish a title retained by a pre-lock optimistic draft.
       await state.mutate(current => {
-        const visible = projectMap(current, notes).nodes.find(item => item.id === nodeId);
+        const visible = projectMap(current, projectedNotes).nodes.find(item => item.id === nodeId);
         if (!visible) throw new Error(t('节点不存在。', 'Node no longer exists.'));
         const rebound = { ...visible, noteBinding };
         // The prior binding's redaction flag is not the new binding's access state.
@@ -316,17 +317,17 @@ function MapWorkspaceOwner({ selectedId, onSelect, onOpenNote, onActionNoteChang
     await flush();
     const current = state.current();
     if (current && visibility === mapVisibility() && !maskedRef.current) {
-      setCodeVisibility(visibility); setCodeTarget(structuredClone(projectMap(current, notes)));
+      setCodeVisibility(visibility); setCodeTarget(structuredClone(projectMap(current, projectedNotes)));
     }
   };
   const applyCode = async (source: string, createNew: boolean) => {
     if (!codeTarget || masked || visibility !== mapVisibility()) return;
     await flush();
     if (visibility !== mapVisibility()) return;
-    const parsed = await mapApi.parseCode(source, createNew ? null : codeTarget, notes.filter(note => !note.isRedacted));
+    const parsed = await mapApi.parseCode(source, createNew ? null : codeTarget, projectedNotes.filter(note => !note.isRedacted));
     if (visibility !== mapVisibility()) return;
     // Resolve explicit note-id and inherited bindings before any detached note is created.
-    const projected = projectMap({ ...codeTarget, nodes: parsed.nodes }, notes);
+    const projected = projectMap({ ...codeTarget, nodes: parsed.nodes }, projectedNotes);
     if (projected.nodes.some((node, index) => !canRenameNode(node) && node.title !== parsed.nodes[index]?.title)) {
       throw new Error(t('受保护的关联节点无法重命名。请先解除绑定或恢复笔记访问权限。', 'A protected linked node cannot be renamed. Unbind it or restore access to the note first.'));
     }
@@ -372,11 +373,11 @@ function MapWorkspaceOwner({ selectedId, onSelect, onOpenNote, onActionNoteChang
     return () => registrations.forEach(unregister => unregister());
   }, []);
   const bindingTitles = useMemo(() => {
-    const normal = new Map(notes.map(note => [note.id, note.title]));
+    const normal = new Map(projectedNotes.map(note => [note.id, note.title]));
     const detached = new Map(state.notes.map(note => [note.id, note.title]));
     return new Map((map?.nodes ?? []).map(node => [node.id, node.noteBinding.kind === 'linkedNote' ? normal.get(node.noteBinding.noteId) ?? ''
       : node.noteBinding.kind === 'detachedMapNote' ? detached.get(node.noteBinding.mapNoteId) ?? '' : '']));
-  }, [map, notes, state.notes]);
+  }, [map, projectedNotes, state.notes]);
   const maximumSplit = Math.max(280, Math.min(680, workspaceWidth * .56, workspaceWidth - 320));
   const contextNode = menu?.kind === 'context' && menu.nodeId ? map?.nodes.find(node => node.id === menu.nodeId) ?? null : null;
   const bindingNode = menu?.kind === 'binding' ? map?.nodes.find(node => node.id === menu.nodeId) ?? null : null;
@@ -427,7 +428,7 @@ function MapWorkspaceOwner({ selectedId, onSelect, onOpenNote, onActionNoteChang
       {state.recovery && <button onClick={() => {
         const draft = state.recovery;
         if (!draft) return;
-        run(copyMapDraft({ ...draft, map: projectMap(draft.map, notes) }, draft.map.title + t(' 恢复副本', ' Recovered Copy')).then(async created => {
+        run(copyMapDraft({ ...draft, map: projectMap(draft.map, projectedNotes) }, draft.map.title + t(' 恢复副本', ' Recovered Copy')).then(async created => {
           state.clearRecovered(); await flush(); selectMap(created.id); useWorkspaceStore.getState().refresh();
         }));
       }}>{t('草稿另存为新图谱', 'Save Draft as New Map')}</button>}
@@ -459,7 +460,7 @@ function MapWorkspaceOwner({ selectedId, onSelect, onOpenNote, onActionNoteChang
           splitWrite.current = write;
           run(write);
         }}>
-        <MapNotePane key={bindingId(paneNode.noteBinding)} node={paneNode} notes={notes} revision={revision} translate={t} masked={masked} onActionNoteChange={onActionNoteChange}
+        <MapNotePane key={bindingId(paneNode.noteBinding)} node={paneNode} notes={projectedNotes} revision={revision} translate={t} masked={masked} onActionNoteChange={onActionNoteChange}
           onClose={() => { lastOpenNodeRef.current = null; setOpenNodeId(null); }} onOpenNote={openNote} onDetachedSaved={state.registerDetached}
           onNoteSaved={saved => {
             if (visibility === mapVisibility()) setNotes(current => [...current.filter(note => note.id !== saved.id), projectNoteSummary(saved)]);
@@ -467,7 +468,7 @@ function MapWorkspaceOwner({ selectedId, onSelect, onOpenNote, onActionNoteChang
       </ResizableSplit>}
     </div> : !masked && <div className="map-workspace-empty"><TopologySymbol size={36} strokeWidth={1.2} /><h2>{t('暂无图谱', 'No Map Selected')}</h2>
       <button className="map-button is-primary" disabled={busy} onClick={() => { void createMap(); }}><Plus size={15} />{t('新建图谱', 'Create Map')}</button></div>}
-    {!masked && menu?.kind === 'binding' && bindingNode && <MapBindingPopover anchor={menu.anchor} node={bindingNode} notes={notes} busy={busy} translate={t}
+    {!masked && menu?.kind === 'binding' && bindingNode && <MapBindingPopover anchor={menu.anchor} node={bindingNode} notes={projectedNotes} busy={busy} translate={t}
       onChoose={choice => { void bind(bindingNode.id, choice); }} onClose={() => setMenu(null)} />}
     {!masked && menu?.kind === 'color' && <MapPopover anchor={menu.anchor} onClose={() => setMenu(null)} label={t('颜色', 'Color')} className="map-color-popover">
       {[null, ...NODE_COLORS.map(color => color.hex)].map(color => <button key={color || 'none'} className="map-color-swatch"
@@ -512,7 +513,7 @@ function MapWorkspaceOwner({ selectedId, onSelect, onOpenNote, onActionNoteChang
         <button className="map-menu-row" onClick={() => { run(openCode()); setMenu(null); }}><CodeXml size={14} /><span>{t('拓扑代码…', 'Topology Code…')}</span></button>
       </>}
     </MapPopover>}
-    {codeTarget && <MapCodeDialog key={codeVisibility} openedAt={codeVisibility} onReload={() => run(openCode())} masked={masked} map={codeTarget} notes={notes} translate={t} onApply={applyCode} onClose={() => setCodeTarget(null)} />}
+    {codeTarget && <MapCodeDialog key={codeVisibility} openedAt={codeVisibility} onReload={() => run(openCode())} masked={masked} map={codeTarget} notes={projectedNotes} translate={t} onApply={applyCode} onClose={() => setCodeTarget(null)} />}
     {!masked && confirmUnbind && <MapConfirmDialog
       title={confirmUnbind.choice.kind === 'none'
         ? t('解除绑定并删除独立 Map 笔记？', 'Unbind & Delete Decoupled Map Note?')

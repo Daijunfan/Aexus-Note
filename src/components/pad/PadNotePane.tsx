@@ -129,9 +129,9 @@ function PadNoteSession({ noteId, detached, revision, summary, t, availableNotes
   const getNote = useCallback(async () => {
     assertPadStore(storeVersion);
     const value = detached ? await padApi.detachedNote(noteId) : await padApi.note(noteId);
-    if (value.id.toUpperCase() !== noteId.toUpperCase()) throw new Error('The note changed while loading.');
+    if (value.id.toUpperCase() !== noteId.toUpperCase()) throw new Error(t('载入期间笔记已变更。', 'The note changed while loading.'));
     return value;
-  }, [detached, noteId, storeVersion]);
+  }, [detached, noteId, storeVersion, t]);
 
   const retire = useCallback((replaceStore: boolean) => {
     if (retired.current) return;
@@ -144,10 +144,10 @@ function PadNoteSession({ noteId, detached, revision, summary, t, availableNotes
     }
     acknowledged.current = null; draft.current = undefined;
     dirty.current = false; unconfirmed.current = false; pendingSave.current = false; flushFlight.current = null;
-    writes.invalidate(new Error('The previous note session has ended.'));
+    writes.invalidate(new Error(t('上一个笔记会话已结束。', 'The previous note session has ended.')));
     if (!replaceStore) resetSession();
     else { setNote(null); setError(''); setConflict(false); setCheckedRevision(-1); }
-  }, [resetSession, retained, writes]);
+  }, [resetSession, retained, t, writes]);
 
   const flush = useCallback((): void | Promise<void> => {
     if (retired.current || storeVersion !== padStoreVersion()) return;
@@ -160,12 +160,6 @@ function PadNoteSession({ noteId, detached, revision, summary, t, availableNotes
       while (!retired.current && storeVersion === padStoreVersion() && dirty.current && draft.current !== undefined) {
         pendingSave.current = true;
         const writeEpoch = accessEpoch.current;
-        const latest = await getNote();
-        if (writeEpoch !== accessEpoch.current || storeVersion !== padStoreVersion()) return;
-        if (isPrivateNote(latest) || latest.document == null) {
-          retire(false);
-          throw new Error(t('笔记已锁定，草稿已保留。', 'The note is locked. Your draft was retained.'));
-        }
         if (!dirty.current || draft.current === undefined) continue;
         const document = draft.current;
         dirty.current = false; unconfirmed.current = true;
@@ -183,10 +177,14 @@ function PadNoteSession({ noteId, detached, revision, summary, t, availableNotes
               dirty.current = false;
               if (alive.current) setNote(isPrivateNote(saved) || saved.document == null ? saved : { ...saved, document });
             }
-            savedCallback.current();
+            if (!('__TAURI_INTERNALS__' in window)) savedCallback.current();
           });
         } catch (reason) {
-          if (writeEpoch === accessEpoch.current && storeVersion === padStoreVersion()) dirty.current = true;
+          if (writeEpoch === accessEpoch.current && storeVersion === padStoreVersion()) {
+            dirty.current = true;
+            const msg = reason instanceof Error ? reason.message : String(reason ?? '');
+            if (/\blocked\b|unlock this note|已锁定|请先解锁/i.test(msg)) retire(false);
+          }
           throw reason;
         }
       }
@@ -196,7 +194,7 @@ function PadNoteSession({ noteId, detached, revision, summary, t, availableNotes
     });
     flushFlight.current = flight;
     return flight;
-  }, [detached, getNote, noteId, retained, retire, storeVersion, t, writes]);
+  }, [detached, noteId, retained, retire, storeVersion, writes]);
 
   useLayoutEffect(() => {
     alive.current = true;
@@ -304,7 +302,7 @@ function PadNoteSession({ noteId, detached, revision, summary, t, availableNotes
           savedCallback.current();
           throw new Error(t('已另存副本，最新修改仍在当前草稿中。', 'A copy was saved. Your newer edits remain in this draft.'));
         }
-        writes.discard(new Error('The draft was preserved as a separate note.'));
+        writes.discard(new Error(t('草稿已另存为独立笔记。', 'The draft was preserved as a separate note.')));
         if (timer.current) { clearTimeout(timer.current); timer.current = null; }
         retained.current = null; dirty.current = false; unconfirmed.current = false; draft.current = undefined;
         setError(''); setConflict(false); savedCallback.current(); onSelectNote(created.id, detached);

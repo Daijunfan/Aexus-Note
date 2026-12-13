@@ -3,7 +3,7 @@ import { ArrowLeft, ArrowRight, CalendarDays, Check, CircleAlert, CircleArrowRig
 import type { CSSProperties } from 'react';
 import type { DatabaseViewProps, KanbanColumn, WorkspaceItem } from './domain';
 import { newId, priorityColors, propertyText, swatches } from './domain';
-import { groupItems, priorityName, stageName } from './query';
+import { priorityName, stageName } from './query';
 import { formatCardDate, formatDueDate, startOfDay } from './dates';
 import { IconButton, MenuRow, Popover, t } from './ui';
 import { GroupHeader } from './TableView';
@@ -98,8 +98,8 @@ export function ItemCard({ item, props, gallery = false, advanced = false, group
   </span>;
   return <article className={`ax-item-card ${gallery ? 'is-gallery' : ''} ${advanced ? 'is-advanced' : ''} ${item.isCompleted ? 'is-completed' : ''}`}
     style={{ '--card-tint': color } as CSSProperties} tabIndex={0} role="button" aria-label={item.title}
-    onClick={() => { if (!readOnly) onOpen(item); }} onContextMenu={event => { if (readOnly) return; event.preventDefault(); setMenuOpen(true); }} onKeyDown={event => {
-      if (readOnly || event.nativeEvent.isComposing || event.target !== event.currentTarget) return;
+    onClick={() => { if (!readOnly) onOpen(item); }} onContextMenu={event => { if (readOnly) return; event.preventDefault(); event.stopPropagation(); setMenuOpen(true); }} onKeyDown={event => {
+      if (readOnly || event.nativeEvent.isComposing || event.keyCode === 229 || event.target !== event.currentTarget) return;
       if (event.key === 'Enter') { event.preventDefault(); onOpen(item); }
       if (event.key === ' ') { event.preventDefault(); toggle(); }
       if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) { event.preventDefault(); setMenuOpen(true); }
@@ -294,13 +294,18 @@ export function BoardView(props: DatabaseViewProps) {
     }
     return result;
   }, [props.items]);
+  const clearDropTargets = (board: HTMLElement) => {
+    board.querySelectorAll('.is-drop-target,.drop-after').forEach(node => node.classList.remove('is-drop-target', 'drop-after'));
+  };
   if (props.config.groupBy.field !== 'none' && props.config.groupBy.field !== 'status') {
-    const groups = props.groups ?? groupItems(props.items, props.database, props.config);
-    return <div className={`ax-board ${props.compact ? 'is-compact' : ''}`}>{groups.map(group => {
+    const groups = props.groups ?? [];
+    return <div className={`ax-board ${props.compact ? 'is-compact' : ''}`} onDragEnd={event => clearDropTargets(event.currentTarget)}>{groups.map(group => {
       const canAssign = group.assignable !== false;
       return <section className="ax-board-column" key={group.key}
-      onDragOver={event => { if (!readOnly && canAssign && event.dataTransfer.types.includes('application/x-aexus-workspace-item')) event.preventDefault(); }}
+      onDragOver={event => { if (!readOnly && canAssign && event.dataTransfer.types.includes('application/x-aexus-workspace-item')) { event.preventDefault(); event.currentTarget.classList.add('is-drop-target'); } }}
+      onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) event.currentTarget.classList.remove('is-drop-target'); }}
       onDrop={event => {
+        event.currentTarget.classList.remove('is-drop-target');
         if (readOnly || !canAssign) return;
         const id = event.dataTransfer.getData('application/x-aexus-workspace-item');
         const item = props.items.find(value => value.id === id);
@@ -314,7 +319,7 @@ export function BoardView(props: DatabaseViewProps) {
     </section>;
     })}</div>;
   }
-  return <div className={`ax-board ${props.compact ? 'is-compact' : ''}`}>{columns.map((column, index) => {
+  return <div className={`ax-board ${props.compact ? 'is-compact' : ''}`} onDragEnd={event => clearDropTargets(event.currentTarget)}>{columns.map((column, index) => {
     const items = byColumn.get(column.id) ?? [], overLimit = column.wipLimit != null && items.length > column.wipLimit;
     return <section key={column.id} className={`ax-board-column ${overLimit ? 'is-over-limit' : ''}`}
       onDragOver={event => { if (!readOnly && event.dataTransfer.types.includes('application/x-aexus-workspace-item')) { event.preventDefault(); event.currentTarget.classList.add('is-drop-target'); } }}
@@ -346,11 +351,11 @@ export function BoardView(props: DatabaseViewProps) {
   </div>;
 }
 export function GalleryView(props: DatabaseViewProps & { searching?: boolean }) {
-  const { config, database, items, readOnly = false } = props;
+  const { config, items, readOnly = false } = props;
   const grid = useRef<HTMLDivElement>(null);
   const advanced = props.searching || config.groupBy.field !== 'none' || config.filterGroup.rules.length > 0 || config.filterGroup.subgroups.length > 0
     || config.sortRules.length > 0 || config.formulas.length > 0 || config.relations.length > 0 || config.rollups.length > 0;
-  const groups = props.groups ?? groupItems(items, database, config);
+  const groups = props.groups ?? [];
   return <div ref={grid} className={`ax-gallery ${props.compact ? 'is-compact' : ''} ${advanced ? 'is-advanced' : ''}`}>
     {!props.compact && !advanced && <div className="ax-gallery-count">{items.length} {t('张卡片', items.length === 1 ? 'card' : 'cards')}
       {!readOnly && <button type="button" onClick={() => {

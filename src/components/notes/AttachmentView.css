@@ -21,6 +21,7 @@
   display:flex; gap:8px; padding:0 20px 12px; overflow-x:auto; scrollbar-width:none;
   border-bottom:var(--hairline-width) solid var(--ax-divider); flex:none;
 }
+.ax-file-tabs::-webkit-scrollbar { display:none; }
 .ax-file-tabs button,.ax-file-empty button {
   border:0; display:inline-flex; gap:6px; padding:6px 11.5px; font-size:12px; font-weight:500;
   align-items:center; flex-shrink:0; border-radius:20px; cursor:pointer; background:var(--aexus-card);

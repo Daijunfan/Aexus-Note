@@ -19,7 +19,7 @@ interface GallerySection { id: string; title: string; pinned: boolean; notes: Ga
 interface PreviewLine { kind: 'heading' | 'checklist' | 'bullet' | 'code' | 'body'; text: string; checked: boolean; }
 export interface GalleryViewProps {
   revision: number; selectedId: string | null; onSelect: (id: string | null) => void; onOpen: (id: string) => void;
-  onChanged?: () => void; onBeforeMutation?: () => Promise<void>; onError?: (message: string) => void;
+  onChanged?: () => void; onError?: (message: string) => void;
   onLock?: (id: string, mode?: 'lock' | 'remove' | 'unlock') => void; onOpenInNewWindow?: (id: string) => void;
   noteIds?: Iterable<string>; folderId?: string | null; groupByDate?: boolean; sort?: string; direction?: string;
   destination: string; query: string; onQueryChange: (query: string) => void;

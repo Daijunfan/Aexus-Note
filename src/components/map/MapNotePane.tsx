@@ -107,7 +107,10 @@ export function MapNotePane({ node, notes, revision, translate: t, masked, onClo
         return;
       }
       if (draft.detached) savedCallback.current.detached(saved as DetachedNote);
-      else savedCallback.current.ordinary({ ...saved, isLocked: Boolean((saved as NoteResult).isLocked), isDeleted: Boolean((saved as NoteResult).isDeleted) });
+      else {
+        savedCallback.current.ordinary({ ...saved, isLocked: Boolean((saved as NoteResult).isLocked), isDeleted: Boolean((saved as NoteResult).isDeleted) });
+        if (!('__TAURI_INTERNALS__' in window)) useWorkspaceStore.getState().refresh();
+      }
       if (mounted.current && currentId.current === draft.id && sequence.current === draft.sequence) {
         setSaving(false); setError(null); setNote(saved);
       }
@@ -228,7 +231,7 @@ export function MapNotePane({ node, notes, revision, translate: t, masked, onClo
     };
   }, [id, detached, revision, visibility, flush]);
   const changeDocument = (next: unknown) => {
-    if (!store.current() || visibility !== mapVisibility() || !id || !active || awaiting || blocked || next == null) return;
+    if (!mounted.current || !store.current() || visibility !== mapVisibility() || !id || !active || awaiting || blocked || next == null) return;
     setDocument(next); setSaving(true);
     pending.current = { id, detached, document: next, sequence: ++sequence.current };
     if (timer.current) clearTimeout(timer.current);
@@ -275,17 +278,18 @@ export function MapNotePane({ node, notes, revision, translate: t, masked, onClo
           else setError(errorText(failure.current));
         }
       }
-    } catch (cause) { if (mounted.current && store.current() && currentId.current === id) setError(errorText(cause)); }
-    finally { if (mounted.current && store.current() && currentId.current === id) setBusy(false); }
+      useWorkspaceStore.getState().refresh();
+    } catch (cause) { if (mounted.current && store.current() && currentId.current === id && visibility === mapVisibility()) setError(errorText(cause)); }
+    finally { if (mounted.current && store.current() && currentId.current === id && visibility === mapVisibility()) setBusy(false); }
   };
   const reload = async () => {
     if (!id) return;
     setBusy(true);
     if (timer.current) { clearTimeout(timer.current); timer.current = null; }
+    const previous = tail.current, version = sequence.current;
+    const stillCurrent = () => mounted.current && store.current() && visibility === mapVisibility()
+      && currentId.current === id && tail.current === previous && sequence.current === version;
     try {
-      const previous = tail.current, version = sequence.current;
-      const stillCurrent = () => mounted.current && store.current() && visibility === mapVisibility()
-        && currentId.current === id && tail.current === previous && sequence.current === version;
       await previous.catch(() => undefined);
       if (!stillCurrent()) return;
       const draft = pending.current?.document ?? document;
@@ -298,8 +302,8 @@ export function MapNotePane({ node, notes, revision, translate: t, masked, onClo
       pending.current = null; failure.current = null; sequence.current += 1;
       acknowledged.current.set(id, latest); setNote(latest);
       setDocument(isReadable(latest) ? latest.document ?? null : null); setError(null); setSaving(false);
-    } catch (cause) { if (store.current()) setError(errorText(cause)); }
-    finally { if (store.current()) setBusy(false); }
+    } catch (cause) { if (stillCurrent()) setError(errorText(cause)); }
+    finally { if (mounted.current && store.current() && visibility === mapVisibility() && currentId.current === id) setBusy(false); }
   };
   const copyRecovery = () => {
     if (!store.current() || visibility !== mapVisibility() || !active || awaiting || blocked) return;
@@ -339,7 +343,7 @@ export function MapNotePane({ node, notes, revision, translate: t, masked, onClo
   if (!active || masked) return null;
   return <aside className="map-note-pane" data-workspace-focus="editor" aria-label={detached ? t('Map 独立笔记', 'Map Note') : t('Notes 笔记', 'Linked Note')}
     onKeyDownCapture={event => {
-      if (event.nativeEvent.isComposing || event.keyCode === 229 || event.key !== 'Escape') return;
+      if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229 || event.key !== 'Escape') return;
       if (event.currentTarget.querySelector('.ax-editor-find-shell[data-open="true"], .ax-editor-inline-math-input')) return;
       const hasVisibleOverlay = Array.from(window.document.querySelectorAll(
         '.ax-editor-floating, .ax-editor-smart-menu, .ax-color-picker-popover, .ax-date-popover, .ax-time-popover, .map-popover, [role="menu"], [aria-modal="true"]',
@@ -360,7 +364,7 @@ export function MapNotePane({ node, notes, revision, translate: t, masked, onClo
     }}>
     <header><span className={'map-note-badge ' + (detached ? 'is-detached' : '')}>
       {detached ? <StickyNote size={11} /> : <FileText size={11} />}{detached ? t('Map 独立笔记', 'Map Note') : t('Notes 笔记', 'Linked Note')}
-    </span><strong>{awaiting || blocked ? t('绑定笔记', 'Bound Note') : (node.isRedacted && note?.title ? note.title : node.title)}</strong>
+    </span><strong>{awaiting || blocked ? t('绑定笔记', 'Bound Note') : (node.isRedacted && note && isReadable(note) ? (note.title.trim() || t('无标题笔记', 'Untitled Note')) : node.title)}</strong>
       {saving && <span className="map-save-dot" title={t('正在保存', 'Saving')} />}
       {!detached && id && <button className="map-icon-button" onClick={() => open(id)} title={t('在 Notes 页面中打开', 'Open in Notes')} aria-label={t('在 Notes 页面中打开', 'Open in Notes')}><ArrowUpRight size={15} /></button>}
       <button className="map-icon-button" onClick={close} aria-label={t('关闭笔记面板', 'Close Note Pane')} title={t('关闭笔记面板 (Esc)', 'Close Note Pane (Esc)')}><X size={14} /></button>
@@ -374,7 +378,9 @@ export function MapNotePane({ node, notes, revision, translate: t, masked, onClo
       <button onClick={copyRecovery}>{t('复制草稿', 'Copy Draft')}</button></div>}
     {busy || awaiting ? <div className="map-pane-status">{error ? t('笔记当前不可用', 'Note is currently unavailable') : t('正在载入…', 'Loading…')}</div>
       : note?.isDeleted || summary?.isDeleted ? <div className="map-pane-status">{t('此笔记已移入最近删除', 'This note is in Recently Deleted')}</div>
-      : note?.isLocked && !note.isUnlocked ? <form className="map-locked-note" onSubmit={event => { event.preventDefault(); void unlock(); }}>
+      : note?.isLocked && !note.isUnlocked ? <form className="map-locked-note"
+        onKeyDown={event => { if (event.key === 'Enter' && (event.nativeEvent.isComposing || event.keyCode === 229)) event.preventDefault(); }}
+        onSubmit={event => { event.preventDefault(); void unlock(); }}>
         <LockKeyhole size={32} strokeWidth={1.4} /><h3>{t('此笔记已锁定', 'This Note Is Locked')}</h3>
         <input type="password" autoComplete="current-password" value={password} onChange={event => setPassword(event.target.value)} placeholder={t('输入密码', 'Enter password')} aria-label={t('笔记密码', 'Note password')} />
         <button className="map-button is-primary" disabled={busy || !password}>{t('解锁笔记', 'Unlock Note')}</button>
@@ -399,11 +405,13 @@ export function MapNotePane({ node, notes, revision, translate: t, masked, onClo
         onCreateAttachment={(file: File) => { store.assert(); return importMapAttachment(id, file); }}
         onCreateNote={async (title: string) => {
           store.assert();
-          const existing = notes.find(item => !item.isDeleted && item.title.trim().toLocaleLowerCase() === title.trim().toLocaleLowerCase());
+          const existing = notes.find(item => !item.isDeleted && !item.isRedacted && !item.isLocked && item.title.trim().toLocaleLowerCase() === title.trim().toLocaleLowerCase());
           if (existing) return existing.id;
           const created = await mapApi.createNote(title);
           if (visibility !== mapVisibility()) return null;
-          savedCallback.current.ordinary(created); return created.id;
+          savedCallback.current.ordinary(created);
+          useWorkspaceStore.getState().refresh();
+          return created.id;
         }} />
         : <div className="map-pane-status">{t('无法读取笔记内容', 'Unable to read note content')}</div>}
   </aside>;

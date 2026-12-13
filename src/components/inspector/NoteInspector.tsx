@@ -34,7 +34,7 @@ const STUDIO_ICONS: Record<string, LucideIcon> = {
   drawioDiagram: Workflow, drawio: Workflow, canvas: Workflow, topologyMap: Network, topology: Network, map: Network,
 };
 
-export function NoteInspector({ noteId, note: noteValue, document: liveDocument, revision, onOpenNote, onOpenEntity, onChanged, onError, onNotice, onClose, onBeforeMutation }: NoteInspectorProps) {
+export function NoteInspector({ noteId, note: noteValue, document: liveDocument, revision, onOpenNote, onOpenEntity, onChanged, onError, onNotice, onClose }: NoteInspectorProps) {
   const note = object(noteValue);
   const noteMatches = !string(note.id) || string(note.id) === noteId;
   const readable = noteMatches && !redacted(note);
@@ -69,7 +69,6 @@ export function NoteInspector({ noteId, note: noteValue, document: liveDocument,
     onError?.(detail);
   };
   const navigate = async (id: string | null, kind: string, { eventName, detail, subId }: NavigationOptions = {}) => {
-    await onBeforeMutation?.();
     onClose?.();
     if (onOpenEntity && id) await onOpenEntity(id, kind, subId);
     else {
@@ -123,12 +122,14 @@ export function NoteInspector({ noteId, note: noteValue, document: liveDocument,
     const sourceId = noteId;
     setConverting(true); setActionError(null);
     try {
-      await onBeforeMutation?.();
-      const latest = object(await request('note.get', { id: sourceId }));
-      if (latest.isLocked === true || latest.isDeleted === true) throw new Error(t('请先移除笔记锁后再转换为块页面。', 'Remove the note lock before converting to a block page.'));
-      const page = object(await request('pages.fromNote', { noteId: sourceId })), id = string(page.id);
-      if (!id) throw new Error(t('块页面响应缺少有效 ID。', 'The block page response has no valid ID.'));
-      onChanged?.();
+      const id = await withWorkspaceWriteBarrier(async () => {
+        const latest = object(await request('note.get', { id: sourceId }));
+        if (latest.isLocked === true || latest.isDeleted === true) throw new Error(t('请先移除笔记锁后再转换为块页面。', 'Remove the note lock before converting to a block page.'));
+        const page = object(await request('pages.fromNote', { noteId: sourceId })), nextId = string(page.id);
+        if (!nextId) throw new Error(t('块页面响应缺少有效 ID。', 'The block page response has no valid ID.'));
+        onChanged?.();
+        return nextId;
+      });
       if (mounted.current && currentId.current === sourceId) await navigate(id, 'notion');
     } catch (failure: unknown) { report(failure); }
     finally { if (mounted.current && currentId.current === sourceId) setConverting(false); }
@@ -138,18 +139,20 @@ export function NoteInspector({ noteId, note: noteValue, document: liveDocument,
     const sourceId = noteId;
     setCompiling(true); setActionError(null);
     try {
-      await onBeforeMutation?.();
-      const latest = object(await request('note.get', { id: sourceId }));
-      if (redacted(latest)) throw new Error(t('请先解锁笔记再生成节点流图。', 'Unlock the note before compiling it into a Node Flow.'));
-      if (typeof latest.updatedAt !== 'number' || !Number.isFinite(latest.updatedAt)) {
-        throw new Error(t('笔记响应缺少有效版本标记。', 'The note response has no valid revision token.'));
-      }
-      const diagram = object(await request('note.compileToCanvas', {
-        id: sourceId, expectedUpdatedAt: latest.updatedAt, direction: 'leftToRight', splitHeadingsIntoSubNotes: true,
-      }));
-      const diagramId = string(diagram.id);
-      if (!diagramId) throw new Error(t('节点流图响应缺少有效 ID。', 'The Node Flow response has no valid ID.'));
-      onChanged?.();
+      const diagramId = await withWorkspaceWriteBarrier(async () => {
+        const latest = object(await request('note.get', { id: sourceId }));
+        if (redacted(latest)) throw new Error(t('请先解锁笔记再生成节点流图。', 'Unlock the note before compiling it into a Node Flow.'));
+        if (typeof latest.updatedAt !== 'number' || !Number.isFinite(latest.updatedAt)) {
+          throw new Error(t('笔记响应缺少有效版本标记。', 'The note response has no valid revision token.'));
+        }
+        const diagram = object(await request('note.compileToCanvas', {
+          id: sourceId, expectedUpdatedAt: latest.updatedAt, direction: 'leftToRight', splitHeadingsIntoSubNotes: true,
+        }));
+        const nextId = string(diagram.id);
+        if (!nextId) throw new Error(t('节点流图响应缺少有效 ID。', 'The Node Flow response has no valid ID.'));
+        onChanged?.();
+        return nextId;
+      });
       if (mounted.current && currentId.current === sourceId) await navigate(diagramId, 'canvas', {
         eventName: 'aexus:locate-pad', detail: { diagramId, noteId: sourceId },
       });
@@ -214,7 +217,7 @@ export function NoteInspector({ noteId, note: noteValue, document: liveDocument,
         </div>}
       </InspectorSection>
       <InspectorSection title={t('标签', 'Tags')} icon={Tag}>
-        <TagsSection key={noteId} noteId={noteId} initialTags={tags} onChanged={onChanged} onError={onError} onBeforeMutation={onBeforeMutation} t={t} />
+        <TagsSection key={noteId} noteId={noteId} initialTags={tags} onChanged={onChanged} onError={onError} t={t} />
       </InspectorSection>
       <InspectorSection title={t('双向链接', 'Links')} icon={Link}>
         {!linked ? <p className="ax-inspector-empty">{t('输入 [[笔记名]] 创建双链', 'Type [[Note]] to create links')}</p>
@@ -257,7 +260,7 @@ export function NoteInspector({ noteId, note: noteValue, document: liveDocument,
       </InspectorSection>
       <InspectorSection title={t('版本历史', 'History')} icon={History}>
         <HistorySection key={noteId} noteId={noteId} revision={revision} currentText={currentText} language={language}
-          t={t} onChanged={onChanged} onError={onError} onBeforeMutation={onBeforeMutation} />
+          t={t} onChanged={onChanged} onError={onError} />
       </InspectorSection>
     </>}
   </aside>;

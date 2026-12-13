@@ -169,7 +169,7 @@ export function BlockSegment(props: BlockSegmentProps) {
   const { kind, data } = readSegment(props.segment);
   switch (kind) {
     case "table": return <TableBlock data={tableData(data)} readOnly={props.readOnly} onChange={(value, streaming) => props.onChange({ data: value }, streaming)} />;
-    case "sketch": return <SketchBlock data={record(data.sketchData)} readOnly={props.readOnly} onChange={value => props.onChange({ sketchData: value })} />;
+    case "sketch": return <SketchBlock data={record(data.sketchData)} readOnly={props.readOnly} onChange={(value, streaming) => props.onChange({ sketchData: value }, streaming)} />;
     case "attachment": case "audio": return <MediaBlock {...props} />;
     case "divider": return <hr className="ax-editor-divider" />;
     case "latex": return <LatexBlock data={data} readOnly={props.readOnly} onChange={props.onChange} onDelete={() => props.onReplace(null)} onError={props.onError} />;

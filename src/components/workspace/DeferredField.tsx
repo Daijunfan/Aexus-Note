@@ -1,5 +1,5 @@
-import { useLayoutEffect, useRef, useState } from 'react';
-import type { InputHTMLAttributes } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import type { InputHTMLAttributes, Ref, TextareaHTMLAttributes } from 'react';
 import { registerWorkspaceFlush } from '../../store';
 import { workspaceGeneration } from './lifecycle';
 
@@ -51,12 +51,15 @@ export function DeferredField({ value, onCommit, validate, className, ...input }
       unregister.current = undefined;
       return;
     }
-    unregister.current ??= registerWorkspaceFlush(commit, { priority: -10 });
+    unregister.current ??= registerWorkspaceFlush(() => { composing.current = false; commit(); }, { priority: -10 });
     if (!composing.current) timer.current = setTimeout(commit, 350);
   };
   const mergedClass = [className, invalid ? 'is-invalid' : ''].filter(Boolean).join(' ') || undefined;
   return <input {...input} className={mergedClass} aria-invalid={invalid || undefined} value={draft ?? value}
-    onChange={event => change(event.currentTarget.value)}
+    onChange={event => {
+      if ((event.nativeEvent as InputEvent).isComposing) composing.current = true;
+      change(event.currentTarget.value);
+    }}
     onCompositionStart={() => { composing.current = true; clearTimeout(timer.current); }}
     onCompositionEnd={event => { composing.current = false; change(event.currentTarget.value); }}
     onBlur={event => {
@@ -79,6 +82,7 @@ export function DeferredField({ value, onCommit, validate, className, ...input }
     onKeyDown={event => {
       if (composing.current || event.nativeEvent.isComposing || event.keyCode === 229) return;
       if (event.key === 'Escape') {
+        event.preventDefault();
         event.stopPropagation();
         cancelled.current = true;
         clear();
@@ -89,4 +93,105 @@ export function DeferredField({ value, onCommit, validate, className, ...input }
       }
       if (event.key === 'Enter') { event.preventDefault(); event.currentTarget.blur(); }
     }} />;
+}
+
+function useImeField(
+  value: string,
+  onCommit: (next: string) => void,
+  readOnly: boolean | undefined,
+  beforeFlush?: Set<() => void>,
+) {
+  const [composingText, setComposingText] = useState<string | null>(null);
+  const composingRef = useRef(false);
+  const pendingRef = useRef<string | null>(null);
+  const mountedRef = useRef(true);
+  const latestRef = useRef({ value, onCommit, readOnly });
+  latestRef.current = { value, onCommit, readOnly };
+
+  const flushComposing = () => {
+    if (!composingRef.current) return;
+    composingRef.current = false;
+    const raw = pendingRef.current;
+    pendingRef.current = null;
+    if (mountedRef.current) setComposingText(null);
+    if (raw !== null && !latestRef.current.readOnly && raw !== latestRef.current.value) {
+      latestRef.current.onCommit(raw);
+    }
+  };
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      flushComposing();
+    };
+  }, []);
+
+  useEffect(() => registerWorkspaceFlush(() => { flushComposing(); }, { priority: -5 }), []);
+
+  useEffect(() => {
+    if (!beforeFlush) return;
+    const handler = () => { flushComposing(); };
+    beforeFlush.add(handler);
+    return () => { beforeFlush.delete(handler); };
+  }, [beforeFlush]);
+
+  return {
+    displayValue: composingText ?? value,
+    onCompositionStart: (current: string) => {
+      composingRef.current = true;
+      pendingRef.current = current;
+      setComposingText(current);
+    },
+    onCompositionEnd: (current: string) => {
+      composingRef.current = false;
+      pendingRef.current = null;
+      setComposingText(null);
+      if (!latestRef.current.readOnly && current !== latestRef.current.value) latestRef.current.onCommit(current);
+    },
+    onChange: (current: string, nativeIsComposing: boolean) => {
+      if (composingRef.current || nativeIsComposing) {
+        composingRef.current = true;
+        pendingRef.current = current;
+        setComposingText(current);
+        return;
+      }
+      if (!latestRef.current.readOnly && current !== latestRef.current.value) latestRef.current.onCommit(current);
+    },
+    onBlur: (current: string) => {
+      if (!composingRef.current) return;
+      composingRef.current = false;
+      pendingRef.current = null;
+      setComposingText(null);
+      if (!latestRef.current.readOnly && current !== latestRef.current.value) latestRef.current.onCommit(current);
+    },
+  };
+}
+
+export function ImeInput({ value, onValueChange, beforeFlush, inputRef, onBlur, ...props }: Omit<InputHTMLAttributes<HTMLInputElement>, 'value' | 'onChange'> & {
+  value: string;
+  onValueChange: (value: string) => void;
+  beforeFlush?: Set<() => void>;
+  inputRef?: Ref<HTMLInputElement>;
+}) {
+  const ime = useImeField(value, onValueChange, props.readOnly || props.disabled, beforeFlush);
+  return <input {...props} ref={inputRef} value={ime.displayValue}
+    onCompositionStart={event => ime.onCompositionStart(event.currentTarget.value)}
+    onCompositionEnd={event => ime.onCompositionEnd(event.currentTarget.value)}
+    onChange={event => ime.onChange(event.currentTarget.value, Boolean((event.nativeEvent as InputEvent).isComposing))}
+    onBlur={event => { ime.onBlur(event.currentTarget.value); onBlur?.(event); }} />;
+}
+
+export function ImeTextarea({ value, onValueChange, beforeFlush, textareaRef, onBlur, ...props }: Omit<TextareaHTMLAttributes<HTMLTextAreaElement>, 'value' | 'onChange'> & {
+  value: string;
+  onValueChange: (value: string) => void;
+  beforeFlush?: Set<() => void>;
+  textareaRef?: Ref<HTMLTextAreaElement>;
+}) {
+  const ime = useImeField(value, onValueChange, props.readOnly || props.disabled, beforeFlush);
+  return <textarea {...props} ref={textareaRef} value={ime.displayValue}
+    onCompositionStart={event => ime.onCompositionStart(event.currentTarget.value)}
+    onCompositionEnd={event => ime.onCompositionEnd(event.currentTarget.value)}
+    onChange={event => ime.onChange(event.currentTarget.value, Boolean((event.nativeEvent as InputEvent).isComposing))}
+    onBlur={event => { ime.onBlur(event.currentTarget.value); onBlur?.(event); }} />;
 }

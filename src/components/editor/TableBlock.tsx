@@ -33,17 +33,24 @@ export function TableBlock({ data, readOnly, onChange }: { data: JsonRecord; rea
   }, [data.rows, data.hasHeaderRow, resizeCells]);
   useEffect(() => {
     const host = root.current;
-    if (!host || typeof ResizeObserver === "undefined") return;
+    if (!host) return;
     let lastWidth = host.clientWidth;
-    const observer = new ResizeObserver(() => {
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => {
       const nextWidth = host.clientWidth;
       if (nextWidth > 0 && nextWidth !== lastWidth) {
         lastWidth = nextWidth;
         resizeCells();
       }
     });
-    observer.observe(host);
-    return () => observer.disconnect();
+    observer?.observe(host);
+    const rootStyleObserver = typeof MutationObserver === "undefined" ? null : new MutationObserver(() => {
+      resizeCells();
+    });
+    rootStyleObserver?.observe(document.documentElement, { attributes: true, attributeFilter: ["style"] });
+    return () => {
+      observer?.disconnect();
+      rootStyleObserver?.disconnect();
+    };
   }, [resizeCells]);
   const rows = array(data.rows).map(row => array(row));
   const columns = Math.max(1, ...rows.map(row => row.length));

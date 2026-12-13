@@ -8,7 +8,6 @@ export interface NoteInspectorProps {
   onOpenNote?: (id: string) => void;
   onOpenEntity?: (id: string, kind?: string, subId?: string) => void | Promise<void>;
   onChanged?: () => void;
-  onBeforeMutation?: () => Promise<void>;
   onError?: (message: string) => void;
   onNotice?: (message: string) => void;
   onClose?: () => void;

@@ -2,8 +2,7 @@ import type { EditorView } from "@tiptap/pm/view";
 import { TextSelection } from "@tiptap/pm/state";
 import { closeHistory } from "@tiptap/pm/history";
 import { number, record, text } from "./model";
-import type { JsonRecord, TaskCategoryReference } from "./types";
-import { editorLocale, editorText } from "./localization";
+import type { JsonRecord } from "./types";
 
 export const BREAK_HISTORY_META = "aexus-break-history";
 
@@ -240,18 +239,4 @@ export function codeIndent(view: EditorView, backwards: boolean): boolean {
   }
   if (tr.docChanged) view.dispatch(tr);
   return true;
-}
-
-export function taskDescription(metadata: unknown, categories: readonly TaskCategoryReference[] = []): string {
-  const task = record(metadata);
-  const priority = number(task.priority);
-  const values = [task.isFlagged === true ? editorText("已标记", "Flagged") : "", priority > 0 ? "!".repeat(Math.min(3, priority)) : ""];
-  const due = number(task.dueDate, NaN);
-  if (Number.isFinite(due)) {
-    const date = new Date(due * 1000);
-    values.push(task.hasTime === true ? date.toLocaleString(editorLocale(), { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : date.toLocaleDateString(editorLocale(), { month: "short", day: "numeric" }));
-  }
-  const category = text(task.categoryId);
-  if (category) values.push(categories.find(value => value.id === category)?.name ?? editorText("分类", "Category"));
-  return values.filter(Boolean).join(" · ");
 }

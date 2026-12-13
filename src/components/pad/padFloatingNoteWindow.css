@@ -5,7 +5,7 @@
 .pad-floating-note-window.is-dragging .pad-floating-note-titlebar { cursor: grabbing; }
 .pad-floating-note-titlebar > strong { flex: 1; min-width: 0; margin-right: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 600; line-height: 17px; }
 .pad-floating-note-badge { display: inline-flex; align-items: center; flex: 0 0 auto; gap: 4px; padding: 3.5px 8px; border-radius: 999px; color: var(--pad-accent-ink, var(--accent-ink, #8f6000)); background: color-mix(in srgb, var(--pad-accent, var(--accent, #e5a900)) 13%, transparent); font-size: 11px; font-weight: 600; line-height: 13px; white-space: nowrap; }
-.pad-floating-note-badge.is-detached { color: #af52de; background: rgb(175 82 222 / 13%); }
+.pad-floating-note-badge.is-detached { color: #8E33BE; background: rgb(175 82 222 / 13%); }
 .pad-floating-note-badge > svg { flex-shrink: 0; }
 .pad-floating-note-actions { display: flex; flex: 0 0 auto; align-items: center; gap: 8px; }
 .pad-floating-note-window .pad-floating-note-button { display: flex; align-items: center; justify-content: center; flex: 0 0 28px; width: 28px; height: 28px; border: 0; border-radius: 7px; padding: 0; color: var(--pad-secondary, var(--text-secondary, #717174)); background: transparent; cursor: pointer; }
@@ -18,7 +18,7 @@
 .pad-floating-note-content > * { flex: 1; min-width: 0; min-height: 0; }
 :is([data-theme='dark'], [data-resolved-theme='dark']) .pad-floating-note-window { box-shadow: 0 12px 26px rgb(0 0 0 / 48%); }
 :is([data-theme='dark'], [data-resolved-theme='dark']) .pad-floating-note-window::after { border-color: rgb(255 255 255 / 14%); }
-:is([data-theme='dark'], [data-resolved-theme='dark']) .pad-floating-note-badge.is-detached { color: #bf5af2; background: rgb(191 90 242 / 13%); }
+:is([data-theme='dark'], [data-resolved-theme='dark']) .pad-floating-note-badge.is-detached { color: #D88CFF; background: rgb(191 90 242 / 13%); }
 @media (prefers-reduced-motion: no-preference) {
   .pad-floating-note-window { animation: pad-floating-note-appear var(--duration-snappy) var(--ease-snappy); transition: width var(--duration-snappy) var(--ease-snappy), height var(--duration-snappy) var(--ease-snappy), transform var(--duration-snappy) var(--ease-snappy); }
   .pad-floating-note-window.is-dragging { transition: none; }

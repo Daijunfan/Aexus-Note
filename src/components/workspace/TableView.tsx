@@ -9,7 +9,7 @@ import {
 import type { LucideIcon } from 'lucide-react';
 import type { DatabaseViewProps, KanbanColumn, PropertySchema, PropertyType, PropertyValue, WorkspaceItem } from './domain';
 import { activeView, newId, object, priorityColors, propertyValue, readProperty } from './domain';
-import { groupItems, priorityName, stageName } from './query';
+import { priorityName, stageName } from './query';
 import type { ItemGroup } from './query';
 import { formatDueDate, useLocalToday } from './dates';
 import { MenuRow, Popover, t } from './ui';
@@ -182,7 +182,7 @@ export function TableView(props: DatabaseViewProps & { summaries?: Record<string
     gridTemplateColumns: tracks.map((width, index) => index === 1 ? '1fr' : width + 'px').join(' '),
   };
   const grouped = config.groupBy.field !== 'none';
-  const groups = grouped ? props.groups ?? groupItems(items, database, config) : [];
+  const groups = grouped ? props.groups ?? [] : [];
   const sort = (field: string) => {
     const current = config.sortRules.find(rule => rule.field === field);
     const rules = current ? current.ascending ? config.sortRules.map(rule => rule.id === current.id ? { ...rule, ascending: false } : rule)
@@ -207,7 +207,7 @@ export function TableView(props: DatabaseViewProps & { summaries?: Record<string
     return <div role="row" key={item.id} style={rowStyle} className="ax-table-row"
       tabIndex={0} aria-label={title} aria-keyshortcuts={readOnly ? undefined : 'Space Enter'}
       onKeyDown={event => {
-        if (readOnly || event.target !== event.currentTarget || event.nativeEvent.isComposing || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+        if (readOnly || event.target !== event.currentTarget || event.nativeEvent.isComposing || event.keyCode === 229 || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
         if (event.key === ' ') { event.preventDefault(); toggle(item); }
         if (event.key === 'Enter') { event.preventDefault(); onOpen(item); }
       }}>

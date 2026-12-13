@@ -83,25 +83,46 @@ export function Popover({ label, children, title, className = '', menuClassName 
       if (!menu.current?.contains(target) && !button.current?.contains(target)) close();
     };
     const keydown = (event: KeyboardEvent) => {
-      if (topLayer() !== id || composing(event)) return;
+      if (event.defaultPrevented || topLayer() !== id || composing(event)) return;
       if (event.key === 'Escape') {
         if (hasExternalPickerOpen()) return;
         event.preventDefault(); event.stopImmediatePropagation(); close(); button.current?.focus({ preventScroll: true }); return;
       }
+      if (event.key === 'Tab' && menu.current) {
+        if (hasExternalPickerOpen()) return;
+        const nodes = Array.from(menu.current.querySelectorAll<HTMLElement>('button:not([disabled]),input:not([disabled]),textarea:not([disabled]),select:not([disabled]),a[href],[tabindex="0"]'))
+          .filter(node => node.getClientRects().length);
+        if (!nodes.length) { event.preventDefault(); return; }
+        const first = nodes[0], last = nodes[nodes.length - 1];
+        const active = document.activeElement as HTMLElement | null;
+        if (!active || !menu.current.contains(active)) {
+          (event.shiftKey ? last : first).focus();
+          event.preventDefault();
+          return;
+        }
+        if (event.shiftKey && active === first) { last.focus(); event.preventDefault(); return; }
+        if (!event.shiftKey && active === last) { first.focus(); event.preventDefault(); return; }
+        return;
+      }
       if (!menu.current?.contains(document.activeElement)) return;
       if ((event.target as Element)?.closest('input,textarea,[contenteditable="true"]')) return;
       if (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'Home' || event.key === 'End') {
-        const nodes = Array.from(menu.current.querySelectorAll<HTMLElement>('button:not([disabled]),input,select,[tabindex="0"]'));
+        const nodes = Array.from(menu.current.querySelectorAll<HTMLElement>('button:not([disabled]),input:not([disabled]),select:not([disabled]),[tabindex="0"]'));
         if (!nodes.length) return;
         const current = nodes.indexOf(document.activeElement as HTMLElement);
         const next = event.key === 'Home' ? 0 : event.key === 'End' ? nodes.length - 1 : (current + (event.key === 'ArrowDown' ? 1 : -1) + nodes.length) % nodes.length;
         nodes[next]?.focus(); event.preventDefault(); event.stopImmediatePropagation();
       }
     };
-    document.addEventListener('pointerdown', outside, true); document.addEventListener('keydown', keydown, true);
-    const timer = window.setTimeout(() => menu.current?.querySelector<HTMLElement>('[autofocus],input,button,[tabindex="0"]')?.focus({ preventScroll: true }), 0);
+    document.addEventListener('pointerdown', outside, true); document.addEventListener('keydown', keydown, false);
+    const timer = window.setTimeout(() => {
+      if (!menu.current || menu.current.contains(document.activeElement)) return;
+      const preferred = menu.current.querySelector<HTMLElement>('[data-autofocus],[autofocus]')
+        ?? menu.current.querySelector<HTMLElement>('input:not([disabled]),textarea:not([disabled]),select:not([disabled]),button:not([disabled]),[tabindex="0"]');
+      preferred?.focus({ preventScroll: true });
+    }, 0);
     return () => { unregister(); clearTimeout(timer); document.removeEventListener('pointerdown', outside, true);
-      document.removeEventListener('keydown', keydown, true); };
+      document.removeEventListener('keydown', keydown, false); };
   }, [open, id, parent]);
   return <><button ref={button} type="button" className={`ax-popover-trigger ${className} ${open ? 'is-open' : ''}`}
     title={title} aria-label={title} aria-haspopup="dialog" aria-expanded={open} aria-controls={open ? id : undefined}
@@ -161,19 +182,21 @@ export function Modal({ title, children, onClose, footer, className = '' }: {
   useEffect(() => {
     const previous = document.activeElement as HTMLElement | null, unregister = registerLayer(id, parent);
     const keydown = (event: KeyboardEvent) => {
-      if (topLayer() !== id || composing(event)) return;
+      if (event.defaultPrevented || topLayer() !== id || composing(event)) return;
       if (event.key === 'Escape') {
         if (hasExternalPickerOpen()) return;
         event.preventDefault(); event.stopImmediatePropagation(); closeRef.current(); return;
       }
-      if (event.key !== 'Tab' || !ref.current) return;
-      const nodes = Array.from(ref.current.querySelectorAll<HTMLElement>('button:not([disabled]),input:not([disabled]),textarea,select,a[href],[tabindex="0"]')).filter(node => node.getClientRects().length);
+      if (event.key !== 'Tab' || !ref.current || hasExternalPickerOpen()) return;
+      const nodes = Array.from(ref.current.querySelectorAll<HTMLElement>('button:not([disabled]),input:not([disabled]),textarea:not([disabled]),select:not([disabled]),a[href],[tabindex="0"]')).filter(node => node.getClientRects().length);
       const first = nodes[0], last = nodes[nodes.length - 1];
       if (!nodes.length) { event.preventDefault(); return; }
-      if (event.shiftKey && document.activeElement === first) { last.focus(); event.preventDefault(); }
-      if (!event.shiftKey && document.activeElement === last) { first.focus(); event.preventDefault(); }
+      const active = document.activeElement as HTMLElement | null;
+      if (!active || !ref.current.contains(active)) { (event.shiftKey ? last : first).focus({ preventScroll: true }); event.preventDefault(); return; }
+      if (event.shiftKey && active === first) { last.focus(); event.preventDefault(); }
+      if (!event.shiftKey && active === last) { first.focus(); event.preventDefault(); }
     };
-    document.addEventListener('keydown', keydown, true);
+    document.addEventListener('keydown', keydown, false);
     if (!ref.current?.contains(document.activeElement)) {
       const preferred = ref.current?.querySelector<HTMLElement>('[data-autofocus],[autofocus]')
         ?? ref.current?.querySelector<HTMLElement>('.ax-modal-body input:not([disabled]),.ax-modal-body textarea:not([disabled]),.ax-modal-body select:not([disabled])')
@@ -181,7 +204,7 @@ export function Modal({ title, children, onClose, footer, className = '' }: {
         ?? ref.current?.querySelector<HTMLElement>('button:not([disabled])');
       preferred?.focus({ preventScroll: true });
     }
-    return () => { unregister(); document.removeEventListener('keydown', keydown, true); if (previous?.isConnected) previous.focus({ preventScroll: true }); };
+    return () => { unregister(); document.removeEventListener('keydown', keydown, false); if (previous?.isConnected) previous.focus({ preventScroll: true }); };
   }, [id, parent]);
   return createPortal(<LayerContext.Provider value={id}><div className="ax-workspace ax-modal-shade" onPointerDown={event => {
     if (event.target === event.currentTarget && topLayer() === id && !hasExternalPickerOpen()) closeRef.current();

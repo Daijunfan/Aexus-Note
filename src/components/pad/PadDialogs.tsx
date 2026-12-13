@@ -35,7 +35,8 @@ export function PadTextDialog({ title, initialValue, description, submitLabel, t
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   return <PadModal title={title} closeLabel={t('关闭', 'Close')} onClose={() => { if (!busy) onClose(); }}>
-    <form onSubmit={(event) => { event.preventDefault(); setBusy(true); setError(''); void onSubmit(value.trim()).then(onClose).catch((reason: unknown) => setError(errorMessage(reason))).finally(() => setBusy(false)); }}>
+    <form onKeyDown={(event) => { if (event.key === 'Enter' && (event.nativeEvent.isComposing || event.keyCode === 229)) event.preventDefault(); }}
+      onSubmit={(event) => { event.preventDefault(); setBusy(true); setError(''); void onSubmit(value.trim()).then(onClose).catch((reason: unknown) => setError(errorMessage(reason))).finally(() => setBusy(false)); }}>
       {description && <p className="pad-dialog-description">{description}</p>}
       {initialValue !== undefined && <input className="pad-text-field" autoFocus value={value} aria-label={title} disabled={busy} onChange={(event) => setValue(event.target.value)} onFocus={(event) => event.target.select()}/>}
       {error && <p className="pad-inline-error" role="alert">{error}</p>}

@@ -6,10 +6,12 @@ use serde_json::{json, Value};
 const DATABASE_COLUMNS: &str = "id,title,icon,color_hex,folder_id,columns_json,properties_json,views_json,default_view,created_at,updated_at,advanced_config_json,parent_page_id";
 const ITEM_COLUMNS: &str = "id,database_id,title,notes,column_id,sort_order,is_completed,completed_at,due_date,has_time,priority,is_flagged,tags_json,cover_color_hex,subtasks_json,property_values_json,linked_note_id,linked_checklist_item_id,created_at,updated_at";
 
-fn map_database(row: &Row<'_>) -> rusqlite::Result<Value> {
+fn map_database_row(row: &Row<'_>) -> rusqlite::Result<(Value, String, String, f64)> {
     let legacy: String = row.get(8)?;
     let legacy = if legacy == "reminders" { "list".to_owned() } else { legacy };
-    Ok(json!({
+    let updated_at: f64 = row.get(10)?;
+    let raw_config: String = row.get(11)?;
+    let value = json!({
         "id":row.get::<_,String>(0)?,"title":row.get::<_,String>(1)?,
         "icon":row.get::<_,String>(2)?,"colorHex":row.get::<_,String>(3)?,
         "folderId":row.get::<_,Option<String>>(4)?,
@@ -17,29 +19,52 @@ fn map_database(row: &Row<'_>) -> rusqlite::Result<Value> {
         "properties":decode_json(row.get(6)?,6)?,
         "views":decode_json(row.get(7)?,7)?,
         "defaultView":legacy,"defaultViewType":legacy,
-        "createdAt":row.get::<_,f64>(9)?,"updatedAt":row.get::<_,f64>(10)?,
-        "advancedConfig":decode_json(row.get(11)?,11)?,
+        "createdAt":row.get::<_,f64>(9)?,"updatedAt":updated_at,
+        "advancedConfig":json!({}),
         "parentPageId":row.get::<_,Option<String>>(12)?
-    }))
+    });
+    Ok((value, raw_config, legacy, updated_at))
+}
+
+fn hydrate_config(conn: &Connection, id: &str, raw: Option<&str>, owner: Option<(&str, f64)>) -> Result<Value> {
+    let decoded = if let Some(raw) = raw.filter(|r| !r.trim().is_empty() && r.trim() != "{}") {
+        serde_json::from_str::<Value>(raw)?
+    } else {
+        let fallback: Option<Vec<u8>> = conn.query_row(
+            "SELECT value FROM metadata WHERE key=?1",
+            [format!("workspace.db_v2_config.{id}")],
+            |r| r.get(0),
+        ).optional()?;
+        if let Some(bytes) = fallback { serde_json::from_slice(&bytes)? } else { json!({}) }
+    };
+    if !decoded.is_object() { return Err(Error::Message("advancedConfig must be an object".into())); }
+    let mut value = merge(default_config(), &decoded);
+    if let Some((legacy, updated)) = owner {
+        super::views::ensure_tabs(&mut value, id, if legacy == "reminders" { "list" } else { legacy });
+        value["updatedAt"] = json!(updated);
+    }
+    Ok(value)
 }
 
 pub(crate) fn databases(conn: &Connection) -> Result<Vec<Value>> {
     let mut statement = conn.prepare(&format!("SELECT {DATABASE_COLUMNS} FROM workspace_databases ORDER BY created_at,id"))?;
-    let rows = statement.query_map([], map_database)?;
-    let mut result = rows.collect::<rusqlite::Result<Vec<_>>>()?;
-    for database in &mut result {
-        let id = required(database, "id")?.to_owned();
-        database["advancedConfig"] = config(conn, &id)?;
+    let rows = statement.query_map([], map_database_row)?;
+    let mut result = Vec::new();
+    for entry in rows {
+        let (mut database, raw_config, legacy, updated_at) = entry?;
+        let id = required(&database, "id")?.to_owned();
+        database["advancedConfig"] = hydrate_config(conn, &id, Some(&raw_config), Some((&legacy, updated_at)))?;
+        result.push(database);
     }
     Ok(result)
 }
 
 pub(crate) fn database_optional(conn: &Connection, id: &str) -> Result<Option<Value>> {
-    let Some(mut value) = conn.query_row(
+    let Some((mut value, raw_config, legacy, updated_at)) = conn.query_row(
         &format!("SELECT {DATABASE_COLUMNS} FROM workspace_databases WHERE id=?1"),
-        [id], map_database
+        [id], map_database_row
     ).optional()? else { return Ok(None); };
-    value["advancedConfig"] = config(conn, id)?;
+    value["advancedConfig"] = hydrate_config(conn, id, Some(&raw_config), Some((&legacy, updated_at)))?;
     Ok(Some(value))
 }
 
@@ -120,17 +145,27 @@ pub(crate) fn save_database(conn: &Connection, input: &Value) -> Result<Value> {
     }
     if let Some(advanced) = input.get("advancedConfig") { save_config(conn,&id,advanced)?; }
     if let Some(old) = old {
-        let old_columns = array(&old,"columns");
-        for item in items(conn,Some(&id))? {
-            let column_id = required(&item,"columnId")?;
-            if let Some(column) = columns.as_array().into_iter().flatten().find(|c| string(c,"id") == Some(column_id)) {
-                let done = boolean(column,"isCompletedStage",false);
-                let prior = old_columns.iter().find(|c| string(c,"id") == Some(column_id))
-                    .map(|c| boolean(c,"isCompletedStage",false));
-                if (prior != Some(done) || done) && boolean(&item,"isCompleted",false) != done {
-                    conn.execute("UPDATE workspace_items SET is_completed=?1,completed_at=?2,updated_at=MAX(?3,updated_at+0.000001) WHERE id=?4",
-                        params![done,if done {Some(number(&item,"completedAt",now))} else {None},now,required(&item,"id")?])?;
-                }
+        let old_done_by_col: std::collections::HashMap<String, bool> = array(&old, "columns")
+            .into_iter()
+            .filter_map(|c| string(&c, "id").map(|cid| (cid.to_owned(), boolean(&c, "isCompletedStage", false))))
+            .collect();
+        for column in columns.as_array().into_iter().flatten() {
+            let Some(column_id) = string(column, "id") else { continue; };
+            let done = boolean(column, "isCompletedStage", false);
+            let prior = old_done_by_col.get(column_id).copied();
+            if prior == Some(done) {
+                continue;
+            }
+            if done {
+                conn.execute(
+                    "UPDATE workspace_items SET is_completed=1,completed_at=COALESCE(completed_at,?1),updated_at=MAX(?1,updated_at+0.000001) WHERE database_id=?2 AND column_id=?3 AND is_completed=0",
+                    params![now, id, column_id],
+                )?;
+            } else {
+                conn.execute(
+                    "UPDATE workspace_items SET is_completed=0,completed_at=NULL,updated_at=MAX(?1,updated_at+0.000001) WHERE database_id=?2 AND column_id=?3 AND is_completed=1",
+                    params![now, id, column_id],
+                )?;
             }
         }
     }
@@ -138,22 +173,15 @@ pub(crate) fn save_database(conn: &Connection, input: &Value) -> Result<Value> {
 }
 
 pub(crate) fn config(conn: &Connection, id: &str) -> Result<Value> {
-    let raw: Option<String> = conn.query_row("SELECT advanced_config_json FROM workspace_databases WHERE id=?1", [id], |r| r.get(0)).optional()?;
-    let decoded=if let Some(raw)=raw.filter(|raw|!raw.trim().is_empty()&&raw.trim()!="{}"){
-        serde_json::from_str::<Value>(&raw)?
-    }else{
-        let fallback:Option<Vec<u8>>=conn.query_row("SELECT value FROM metadata WHERE key=?1",
-            [format!("workspace.db_v2_config.{id}")],|r|r.get(0)).optional()?;
-        if let Some(bytes)=fallback{serde_json::from_slice(&bytes)?}else{json!({})}
-    };
-    if !decoded.is_object(){return Err(Error::Message("advancedConfig must be an object".into()));}
-    let mut value=merge(default_config(),&decoded);
-    let owner:Option<(String,f64)>=conn.query_row("SELECT default_view,updated_at FROM workspace_databases WHERE id=?1",[id],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
-    if let Some((legacy,updated))=owner{
-        super::views::ensure_tabs(&mut value,id,if legacy=="reminders"{"list"}else{&legacy});
-        value["updatedAt"]=json!(updated);
+    let row: Option<(String, String, f64)> = conn.query_row(
+        "SELECT advanced_config_json,default_view,updated_at FROM workspace_databases WHERE id=?1",
+        [id],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    ).optional()?;
+    match row {
+        Some((raw, legacy, updated)) => hydrate_config(conn, id, Some(&raw), Some((&legacy, updated))),
+        None => hydrate_config(conn, id, None, None),
     }
-    Ok(value)
 }
 
 pub(crate) fn save_config(conn: &Connection, id: &str, value: &Value) -> Result<Value> {

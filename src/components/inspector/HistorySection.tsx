@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Aperture } from 'lucide-react';
 import { request } from '../../api';
+import { withWorkspaceWriteBarrier } from '../../store';
 import { loadVersions } from './data';
 import { diffFromResponse, textDiff } from './document';
 import { errorMessage } from './models';
@@ -43,10 +44,9 @@ function useSnapshotClock(latest: number | undefined): number {
   return now;
 }
 
-export function HistorySection({ noteId, revision, currentText, language, t, onChanged, onError, onBeforeMutation }: {
+export function HistorySection({ noteId, revision, currentText, language, t, onChanged, onError }: {
   noteId: string; revision: number; currentText: string; language: string;
   t: (zh: string, en: string) => string; onChanged?: () => void; onError?: (message: string) => void;
-  onBeforeMutation?: () => Promise<void>;
 }) {
   const history = useInspectorResource(`${noteId}:${revision}`, true, NO_VERSIONS, () => loadVersions(noteId), noteId);
   const now = useSnapshotClock(history.value[0]?.createdAt);
@@ -62,9 +62,10 @@ export function HistorySection({ noteId, revision, currentText, language, t, onC
     setBusy(versionId ?? 'snapshot');
     setError(null);
     try {
-      await onBeforeMutation?.();
-      if (!mounted.current) return;
-      await request<unknown>(operation, versionId ? { id: noteId, versionId } : { id: noteId, reason: 'Manual Snapshot' });
+      await withWorkspaceWriteBarrier(async () => {
+        if (!mounted.current) return;
+        await request<unknown>(operation, versionId ? { id: noteId, versionId } : { id: noteId, reason: 'Manual Snapshot' });
+      });
       if (!mounted.current) return;
       setDiffs({});
       setExpanded(new Set());

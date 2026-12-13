@@ -4,11 +4,11 @@
   --ws-ink:var(--text,#1d1d1f); --ws-muted:var(--text-secondary,#737373); --ws-faint:var(--text-tertiary,#9a9a9a);
   --ws-border:var(--workspace-border,rgba(0,0,0,.08)); --ws-hover:var(--workspace-hover,rgba(0,0,0,.05));
   --ws-selection:var(--workspace-selection,rgba(0,122,255,.11)); --ws-subtle:rgba(0,0,0,.035);
-  --ws-danger:var(--workspace-overdue,#ff3b30); --ws-success:var(--workspace-completed,#34c759);
+  --ws-danger:var(--workspace-overdue,#ff3b30); --ws-danger-ink:#c62828; --ws-status-ink:#5f5f63; --ws-success:var(--workspace-completed,#34c759);
   color:var(--ws-ink); color-scheme:light; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei UI",sans-serif; font-size:13px; font-weight:400; line-height:1.4;
 }
-:root:is([data-theme="dark"],[data-resolved-theme="dark"]) .ax-workspace:where(:not(.ax-shell-client)) { --ws-subtle:rgba(255,255,255,.06); color-scheme:dark; }
-@media(prefers-color-scheme:dark){:root:not([data-theme="light"]):not([data-theme="dark"]) .ax-workspace:where(:not(.ax-shell-client)),:root[data-theme="system"] .ax-workspace:where(:not(.ax-shell-client)) {--ws-subtle:rgba(255,255,255,.06);color-scheme:dark}}
+:root:is([data-theme="dark"],[data-resolved-theme="dark"]) .ax-workspace:where(:not(.ax-shell-client)) { --ws-subtle:rgba(255,255,255,.06); --ws-danger-ink:#ff6961; --ws-status-ink:#a6a6ad; color-scheme:dark; }
+@media(prefers-color-scheme:dark){:root:not([data-theme="light"]):not([data-theme="dark"]) .ax-workspace:where(:not(.ax-shell-client)),:root[data-theme="system"] .ax-workspace:where(:not(.ax-shell-client)) {--ws-subtle:rgba(255,255,255,.06);--ws-danger-ink:#ff6961;--ws-status-ink:#a6a6ad;color-scheme:dark}}
 .ax-workspace:where(:not(.ax-shell-client)) * { box-sizing:border-box }
 :where(.ax-workspace:not(.ax-shell-client)) button,:where(.ax-workspace:not(.ax-shell-client)) input,:where(.ax-workspace:not(.ax-shell-client)) textarea,:where(.ax-workspace:not(.ax-shell-client)) select { font:inherit; color:inherit }
 :where(.ax-workspace:not(.ax-shell-client)) button { appearance:none; border:0; background:transparent; cursor:pointer; padding:0; line-height:inherit }
@@ -25,11 +25,11 @@
 .ax-workspace:where(:not(.ax-shell-client)) svg { flex-shrink:0;vertical-align:middle }
 .ax-workspace:where(:not(.ax-shell-client)) p,.ax-workspace:where(:not(.ax-shell-client)) h1,.ax-workspace:where(:not(.ax-shell-client)) h2,.ax-workspace:where(:not(.ax-shell-client)) h3 { margin:0 }
 .ax-workspace:where(:not(.ax-shell-client)) .ax-muted { color:var(--ws-muted);font-size:12px }
-.ax-workspace:where(:not(.ax-shell-client)) .is-danger { color:var(--ws-danger) }
+.ax-workspace:where(:not(.ax-shell-client)) .is-danger { color:var(--ws-danger-ink) }
 .ax-workspace:where(:not(.ax-shell-client)) .is-flagged { color:#ff9500 }
 .ax-workspace:where(:not(.ax-shell-client)) .is-completed:not(.ax-item-card) { color:var(--ws-muted) }
 .ax-workspace:where(:not(.ax-shell-client)) .ax-icon-button { display:inline-flex;align-items:center;justify-content:center;min-width:24px;height:24px;border-radius:6px;color:var(--ws-muted) }
-.ax-workspace:where(:not(.ax-shell-client)) .ax-icon-button:hover,.ax-workspace:where(:not(.ax-shell-client)) .ax-popover-trigger:hover { background:var(--ws-hover) }
+.ax-workspace:where(:not(.ax-shell-client)) .ax-icon-button:hover,.ax-workspace:where(:not(.ax-shell-client)) .ax-popover-trigger:not(.ax-primary-button):not(.ax-danger-button):hover { background:var(--ws-hover) }
 .ax-workspace:where(:not(.ax-shell-client)) .ax-icon-button.is-active,.ax-workspace:where(:not(.ax-shell-client)) .ax-control-pill.is-active { color:var(--ws-accent);background:var(--ws-selection) }
 .ax-workspace:where(:not(.ax-shell-client)) .ax-popover-trigger { display:inline-flex;align-items:center;justify-content:center;gap:5px;min-height:24px;border-radius:6px;max-width:100%;white-space:nowrap }
 .ax-workspace:where(:not(.ax-shell-client)) .ax-select { justify-content:flex-start;min-width:0;gap:5px;padding:4px 7px;min-height:28px;border:1px solid var(--ws-border);background:var(--ws-canvas); }
@@ -37,19 +37,19 @@
 .ax-workspace:where(:not(.ax-shell-client)) .ax-select > svg:last-child { margin-inline-start:auto;color:var(--ws-faint) }
 .ax-workspace:where(:not(.ax-shell-client)) .ax-primary-button,.ax-workspace:where(:not(.ax-shell-client)) .ax-secondary-button,.ax-workspace:where(:not(.ax-shell-client)) .ax-danger-button,.ax-workspace:where(:not(.ax-shell-client)) .ax-text-button { display:inline-flex;align-items:center;justify-content:center;gap:5px;min-height:28px;padding:4px 10px;border-radius:7px;white-space:nowrap;font-size:12px;font-weight:500 }
 .ax-workspace:where(:not(.ax-shell-client)) .ax-primary-button { background:color-mix(in srgb,var(--ws-accent) 80%,#000);color:white }
-.ax-workspace:where(:not(.ax-shell-client)) .ax-primary-button:hover { filter:brightness(.94) }
+.ax-workspace:where(:not(.ax-shell-client)) .ax-primary-button:hover:not(:disabled),.ax-workspace:where(:not(.ax-shell-client)) .ax-danger-button:hover:not(:disabled) { filter:brightness(.94) }
 .ax-workspace:where(:not(.ax-shell-client)) .ax-secondary-button { background:var(--ws-canvas);box-shadow:inset 0 0 0 1px var(--ws-border) }
 .ax-workspace:where(:not(.ax-shell-client)) .ax-secondary-button:hover,.ax-workspace:where(:not(.ax-shell-client)) .ax-text-button:hover { background:var(--ws-hover) }
 .ax-workspace:where(:not(.ax-shell-client)) .ax-danger-button { color:white;background:color-mix(in srgb,var(--ws-danger) 76%,#000) }
 .ax-workspace:where(:not(.ax-shell-client)) .ax-text-button { padding-inline:6px;color:var(--ws-muted) }
-.ax-workspace:where(:not(.ax-shell-client)) .ax-text-button.is-danger {color:var(--ws-danger)}
+.ax-workspace:where(:not(.ax-shell-client)) .ax-text-button.is-danger {color:var(--ws-danger-ink)}
 .ax-workspace:where(:not(.ax-shell-client)) .ax-control-line {display:flex;align-items:center;gap:7px;min-width:0}
 .ax-workspace:where(:not(.ax-shell-client)) .ax-control-line > input:not([type="checkbox"]):not([type="color"]):not([type="range"]),.ax-workspace:where(:not(.ax-shell-client)) .ax-control-line > .ax-select {flex:1}
 .ax-workspace:where(:not(.ax-shell-client)) .ax-check-line {display:flex;align-items:center;gap:7px;font-size:12px;color:var(--ws-muted)}
 .ax-workspace:where(:not(.ax-shell-client)) i.ax-color-dot {width:7px;height:7px;border-radius:50%;display:inline-block;flex:none;margin-inline-end:3px}
 .ax-workspace:where(:not(.ax-shell-client)) .ax-control-popover {display:flex;flex-direction:column;gap:10px;padding:9px}
 .ax-workspace:where(:not(.ax-shell-client)) .ax-control-popover > label:not(.ax-check-line) {display:flex;flex-direction:column;gap:5px}
-.ax-workspace.ax-floating-menu {display:block;flex:none;box-sizing:border-box;min-width:0;min-height:0;position:fixed;z-index:1500;overflow:auto;padding:5px;background:var(--ws-card);border:0;border-radius:10px;box-shadow:0 7px 28px #00000025,0 1px 4px #00000015;backdrop-filter:blur(24px);font-size:12px;animation:ax-menu-in .1s ease-out}
+.ax-workspace.ax-floating-menu {display:block;flex:none;box-sizing:border-box;min-width:0;min-height:0;position:fixed;z-index:var(--z-popover, 1500);overflow:auto;padding:5px;background:var(--ws-card);border:0;border-radius:10px;box-shadow:0 7px 28px #00000025,0 1px 4px #00000015;backdrop-filter:blur(24px);font-size:12px;animation:ax-menu-in .1s ease-out}
 .ax-workspace:where(:not(.ax-shell-client)) .ax-menu-row {width:100%;min-height:28px;display:flex;align-items:center;gap:8px;text-align:start;padding:5px 8px;border-radius:5px}
 .ax-workspace:where(:not(.ax-shell-client)) .ax-menu-row > span {flex:1;min-width:0;display:flex;align-items:center;gap:5px}
 .ax-workspace:where(:not(.ax-shell-client)) .ax-menu-row:hover {background:var(--ws-hover)}
@@ -63,14 +63,14 @@
 .ax-workspace:where(:not(.ax-shell-client)) .ax-swatch-row > button:is(:hover, .is-selected) {outline:2px solid var(--ws-accent);outline-offset:2px}
 .ax-workspace:where(:not(.ax-shell-client)) .ax-loading {display:grid;place-items:center;flex:1;min-height:140px;color:var(--ws-muted);font-size:13px}
 .ax-workspace:where(:not(.ax-shell-client)) .ax-workspace-error {padding:16px;color:var(--ws-danger)}
-.ax-workspace:where(:not(.ax-shell-client)) .ax-error-banner {display:flex;align-items:center;gap:8px;flex:none;background:color-mix(in srgb,var(--ws-danger) 8%,var(--ws-canvas));color:var(--ws-danger);font-size:12px;padding:7px 12px;border-bottom:1px solid var(--ws-border)}
+.ax-workspace:where(:not(.ax-shell-client)) .ax-error-banner {display:flex;align-items:center;gap:8px;flex:none;background:color-mix(in srgb,var(--ws-danger) 8%,var(--ws-canvas));color:var(--ws-danger-ink);font-size:12px;padding:7px 12px;border-bottom:1px solid var(--ws-border)}
 .ax-workspace:where(:not(.ax-shell-client)) .ax-error-banner > span {flex:1;overflow-wrap:anywhere}
 .ax-workspace:where(:not(.ax-shell-client)) .ax-empty-state {display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;min-height:250px;padding:32px;color:var(--ws-faint);text-align:center}
 .ax-workspace:where(:not(.ax-shell-client)) .ax-empty-state h3 {font-size:17px;font-weight:500;color:var(--ws-muted)}
 .ax-workspace:where(:not(.ax-shell-client)) .ax-empty-state p {font-size:13px;max-width:360px;line-height:1.6}
-.ax-workspace:where(:not(.ax-shell-client)) .ax-save-status {font-size:10.5px;color:var(--ws-faint);white-space:nowrap}
-.ax-workspace:where(:not(.ax-shell-client)) .ax-save-status.error {color:var(--ws-danger)}
-.ax-workspace.ax-modal-shade {position:fixed;inset:0;z-index:1400;display:flex;align-items:center;justify-content:center;padding:24px;background:#00000032;backdrop-filter:blur(2px)}
+.ax-workspace:where(:not(.ax-shell-client)) .ax-save-status {font-size:11px;color:var(--ws-status-ink);white-space:nowrap}
+.ax-workspace:where(:not(.ax-shell-client)) .ax-save-status.error {color:var(--ws-danger-ink);font-weight:500}
+.ax-workspace.ax-modal-shade {position:fixed;inset:0;z-index:var(--z-modal-nested, 1400);display:flex;align-items:center;justify-content:center;padding:24px;background:#00000032;backdrop-filter:blur(2px)}
 .ax-workspace .ax-modal {display:flex;flex-direction:column;min-width:0;width:min(480px,100%);max-height:calc(100dvh - 48px);background:var(--ws-card);border-radius:13px;box-shadow:0 18px 70px #0005;overflow:hidden}
 .ax-workspace .ax-modal > header {display:flex;align-items:center;justify-content:space-between;padding:13px 16px 10px;border-bottom:1px solid var(--ws-border);flex:none}
 .ax-workspace .ax-modal > header h2 {font-size:14px;font-weight:600}
@@ -106,7 +106,6 @@
 .ax-workspace .ax-item-title-line > input {font-size:22px;font-weight:600;letter-spacing:-.3px;background:transparent;border:0;flex:1;padding:0}
 .ax-workspace .ax-item-title-line .is-completed {text-decoration:line-through}
 .ax-workspace .ax-completion {color:var(--ws-muted);display:inline-grid;place-items:center;flex:none;min-width:18px;height:20px}
-.ax-workspace .ax-completion.is-completed {color:var(--ws-success)}
 .ax-workspace .ax-item-properties {display:grid;grid-template-columns:100px minmax(0,1fr);align-items:center;gap:9px 12px;font-size:12px}
 .ax-workspace .ax-item-properties > label,.ax-workspace .ax-property-pair > label {color:var(--ws-muted)}
 .ax-workspace .ax-property-pair {display:contents}
@@ -131,7 +130,7 @@
 .ax-workspace .ax-header-spacer {flex:1}
 .ax-workspace .ax-new-split {display:flex;flex:none;gap:1px}
 .ax-workspace .ax-new-split > .ax-primary-button:first-child {border-radius:7px 0 0 7px;padding-inline:11px;gap:4px;font-size:12.5px;font-weight:600}
-.ax-workspace .ax-new-chevron {border-radius:0 7px 7px 0;padding-inline:0;width:22px;min-width:22px;background:color-mix(in srgb,var(--ws-accent) 90%,transparent)}
+.ax-workspace .ax-new-chevron {border-radius:0 7px 7px 0;padding-inline:0;width:22px;min-width:22px;background:color-mix(in srgb,var(--ws-accent) 74%,#000)}
 .ax-workspace .ax-new-chevron.is-open > svg {transform:rotate(180deg)}
 .ax-workspace .ax-database.is-compact .ax-database-header {padding-inline:12px;gap:8px;height:38.5px}
 .ax-workspace .is-compact .ax-database-icon {width:16px;height:24px;background:transparent}
@@ -198,7 +197,6 @@
 .ax-workspace .ax-table-heading > span {overflow:hidden;text-overflow:ellipsis}
 .ax-workspace .ax-table-row {min-height:36px;border-bottom:1px solid var(--ws-border);outline:none}
 .ax-workspace .ax-table-row:hover {background:var(--ws-hover)}
-.ax-workspace .ax-table-row.is-focused {background:var(--ws-selection)}
 .ax-workspace .ax-table-check {color:var(--ws-faint);display:grid;place-items:center;border-right:1px solid var(--ws-border)}
 .ax-workspace .ax-table-check.is-completed {color:var(--ws-success)}
 .ax-workspace .ax-table-title {display:flex;align-items:center;gap:5px;text-align:left;min-width:0;padding:7px 9px;border-right:1px solid var(--ws-border);font-size:12px}
@@ -209,7 +207,6 @@
 .ax-workspace .ax-table-cell > input:not([type="checkbox"]),.ax-workspace .ax-editable-cell {width:100%;min-width:0;border:0;border-radius:0;padding:4px 0;background:transparent;font-size:12px}
 .ax-workspace .ax-table-cell > input[aria-invalid="true"] {border-radius:4px;padding:3px 5px;box-shadow:inset 0 0 0 1.5px var(--ws-danger);background:color-mix(in srgb,var(--ws-danger) 8%,transparent)}
 .ax-workspace .ax-table-cell .ax-select {border:0;background:transparent;min-height:24px;padding:2px 4px;font-size:11px;max-width:100%}
-.ax-workspace .ax-table-cell .ax-stage-pill {background:var(--ws-subtle);border-radius:5px}
 .ax-workspace .ax-table-cell .ax-date-cell {font-size:11px;text-align:left;color:var(--ws-muted);white-space:nowrap}
 .ax-workspace .ax-table-footer {min-height:30px;position:sticky;bottom:0;background:var(--ws-panel);border-block:1px solid var(--ws-border);z-index:2}
 .ax-workspace .ax-summary-cell {display:flex;justify-content:flex-end;align-items:center;gap:5px;min-width:0;border-right:1px solid var(--ws-border);font-size:10px;padding:3px 7px;color:var(--ws-muted)}
@@ -227,7 +224,6 @@
 .ax-workspace .ax-board {flex:1;display:flex;align-items:stretch;gap:14px;overflow:auto;padding:16px 18px;min-width:0}
 .ax-workspace .ax-board-column {display:flex;flex-direction:column;flex:none;width:278px;min-height:150px;max-height:100%;border-radius:12px;background:var(--ws-column);border:1px solid transparent}
 .ax-workspace .ax-board-column.is-over-limit {border-color:#ff9500a6}
-.ax-workspace .ax-board-column.is-drag-over {box-shadow:inset 0 0 0 2px var(--ws-accent)}
 .ax-workspace .ax-board-column > header {display:flex;align-items:center;gap:6px;padding:11px 12px 9px;flex:none}
 .ax-workspace .ax-board-column > header > strong {font-size:12px;font-weight:600}
 .ax-workspace .ax-board-column > header > span {font-size:11px;color:var(--ws-muted)}

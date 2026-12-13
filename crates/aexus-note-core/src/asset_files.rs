@@ -477,12 +477,17 @@ fn publish_exclusive_copy(
 ) -> std::io::Result<()> {
     let mut src = fs::File::open(staging)?;
     let mut dst = fs::OpenOptions::new().write(true).create_new(true).open(destination)?;
-    if let Err(error) = std::io::copy(&mut src, &mut dst).and_then(|_| dst.sync_all()) {
-        drop(dst);
-        let _ = fs::remove_file(destination);
-        return Err(error);
-    }
-    let stamp = ExportFileStamp::new(&dst.metadata()?);
+    let stamp = match std::io::copy(&mut src, &mut dst)
+        .and_then(|_| dst.sync_all())
+        .and_then(|_| dst.metadata())
+    {
+        Ok(meta) => ExportFileStamp::new(&meta),
+        Err(error) => {
+            drop(dst);
+            let _ = fs::remove_file(destination);
+            return Err(error);
+        }
+    };
     drop(dst);
     effects.borrow_mut().exports[index].published_stamp = Some(stamp);
     Ok(())

@@ -10,6 +10,7 @@ import { workspaceApi } from './api';
 import { addDays, formatDueDate, fromDateInput, startOfDay, toDateInput } from './dates';
 import { priorityName, stageName } from './query';
 import { IconButton, MenuRow, Modal, Popover, Select, t } from './ui';
+import { ImeInput, ImeTextarea } from './DeferredField';
 import { useDurableDraft } from './useDurableDraft';
 import { acknowledged, renderSnapshot } from './persistence';
 
@@ -37,7 +38,7 @@ export function PropertyEditor({ schema, value, disabled = false, onChange }: { 
 }
 function TextPropertyInput({ schema, raw, disabled = false, onChange }: { schema: PropertySchema; raw: unknown; disabled?: boolean; onChange: (value: PropertyValue | undefined) => void }) {
   const [text, setText] = useState(raw == null ? '' : String(raw));
-  const focused = useRef(false), composing = useRef(false);
+  const focused = useRef(false), composing = useRef(false), cancelled = useRef(false);
   const invalid = schema.type === 'number' && text.trim() !== '' && !Number.isFinite(Number(text));
   useEffect(() => { if (!focused.current && !invalid) setText(raw == null ? '' : String(raw)); }, [raw, invalid]);
   const commit = (value: string) => {
@@ -62,12 +63,23 @@ function TextPropertyInput({ schema, raw, disabled = false, onChange }: { schema
     onKeyDown={event => {
       if (composing.current || event.nativeEvent.isComposing || event.keyCode === 229) return;
       if (event.key === 'Escape' && invalid) {
+        event.preventDefault();
         event.stopPropagation();
+        cancelled.current = true;
         setText(raw == null ? '' : String(raw));
         event.currentTarget.blur();
       }
     }}
-    onBlur={event => { focused.current = false; composing.current = false; setText(event.currentTarget.value); commit(event.currentTarget.value); }} />;
+    onBlur={event => {
+      focused.current = false;
+      composing.current = false;
+      if (cancelled.current) {
+        cancelled.current = false;
+        return;
+      }
+      setText(event.currentTarget.value);
+      commit(event.currentTarget.value);
+    }} />;
 }
 export function RelationCell({ relation, item, config, disabled = false, onConfig, onError, itemsPool, itemsById }: {
   relation: RelationSpec; item: WorkspaceItem; config: DatabaseConfig; disabled?: boolean;
@@ -140,7 +152,9 @@ export function ItemDetail({ item, database, onClose, onSave, onDelete, onDiscar
   item: WorkspaceItem; database: WorkspaceDatabase; onClose: () => void; onSave: (item: WorkspaceItem) => Promise<WorkspaceItem | void>;
   onDelete: (id: string) => Promise<void>; onDiscard: (id: string) => Promise<void>; onError: (error: unknown) => void; onOpenNote?: (id: string) => void; onRetry: (itemId?: string) => Promise<void>;
 }) {
-  const { draft, change, flush, cancelTimer, setSuppressUnmountFlush, discard, reconcileRetried, syncExternal, status } = useDurableDraft(item, onSave, onError, 400, undefined, 'item');
+  const beforeFlushRef = useRef(new Set<() => void>());
+  const runBeforeFlush = () => { for (const callback of beforeFlushRef.current) callback(); };
+  const { draft, change, flush, cancelTimer, setSuppressUnmountFlush, discard, reconcileRetried, syncExternal, status } = useDurableDraft(item, onSave, onError, 400, undefined, 'item', runBeforeFlush);
   useEffect(() => {
     syncExternal((current, clean) => (clean && item.updatedAt > current.updatedAt ? renderSnapshot(item) : current));
   }, [item, syncExternal]);
@@ -164,7 +178,8 @@ export function ItemDetail({ item, database, onClose, onSave, onDelete, onDiscar
   };
   const discardAndClose = () => {
     cancelTimer();
-    void onDiscard(draft.id).then(() => { discard(); onClose(); }).catch(onError);
+    setSuppressUnmountFlush(true);
+    void onDiscard(draft.id).then(() => { discard(); onClose(); }, err => { setSuppressUnmountFlush(false); onError(err); });
   };
   const addTag = () => {
     const text = tag.trim().replace(/^#/, '');
@@ -180,11 +195,14 @@ export function ItemDetail({ item, database, onClose, onSave, onDelete, onDiscar
   return <Modal title={t('记录详情', 'Record Details')} onClose={close} className="ax-item-detail" footer={<>
     <span className={`ax-save-status ${status}`}>{status === 'saving' ? t('保存中…', 'Saving…') : status === 'error' ? t('保存失败', 'Save failed') : t('已保存', 'Saved')}</span>
     {status === 'error' && <>
-      <button className="ax-secondary-button" onClick={() => void onRetry(draft.id).then(() => {
-        const ack = acknowledged<WorkspaceItem>('item', draft.id);
-        if (ack) reconcileRetried(ack);
-        return flush();
-      }).catch(onError)}>{t('重新载入并重试编辑', 'Reload and Retry Edits')}</button>
+      <button className="ax-secondary-button" onClick={() => {
+        cancelTimer();
+        void onRetry(draft.id).then(() => {
+          const ack = acknowledged<WorkspaceItem>('item', draft.id);
+          if (ack) reconcileRetried(ack);
+          return flush();
+        }).catch(onError);
+      }}>{t('重新载入并重试编辑', 'Reload and Retry Edits')}</button>
       <button className="ax-text-button is-danger" onClick={discardAndClose}>{t('放弃更改并关闭', 'Discard & Close')}</button>
     </>}
     <button className="ax-text-button is-danger" onClick={() => setConfirmDelete(true)}><Trash2 size={13} />{t('删除', 'Delete')}</button>
@@ -193,11 +211,11 @@ export function ItemDetail({ item, database, onClose, onSave, onDelete, onDiscar
     {draft.coverColorHex && <div className="ax-item-cover" style={{ background: `linear-gradient(90deg,${draft.coverColorHex}75,${draft.coverColorHex}24)` }} />}
     <div className="ax-item-title-line"><button className="ax-completion" title={t('切换完成状态', 'Toggle completion')}
       onClick={() => change(current => ({ ...current, isCompleted: !current.isCompleted, completedAt: current.isCompleted ? null : nowSeconds() }))}>{draft.isCompleted ? <CheckCircle2 size={23} /> : <Circle size={23} />}</button>
-      <input data-autofocus className={draft.isCompleted ? 'is-completed' : ''} value={draft.title} aria-label={t('记录标题', 'Record title')}
-        placeholder={t('无标题项目', 'Untitled Item')} onChange={event => { const title = event.target.value; change(current => ({ ...current, title })); }} onBlur={() => void flush().catch(onError)} /></div>
+      <ImeInput data-autofocus className={draft.isCompleted ? 'is-completed' : ''} value={draft.title} beforeFlush={beforeFlushRef.current} aria-label={t('记录标题', 'Record title')}
+        placeholder={t('无标题项目', 'Untitled Item')} onValueChange={title => { change(current => ({ ...current, title })); }} onBlur={() => { if (status !== 'error') void flush().catch(onError); }} /></div>
     <div className="ax-item-properties">
       <label>{t('状态', 'Status')}</label><Select value={draft.columnId} label={t('状态', 'Status')} search={t('搜索阶段…', 'Search stages…')} options={database.columns.map(column => ({ value: column.id, label: stageName(column.name), color: column.colorHex }))}
-        onChange={columnId => { const column = database.columns.find(value => value.id === columnId); change(current => ({ ...current, columnId,
+        onChange={columnId => { const column = database.columns.find(value => value.id === columnId); change(current => current.columnId === columnId ? current : ({ ...current, columnId,
           isCompleted: column?.isCompletedStage ?? current.isCompleted, completedAt: column?.isCompletedStage ? nowSeconds() : null })); }} />
       <label>{t('截止日期', 'Due Date')}</label><DueDateControl value={draft.dueDate} hasTime={draft.hasTime} onChange={(dueDate, hasTime) => change(current => ({ ...current, dueDate, hasTime }))} />
       <label>{t('优先级', 'Priority')}</label><Select value={String(draft.priority)} options={[0, 1, 2, 3].map(value => ({ value: String(value), label: priorityName(value), color: priorityColors[value] }))}
@@ -224,14 +242,14 @@ export function ItemDetail({ item, database, onClose, onSave, onDelete, onDiscar
     <section className="ax-detail-section"><h3>{t('子任务', 'Subtasks')} <span>{draft.subtasks.filter(value => value.isCompleted).length}/{draft.subtasks.length}</span></h3>
       {draft.subtasks.map(task => <div key={task.id} className="ax-control-line"><button className="ax-completion" aria-label={t('切换子任务完成状态', 'Toggle subtask')} onClick={() => change(current => ({ ...current,
         subtasks: current.subtasks.map(value => value.id === task.id ? { ...value, isCompleted: !value.isCompleted } : value) }))}>{task.isCompleted ? <Check size={15} /> : <Circle size={15} />}</button>
-        <input value={task.title} className={task.isCompleted ? 'is-completed' : ''} aria-label={t('子任务标题', 'Subtask title')}
-          onChange={event => { const title = event.target.value; change(current => ({ ...current, subtasks: current.subtasks.map(value => value.id === task.id ? { ...value, title } : value) })); }} />
+        <ImeInput value={task.title} beforeFlush={beforeFlushRef.current} className={task.isCompleted ? 'is-completed' : ''} aria-label={t('子任务标题', 'Subtask title')}
+          onValueChange={title => { change(current => ({ ...current, subtasks: current.subtasks.map(value => value.id === task.id ? { ...value, title } : value) })); }} />
         <IconButton icon={X} label={t('删除子任务', 'Remove subtask')} onClick={() => change(current => ({ ...current, subtasks: current.subtasks.filter(value => value.id !== task.id) }))} /></div>)}
       <div className="ax-control-line"><Plus size={14} /><input value={subtask} onChange={event => setSubtask(event.target.value)} placeholder={t('新建子任务…', 'New subtask…')}
         onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing && event.keyCode !== 229) { event.preventDefault(); addSubtask(); } }} /><button className="ax-text-button" onClick={addSubtask}>{t('添加', 'Add')}</button></div>
     </section>
-    <section className="ax-detail-section"><h3>{t('备注', 'Notes')}</h3><textarea className="ax-item-notes" value={draft.notes}
-      placeholder={t('添加备注…', 'Add notes…')} onChange={event => { const notesText = event.target.value; change(current => ({ ...current, notes: notesText })); }} onBlur={() => void flush().catch(onError)} /></section>
+    <section className="ax-detail-section"><h3>{t('备注', 'Notes')}</h3><ImeTextarea className="ax-item-notes" value={draft.notes} beforeFlush={beforeFlushRef.current}
+      placeholder={t('添加备注…', 'Add notes…')} onValueChange={notesText => { change(current => ({ ...current, notes: notesText })); }} onBlur={() => { if (status !== 'error') void flush().catch(onError); }} /></section>
     {confirmDelete && <Modal title={t('删除这条记录？', 'Delete this record?')} onClose={() => setConfirmDelete(false)} footer={<>
       <button className="ax-secondary-button" onClick={() => setConfirmDelete(false)}>{t('取消', 'Cancel')}</button>
       <button className="ax-danger-button" onClick={() => {

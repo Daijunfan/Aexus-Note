@@ -114,7 +114,7 @@
 .ax-detached-save:empty { display: none; }
 .ax-detached-notice {
   position: fixed;
-  z-index: 1700;
+  z-index: var(--z-toast, 1700);
   left: 50%;
   bottom: 44px;
   transform: translateX(-50%);

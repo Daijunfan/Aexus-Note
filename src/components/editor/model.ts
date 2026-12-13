@@ -1,12 +1,9 @@
-import type { JsonRecord, ParagraphStyle, SegmentKind } from "./types";
+import type { JsonRecord, SegmentKind } from "./types";
 import { canonicalEditorTextColor, EDITOR_HIGHLIGHTS, EDITOR_TEXT_COLORS } from "../../styles/colors";
 import { editorText } from "./localization";
 
 export const SEGMENT_KINDS: readonly SegmentKind[] = [
   "richText", "table", "attachment", "sketch", "audio", "bookmark", "divider", "database", "drawioDiagram", "latex",
-];
-export const PARAGRAPH_STYLES: readonly ParagraphStyle[] = [
-  "title", "heading", "subheading", "body", "monostyled", "blockQuote", "checklist", "bulletList", "dashedList", "numberedList",
 ];
 export const HIGHLIGHTS: Readonly<Record<string, string>> = EDITOR_HIGHLIGHTS;
 export const HIGHLIGHT_RGB: Readonly<Record<string, readonly [number, number, number]>> = {

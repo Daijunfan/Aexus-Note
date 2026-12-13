@@ -13,7 +13,8 @@ import type { TreeNode } from '../../types/tree';
 import { applyPageTemplate, listPageTemplates } from './pageTemplates';
 import type { PageTemplate } from './pageTemplates';
 import { EmptyState, EntityIcon, IconButton, MenuRow, Modal, Popover, errorText, t } from './ui';
-import { discardEntityWrite, hasPendingOrFailedWrite } from './persistence';
+import { discardEntityWrite, discardEntityWritesFor, hasFailedWrites, hasPendingOrFailedWrite, notifyEntityReset, retryEntityWritesFor, useHasFailedWorkspaceWrites } from './persistence';
+import type { Persisted } from './persistence';
 import { useLanguage } from '../common/useLanguage';
 import { assertWorkspaceGeneration, useWorkspaceGeneration, workspaceGeneration } from './lifecycle';
 import './workspace.css';
@@ -136,6 +137,12 @@ function PagesWorkspaceOwner({ selectedId: controlledId, folderId: controlledFol
       setLoading(true);
       return;
     }
+    if (!pageListed && libraryReady && pageRef.current?.id === selectedId && !hasPendingOrFailedWrite('page', selectedId)) {
+      loadedPageKeyRef.current = null;
+      setPage(null);
+      setLoading(false);
+      return;
+    }
     const loadKey = `${selectedId}:${reloadPage}`;
     if (loadedPageKeyRef.current === loadKey && pageRef.current?.id === selectedId) {
       setLoading(false);
@@ -185,10 +192,12 @@ function PagesWorkspaceOwner({ selectedId: controlledId, folderId: controlledFol
     }); } catch (value) { onError(value); } finally { setBusy(false); }
   };
   const createDatabase = async () => {
+    if (busy) return;
     setBusy(true);
     try { await writeBarrier(async () => {
       const created = await workspaceApi.createDatabase({ title: t('无标题数据库', 'Untitled Database'), folderId: selectedFolder, defaultViewType: 'table' });
-      setDatabases(values => [...values, created]); setFolderId(null); refresh(); if (onSelect) onSelect(created.id); else select('pages', created.id);
+      assertWorkspaceGeneration(owner.current);
+      setDatabases(values => values.some(value => value.id === created.id) ? values : [...values, created]); setFolderId(null); refresh(); if (onSelect) onSelect(created.id); else select('pages', created.id);
     }); } catch (value) { onError(value); } finally { setBusy(false); }
   };
   const deletePage = async (discardCurrentDraft = false): Promise<void> => {
@@ -201,6 +210,7 @@ function PagesWorkspaceOwner({ selectedId: controlledId, folderId: controlledFol
       loadedPageKeyRef.current = null;
       setPage(null);
       setPages(values => values.filter(value => value.id !== target.id));
+      useWorkspaceStore.getState().forgetEntity(target.id, 'pages');
       refresh();
       if (onSelect) onSelect(null); else select('pages', null);
     };
@@ -236,6 +246,7 @@ function PagesWorkspaceOwner({ selectedId: controlledId, folderId: controlledFol
       await workspaceApi.deleteDatabase(id);
       assertWorkspaceGeneration(owner.current);
       setDatabases(values => values.filter(value => value.id !== id));
+      useWorkspaceStore.getState().forgetEntity(id, 'pages');
       refresh();
       if (onSelect) onSelect(null); else select('pages', null);
     };
@@ -327,6 +338,7 @@ function PagesWorkspaceOwner({ selectedId: controlledId, folderId: controlledFol
   const selectedTemplate = templatePicker?.selected;
   const saved = (value: BlockPage) => {
     const metadataChanged = page?.title !== value.title || page?.icon !== value.icon;
+    setError('');
     setPage(value); setPages(values => values.map(previous => previous.id === value.id ? { ...previous, ...value } : previous));
     if (metadataChanged) refresh();
     window.dispatchEvent(new CustomEvent('aexus:entity-updated', { detail: { kind: 'notion', id: value.id, title: value.title } }));
@@ -342,11 +354,35 @@ function PagesWorkspaceOwner({ selectedId: controlledId, folderId: controlledFol
           <div className="ax-menu-heading">{t('数据库', 'Databases')}</div>{databases.map(value => <MenuRow key={value.id} icon={Table2} selected={value.id === selectedId} onClick={() => { navigate(value.id); close(); }}>{value.title}</MenuRow>)}</>}
       </Popover></>}
       <span />{createMenu}</header>;
+  const hasFailedWorkspaceWrites = useHasFailedWorkspaceWrites();
+  const isOrphanedFailed = (key: string, value: Persisted) => {
+    if (page && key === 'page:' + page.id) return false;
+    if (database && (key === 'database:' + database.id || (key.startsWith('item:') && value.databaseId === database.id))) return false;
+    return true;
+  };
+  const showTopFailedActions = hasFailedWorkspaceWrites && hasFailedWrites(isOrphanedFailed);
   return <div className="ax-workspace ax-pages-workspace" onFocusCapture={() => useWorkspaceStore.getState().setFocusContext('editor')}
     onBlurCapture={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) useWorkspaceStore.getState().setComposing(false); }}
     onCompositionStart={() => useWorkspaceStore.getState().setComposing(true)} onCompositionEnd={() => useWorkspaceStore.getState().setComposing(false)}>
     {catalogReady && !loading && !!selectedId && !home && !page && !database && !!error && navigation}
-    {error && <div className="ax-error-banner" role="alert"><span>{error}</span><IconButton icon={X} label={t('关闭', 'Dismiss')} onClick={() => setError('')} /></div>}
+    {(error || showTopFailedActions) && <div className="ax-error-banner" role="alert">
+      <span>{error || t('部分页面或同步块编辑尚未保存，请重试或放弃更改。', 'Some page or synced block edits failed to save. Retry or discard changes.')}</span>
+      {showTopFailedActions && <>
+        <button className="ax-secondary-button" onClick={() => {
+          void notifyEntityReset('prepare-retry', isOrphanedFailed)
+            .then(() => retryEntityWritesFor(isOrphanedFailed))
+            .then(() => notifyEntityReset('after-retry', isOrphanedFailed))
+            .then(() => {
+              setError('');
+              setReloadPage(v => v + 1);
+              refresh();
+            })
+            .catch(onError);
+        }}>{t('重新载入并重试编辑', 'Reload and Retry Edits')}</button>
+        <button className="ax-text-button" onClick={() => void discardEntityWritesFor(isOrphanedFailed).then(() => { setError(''); setReloadPage(v => v + 1); refresh(); }).catch(onError)}>{t('放弃更改', 'Discard Changes')}</button>
+      </>}
+      {!showTopFailedActions && <IconButton icon={X} label={t('关闭', 'Dismiss')} onClick={() => setError('')} />}
+    </div>}
     {!catalogReady || loading ? <div className="ax-loading" role="status">{t('正在载入 Pages…', 'Loading Pages…')}</div>
       : home && !selectedFolder ? <PagesHome pages={pages} notes={recentNotes} onCreatePage={() => void createPage()} onCreateDatabase={() => void createDatabase()} busy={busy} onOpenPage={navigate} onOpenNote={openNote}
         onDailyBrief={() => void openDailyBrief()} onTemplates={() => void openTemplates()} onToggleTodo={toggleTodo} onError={onError} />

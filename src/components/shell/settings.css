@@ -39,7 +39,7 @@
 }
 .ax-settings-window-notice {
   position: fixed;
-  z-index: 1700;
+  z-index: var(--z-toast, 1700);
   inset: auto 24px 24px;
   width: fit-content;
   max-width: calc(100% - 48px);

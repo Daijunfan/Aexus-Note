@@ -135,15 +135,20 @@ fn by_property(context:&Context,items:&[Value],schema:&Value,compact:bool)->Vec<
     let name=string(schema,"name").unwrap_or("Property");
     let spec=&context.config["groupBy"];let ascending=boolean(spec,"ascending",true);let hide=boolean(spec,"hideEmptyGroups",false);
     if kind=="select"||kind=="multiSelect"{
+        let mut options=array(schema,"options");
+        let valid_option_ids: std::collections::HashSet<&str> = options.iter()
+            .filter_map(|opt| string(opt, "id"))
+            .collect();
         let mut buckets:BTreeMap<String,Vec<&Value>>=BTreeMap::new();let mut empty=Vec::new();
         for item in items{
             let raw=property_payload(&item["propertyValues"][id]);
-            let ids=if kind=="select"{raw.as_str().map(|id|vec![id.to_owned()]).unwrap_or_default()}
+            let mut ids=if kind=="select"{raw.as_str().map(|id|vec![id.to_owned()]).unwrap_or_default()}
                 else{raw.as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect::<Vec<_>>()};
+            ids.retain(|opt_id| valid_option_ids.contains(opt_id.as_str()));
             if ids.is_empty(){empty.push(item);}
             for id in ids{buckets.entry(id).or_default().push(item);}
         }
-        let mut options=array(schema,"options");if !ascending{options.reverse();}
+        if !ascending{options.reverse();}
         let mut groups=Vec::new();
         for option in options{
             let option_id=string(&option,"id").unwrap_or("");

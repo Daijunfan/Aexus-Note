@@ -105,7 +105,10 @@ impl SessionMonitor {
             return;
         }
         if let Ok(mut published) = self.0.published_ranges.lock() {
-            if published.generation != projection.generation {
+            if projection.generation < published.generation {
+                return;
+            }
+            if projection.generation > published.generation {
                 published.generation = projection.generation;
                 published.intervals.clear();
             }

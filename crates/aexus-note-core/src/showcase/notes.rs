@@ -96,10 +96,18 @@ fn welcome() -> Value {
             run(" — type / anywhere for tables, LaTeX, sketches, and embedded blocks."),
         ]),
         plain("heading", "Five-Minute Interactive Tour"),
-        checklist("Press ⌘K to search notes, #tags, and OCR text in under 5ms", true),
+        checklist(if cfg!(target_os = "macos") {
+            "Press ⌘K to search notes, #tags, and OCR text in under 5ms"
+        } else {
+            "Press Ctrl+K to search notes, #tags, and OCR text in under 5ms"
+        }, true),
         checklist("Open [[Monthly Budget (Math Notes)]] and edit any number before =", false),
         checklist("Explore [[Architecture & Knowledge Graph]] and [[Product Roadmap & Sprint Table]]", false),
-        checklist("Switch to Pad · Node Flow (⌘5), Map · Note Topology (⌘4), or Workspace (⌘7)", false),
+        checklist(if cfg!(target_os = "macos") {
+            "Switch to Pad · Node Flow (⌘5), Map · Note Topology (⌘4), or Workspace (⌘7)"
+        } else {
+            "Switch to Pad · Node Flow (Ctrl+5), Map · Note Topology (Ctrl+4), or Workspace (Ctrl+7)"
+        }, false),
     ])
 }
 
@@ -115,10 +123,10 @@ fn roadmap() -> Value {
         ]),
         {"table":{"id":util::new_id(),"data":{"rows":[
             ["Workstream","Engine","Status","Shortcut"],
-            ["Rich Notes & Math Canvas","TextKit + Math AST","Complete","⌃1 / ⌘N"],
-            ["Block Pages & 6-View DB","Workspace V2 + Formula","Complete","⌘7"],
-            ["Pad · Node Flow","Aexus Pad + Shape-Note Sync","Complete","⌘5"],
-            ["Map · Note Topology","Interactive Knowledge Graph","Complete","⌘4"]
+            ["Rich Notes & Math Canvas","Native Editor + Math AST","Complete",if cfg!(target_os = "macos") {"⌃1 / ⌘N"} else {"Ctrl+Alt+1 / Ctrl+N"}],
+            ["Block Pages & 6-View DB","Workspace V2 + Formula","Complete",if cfg!(target_os = "macos") {"⌘7"} else {"Ctrl+7"}],
+            ["Pad · Node Flow","Aexus Pad + Shape-Note Sync","Complete",if cfg!(target_os = "macos") {"⌘5"} else {"Ctrl+5"}],
+            ["Map · Note Topology","Interactive Knowledge Graph","Complete",if cfg!(target_os = "macos") {"⌘4"} else {"Ctrl+4"}]
         ],"hasHeaderRow":true}}},
         rich(vec![checklist("Review linked specs in [[Architecture & Knowledge Graph]]",false)]),
     ]})
@@ -158,10 +166,18 @@ fn quick_idea() -> Value {
     doc(vec![
         title("Quick Idea Scratchpad"),
         paragraph("body",vec![
-            run("Capture fleeting thoughts instantly via ⌃⌥⌘N before distilling them into [[Welcome to Aexus Notes]] or a Visual Canvas. "),
+            run(if cfg!(target_os = "macos") {
+                "Capture fleeting thoughts instantly via ⌃⌥⌘N before distilling them into [[Welcome to Aexus Notes]] or a Visual Canvas. "
+            } else {
+                "Capture fleeting thoughts instantly via Ctrl+Alt+Shift+N before distilling them into [[Welcome to Aexus Notes]] or a Visual Canvas. "
+            }),
             tag("ideas"),
         ]),
-        plain("bulletList","Press ⌘/ anytime to view the full keyboard shortcut cheat sheet"),
+        plain("bulletList",if cfg!(target_os = "macos") {
+            "Press ⌘/ anytime to view the full keyboard shortcut cheat sheet"
+        } else {
+            "Press Ctrl+/ anytime to view the full keyboard shortcut cheat sheet"
+        }),
         plain("bulletList","Drop PDFs or images into any note for automatic offline OCR indexing"),
         plain("bulletList","Compile structured outlines directly into Pad Node Flow diagrams"),
     ])

@@ -1,10 +1,9 @@
 import { countPadChecklist } from './padNoteActions';
 import type { PadNoteProjection } from './padNoteActions';
-import { isPrivateNote, numberValue, record, stringValue } from './types';
+import { isPrivateNote, numberValue, stringValue } from './types';
 import type { PadNoteSummary, PadSnapshot, Translate } from './types';
 
 export type PadDropToken = { kind: 'note' | 'folder'; id: string };
-export interface PadDropPoint { x: number; y: number }
 export interface PadDropNotePayload extends Pick<PadNoteProjection, 'title'> {
   noteId: string;
   subtitle: string;
@@ -39,14 +38,6 @@ export function parsePadDropToken(raw: unknown, activeNoteIds: Iterable<string> 
     if (uuid(activeId) === id) return { kind: 'note', id };
   }
   return null;
-}
-
-/** Coordinates are local iframe viewport pixels; the draw.io bridge applies pan/zoom. */
-export function padDropPoint(raw: unknown): PadDropPoint | null {
-  const value = record(raw);
-  if (typeof value.x !== 'number' || !Number.isFinite(value.x)
-    || typeof value.y !== 'number' || !Number.isFinite(value.y)) return null;
-  return { x: Math.max(0, value.x), y: Math.max(0, value.y) };
 }
 
 function checklist(note: PadNoteSummary): { done: number; total: number } {

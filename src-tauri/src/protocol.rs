@@ -51,7 +51,7 @@ impl DrawioResources {
     pub(crate) fn respond(&self, request: Request<Vec<u8>>) -> Response<Vec<u8>> {
         let is_head = request.method() == Method::HEAD;
         if request.method() == Method::OPTIONS {
-            return response(StatusCode::NO_CONTENT, "text/plain", Vec::new(), false, false, false);
+            return response(StatusCode::NO_CONTENT, "text/plain", Vec::new(), false, false);
         }
         if request.method() != Method::GET && !is_head {
             return response(
@@ -59,7 +59,6 @@ impl DrawioResources {
                 "text/plain; charset=utf-8",
                 b"Only GET and HEAD are supported.".to_vec(),
                 is_head,
-                false,
                 false,
             );
         }
@@ -70,7 +69,6 @@ impl DrawioResources {
                 b"Invalid resource path.".to_vec(),
                 is_head,
                 false,
-                false,
             );
         };
         if relative == Path::new(TRANSPORT_PATH) {
@@ -80,7 +78,6 @@ impl DrawioResources {
                 TRANSPORT.as_bytes().to_vec(),
                 is_head,
                 false,
-                false,
             );
         }
         let Some(webapp) = &self.webapp else {
@@ -89,7 +86,6 @@ impl DrawioResources {
                 "text/plain; charset=utf-8",
                 b"The bundled Aexus Pad engine is unavailable.".to_vec(),
                 is_head,
-                false,
                 false,
             );
         };
@@ -111,16 +107,29 @@ impl DrawioResources {
                 b"Resource not found.".to_vec(),
                 is_head,
                 false,
-                false,
             );
         };
+        let etag = if overlay.is_none() {
+            file_etag(&target)
+        } else {
+            None
+        };
+        if let Some(ref tag) = etag {
+            if request
+                .headers()
+                .get(header::IF_NONE_MATCH)
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|raw| if_none_match_matches(raw, tag))
+            {
+                return response_with_etag(StatusCode::NOT_MODIFIED, &content_type(&target), Vec::new(), true, false, Some(tag));
+            }
+        }
         let Ok(mut bytes) = std::fs::read(&target) else {
             return response(
                 StatusCode::NOT_FOUND,
                 "text/plain; charset=utf-8",
                 b"Resource not found.".to_vec(),
                 is_head,
-                false,
                 false,
             );
         };
@@ -132,7 +141,7 @@ impl DrawioResources {
             bytes = adapt_bridge_resource(bytes, relative_text == "index.html");
         }
         let mime = content_type(&target);
-        response(StatusCode::OK, &mime, bytes, is_head, is_html, overlay.is_none())
+        response_with_etag(StatusCode::OK, &mime, bytes, is_head, is_html, etag.as_deref())
     }
 }
 
@@ -203,13 +212,42 @@ fn content_type(path: &Path) -> String {
     }
 }
 
+fn file_etag(path: &Path) -> Option<String> {
+    let meta = std::fs::metadata(path).ok()?;
+    let modified = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    Some(format!("\"{}-{}-{}\"", env!("CARGO_PKG_VERSION"), meta.len(), modified))
+}
+
+fn if_none_match_matches(header_value: &str, etag: &str) -> bool {
+    let target = etag.trim().strip_prefix("W/").unwrap_or(etag.trim());
+    header_value.split(',').any(|candidate| {
+        let trimmed = candidate.trim();
+        trimmed == "*" || trimmed.strip_prefix("W/").unwrap_or(trimmed) == target
+    })
+}
+
 fn response(
     status: StatusCode,
     mime: &str,
     data: Vec<u8>,
     head: bool,
     html: bool,
-    immutable: bool,
+) -> Response<Vec<u8>> {
+    response_with_etag(status, mime, data, head, html, None)
+}
+
+fn response_with_etag(
+    status: StatusCode,
+    mime: &str,
+    data: Vec<u8>,
+    head: bool,
+    html: bool,
+    etag: Option<&str>,
 ) -> Response<Vec<u8>> {
     let length = data.len();
     let mut response = Response::new(if head { Vec::new() } else { data });
@@ -218,8 +256,10 @@ fn response(
     if let Ok(value) = HeaderValue::from_str(mime) {
         headers.insert(header::CONTENT_TYPE, value);
     }
-    if let Ok(value) = HeaderValue::from_str(&length.to_string()) {
-        headers.insert(header::CONTENT_LENGTH, value);
+    if status != StatusCode::NOT_MODIFIED {
+        if let Ok(value) = HeaderValue::from_str(&length.to_string()) {
+            headers.insert(header::CONTENT_LENGTH, value);
+        }
     }
     headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, HeaderValue::from_static("*"));
     headers.insert(
@@ -227,14 +267,12 @@ fn response(
         HeaderValue::from_static("GET, HEAD, OPTIONS"),
     );
     headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
-    headers.insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static(if immutable {
-            "public, max-age=31536000, immutable"
-        } else {
-            "no-cache"
-        }),
-    );
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    if let Some(tag) = etag {
+        if let Ok(value) = HeaderValue::from_str(tag) {
+            headers.insert(header::ETAG, value);
+        }
+    }
     if html {
         headers.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(OFFLINE_CSP));
     }

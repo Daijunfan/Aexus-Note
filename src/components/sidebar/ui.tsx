@@ -2,6 +2,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { CSSProperties, KeyboardEvent, ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, Layers, X } from 'lucide-react';
+import { primaryModifier } from '../../api/platform';
 import { PageBadge } from '../common/PageBadge';
 import { isMac as isMacPlatform } from '../common/models';
 import { useLanguage } from '../common/useLanguage';
@@ -11,8 +12,7 @@ export type Labeler = (chinese: string, english: string) => string;
 export function useSidebarLabels(): Labeler {
   return useLanguage();
 }
-export { isMacPlatform };
-export function primaryModifier(event: { metaKey: boolean; ctrlKey: boolean }): boolean { return isMacPlatform() ? event.metaKey : event.ctrlKey; }
+export { isMacPlatform, primaryModifier };
 export function primaryKey(): string { return isMacPlatform() ? '⌘' : 'Ctrl+'; }
 export function FolderSymbol({ className = 'ax-sidebar-row-icon is-folder', filled = false, size }: { className?: string; filled?: boolean; size?: number }) {
   const height = size ? Number((size * 16 / 20).toFixed(2)) : undefined;
@@ -227,7 +227,7 @@ export function SidebarMenu({ anchor, items, onClose, width = 244, railLabel }: 
     };
   }, [anchor, onClose]);
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.nativeEvent.isComposing) return;
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     if (event.key === 'Escape' || event.key === 'Tab') { event.preventDefault(); event.stopPropagation(); onClose(); return; }
     if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
     const buttons = Array.from(menuRef.current?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)') ?? []);
@@ -270,7 +270,10 @@ export function SidebarTextDialog({ state, onClose, onError }: { state: TextDial
     return () => { if (before?.isConnected) before.focus({ preventScroll: true }); };
   }, []);
   const keyboard = (event: KeyboardEvent<HTMLFormElement>) => {
-    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (event.nativeEvent.isComposing || event.keyCode === 229) {
+      if (event.key === 'Enter') event.preventDefault();
+      return;
+    }
     if (event.key === 'Escape' && !busy) { event.preventDefault(); onClose(); }
     if (event.key === 'Tab') {
       const controls = Array.from(dialogRef.current?.querySelectorAll<HTMLElement>('input:not(:disabled), button:not(:disabled)') ?? []);

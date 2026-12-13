@@ -142,13 +142,29 @@ export function DatePickerButton({
 
   useEffect(() => {
     if (!open) return;
+    const focusable = () => Array.from(popRef.current?.querySelectorAll<HTMLElement>(
+      'button:not([disabled]), input:not([disabled]), [tabindex="0"]',
+    ) ?? []).filter(node => node.getClientRects().length);
+    const initial = popRef.current?.querySelector<HTMLElement>('.ax-cal-day.is-selected:not([disabled]), .ax-cal-day.is-today:not([disabled])')
+      ?? focusable()[0];
+    initial?.focus({ preventScroll: true });
     const outside = (event: PointerEvent) => {
       const target = event.target as Node | null;
       if (target && !popRef.current?.contains(target) && !triggerRef.current?.contains(target)) setOpen(false);
     };
     const key = (event: KeyboardEvent) => {
       if (event.isComposing || event.keyCode === 229) return;
-      if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setOpen(false); }
+      if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setOpen(false); triggerRef.current?.focus({ preventScroll: true }); return; }
+      if (event.key === 'Tab') {
+        const nodes = focusable();
+        if (!nodes.length) { event.preventDefault(); return; }
+        const first = nodes[0], last = nodes[nodes.length - 1];
+        const active = document.activeElement as HTMLElement | null;
+        const inside = !!active && !!popRef.current?.contains(active);
+        if (!inside) { (event.shiftKey ? last : first).focus({ preventScroll: true }); event.preventDefault(); event.stopPropagation(); return; }
+        if (event.shiftKey && active === first) { last.focus({ preventScroll: true }); event.preventDefault(); event.stopPropagation(); }
+        else if (!event.shiftKey && active === last) { first.focus({ preventScroll: true }); event.preventDefault(); event.stopPropagation(); }
+      }
     };
     const close = () => setOpen(false);
     const onScroll = (event: Event) => {
@@ -194,10 +210,10 @@ export function DatePickerButton({
     </button>
     {open && createPortal(
       <div ref={popRef} className="ax-date-popover" role="dialog" aria-label={ariaLabel} onContextMenu={e => e.preventDefault()}>
-        <InlineCalendar value={value} onChange={iso => { onChange(iso); setOpen(false); }} />
+        <InlineCalendar value={value} onChange={iso => { onChange(iso); setOpen(false); triggerRef.current?.focus({ preventScroll: true }); }} />
         <div className="ax-date-popover-footer">
-          <button type="button" onClick={() => { onChange(toIsoDate(new Date())); setOpen(false); }}>{t('今天', 'Today')}</button>
-          {parsed && <button type="button" className="is-danger" onClick={() => { onChange(''); setOpen(false); }}><X size={11} />{t('清除', 'Clear')}</button>}
+          <button type="button" onClick={() => { onChange(toIsoDate(new Date())); setOpen(false); triggerRef.current?.focus({ preventScroll: true }); }}>{t('今天', 'Today')}</button>
+          {parsed && <button type="button" className="is-danger" onClick={() => { onChange(''); setOpen(false); triggerRef.current?.focus({ preventScroll: true }); }}><X size={11} />{t('清除', 'Clear')}</button>}
         </div>
       </div>,
       document.body,
@@ -295,6 +311,10 @@ export function TimePickerButton({
 
   useEffect(() => {
     if (!open) return;
+    const focusable = () => Array.from(popRef.current?.querySelectorAll<HTMLElement>(
+      'input:not([disabled]), button:not([disabled]), [tabindex="0"]',
+    ) ?? []).filter(node => node.getClientRects().length);
+    focusable()[0]?.focus({ preventScroll: true });
     const outside = (event: PointerEvent) => {
       const target = event.target as Node | null;
       if (target && !popRef.current?.contains(target) && !triggerRef.current?.contains(target)) {
@@ -304,7 +324,17 @@ export function TimePickerButton({
     };
     const key = (event: KeyboardEvent) => {
       if (event.isComposing || event.keyCode === 229) return;
-      if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setOpen(false); }
+      if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setOpen(false); triggerRef.current?.focus({ preventScroll: true }); return; }
+      if (event.key === 'Tab') {
+        const nodes = focusable();
+        if (!nodes.length) { event.preventDefault(); return; }
+        const first = nodes[0], last = nodes[nodes.length - 1];
+        const active = document.activeElement as HTMLElement | null;
+        const inside = !!active && !!popRef.current?.contains(active);
+        if (!inside) { (event.shiftKey ? last : first).focus({ preventScroll: true }); event.preventDefault(); event.stopPropagation(); return; }
+        if (event.shiftKey && active === first) { last.focus({ preventScroll: true }); event.preventDefault(); event.stopPropagation(); }
+        else if (!event.shiftKey && active === last) { first.focus({ preventScroll: true }); event.preventDefault(); event.stopPropagation(); }
+      }
     };
     const close = () => { commitDrafts(); setOpen(false); };
     const onScroll = (event: Event) => {

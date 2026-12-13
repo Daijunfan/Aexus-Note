@@ -41,7 +41,7 @@ export function useDatabase(id: string, refreshRevision?: number, previewConfig?
   const previewConfigRef = useRef<DatabaseConfig | null>(previewConfig ?? null);
   previewConfigRef.current = previewConfig ?? null;
   const queryRef = useRef(''), queue = useRef<Promise<void>>(Promise.resolve()), serial = useRef(0);
-  const currentId = useRef(id), lastWriteError = useRef<unknown>(null), rowVersions = useRef(new Map<string, number>());
+  const currentId = useRef(id), rowVersions = useRef(new Map<string, number>());
   const pendingRows = useRef(new Set<string>()), configVersion = useRef(0), confirmedConfig = useRef(0);
   const pendingItemMasks = useRef(new Map<string, SupersedeMask>()), pendingDbMask = useRef<SupersedeMask | null>(null);
   currentId.current = id;
@@ -53,7 +53,7 @@ export function useDatabase(id: string, refreshRevision?: number, previewConfig?
   }, [id]);
   const syncFailedState = useCallback(() => {
     if (!ownsStore() || currentId.current !== id) return;
-    setHasFailedWrite(lastWriteError.current != null || hasFailedWrites(ownsEntity));
+    setHasFailedWrite(hasFailedWrites(ownsEntity));
   }, [id, ownsEntity]);
   const onError = useCallback((value: unknown) => {
     if (!ownsStore()) return;
@@ -61,7 +61,6 @@ export function useDatabase(id: string, refreshRevision?: number, previewConfig?
     syncFailedState();
   }, [syncFailedState]);
   useEffect(() => {
-    lastWriteError.current = null;
     pendingItemMasks.current.clear();
     pendingDbMask.current = null;
     syncFailedState();
@@ -96,20 +95,35 @@ export function useDatabase(id: string, refreshRevision?: number, previewConfig?
     itemIdsRef.current = new Set(merged.map(item => item.id));
     setAllItems(merged);
   };
-  const applyItem = (item: WorkspaceItem) => {
-    const marked = renderSnapshot(item);
-    const rows = itemRef.current;
-    itemRef.current = rows.some(value => value.id === marked.id)
-      ? rows.map(value => value.id === marked.id ? marked : value) : [...rows, marked];
-    itemIdsRef.current.add(marked.id);
-    setAllItems(itemRef.current);
-    setResult(current => current ? { ...current, items: current.items.map(value => value.id === marked.id ? marked : value) } : current);
+  const applyItems = (items: WorkspaceItem[]) => {
+    if (!items.length) return;
+    const byId = new Map(items.map(item => [item.id, renderSnapshot(item)]));
+    const seen = new Set<string>();
+    const nextRows = itemRef.current.map(value => {
+      const updated = byId.get(value.id);
+      if (updated) { seen.add(value.id); return updated; }
+      return value;
+    });
+    for (const [itemId, updated] of byId) {
+      if (!seen.has(itemId)) nextRows.push(updated);
+      itemIdsRef.current.add(itemId);
+    }
+    itemRef.current = nextRows;
+    setAllItems(nextRows);
+    setResult(current => current ? { ...current, items: current.items.map(value => byId.get(value.id) ?? value) } : current);
   };
-  const acceptItemWrite = (saved: WorkspaceItem) => {
-    if (!ownsStore() || currentId.current !== id) return;
-    const optimistic = pendingRows.current.has(saved.id) ? itemRef.current.find(item => item.id === saved.id) : undefined;
-    applyItem(optimistic ? { ...optimistic, updatedAt: saved.updatedAt } : saved);
+  const applyItem = (item: WorkspaceItem) => applyItems([item]);
+  const acceptItemWrites = (savedItems: WorkspaceItem[]) => {
+    if (!ownsStore() || currentId.current !== id || !savedItems.length) return;
+    const optimisticById = pendingRows.current.size
+      ? new Map(itemRef.current.filter(item => pendingRows.current.has(item.id)).map(item => [item.id, item]))
+      : null;
+    applyItems(savedItems.map(saved => {
+      const optimistic = optimisticById?.get(saved.id);
+      return optimistic ? { ...optimistic, updatedAt: saved.updatedAt } : saved;
+    }));
   };
+  const acceptItemWrite = (saved: WorkspaceItem) => acceptItemWrites([saved]);
   const reloadQuery = useCallback(async (config?: DatabaseConfig): Promise<QueryResult | undefined> => {
     const db = databaseRef.current; if (!ownsStore() || !db || db.id.toUpperCase() !== id.toUpperCase()) return undefined;
     if (!config) clearTimeout(searchTimer.current);
@@ -146,7 +160,7 @@ export function useDatabase(id: string, refreshRevision?: number, previewConfig?
         });
         if (!current()) return;
         if (!db || tail !== queue.current) continue;
-        if (!lastWriteError.current) acceptDatabaseRead(db);
+        if (!databaseRef.current || !hasFailedWrites(ownsEntity)) acceptDatabaseRead(db);
         const queryResult = await reloadQuery();
         if (!current()) return;
         if (tail !== queue.current) continue;
@@ -188,12 +202,10 @@ export function useDatabase(id: string, refreshRevision?: number, previewConfig?
     const pending = queue.current.then(() => { assertWorkspaceGeneration(owner.current); return action(); });
     queue.current = pending.then(() => {
       if (!hasFailedWrites(ownsEntity)) {
-        lastWriteError.current = null;
         if (ownsStore() && currentId.current === id) setError('');
       }
       syncFailedState();
-    }, value => {
-      lastWriteError.current = value;
+    }, () => {
       syncFailedState();
     });
     return pending.catch(value => { onError(value); throw value; }).finally(() => { if (ownsStore()) setSaving(count => Math.max(0, count - 1)); });
@@ -218,7 +230,6 @@ export function useDatabase(id: string, refreshRevision?: number, previewConfig?
         pendingItemMasks.current.delete(item.id);
         applyItem(reconciled);
         if (!hasFailedWrites(ownsEntity)) {
-          lastWriteError.current = null;
           if (ownsStore() && currentId.current === id) setError('');
         }
         syncFailedState();
@@ -258,17 +269,33 @@ export function useDatabase(id: string, refreshRevision?: number, previewConfig?
   const onCreate = (values: Partial<WorkspaceItem>): Promise<WorkspaceItem | undefined> => write(async () => {
     const item = await workspaceApi.createItem(id, values); await refreshItems(); return item;
   });
+  const onApplyTemplate = (templateId: string, values?: Partial<WorkspaceItem>): Promise<WorkspaceItem | undefined> => write(async () => {
+    const item = await workspaceApi.applyTemplate(id, templateId, values);
+    const latest = acknowledged<WorkspaceDatabase>('database', id);
+    if (latest) acceptDatabaseRead(latest);
+    await refreshItems();
+    return item;
+  });
   const onDelete = (itemId: string): Promise<void> => write(async () => {
-    await workspaceApi.deleteItem(itemId); pendingRows.current.delete(itemId);
+    await workspaceApi.deleteItem(itemId);
+    pendingRows.current.delete(itemId);
+    pendingItemMasks.current.delete(itemId);
+    if (!hasFailedWrites(ownsEntity)) {
+      if (ownsStore() && currentId.current === id) setError('');
+    }
+    syncFailedState();
     acceptDatabaseRead(await workspaceApi.database(id));
     await refreshItems();
   });
   const onDiscardItem = (itemId: string): Promise<void> => write(async () => {
-    await discardEntityWrite('item', itemId);
+    const discarded = await discardEntityWrite('item', itemId);
     pendingRows.current.delete(itemId);
     pendingItemMasks.current.delete(itemId);
+    if (discarded === 'missing' && ownsStore() && currentId.current === id) {
+      setAllItems(rows => rows.filter(row => row.id !== itemId));
+      setResult(current => current ? { ...current, items: current.items.filter(row => row.id !== itemId) } : current);
+    }
     if (!hasFailedWrites(ownsEntity)) {
-      lastWriteError.current = null;
       if (ownsStore() && currentId.current === id) setError('');
     }
     syncFailedState();
@@ -327,7 +354,6 @@ export function useDatabase(id: string, refreshRevision?: number, previewConfig?
         confirmedConfig.current = configVersion.current;
         acceptDatabaseRead(reconciled);
         if (!hasFailedWrites(ownsEntity)) {
-          lastWriteError.current = null;
           if (ownsStore() && currentId.current === id) setError('');
         }
         syncFailedState();
@@ -364,7 +390,7 @@ export function useDatabase(id: string, refreshRevision?: number, previewConfig?
     return write(async () => {
       const { database: saved, movedItems } = await workspaceApi.deleteColumn(id, columnId, targetColumnId);
       acceptDatabaseWrite(version, saved);
-      for (const item of movedItems) acceptItemWrite(item);
+      acceptItemWrites(movedItems);
       await refreshItems();
     });
   };
@@ -398,7 +424,6 @@ export function useDatabase(id: string, refreshRevision?: number, previewConfig?
       }
       await refreshItems();
       if (!hasFailedWrites(ownsEntity)) {
-        lastWriteError.current = null;
         if (ownsStore() && currentId.current === id) setError('');
       }
       syncFailedState();
@@ -414,7 +439,6 @@ export function useDatabase(id: string, refreshRevision?: number, previewConfig?
       pendingRows.current.clear();
       pendingItemMasks.current.clear();
       pendingDbMask.current = null;
-      lastWriteError.current = null;
       const restored = await workspaceApi.database(id);
       acceptDatabaseRead(restored);
       await refreshItems();
@@ -432,11 +456,10 @@ export function useDatabase(id: string, refreshRevision?: number, previewConfig?
         if (!ownsStore()) return;
         await flushEntityWrites(ownsEntity);
       } while (ownsStore() && tail !== queue.current);
-      if (ownsStore() && lastWriteError.current) throw lastWriteError.current;
     } catch (reason) {
       if (ownsStore() && currentId.current === id) {
         setError(errorText(reason));
-        setHasFailedWrite(true);
+        setHasFailedWrite(hasFailedWrites(ownsEntity));
       }
       throw reason;
     }
@@ -444,5 +467,5 @@ export function useDatabase(id: string, refreshRevision?: number, previewConfig?
   useEffect(() => registerWorkspaceFlush(flush), [flush]);
   const currentItem = (itemId: string) => acknowledged<WorkspaceItem>('item', itemId) ?? itemRef.current.find(item => item.id === itemId);
   return { database, allItems, items: result?.items ?? [], result, query: queryRef.current, appliedQuery, setQuery, loading, error, setError, hasFailedWrite, saving,
-    onSave, onCreate, onDelete, onDiscardItem, onMove, onTimeline, onConfig, onDatabase, onDeleteColumn, onError, flush, retry, discardAll, currentItem, preview: reloadQuery };
+    onSave, onCreate, onApplyTemplate, onDelete, onDiscardItem, onMove, onTimeline, onConfig, onDatabase, onDeleteColumn, onError, flush, retry, discardAll, currentItem, preview: reloadQuery };
 }

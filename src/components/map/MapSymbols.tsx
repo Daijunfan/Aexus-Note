@@ -32,9 +32,3 @@ export const MapNoteSymbol = createLucideIcon('MapNoteSymbol', [
   ['rect', { x: '4', y: '2', width: '16', height: '20', rx: '2.5', key: 'paper' }],
   ['path', { d: 'M8 7h8M8 10h8M8 13h4', strokeWidth: '1.6', key: 'text' }],
 ]);
-
-export const MapFolderAddSymbol = createLucideIcon('MapFolderAddSymbol', [
-  ['path', { d: 'M20 15v2.5a1.5 1.5 0 0 1-1.5 1.5h-16A1.5 1.5 0 0 1 1 17.5V6.2a1.5 1.5 0 0 1 1.5-1.5H7l2 2h5M1 9h12', key: 'folder' }],
-  ['circle', { cx: '19.3', cy: '8', r: '4.7', fill: 'currentColor', stroke: 'none', key: 'badge' }],
-  ['path', { d: 'M19.3 5.7v4.6M17 8h4.6', stroke: 'var(--map-sidebar)', strokeWidth: '1.4', key: 'plus' }],
-]);

@@ -2,14 +2,29 @@ import { useEffect, useRef } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { initializeDesktopIntegration } from '../../api/native';
-import { dispatchWorkspaceCommand, isWorkspaceInert, registerWorkspaceCommand, useWorkspaceStore } from '../../store';
-import { isMac, isTextInput, primaryKey } from '../common/models';
+import { dispatchWorkspaceCommand, isWorkspaceInert, registerWorkspaceCommand, useWorkspaceStore, withWorkspaceWriteBarrier } from '../../store';
+import { isMac, isTextInput, message, primaryKey } from '../common/models';
 import { isEnglishDocument } from '../common/useLanguage';
 
 export type ShellCommand = () => void | boolean | Promise<void | boolean>;
 const overlayCommands = new Set(['edit.link', 'edit.searchEverything', 'file.quickOpen', 'help.shortcuts', 'help.welcome', 'view.inspector']);
 function isWorkspaceOverlay(dialog: Element) {
   return dialog.matches('.ax-search-dialog, .ax-shortcut-dialog');
+}
+
+export function useSaveShortcut(onError: (message: string) => void) {
+  useEffect(() => {
+    const keydown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.repeat || isWorkspaceInert() || !primaryKey(event) || event.altKey || event.shiftKey
+        || document.querySelector('[role="dialog"][aria-modal="true"]')) return;
+      if (event.key.toLowerCase() === 's') {
+        event.preventDefault();
+        void withWorkspaceWriteBarrier(() => undefined).catch((failure: unknown) => onError(message(failure)));
+      }
+    };
+    window.addEventListener('keydown', keydown);
+    return () => window.removeEventListener('keydown', keydown);
+  }, [onError]);
 }
 
 export function useShellCommands(handlers: Record<string, ShellCommand>, onError: (message: string) => void) {
@@ -64,6 +79,18 @@ export function useShellCommands(handlers: Record<string, ShellCommand>, onError
       }
       if (!isMac() && primaryOnly && !event.shiftKey && key === 'y' && !isTextInput(event.target)) {
         event.preventDefault(); run('edit.redo'); return;
+      }
+      // On Windows, disabled Win32 menu accelerators and unmapped browser shortcuts
+      // fall through to WebView2's built-in Find / Find Next / Print / View Source UI.
+      if (!isMac() && primaryOnly) {
+        if (key === 'g') { event.preventDefault(); return; }
+        const modalOpen = Boolean(document.querySelector('[aria-modal="true"]'));
+        if (!event.shiftKey && (key === 'f' || key === 'p' || key === 'u')) {
+          const inRichEditor = event.target instanceof HTMLElement && Boolean(event.target.closest('.ax-note-editor, .ax-rich-block, [contenteditable="true"]'));
+          if (hasNativeMenu || modalOpen || (key === 'u' && !inRichEditor)) {
+            event.preventDefault(); return;
+          }
+        }
       }
       if (hasNativeMenu || event.repeat) return;
       const dialog = document.querySelector('[aria-modal="true"]');

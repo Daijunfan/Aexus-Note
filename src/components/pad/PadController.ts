@@ -405,7 +405,7 @@ export class PadController {
       if (!id) {
         this.acceptingSnapshots = false;
         this.markCanvasActivity();
-        this.patch({ diagram: null, floatingNote: null, noteId: null, selection: emptySelection, pages: [], error: '', failure: null, loading: false });
+        this.patch({ diagram: null, floatingNote: null, noteId: null, noteDetached: false, selection: emptySelection, pages: [], error: '', failure: null, loading: false });
         return true;
       }
       this.patch({ loading: true, error: '', failure: null });
@@ -426,7 +426,7 @@ export class PadController {
         if (catalog && !catalog.some((item) => item.id === id)) {
           if (this.state.diagram?.id === id) {
             this.acceptingSnapshots = false;
-            this.patch({ diagram: null, floatingNote: null, noteId: null, selection: emptySelection, pages: [], visualReady: false });
+            this.patch({ diagram: null, floatingNote: null, noteId: null, noteDetached: false, selection: emptySelection, pages: [], visualReady: false });
           }
           this.patch({ error: '', failure: null });
           return false;

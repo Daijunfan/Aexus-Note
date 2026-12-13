@@ -66,19 +66,38 @@ function mergeColumnsThreeWay(base: PageBlock['columns'], local: PageBlock['colu
   const baseById = new Map(base.map(col => [col.id, col]));
   const localById = new Map(local.map(col => [col.id, col]));
   const serverById = new Map(server.map(col => [col.id, col]));
-  if (local.length !== base.length && server.length !== base.length) throw blockMergeConflict();
-  const order = local.length !== base.length ? local : server;
-  return order.map(col => {
-    const b = baseById.get(col.id), l = localById.get(col.id), s = serverById.get(col.id);
-    if (b && l && s) {
+  const mergedById = new Map<string, PageBlock['columns'][number]>();
+  for (const [id, b] of baseById) {
+    const l = localById.get(id), s = serverById.get(id);
+    if (!l && !s) continue;
+    if (!l && s) {
+      if (!jsonEqual(b, s)) throw blockMergeConflict();
+      continue;
+    }
+    if (l && !s) {
+      if (!jsonEqual(b, l)) throw blockMergeConflict();
+      continue;
+    }
+    if (l && s) {
       let widthRatio = s.widthRatio;
       if (l.widthRatio !== b.widthRatio) {
         if (s.widthRatio !== b.widthRatio && l.widthRatio !== s.widthRatio) throw blockMergeConflict();
         widthRatio = l.widthRatio;
       }
-      return { ...s, widthRatio, blocks: mergeBlocksThreeWay(b.blocks, l.blocks, s.blocks) };
+      mergedById.set(id, { ...s, widthRatio, blocks: mergeBlocksThreeWay(b.blocks, l.blocks, s.blocks) });
     }
-    return col;
+  }
+  const baseIds = base.map(col => col.id);
+  const localIds = local.map(col => col.id);
+  const serverIds = server.map(col => col.id);
+  const localStructChanged = !jsonEqual(baseIds, localIds);
+  const serverStructChanged = !jsonEqual(baseIds, serverIds);
+  if (localStructChanged && serverStructChanged && !jsonEqual(localIds, serverIds)) throw blockMergeConflict();
+  const order = localStructChanged ? local : server;
+  return order.flatMap(col => {
+    const merged = mergedById.get(col.id);
+    if (merged) return [merged];
+    return !baseById.has(col.id) ? [col] : [];
   });
 }
 function mergeBlocksThreeWay(base: PageBlock[], local: PageBlock[], server: PageBlock[]): PageBlock[] {
@@ -142,6 +161,15 @@ function mergeBlocksThreeWay(base: PageBlock[], local: PageBlock[], server: Page
   const skeleton = server.flatMap(block => mergedById.has(block.id) ? [mergedById.get(block.id)!] : !baseById.has(block.id) ? [block] : []);
   return insertAdded(skeleton, local, new Set(skeleton.map(block => block.id)));
 }
+export function reconcilePageDraft(before: BlockPage, current: BlockPage, saved: BlockPage): BlockPage {
+  const delta = entityDelta(before, current);
+  if (deltaEmpty(delta)) return saved;
+  const merged = applyDelta(saved, delta);
+  if (Array.isArray(delta.fields.blocks)) {
+    merged.blocks = mergeBlocksThreeWay(before.blocks, current.blocks, saved.blocks);
+  }
+  return merged;
+}
 function trackPage(value: BlockPage): BlockPage {
   return remember('page', value, () => readPage(value.id));
 }
@@ -184,7 +212,8 @@ export const workspaceApi = {
     }
     const sig = revertMask ? 'revert:' + JSON.stringify(page) : JSON.stringify(changes);
     return queueWrite<BlockPage>('page', page.id, sig, current => sequentialPageWrite(async () => {
-      const latest = acknowledged<BlockPage>('page', page.id) ?? current;
+      const ack = acknowledged<BlockPage>('page', page.id);
+      const latest = ack && ack.updatedAt > current.updatedAt ? ack : current;
       const effective = revertMask ? restrictDelta(entityDelta(latest, page), revertMask) : changes;
       if (deltaEmpty(effective)) return latest;
       const fields = payloadDelta(latest, effective);
@@ -279,7 +308,23 @@ export const workspaceApi = {
     return (await request<unknown[]>('workspace.item.list', { databaseId, includeCompleted: true })).map(value => trackItem(normalizeItem(value)));
   },
   async createItem(databaseId: string, values: Partial<WorkspaceItem>): Promise<WorkspaceItem> {
-    return trackItem(normalizeItem(await request('workspace.item.create', { ...values, databaseId })));
+    const clean = { ...values };
+    if (clean.propertyValues) {
+      const next: WorkspaceItem['propertyValues'] = {};
+      for (const [k, v] of Object.entries(clean.propertyValues)) {
+        if (v != null) next[k] = v;
+      }
+      clean.propertyValues = next;
+    }
+    return trackItem(normalizeItem(await request('workspace.item.create', { ...clean, databaseId })));
+  },
+  async applyTemplate(databaseId: string, templateId: string, overrides?: Partial<WorkspaceItem>): Promise<WorkspaceItem> {
+    const saved = trackItem(normalizeItem(await request('workspace.template.apply', {
+      databaseId, templateId, ...overrides,
+    })));
+    const database = await readDatabase(databaseId);
+    acknowledgeSideEffect('database', { ...database, advancedConfig: renderSnapshot(database.advancedConfig) });
+    return saved;
   },
   async saveItem(item: WorkspaceItem, explicitChanges?: EntityDelta, precomputedRevertMask?: SupersedeMask | null): Promise<WorkspaceItem> {
     const failedBefore = hasFailedWrite('item', item.id);
@@ -306,9 +351,13 @@ export const workspaceApi = {
       dictionaryPatch(fields, effective, 'propertyValues', 'propertyValuesPatch', 'removePropertyValueKeys');
       let latest = current;
       if (typeof fields.columnId === 'string' && fields.columnId !== current.columnId) {
+        const wantedCompleted = typeof fields.isCompleted === 'boolean' ? fields.isCompleted : undefined;
         latest = normalizeItem(await request('workspace.item.move', { id: item.id, columnId: fields.columnId,
           expectedUpdatedAt: token(current.updatedAt) }));
-        delete fields.columnId; delete fields.isCompleted; delete fields.completedAt;
+        delete fields.columnId;
+        if (wantedCompleted === undefined || latest.isCompleted === wantedCompleted) {
+          delete fields.isCompleted; delete fields.completedAt;
+        }
       }
       if (!Object.keys(fields).length) return latest;
       return normalizeItem(await request('workspace.item.update', { id: item.id, ...fields, expectedUpdatedAt: token(latest.updatedAt) }));

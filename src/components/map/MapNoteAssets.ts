@@ -1,3 +1,4 @@
+import { isEnglishDocument } from '../common/useLanguage';
 import { assertMapStoreCurrent, mapRequest as request, mapStoreGeneration, trackMapOperation } from './storeLifetime';
 import type { AttachmentReference, CreatedAttachment } from '../editor/types';
 
@@ -23,6 +24,6 @@ async function importAttachmentData(noteId: string, file: File, generation: numb
   const saved = await request<AttachmentRecord>('attachment.import', {
     noteId, filename: file.name, dataBase64: btoa(binary), ...(file.type ? { mimeType: file.type } : {}),
   });
-  if (!saved.id) throw new Error('The attachment was not saved.');
+  if (!saved.id) throw new Error(isEnglishDocument() ? 'The attachment was not saved.' : '附件未能保存。');
   return { id: saved.id, name: saved.filename || file.name, mimeType: saved.mimeType || file.type };
 }

@@ -7,7 +7,7 @@ import { ArrowUpLeft, Copy, Ellipsis, FileDown, Link, ListChecks, LockKeyhole, P
 import { request } from '../../api';
 import { useNotePassword } from '../notes/useNotePassword';
 import { openNoteWindow, printNote } from '../../api/note-output';
-import { flushWorkspaceChanges, isWorkspaceInert, registerWorkspaceFlush, useWorkspaceStore, withWorkspaceWriteBarrier } from '../../store';
+import { flushWorkspaceChanges, registerWorkspaceFlush, useWorkspaceStore, withWorkspaceWriteBarrier } from '../../store';
 import { NotePane } from '../notes/NotePane';
 import { PasswordDialog } from '../notes/PasswordDialog';
 import { useNoteSession } from '../notes/useNoteSession';
@@ -19,15 +19,14 @@ import { documentCounts } from '../common/documentMetrics';
 import { exportNote, saveNotePdf } from '../common/files';
 import type { NoteExportFormat } from '../common/files';
 import { formatForDisplay } from '../common/formulaDisplay';
-import { dateLabel, isMac, isTextInput, message, modifierLabel, primaryKey, record, text } from '../common/models';
+import { dateLabel, isMac, isTextInput, message, modifierLabel, record, text } from '../common/models';
 import { isEnglishDocument, useLanguage } from '../common/useLanguage';
-import { TEXT_COLORS } from '../editor/model';
 import type { EditorCommandName, FormatAnchor } from '../editor/types';
-import { EDITOR_MENU_COMMANDS, SECONDARY_MAIN_COMMANDS } from './commandMaps';
+import { assignEditorCommandHandlers, SECONDARY_MAIN_COMMANDS } from './commandMaps';
 import { useIdleLock } from './useIdleLock';
 import { useNativeAuthentication } from './useNativeAuthentication';
 import { usePreferences } from './usePreferences';
-import { useShellCommands } from './useShellCommands';
+import { useSaveShortcut, useShellCommands } from './useShellCommands';
 import type { ShellCommand } from './useShellCommands';
 import '../common/common.css';
 import '../notes/notes.css';
@@ -35,7 +34,6 @@ import './detached-note.css';
 
 export interface DetachedNoteWindowProps { noteId: string }
 interface MainWindowRequest { id?: string; kind?: string; subId?: string; tag?: string; command?: string }
-const editorCommands = EDITOR_MENU_COMMANDS;
 const mainCommands = SECONDARY_MAIN_COMMANDS;
 
 /** An independent native scene: the route ID never follows the main workspace selection. */
@@ -122,17 +120,7 @@ export function DetachedNoteWindow({ noteId }: DetachedNoteWindowProps) {
     document.title = windowTitle;
     if (isTauri()) void getCurrentWindow().setTitle(windowTitle).catch((failure: unknown) => onError(message(failure)));
   }, [windowTitle, onError]);
-  useEffect(() => {
-    const keydown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.repeat || isWorkspaceInert() || !primaryKey(event) || event.altKey || event.shiftKey
-        || document.querySelector('[role="dialog"][aria-modal="true"]')) return;
-      if (event.key.toLowerCase() === 's') {
-        event.preventDefault(); void withWorkspaceWriteBarrier(() => undefined).catch((failure: unknown) => onError(message(failure)));
-      }
-    };
-    window.addEventListener('keydown', keydown);
-    return () => window.removeEventListener('keydown', keydown);
-  }, [onError]);
+  useSaveShortcut(onError);
 
 
   const closeLockedNotes = async () => {
@@ -181,17 +169,7 @@ export function DetachedNoteWindow({ noteId }: DetachedNoteWindowProps) {
     'view.language.en': () => preferences.update({ language: 'en' }),
   };
   for (const id of mainCommands) if (!(id in handlers)) handlers[id] = () => sendToMain({ command: id });
-  for (const [id, name] of Object.entries(editorCommands)) handlers[id] = () => {
-    const active = document.activeElement;
-    if ((name === 'undo' || name === 'redo') && active instanceof HTMLElement && /^(INPUT|TEXTAREA)$/.test(active.tagName)) return document.execCommand(name);
-    return command(name);
-  };
-  for (const color of ['purple', 'pink', 'orange', 'mint', 'blue', 'none']) handlers['format.highlight.' + color] = () => command('highlight', color === 'none' ? null : color);
-  for (const view of ['Table', 'Board', 'List']) handlers['format.database' + view] = () => command('database', view.toLowerCase());
-  const aliases: Record<string, string> = { red: 'crimson', orange: 'coral', green: 'emerald', blue: 'cobalt', pink: 'rose' };
-  for (const color of ['graphite', 'red', 'orange', 'amber', 'green', 'teal', 'blue', 'indigo', 'purple', 'pink']) handlers['format.color.' + color] = () => command('textColor', TEXT_COLORS.find(item => item[0] === (aliases[color] ?? color))?.[2]);
-  handlers['format.color.default'] = () => command('textColor', null);
-  handlers['format.color.custom'] = () => command('format');
+  assignEditorCommandHandlers(handlers, command);
   useShellCommands(handlers, onError);
 
   const menuItems: MenuItem[] = [

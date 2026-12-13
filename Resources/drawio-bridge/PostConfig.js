@@ -2239,6 +2239,9 @@ window.ICON_SERVICE_PATH = null;
 
       if (graph.view && typeof graph.view.addListener === 'function') {
         var emitZoom = function () {
+          if (!self._applyingAutoFit && !self.isApplyingExternalSync) {
+            self._autoFitCanvas = false;
+          }
           postMessageToNative('zoomChanged', {
             diagramId: self.diagramId,
             zoomPercent: self._currentZoomPercent()
@@ -3062,6 +3065,14 @@ window.ICON_SERVICE_PATH = null;
       var delay = immediate ? 0 : 300;
       this._snapshotTimer = setTimeout(function () {
         self._snapshotTimer = null;
+        if (!immediate && self.isComposing()) {
+          self._pendingAfterIME = true;
+          if (!isIMEComposing) {
+            var remaining = Math.max(10, Math.ceil(45 - (performance.now() - lastCompositionEndAt)) + 5);
+            scheduleDeferredIMEFlush(self, remaining);
+          }
+          return;
+        }
         self.flushSnapshotNow(false, false, true);
       }, delay);
     },
@@ -4253,21 +4264,26 @@ window.ICON_SERVICE_PATH = null;
       this._cancelPostLoadTimer();
       var ui = this.ui;
       if (!ui) return false;
-      if (this.chromeStyle !== 'freeformClean') {
-        var action = ui.actions.get('fitWindow');
-        if (action) action.funct();
-      } else {
-        var graph = ui.editor.graph;
-        if (graph.isEditing()) {
-          return false;
-        }
-        if (graph.container.clientWidth <= 48 || graph.container.clientHeight <= 48) {
+      this._applyingAutoFit = true;
+      try {
+        if (this.chromeStyle !== 'freeformClean') {
+          var action = ui.actions.get('fitWindow');
+          if (action) action.funct();
+        } else {
+          var graph = ui.editor.graph;
+          if (graph.isEditing()) {
+            return false;
+          }
+          if (graph.container.clientWidth <= 48 || graph.container.clientHeight <= 48) {
+            this._autoFitCanvas = true;
+            return false;
+          }
+          ui.setFitWindowEnabled(false);
+          ui.fitDiagramToWindow(1.1, new mxRectangle(36, 72, 36, 80), false, true);
           this._autoFitCanvas = true;
-          return false;
         }
-        ui.setFitWindowEnabled(false);
-        ui.fitDiagramToWindow(1.1, new mxRectangle(36, 72, 36, 80), false, true);
-        this._autoFitCanvas = true;
+      } finally {
+        this._applyingAutoFit = false;
       }
       this._emitChromeState();
       return true;
@@ -4599,7 +4615,7 @@ window.ICON_SERVICE_PATH = null;
 
     performCommand: function (cmd) {
       if (this.isComposing()) return false;
-      if (cmd === 'zoomIn' || cmd === 'zoomOut' || cmd === 'resetZoom' || cmd === 'fitWindow' || cmd === 'fitCanvas' || cmd === 'refitCanvas') {
+      if (cmd === 'zoomIn' || cmd === 'zoomOut' || cmd === 'resetZoom' || cmd === 'fitWindow') {
         this._cancelPostLoadTimer();
       }
       var ui = this.ui;

@@ -76,14 +76,19 @@ impl Kind {
     }
 
     pub(super) fn build_title(self, english: bool) -> &'static str {
-        match self {
-            Self::BlankCanvas if !english => "未命名节点流图",
-            Self::BlankCanvas => "Untitled Node Flow",
-            Self::ScientificPipeline => "Scientific Paper Pipeline (MathJax)",
-            Self::MultiAgentDag => "Multi-Agent Orchestrator DAG",
-            Self::LayeredSystemArchitecture => "Layered System Architecture",
-            Self::ResearchPaperMethodology => "Research Methodology & Ablation",
-            Self::SwimlaneProtocol => "Cross-Module Swimlane Flow",
+        match (self, english) {
+            (Self::BlankCanvas, false) => "未命名节点流图",
+            (Self::BlankCanvas, true) => "Untitled Node Flow",
+            (Self::ScientificPipeline, false) => "科研方法流水线 (MathJax)",
+            (Self::ScientificPipeline, true) => "Scientific Paper Pipeline (MathJax)",
+            (Self::MultiAgentDag, false) => "多智能体编排 DAG",
+            (Self::MultiAgentDag, true) => "Multi-Agent Orchestrator DAG",
+            (Self::LayeredSystemArchitecture, false) => "分层系统架构图",
+            (Self::LayeredSystemArchitecture, true) => "Layered System Architecture",
+            (Self::ResearchPaperMethodology, false) => "研究方法与消融实验",
+            (Self::ResearchPaperMethodology, true) => "Research Methodology & Ablation",
+            (Self::SwimlaneProtocol, false) => "跨模块泳道协议流",
+            (Self::SwimlaneProtocol, true) => "Cross-Module Swimlane Flow",
         }
     }
 

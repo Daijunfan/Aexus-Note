@@ -1,10 +1,15 @@
+import { isEnglishDocument } from '../common/useLanguage';
 import { mapRequest as request } from './storeLifetime';
 import { publishMapSummary } from './metadata';
 import type { DetachedNote, MapDocument, MapFolder, MapNode, MapSummary, NoteBinding, NoteSummary, ParsedTopology } from './types';
 
 export type MapPatch = Partial<Pick<MapDocument, 'title' | 'folderId' | 'nodes' | 'edges' | 'sortOrder'>>;
 export function requireEntityToken(updatedAt: unknown): number {
-  if (typeof updatedAt !== 'number' || !Number.isFinite(updatedAt)) throw new Error('Reload the entity before editing: its version token is unavailable.');
+  if (typeof updatedAt !== 'number' || !Number.isFinite(updatedAt)) {
+    throw new Error(isEnglishDocument()
+      ? 'Reload the entity before editing: its version token is unavailable.'
+      : '请先重新载入实体再编辑：缺少有效版本标记。');
+  }
   return updatedAt;
 }
 function normalizeBinding(binding: NoteBinding | undefined): NoteBinding {

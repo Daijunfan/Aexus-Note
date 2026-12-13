@@ -2,12 +2,12 @@ import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { Plus, X } from 'lucide-react';
 import { request } from '../../api';
+import { withWorkspaceWriteBarrier } from '../../store';
 import { normalizeTagsResult } from './data';
 import { errorMessage, object, redacted } from './models';
 
-export function TagsSection({ noteId, initialTags, onChanged, onError, onBeforeMutation, t }: {
+export function TagsSection({ noteId, initialTags, onChanged, onError, t }: {
   noteId: string; initialTags: string[]; onChanged?: () => void; onError?: (message: string) => void;
-  onBeforeMutation?: () => Promise<void>;
   t: (zh: string, en: string) => string;
 }) {
   const [tags, setTags] = useState(initialTags);
@@ -26,20 +26,21 @@ export function TagsSection({ noteId, initialTags, onChanged, onError, onBeforeM
     setSaving(true);
     setError(null);
     try {
-      await onBeforeMutation?.();
-      if (!current.current) return;
-      const latest = object(await request<unknown>('note.get', { id: noteId }));
-      if (!current.current) return;
-      if (redacted(latest)) throw new Error(t('笔记已锁定或删除，无法修改标签', 'This note is locked or deleted; its tags cannot be changed.'));
-      const expectedUpdatedAt = latest.updatedAt;
-      if (typeof expectedUpdatedAt !== 'number' || !Number.isFinite(expectedUpdatedAt)) {
-        throw new Error(t('笔记响应缺少有效版本标记。', 'The note response has no valid revision token.'));
-      }
-      const latestTags = normalizeTagsResult(latest);
-      const next = change.remove !== undefined ? latestTags.filter((tag) => tag !== change.remove)
-        : [...new Set([...latestTags, ...(change.add ? [change.add] : [])])];
-      const result = await request<unknown>('note.tags', { id: noteId, tags: next, expectedUpdatedAt });
-      if (!current.current) return;
+      const result = await withWorkspaceWriteBarrier(async () => {
+        if (!current.current) return null;
+        const latest = object(await request<unknown>('note.get', { id: noteId }));
+        if (!current.current) return null;
+        if (redacted(latest)) throw new Error(t('笔记已锁定或删除，无法修改标签', 'This note is locked or deleted; its tags cannot be changed.'));
+        const expectedUpdatedAt = latest.updatedAt;
+        if (typeof expectedUpdatedAt !== 'number' || !Number.isFinite(expectedUpdatedAt)) {
+          throw new Error(t('笔记响应缺少有效版本标记。', 'The note response has no valid revision token.'));
+        }
+        const latestTags = normalizeTagsResult(latest);
+        const next = change.remove !== undefined ? latestTags.filter((tag) => tag !== change.remove)
+          : [...new Set([...latestTags, ...(change.add ? [change.add] : [])])];
+        return request<unknown>('note.tags', { id: noteId, tags: next, expectedUpdatedAt });
+      });
+      if (!current.current || result === null) return;
       setTags(normalizeTagsResult(result));
       setDraft('');
       setAdding(false);

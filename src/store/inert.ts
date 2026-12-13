@@ -18,6 +18,16 @@ const TRANSITION_GUARD_EVENTS = [
   'pointerdown', 'mousedown', 'click', 'dblclick', 'auxclick', 'submit', 'contextmenu',
 ] as const;
 
+const TRANSITION_INERT_SELECTOR = '.ax-toolbar, .ax-sidebar-host, .ax-sidebar-resizer, .ax-detail, .ax-inspector-host';
+
+function shouldRegionStayInert(element: HTMLElement): boolean {
+  if (element.hidden || element.getAttribute('aria-hidden') === 'true' || element.hasAttribute('data-closing')) return true;
+  if (!element.classList.contains('ax-inspector-host') && !element.classList.contains('ax-toolbar')) {
+    if (document.querySelector('.ax-inspector-drawer:not([data-closing])')) return true;
+  }
+  return false;
+}
+
 export function isWorkspaceInert(): boolean {
   if (typeof document === 'undefined' || !document.body) return false;
   return document.body.inert || document.body.dataset.workspaceBusy === 'true';
@@ -103,6 +113,13 @@ export function acquireWorkspaceTransitionInert(): () => void {
   if (!state) {
     const active = rememberFocus(body);
     if (active instanceof HTMLIFrameElement) active.blur();
+    const inerted: HTMLElement[] = [];
+    for (const region of document.querySelectorAll<HTMLElement>(TRANSITION_INERT_SELECTOR)) {
+      if (!region.inert) {
+        region.inert = true;
+        inerted.push(region);
+      }
+    }
     const guard = (event: Event) => {
       if (event.target instanceof Element && event.target.closest('.ax-rail-host, .ax-rail-menu')) return;
       event.preventDefault();
@@ -113,6 +130,9 @@ export function acquireWorkspaceTransitionInert(): () => void {
     state = {
       owners: 0,
       stopGuard: () => {
+        for (const region of inerted) {
+          if (region.isConnected && !shouldRegionStayInert(region)) region.inert = false;
+        }
         for (const type of TRANSITION_GUARD_EVENTS) window.removeEventListener(type, guard, true);
         delete body.dataset.workspaceBusy;
       },

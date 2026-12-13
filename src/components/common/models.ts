@@ -1,3 +1,4 @@
+import { getPlatform, primaryModifier } from '../../api/platform';
 import { isEnglishDocument } from './useLanguage';
 
 export type RecordValue = Record<string, unknown>;
@@ -80,19 +81,12 @@ export function dateLabel(value: unknown, detailed = false): string {
     ? { dateStyle: 'medium', timeStyle: 'short' } : { month: 'short', day: 'numeric' }).format(date) : '';
 }
 export function isMac(): boolean {
-  if (typeof document !== 'undefined' && document.documentElement.dataset.platform) {
-    return document.documentElement.dataset.platform === 'macos';
-  }
-  if (typeof navigator === 'undefined') return false;
-  const nav = navigator as Navigator & { userAgentData?: { platform?: string } };
-  const platform = nav.userAgentData?.platform || nav.platform || nav.userAgent;
-  return /mac|iphone|ipad|ipod/i.test(platform);
+  return getPlatform() === 'macos';
 }
 export function primaryKey(event: Pick<KeyboardEvent, 'metaKey' | 'ctrlKey'>): boolean {
-  return isMac() ? event.metaKey : event.ctrlKey;
+  return primaryModifier(event);
 }
 export const modifierLabel = (): string => isMac() ? '⌘' : 'Ctrl+';
 export function isTextInput(target: EventTarget | null): boolean {
   return target instanceof HTMLElement && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName));
 }
-export function titleOf(value: unknown, fallback = modelText('无标题', 'Untitled')): string { return text(record(value).title).trim() || fallback; }

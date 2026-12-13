@@ -32,7 +32,7 @@ button:disabled { cursor: default; opacity: .45; }
 .ax-dropdown {
   --ax-menu-accent: var(--ax-workspace-accent, #007aff);
   --ax-menu-selected: 6.5%;
-  position: fixed; z-index: 1100; box-sizing: border-box; padding: 6px;
+  position: fixed; z-index: var(--z-popover, 1500); box-sizing: border-box; padding: 6px;
   color: var(--ax-text, #1d1d1f); background: var(--menu-bg, var(--ax-editor-bg, #fff));
   border: 0; border-radius: 11px; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain;
   box-shadow: inset 0 0 0 .75px var(--menu-border, var(--ax-divider)), var(--menu-shadow);
@@ -74,7 +74,7 @@ button:disabled { cursor: default; opacity: .45; }
   .ax-dropdown { outline: 1px solid CanvasText; }
   .ax-dropdown .ax-menu-item:is(:focus-visible, :hover, [data-highlighted]) { outline: 2px solid Highlight; outline-offset: -2px; }
 }
-.ax-dialog-backdrop { position: fixed; inset: 0; z-index: 1000; display: flex; align-items: center; justify-content: center; background: rgba(0,0,0,.24); padding: 20px; }
+.ax-dialog-backdrop { position: fixed; inset: 0; z-index: var(--z-modal, 1350); display: flex; align-items: center; justify-content: center; background: rgba(0,0,0,.24); padding: 20px; }
 .ax-dialog { display: flex; flex-direction: column; width: min(440px, calc(100vw - 32px)); max-height: calc(100vh - 40px); border-radius: 14px; color: var(--ax-text, #1d1d1f); background: var(--ax-editor-bg, #fff); border: .5px solid var(--ax-divider, rgba(0,0,0,.09)); box-shadow: 0 14px 56px rgba(0,0,0,.22); outline: none; overflow: hidden; font-family: var(--ax-font-family, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif); }
 .ax-dialog-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 13px 16px; flex-shrink: 0; border-bottom: .5px solid var(--ax-divider, rgba(0,0,0,.09)); background: var(--ax-sidebar-bg, #f9f8f5); }
 .ax-dialog-header h2 { margin: 0; font-size: 14px; font-weight: 600; }
