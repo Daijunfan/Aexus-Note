@@ -6,6 +6,7 @@ import { flushSync } from 'react-dom';
 import { request, WorkspaceRequestError } from '../../api';
 import type { NoteVisibilityInvalidation } from '../../api';
 import { message, noteRecord } from '../common/models';
+import { isEnglishDocument } from '../common/useLanguage';
 import type { NoteRecord } from '../common/models';
 
 export type RecoverAccess = (id: string, credential: DraftRecoveryCredential) => Promise<void> | null;
@@ -20,7 +21,7 @@ function project(note: NoteRecord, draft?: Draft): NoteRecord {
   return draft && editable(note) && (!draft.protected || note.isLocked)
     ? { ...note, document: draft.document } : note;
 }
-const suspendedMessage = () => document.documentElement.lang.startsWith('en')
+const suspendedMessage = () => isEnglishDocument()
   ? 'Access changed. Your draft is still here. Unlock the note and retry the save.'
   : '访问权限已变化，草稿已保留。请解锁笔记后重试保存。';
 export function useNoteSession(id: string | null, revision: number, onSaved: () => void, active = true) {
@@ -106,6 +107,7 @@ export function useNoteSession(id: string | null, revision: number, onSaved: () 
     });
   }, []);
   const flush = useCallback((): Promise<boolean> => {
+    if (activeId.current) flushNoteEditorDrafts(activeId.current);
     if (timer.current) { clearTimeout(timer.current); timer.current = null; }
     if (drain.current) return drain.current;
     if (drafts.current.size === 0) return Promise.resolve(true);
@@ -122,10 +124,15 @@ export function useNoteSession(id: string | null, revision: number, onSaved: () 
         setSaveState('saving'); setSaveError(null); setSaveConflict(false);
         try {
           const expectedUpdatedAt = draft.expectedUpdatedAt;
-          if (expectedUpdatedAt === undefined || !Number.isFinite(expectedUpdatedAt)) throw new Error('缺少笔记版本信息，草稿已保留。请重新载入后继续。');
+          const english = isEnglishDocument();
+          if (expectedUpdatedAt === undefined || !Number.isFinite(expectedUpdatedAt)) {
+            throw new Error(english ? 'Missing note version metadata; your draft was kept. Reload to continue.' : '缺少笔记版本信息，草稿已保留。请重新载入后继续。');
+          }
           const saved = noteRecord(await request('note.update', { id: noteId, document: draft.document, expectedUpdatedAt }));
           if (storeEpoch.current !== workspace || visibilityEpoch.current !== visibility) return false;
-          if (saved.id !== noteId || typeof saved.updatedAt !== 'number' || !Number.isFinite(saved.updatedAt)) throw new Error('保存响应缺少有效版本，草稿已保留。');
+          if (saved.id !== noteId || typeof saved.updatedAt !== 'number' || !Number.isFinite(saved.updatedAt)) {
+            throw new Error(english ? 'The save response is missing a valid version; your draft was kept.' : '保存响应缺少有效版本，草稿已保留。');
+          }
           acknowledged.current.set(noteId, saved.updatedAt);
           if (editable(saved)) {
             rememberAckDoc(noteId, saved.updatedAt, draft.document);
@@ -328,7 +335,7 @@ export function useNoteSession(id: string | null, revision: number, onSaved: () 
       const saveAdvanced = (saveGeneration.current.get(id) ?? 0) !== savedAtStart;
       if (saveAdvanced && !needsReveal) { completedLoadKey.current = loadKey; setLoading(false); return; }
       const loaded = noteRecord(value);
-      if (loaded.id !== id) throw new Error('笔记响应与当前选择不一致。');
+      if (loaded.id !== id) throw new Error(isEnglishDocument() ? 'The note response did not match the current selection.' : '笔记响应与当前选择不一致。');
       const ack = acknowledged.current.get(id);
       if (saveAdvanced && editable(loaded) && ack !== undefined && (typeof loaded.updatedAt !== 'number' || loaded.updatedAt < ack)) {
         setReloadToken((next) => next + 1);
@@ -370,6 +377,7 @@ export function useNoteSession(id: string | null, revision: number, onSaved: () 
   }, [id, revision, reloadToken, active, applyLoadedNote]);
   useEffect(() => {
     const beforeUnload = (event: BeforeUnloadEvent) => {
+      if (activeId.current) flushNoteEditorDrafts(activeId.current);
       if (drafts.current.size === 0) return;
       event.preventDefault(); event.returnValue = ''; void flush();
     };
@@ -573,9 +581,10 @@ export function useNoteSession(id: string | null, revision: number, onSaved: () 
       const value = await request('note.get', { id: noteId });
       if (!sameDiscard()) return;
       const loaded = noteRecord(value);
-      if (loaded.id !== noteId) throw new Error('笔记响应与当前选择不一致。');
+      const english = isEnglishDocument();
+      if (loaded.id !== noteId) throw new Error(english ? 'The note response does not match the current selection.' : '笔记响应与当前选择不一致。');
       if (editable(loaded) && (typeof loaded.updatedAt !== 'number' || !Number.isFinite(loaded.updatedAt))) {
-        throw new Error('笔记响应缺少有效版本，草稿已保留。');
+        throw new Error(english ? 'The note response is missing a valid version; your draft was kept.' : '笔记响应缺少有效版本，草稿已保留。');
       }
       loadSequence.current = Math.max(loadSequence.current, requestSeq) + 1;
       completedLoadKey.current = null;
@@ -604,14 +613,15 @@ export function useNoteSession(id: string | null, revision: number, onSaved: () 
     }
   };
   const saveDraftAsNew = async (): Promise<string> => {
+    const english = isEnglishDocument();
     const current = noteRef.current;
-    if (!current || current.isLocked) throw new Error('锁定笔记不能复制为未加密笔记。');
+    if (!current || current.isLocked) throw new Error(english ? 'Locked notes cannot be saved as an unencrypted copy.' : '锁定笔记不能复制为未加密笔记。');
     const draft = drafts.current.get(current.id);
-    if (!draft) throw new Error('没有待保存的草稿。');
+    if (!draft) throw new Error(english ? 'No pending draft to save.' : '没有待保存的草稿。');
     if (draft.protected) throw new Error(suspendedMessage());
     const workspace = storeEpoch.current;
     const saved = noteRecord(await request('note.create', { document: draft.document, folderId: current.folderId }));
-    if (storeEpoch.current !== workspace) throw new Error('工作区已更换。');
+    if (storeEpoch.current !== workspace) throw new Error(english ? 'The workspace was replaced.' : '工作区已更换。');
     if (drafts.current.get(current.id)?.version === draft.version) { drafts.current.delete(current.id); failed.current.delete(current.id); setSaveConflict(false); }
     setSaveError(null); setSaveState(drafts.current.size ? 'pending' : 'saved'); savedCallback.current();
     return saved.id;

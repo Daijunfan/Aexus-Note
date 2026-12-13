@@ -19,33 +19,43 @@ export function usePreferences() {
   const load = useCallback(async () => {
     const token = ++generation.current;
     try {
-      if (work.current) await work.current;
-      if (!loadWork.current) {
-        const read = async () => {
-          let source = record(await request('settings.get'));
-          const migrationKey = 'aexus.typographyDefaultsMigration.v3';
-          if (!bootstrapped.current && source[migrationKey] !== true) {
-            const patch: Record<string, unknown> = { [migrationKey]: true };
-            if (typeof source.defaultFontSize === 'number' && (source.defaultFontSize === 18 || source.defaultFontSize <= 13) && !Object.hasOwn(pending.current, 'defaultFontSize')) patch.defaultFontSize = 15.5;
-            if (typeof source.zoomScale === 'number' && (source.zoomScale < .7 || source.zoomScale > 2) && !Object.hasOwn(pending.current, 'zoomScale')) patch.zoomScale = 1;
-            source = record(await request('settings.update', patch));
-          }
-          bootstrapped.current = true;
-          return preferences(source);
-        };
-        const task = read().finally(() => { if (loadWork.current === task) loadWork.current = null; });
-        loadWork.current = task;
+      if (work.current) await work.current.catch(() => undefined);
+      if (loadWork.current) await loadWork.current.catch(() => undefined);
+      if (token !== generation.current) return;
+      const read = async () => {
+        let source = record(await request('settings.get'));
+        const migrationKey = 'aexus.typographyDefaultsMigration.v3';
+        if (!bootstrapped.current && source[migrationKey] !== true) {
+          const patch: Record<string, unknown> = { [migrationKey]: true };
+          if (typeof source.defaultFontSize === 'number' && (source.defaultFontSize === 18 || source.defaultFontSize <= 13) && !Object.hasOwn(pending.current, 'defaultFontSize')) patch.defaultFontSize = 15.5;
+          if (typeof source.zoomScale === 'number' && (source.zoomScale < .7 || source.zoomScale > 2) && !Object.hasOwn(pending.current, 'zoomScale')) patch.zoomScale = 1;
+          source = record(await request('settings.update', patch));
+        }
+        bootstrapped.current = true;
+        return preferences(source);
+      };
+      const task = read().finally(() => { if (loadWork.current === task) loadWork.current = null; });
+      loadWork.current = task;
+      const settings = await task;
+      if (token === generation.current) {
+        current.current = preferences({ ...settings, ...pending.current });
+        setValue(current.current); setLoaded(true); setError(null);
       }
-      const settings = await loadWork.current;
-      if (token === generation.current) { current.current = { ...settings, ...pending.current }; setValue(current.current); setLoaded(true); setError(null); }
     } catch (failure) { if (token === generation.current) setError(message(failure)); }
   }, []);
   useEffect(() => {
     void load();
     const changed = () => { void load(); };
+    const replaced = () => {
+      pending.current = {};
+      bootstrapped.current = false;
+      loadWork.current = null;
+      setError(null);
+      void load();
+    };
     window.addEventListener('aexus:settings-changed', changed);
-    window.addEventListener('aexus:store-replaced', changed);
-    return () => { generation.current += 1; window.removeEventListener('aexus:settings-changed', changed); window.removeEventListener('aexus:store-replaced', changed); };
+    window.addEventListener('aexus:store-replaced', replaced);
+    return () => { generation.current += 1; window.removeEventListener('aexus:settings-changed', changed); window.removeEventListener('aexus:store-replaced', replaced); };
   }, [load]);
   const update = useCallback((changes: Record<string, unknown>): Promise<void> => {
     generation.current += 1;
@@ -54,7 +64,7 @@ export function usePreferences() {
     current.current = next; setValue(next); setError(null);
     if (work.current) return work.current;
     const save = async () => {
-      if (loadWork.current) await loadWork.current;
+      if (loadWork.current) await loadWork.current.catch(() => undefined);
       while (Object.keys(pending.current).length > 0) {
         const patch = pending.current; pending.current = {};
         try {
@@ -85,13 +95,15 @@ export function usePreferences() {
     })();
   }), [update]);
   useEffect(() => {
+    applyPlatform();
+    if (!loaded) return;
     const root = document.documentElement;
     root.style.colorScheme = applyTheme(value.appearance);
-    applyPlatform(); applyAccent(value.accentColorHex); applyTypography(value);
+    applyAccent(value.accentColorHex); applyTypography(value);
     const stop = watchSystemTheme((theme) => { root.style.colorScheme = theme; });
     root.style.setProperty('--ax-ui-scale', String(Math.max(.8, Math.min(1.5, value.zoomScale))));
     return stop;
-  }, [value.appearance, value.accentColorHex, value.zoomScale, value.defaultFontSize]);
+  }, [loaded, value.appearance, value.accentColorHex, value.zoomScale, value.defaultFontSize]);
   useEffect(() => {
     if (!loaded) return;
     const english = getInterfaceLanguage(value.language) === 'en';

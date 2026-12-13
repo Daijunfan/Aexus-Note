@@ -3,8 +3,7 @@ import { ChevronDown, ChevronRight, CircleEllipsis, FilePlus2, LayoutTemplate, L
 import { formatForDisplay } from '../common/formulaDisplay';
 import { useWorkspaceStore } from '../../store';
 import { workspaceApi } from './api';
-import { walkBlocks } from './blockTreeModel';
-import { object } from './domain';
+import type { PageTodoSummary } from './api';
 import type { BlockPage } from './domain';
 import { PageBadge } from './PageNavigation';
 import { MenuRow, Popover, t } from './ui';
@@ -57,17 +56,19 @@ export function PageLibraryRow({ icon, title, detail, onOpen }: {
 export function PagesHome({ pages, notes, onCreatePage, onCreateDatabase, busy, onOpenPage, onOpenNote, onDailyBrief, onTemplates, onToggleTodo, onError }: Props) {
   const history = useWorkspaceStore(state => state.navigationHistory);
   const [showsTasks, setShowsTasks] = useState(false);
-  const [todoPages, setTodoPages] = useState<BlockPage[] | null>(null);
+  const [todos, setTodos] = useState<PageTodoSummary[] | null>(null);
   const [saving, setSaving] = useState(false);
+  const revision = useWorkspaceStore(state => state.revision);
   useEffect(() => {
     if (!showsTasks) return;
     let current = true;
-    const candidates = pages.filter(page => Number(object(page.stats).todoTotal) > 0);
-    void Promise.all(candidates.map(page => workspaceApi.page(page.id))).then(result => {
-      if (current) setTodoPages(result.filter(page => !page.isDeleted && !page.isTemplate));
-    }).catch(error => { if (current) onError(error); });
+    void workspaceApi.pageTodos(12).then(rows => {
+      if (current) setTodos(rows);
+    }).catch(error => {
+      if (current) { setTodos(prev => prev ?? []); onError(error); }
+    });
     return () => { current = false; };
-  }, [pages, showsTasks, onError]);
+  }, [pages, revision, showsTasks, onError]);
 
   const recent = useMemo(() => {
     const pageById = new Map(pages.map(page => [page.id, page]));
@@ -77,11 +78,6 @@ export function PagesHome({ pages, notes, onCreatePage, onCreateDatabase, busy, 
     return [...recentPages, ...notes.map(note => ({ ...note, kind: 'note' as const, icon: 'note.text' }))]
       .sort(compareUpdated).slice(0, 8);
   }, [pages, notes, history]);
-  const todos = (todoPages ?? []).flatMap(page => walkBlocks(page.blocks).flatMap(block => {
-    if (block.type !== 'todo') return [];
-    const text = (block.text || block.richRuns.map(run => run.text).join('')).replace(/\s+/g, ' ').trim();
-    return text ? [{ pageId: page.id, id: block.id, text, checked: block.isChecked, updatedAt: page.updatedAt }] : [];
-  })).sort((a, b) => Number(a.checked) - Number(b.checked) || compareUpdated(a, b) || a.id.localeCompare(b.id));
   const now = new Date();
 
   return <main className="ax-pages-home ax-pages-overview">
@@ -111,13 +107,16 @@ export function PagesHome({ pages, notes, onCreatePage, onCreateDatabase, busy, 
       </section>
       {showsTasks && <section aria-label={t('页面待办', 'Page To-dos')}>
         <h2>{t('页面待办', 'Page To-dos')}</h2>
-        {todoPages === null ? <p role="status">{t('正在载入待办…', 'Loading to-dos…')}</p>
+        {todos === null ? <p role="status">{t('正在载入待办…', 'Loading to-dos…')}</p>
           : !todos.length ? <p>{t('暂无页面待办。', 'No page to-dos yet.')}</p>
-          : todos.slice(0, 12).map(todo => <div className={'ax-pages-todo-row' + (todo.checked ? ' is-checked' : '')} key={todo.pageId + ':' + todo.id}>
-            <button type="button" disabled={saving} aria-label={todo.checked ? t('标为未完成', 'Mark as Incomplete') : t('标为已完成', 'Mark as Completed')}
+          : todos.slice(0, 12).map(todo => <div className={'ax-pages-todo-row' + (todo.checked ? ' is-checked' : '')} key={todo.targetPageId + ':' + todo.id}>
+            <button type="button" disabled={saving || todo.locked}
+              title={todo.locked ? t('页面已锁定，无法更改待办', 'Page is locked') : undefined}
+              aria-label={todo.locked ? t('页面已锁定', 'Page is locked') : todo.checked ? t('标为未完成', 'Mark as Incomplete') : t('标为已完成', 'Mark as Completed')}
               onClick={() => {
+                if (todo.locked) return;
                 setSaving(true);
-                void onToggleTodo(todo.pageId, todo.id).catch(onError).finally(() => setSaving(false));
+                void onToggleTodo(todo.targetPageId, todo.id).catch(onError).finally(() => setSaving(false));
               }}>{todo.checked ? <SquareCheck size={15} /> : <Square size={15} />}</button>
             <button type="button" onClick={() => onOpenPage(todo.pageId)}>{todo.text}</button>
           </div>)}

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { emitTo } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
@@ -6,7 +7,7 @@ import { ArrowUpLeft, Copy, Ellipsis, FileDown, Link, ListChecks, LockKeyhole, P
 import { request } from '../../api';
 import { useNotePassword } from '../notes/useNotePassword';
 import { openNoteWindow, printNote } from '../../api/note-output';
-import { flushWorkspaceChanges, registerWorkspaceFlush, useWorkspaceStore, withWorkspaceWriteBarrier } from '../../store';
+import { flushWorkspaceChanges, isWorkspaceInert, registerWorkspaceFlush, useWorkspaceStore, withWorkspaceWriteBarrier } from '../../store';
 import { NotePane } from '../notes/NotePane';
 import { PasswordDialog } from '../notes/PasswordDialog';
 import { useNoteSession } from '../notes/useNoteSession';
@@ -18,10 +19,11 @@ import { documentCounts } from '../common/documentMetrics';
 import { exportNote, saveNotePdf } from '../common/files';
 import type { NoteExportFormat } from '../common/files';
 import { formatForDisplay } from '../common/formulaDisplay';
-import { dateLabel, isTextInput, message, modifierLabel, primaryKey, record, text } from '../common/models';
-import { useLanguage } from '../common/useLanguage';
+import { dateLabel, isMac, isTextInput, message, modifierLabel, primaryKey, record, text } from '../common/models';
+import { isEnglishDocument, useLanguage } from '../common/useLanguage';
 import { TEXT_COLORS } from '../editor/model';
-import type { EditorCommandName } from '../editor/types';
+import type { EditorCommandName, FormatAnchor } from '../editor/types';
+import { EDITOR_MENU_COMMANDS, SECONDARY_MAIN_COMMANDS } from './commandMaps';
 import { useIdleLock } from './useIdleLock';
 import { useNativeAuthentication } from './useNativeAuthentication';
 import { usePreferences } from './usePreferences';
@@ -33,22 +35,8 @@ import './detached-note.css';
 
 export interface DetachedNoteWindowProps { noteId: string }
 interface MainWindowRequest { id?: string; kind?: string; subId?: string; tag?: string; command?: string }
-const editorCommands: Record<string, EditorCommandName> = {
-  'edit.undo': 'undo', 'edit.redo': 'redo', 'edit.find': 'find', 'file.attach': 'attachment',
-  'format.title': 'title', 'format.heading': 'heading', 'format.subheading': 'subheading', 'format.body': 'body', 'format.monostyled': 'monostyled', 'format.quote': 'quote',
-  'format.checklist': 'checklist', 'format.bulletList': 'bullet', 'format.dashedList': 'dashed', 'format.numberedList': 'numbered',
-  'format.bold': 'bold', 'format.italic': 'italic', 'format.underline': 'underline', 'format.strikethrough': 'strike', 'format.inlineCode': 'inlineCode',
-  'format.increaseFontSize': 'fontIncrease', 'format.decreaseFontSize': 'fontDecrease', 'format.resetFontSize': 'fontReset', 'format.clearFormatting': 'clearFormatting',
-  'format.insertLink': 'link', 'format.table': 'table', 'format.sketch': 'sketch', 'format.audio': 'audio', 'format.latex': 'latex', 'format.divider': 'divider',
-  'format.checkAll': 'checkAll', 'format.uncheckAll': 'uncheckAll', 'format.deleteChecked': 'deleteChecked', 'format.indent': 'indent', 'format.outdent': 'outdent',
-  'format.moveLineUp': 'moveLineUp', 'format.moveLineDown': 'moveLineDown', 'format.collapseAll': 'collapseAll', 'format.expandAll': 'expandAll',
-};
-const mainCommands = [
-  'file.newNote', 'file.newPage', 'file.newQuickNote', 'file.newFolder', 'file.newSmartFolder', 'file.fromTemplate', 'file.quickOpen',
-  'file.import', 'file.importFolder', 'file.exportAll', 'file.backup', 'file.restore', 'app.settings', 'edit.searchNotes', 'edit.searchEverything',
-  'view.notes', 'view.pages', 'view.pad', 'view.map', 'view.tags', 'view.attachments', 'view.trash', 'view.sidebar', 'view.inspector', 'view.focus',
-  'view.list', 'view.gallery', 'window.quickNote', 'help.shortcuts', 'help.welcome', 'help.loadShowcase',
-] as const;
+const editorCommands = EDITOR_MENU_COMMANDS;
+const mainCommands = SECONDARY_MAIN_COMMANDS;
 
 /** An independent native scene: the route ID never follows the main workspace selection. */
 export function DetachedNoteWindow({ noteId }: DetachedNoteWindowProps) {
@@ -60,6 +48,7 @@ export function DetachedNoteWindow({ noteId }: DetachedNoteWindowProps) {
 
   const [discardDraft, setDiscardDraft] = useState(false), [deleting, setDeleting] = useState(false);
   const [showCreated, setShowCreated] = useState(false), [floating, setFloating] = useState(false);
+  const [formatOpen, setFormatOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const actionPending = useRef(false), mounted = useRef(true);
   const note = session.note, readable = !!note && (!note.isLocked || note.isUnlocked);
@@ -72,12 +61,15 @@ export function DetachedNoteWindow({ noteId }: DetachedNoteWindowProps) {
   });
   const notify = (value: string) => setNotice({ text: value, error: false });
   const beforeMutation = useCallback(async () => { await flushWorkspaceChanges(); }, []);
-  const flush = session.flush;
-  useEffect(() => registerWorkspaceFlush(async () => {
-    if (!await flush()) throw new Error(document.documentElement.lang.startsWith('en')
-      ? 'The note has unsaved changes. Resolve the save error before closing or continuing.'
-      : '笔记尚未保存。请先处理保存错误，再关闭窗口或继续操作。');
-  }), [flush]);
+  const { flush, hasPending } = session;
+  useEffect(() => registerWorkspaceFlush(() => {
+    if (!hasPending()) return;
+    return flush().then((ok) => {
+      if (!ok) throw new Error(isEnglishDocument()
+        ? 'The note has unsaved changes. Resolve the save error before closing or continuing.'
+        : '笔记尚未保存。请先处理保存错误，再关闭窗口或继续操作。');
+    });
+  }), [flush, hasPending]);
   useIdleLock(preferences.value.autoLockMinutes, onError);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   useEffect(() => {
@@ -120,9 +112,9 @@ export function DetachedNoteWindow({ noteId }: DetachedNoteWindowProps) {
     let live = true;
     const syncFloat = () => { void getCurrentWindow().isAlwaysOnTop().then(value => { if (live) setFloating(value); }).catch((failure: unknown) => { if (live) onError(message(failure)); }); };
     syncFloat(); window.addEventListener('focus', syncFloat);
-    // The native Window menu changes the level directly while this scene keeps focus.
-    const timer = window.setInterval(() => { if (document.visibilityState === 'visible' && document.hasFocus()) syncFloat(); }, 2000);
-    return () => { live = false; window.removeEventListener('focus', syncFloat); window.clearInterval(timer); };
+    // The native macOS Window menu can toggle window level while this scene keeps focus.
+    const timer = isMac() ? window.setInterval(() => { if (document.visibilityState === 'visible' && document.hasFocus()) syncFloat(); }, 2000) : null;
+    return () => { live = false; window.removeEventListener('focus', syncFloat); if (timer !== null) window.clearInterval(timer); };
   }, [onError]);
   const visibleNote = session.revalidatingMask ? null : note;
   const windowTitle = visibleNote ? (readable ? formatForDisplay(visibleNote.title) || t('无标题笔记', 'Untitled Note') : t('已锁定笔记', 'Locked Note')) : t('笔记', 'Note');
@@ -132,7 +124,7 @@ export function DetachedNoteWindow({ noteId }: DetachedNoteWindowProps) {
   }, [windowTitle, onError]);
   useEffect(() => {
     const keydown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.isComposing || event.repeat || !primaryKey(event) || event.altKey || event.shiftKey
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.repeat || isWorkspaceInert() || !primaryKey(event) || event.altKey || event.shiftKey
         || document.querySelector('[role="dialog"][aria-modal="true"]')) return;
       if (event.key.toLowerCase() === 's') {
         event.preventDefault(); void withWorkspaceWriteBarrier(() => undefined).catch((failure: unknown) => onError(message(failure)));
@@ -181,7 +173,6 @@ export function DetachedNoteWindow({ noteId }: DetachedNoteWindowProps) {
     'file.print': printCurrent, 'file.exportPdf': exportPdf, 'file.export': () => exportCurrent('markdown'),
     'file.exportText': () => exportCurrent('text'), 'file.exportHtml': () => exportCurrent('html'), 'file.exportRtf': () => exportCurrent('rtf'),
     'file.duplicate': duplicate, 'file.closeLocked': closeLockedNotes,
-    'file.delete': () => { if (!canEdit || isTextInput(document.activeElement)) return false; setDeleting(true); return true; },
     'edit.link': () => { if (isTextInput(document.activeElement) && window.getSelection()?.isCollapsed === false && command('link')) return true; return sendToMain({ command: 'edit.link' }); },
     'view.back': () => { if (document.activeElement instanceof HTMLElement && document.activeElement.closest('.ProseMirror') && command('outdent')) return true; return sendToMain({ command: 'view.back' }); },
     'view.forward': () => { if (document.activeElement instanceof HTMLElement && document.activeElement.closest('.ProseMirror') && command('indent')) return true; return sendToMain({ command: 'view.forward' }); },
@@ -189,7 +180,7 @@ export function DetachedNoteWindow({ noteId }: DetachedNoteWindowProps) {
     'view.language.system': () => preferences.update({ language: 'system' }), 'view.language.zhHans': () => preferences.update({ language: 'zhHans' }),
     'view.language.en': () => preferences.update({ language: 'en' }),
   };
-  for (const id of mainCommands) handlers[id] = () => sendToMain({ command: id });
+  for (const id of mainCommands) if (!(id in handlers)) handlers[id] = () => sendToMain({ command: id });
   for (const [id, name] of Object.entries(editorCommands)) handlers[id] = () => {
     const active = document.activeElement;
     if ((name === 'undo' || name === 'redo') && active instanceof HTMLElement && /^(INPUT|TEXTAREA)$/.test(active.tagName)) return document.execCommand(name);
@@ -222,8 +213,9 @@ export function DetachedNoteWindow({ noteId }: DetachedNoteWindowProps) {
   return <div className="ax-detached-note">
     <header className="ax-detached-toolbar" data-tauri-drag-region>
       <div className="ax-detached-formatting" role="toolbar" aria-label={t('文本格式', 'Text Formatting')}>
-        <IconButton label={t('文本格式', 'Format Text')} disabled={!canEdit || busy} preserveSelection onClick={() => command('format')}><span className="ax-detached-aa">Aa</span></IconButton>
-        <IconButton label={t('待办清单', 'Checklist') + ' (⇧' + modifier + 'L)'} disabled={!canEdit || busy} preserveSelection onClick={() => command('checklist')}><ListChecks size={15} /></IconButton>
+        <IconButton label={t('文本格式', 'Format Text')} disabled={!canEdit || busy} active={formatOpen} aria-haspopup="dialog" aria-expanded={formatOpen} preserveSelection
+          onClick={event => command('format', { element: event.currentTarget, onOpenChange: setFormatOpen } satisfies FormatAnchor)}><span className="ax-detached-aa">Aa</span></IconButton>
+        <IconButton label={t('待办清单', 'Checklist') + ' (' + (modifier === '⌘' ? '⇧⌘L' : 'Ctrl+Shift+L') + ')'} disabled={!canEdit || busy} preserveSelection onClick={() => command('checklist')}><ListChecks size={15} /></IconButton>
         <IconButton label={t('插入表格', 'Insert Table')} disabled={!canEdit || busy} preserveSelection onClick={() => command('table')}><Table2 size={15} /></IconButton>
         <IconButton label={t('插入手绘草图', 'Insert Inline Sketch')} disabled={!canEdit || busy} preserveSelection onClick={() => command('sketch')}><PenTool size={15} /></IconButton>
         <IconButton label={t('添加链接', 'Add Link')} disabled={!canEdit || busy} preserveSelection onClick={() => command('link')}><Link size={15} /></IconButton>
@@ -244,7 +236,10 @@ export function DetachedNoteWindow({ noteId }: DetachedNoteWindowProps) {
     {password && <PasswordDialog mode={password.mode} passwordHint={master.hint} onClose={() => setPassword(null)} onSubmit={submitPassword} />}
     {discardDraft && <ConfirmDialog title={t('重新载入已保存版本？', 'Reload the Saved Version?')} description={t('当前未保存的草稿会被后端最新版本替换。若要保留内容，请先保存为新笔记。', 'The unsaved draft will be replaced with the latest saved version. Save it as a new note first to keep your changes.')} confirmLabel={t('重新载入', 'Reload')} destructive onClose={() => setDiscardDraft(false)} onConfirm={session.discardDraft} />}
     {deleting && <ConfirmDialog title={t('移到最近删除？', 'Move to Recently Deleted?')} description={t('这篇笔记及其子页面将移到最近删除。', 'This note and its subpages will move to Recently Deleted.')} confirmLabel={t('移到最近删除', 'Move to Recently Deleted')} destructive onClose={() => setDeleting(false)} onConfirm={() => mutate('note.delete')} />}
-    {(notice || preferences.error) && <div className={'ax-detached-notice' + (notice?.error || preferences.error ? ' is-error' : '')} role={notice?.error || preferences.error ? 'alert' : 'status'}><span>{notice?.text ?? preferences.error}</span>{!notice && preferences.error ? <button type="button" onClick={() => { void preferences.reload(); }}>{t('重试', 'Retry')}</button> : <button type="button" aria-label={t('关闭', 'Dismiss')} onClick={() => setNotice(null)}><X size={14} /></button>}</div>}
+    {(notice || preferences.error) && (() => {
+      const isError = notice ? notice.error : !!preferences.error;
+      return createPortal(<div className={'ax-detached-notice' + (isError ? ' is-error' : '')} role={isError ? 'alert' : 'status'}><span>{notice?.text ?? preferences.error}</span>{!notice && preferences.error ? <button type="button" onClick={() => { void preferences.reload(); }}>{t('重试', 'Retry')}</button> : <button type="button" aria-label={t('关闭', 'Dismiss')} onClick={() => setNotice(null)}><X size={14} /></button>}</div>, document.body);
+    })()}
   </div>;
 }
 export default DetachedNoteWindow;

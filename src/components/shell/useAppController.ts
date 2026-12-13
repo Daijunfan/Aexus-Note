@@ -21,9 +21,11 @@ import { ensureQuickNote, useQuickNoteLauncher } from './useQuickNoteLauncher';
 import { useInitialNoteSelection } from './useInitialNoteSelection';
 import type { ShellCommand } from './useShellCommands';
 import type { EditorCommandName } from '../editor/types';
+import { EDITOR_MENU_COMMANDS } from './commandMaps';
 import { makeRichText, TEXT_COLORS } from '../editor/model';
 import { backupWorkspace, exportAllNotes, importNoteFiles, importNoteFolderSummary, importNotePath } from '../common/files';
 import { isTextInput, message, record, text } from '../common/models';
+import { isEnglishDocument } from '../common/useLanguage';
 import type { NoteActionTarget } from '../common/models';
 
 export interface CreationDestination { folderId?: string; parent?: { kind: 'notes' | 'notion'; id: string } | null; }
@@ -85,6 +87,7 @@ export function useAppController() {
   const destination = useRef<CreationDestination>({});
   const onError = useCallback((value: string) => setNotice({ text: value, error: true }), []);
   const notify = useCallback((value: string) => setNotice({ text: value, error: false }), []);
+  const dismissNotice = useCallback(() => setNotice(null), []);
   useEffect(() => {
     const onToast = (event: Event) => {
       const detail = (event as CustomEvent<{ message?: string; error?: boolean }>).detail;
@@ -100,7 +103,7 @@ export function useAppController() {
   }, [onError]);
   const openSettings = () => {
     if (!isTauri()) { setSettingsOpen(true); return; }
-    const title = document.documentElement.lang.startsWith('en') ? 'Settings' : '设置';
+    const title = isEnglishDocument() ? 'Settings' : '设置';
     return setSettingsImportFolder(destination.current.folderId).then(() => openSettingsWindow(title))
       .catch((failure: unknown) => onError(message(failure)));
   };
@@ -123,7 +126,10 @@ export function useAppController() {
   useEffect(() => registerWorkspaceFlush(() => {
     if (!hasPending()) return;
     return flush().then((ok) => {
-      if (!ok) throw new Error('笔记尚未保存。请修复保存错误后重试。');
+      if (!ok) {
+        const english = isEnglishDocument();
+        throw new Error(english ? 'Your note has not been saved yet. Resolve the save error and retry.' : '笔记尚未保存。请修复保存错误后重试。');
+      }
     });
   }), [flush, hasPending]);
   const beforeMutation = useCallback(async () => { await flushWorkspaceChanges(); }, []);
@@ -132,13 +138,14 @@ export function useAppController() {
     setVisibleNoteIds(undefined); setViewMode('list'); setCreationDestination({});
     setSearchFolderId(undefined); replaceFilter({}); setAttachmentQuery(''); setTemplatesOpen(false);
     storeGeneration.current += 1;
+    pendingSectionSwitch.current = null;
     initializedStudios.current.clear();
     setDeleting(null); setRestoreOpen(false); setPadActionNote(null); setMapActionNote(null);
   }, [setCreationDestination]);
   useInitialNoteSelection(retireReplacedWorkspace, onError);
   useEffect(() => {
     if (!notice) return;
-    const timer = setTimeout(() => setNotice(null), 2200); return () => clearTimeout(timer);
+    const timer = setTimeout(() => setNotice(null), notice.error ? 6000 : 2200); return () => clearTimeout(timer);
   }, [notice]);
   useEffect(() => {
     if (typeof preferences.value.sidebarWidth === 'number') state.setSidebarWidth(preferences.value.sidebarWidth);
@@ -162,6 +169,7 @@ export function useAppController() {
     if (pending.some(section => record(result[section]).created === true)) current.refresh();
   };
   const sectionIntent = useRef(0);
+  const pendingSectionSwitch = useRef<(() => boolean) | null>(null);
   const navigate = (nextSection: WorkspaceSection, id?: string | null, openEditor = false, context?: WorkspaceNavigationContext, canCommit?: () => boolean) => {
     const generation = storeGeneration.current;
     sectionIntent.current += 1;
@@ -187,7 +195,7 @@ export function useAppController() {
     const sameSection = () => useWorkspaceStore.getState().section === originSection;
     if (kind === 'none') { await navigate(originSection, null, false, undefined, () => sameSection() && useWorkspaceStore.getState().selectedId === originSelectedId); return; }
     const normalized = ({ note: 'notes', page: 'notion', blockPage: 'notion', workspaceDatabase: 'database', workspaceItem: 'item', drawioDiagram: 'drawio', canvas: 'drawio', topologyMap: 'map', topology: 'map' } as Record<string, string>)[kind] ?? kind;
-    if (normalized === 'mindMap' || normalized === 'mindmap' || normalized === 'mindMapNode') throw new Error(document.documentElement.lang.startsWith('en') ? 'The mind map feature has been removed.' : '思维导图功能已移除。');
+    if (normalized === 'mindMap' || normalized === 'mindmap' || normalized === 'mindMapNode') throw new Error(isEnglishDocument() ? 'The mind map feature has been removed.' : '思维导图功能已移除。');
     let targetId = id || null;
     if (normalized === 'database' && !targetId) {
       const databases = await request<Array<{ id: string; parentPageId?: string | null }>>('workspace.database.list');
@@ -201,7 +209,7 @@ export function useAppController() {
       const item = record(await request('workspace.item.get', { id }));
       if (storeGeneration.current !== generation) return;
       targetId = text(item.databaseId);
-      if (!targetId) throw new Error('数据库记录缺少所属数据库。');
+      if (!targetId) throw new Error(isEnglishDocument() ? 'The database item is missing its parent database.' : '数据库记录缺少所属数据库。');
     }
     const target: WorkspaceSection = ['notion', 'folder', 'database', 'item'].includes(normalized) ? 'pages'
       : normalized === 'drawio' || normalized === 'pad' ? 'pad' : normalized === 'map' ? 'map'
@@ -246,7 +254,7 @@ export function useAppController() {
     return () => generation === storeGeneration.current && intent === sectionIntent.current;
   }, []);
   const changeSection = (next: WorkspaceSection, options?: { canCommit?: () => boolean; onCommit?: () => void; intentGuard?: () => boolean }) => {
-    if (next === 'settings') { setSettingsOpen(true); return; }
+    if (next === 'settings') { void openSettings(); return; }
     if (next === 'templates') { setTemplatesOpen(true); return; }
     const generation = storeGeneration.current;
     const intentGuard = options?.intentGuard ?? (() => {
@@ -254,6 +262,7 @@ export function useAppController() {
       return () => generation === storeGeneration.current && intent === sectionIntent.current;
     })();
     if (!intentGuard()) return;
+    pendingSectionSwitch.current = intentGuard;
     const allowed = () => generation === storeGeneration.current
       && intentGuard()
       && options?.canCommit?.() !== false;
@@ -261,6 +270,7 @@ export function useAppController() {
       if (!allowed()) return;
       const commit = () => {
         if (!allowed()) return;
+        if (pendingSectionSwitch.current === intentGuard) pendingSectionSwitch.current = null;
         const current = useWorkspaceStore.getState();
         current.setSidebarVisible(true); current.setFocusMode(false); current.navigateTo(next);
         options?.onCommit?.();
@@ -269,11 +279,19 @@ export function useAppController() {
         return initializeStudios([next]).then(commit);
       }
       commit();
-    }).catch((failure: unknown) => { if (allowed()) onError(message(failure)); });
+    }).catch((failure: unknown) => { if (allowed()) onError(message(failure)); })
+      .finally(() => { if (pendingSectionSwitch.current === intentGuard) pendingSectionSwitch.current = null; });
   };
   const selectRail = (next: WorkspaceSection) => {
     const same = next === section || (next === 'notes' && section === 'pages');
-    if (same && !state.focusMode) toggleSidebar(); else changeSection(next);
+    if (same && !state.focusMode) {
+      if (pendingSectionSwitch.current?.()) {
+        sectionIntent.current += 1;
+        pendingSectionSwitch.current = null;
+        return;
+      }
+      toggleSidebar();
+    } else changeSection(next);
   };
   const create = async (kind: 'notes' | 'pages' | 'pad' | 'map') => {
     await withWorkspaceWriteBarrier(async () => {
@@ -285,7 +303,7 @@ export function useAppController() {
         entity = record(await request('canvas.create', { autoBindNewNodes: false, syncEdgesToNoteLinks: false }));
       } else entity = record(await request('topology.create', {}));
       const id = text(entity.id);
-      if (!id) throw new Error('创建响应缺少有效 ID。');
+      if (!id) throw new Error(isEnglishDocument() ? 'The creation response is missing a valid ID.' : '创建响应缺少有效 ID。');
       setViewMode('list'); useWorkspaceStore.getState().navigateTo(kind, id); state.refresh();
     });
   };
@@ -307,11 +325,11 @@ export function useAppController() {
     else openSearch();
   };
   const goBack = () => run(async () => { await withWorkspaceWriteBarrier(() => state.navigateBack()); });
-  const viewModeRef = useRef(viewMode);
-  viewModeRef.current = viewMode;
+  const preferredViewModeRef = useRef(preferredViewMode);
+  preferredViewModeRef.current = preferredViewMode;
   const exitFocusOrRun = (applySync: () => void) => {
     flushNoteEditorDrafts();
-    if (useWorkspaceStore.getState().focusMode && viewModeRef.current === 'gallery') {
+    if (useWorkspaceStore.getState().focusMode && preferredViewModeRef.current === 'gallery') {
       return withWorkspaceWriteBarrier(applySync);
     }
     applySync();
@@ -399,7 +417,7 @@ export function useAppController() {
     'file.import': async () => {
       try {
         const ids = await withWorkspaceWriteBarrier(importFiles);
-        if (ids.length) notify(document.documentElement.lang.startsWith('en')
+        if (ids.length) notify(isEnglishDocument()
           ? `Imported ${ids.length} note${ids.length === 1 ? '' : 's'}` : `已导入 ${ids.length} 篇笔记`);
       } finally { state.refresh(); }
     },
@@ -407,16 +425,16 @@ export function useAppController() {
       const summary = await withWorkspaceWriteBarrier(importFolder);
       if (summary) { state.refresh(); notify(summary); }
     },
-    'file.exportAll': async () => { await withWorkspaceWriteBarrier(async () => { if (await exportAllNotes()) notify(document.documentElement.lang.startsWith('en') ? 'Notes exported' : '笔记已导出'); }); },
+    'file.exportAll': async () => { await withWorkspaceWriteBarrier(async () => { if (await exportAllNotes()) notify(isEnglishDocument() ? 'Notes exported' : '笔记已导出'); }); },
     'file.export': () => exportActive('markdown'), 'file.exportText': () => exportActive('text'), 'file.exportHtml': () => exportActive('html'), 'file.exportRtf': () => exportActive('rtf'),
-    'file.backup': async () => { await withWorkspaceWriteBarrier(async () => { if (await backupWorkspace(false)) notify(document.documentElement.lang.startsWith('en') ? 'Backup created' : '备份已创建'); }); },
+    'file.backup': async () => { await withWorkspaceWriteBarrier(async () => { if (await backupWorkspace(false)) notify(isEnglishDocument() ? 'Backup created' : '备份已创建'); }); },
     'file.restore': () => { setRestoreOpen(true); },
     'file.print': noteActions.printCurrent,
     'file.exportPdf': noteActions.exportPdf,
     'file.openInWindow': async () => { if (!sceneActionNote) return false; await openWindow(sceneActionNote.id); },
     'view.list': () => changeView('list'), 'view.gallery': () => changeView('gallery'),
     'view.notes': () => changeSection('notes'), 'view.pages': () => changeSection('pages'), 'view.pad': () => changeSection('pad'), 'view.map': () => changeSection('map'),
-    'view.tags': () => changeSection('tags'), 'view.attachments': () => changeSection('attachments'), 'view.trash': () => changeSection('trash'),
+    'view.tags': () => changeSection('tags'), 'view.attachments': () => changeSection('attachments'), 'view.sidebarAttachments': () => changeSection('attachments'), 'view.trash': () => changeSection('trash'),
     'view.sidebar': () => exitFocusOrRun(() => { useWorkspaceStore.getState().toggleSidebar(); }),
     'view.inspector': () => {
       const currentSection = useWorkspaceStore.getState().section;
@@ -433,20 +451,15 @@ export function useAppController() {
     'help.loadShowcase': async () => { await withWorkspaceWriteBarrier(async () => { const result = record(await request('help.loadShowcase', { language: preferences.value.language, systemLocale: navigator.language })); const id = text(result.targetNoteId) || text(result.noteId) || text(result.id); if (id) { setViewMode('list'); state.navigateTo('notes', id); } state.refresh(); }); },
     'view.language.system': () => preferences.update({ language: 'system' }), 'view.language.zhHans': () => preferences.update({ language: 'zhHans' }), 'view.language.en': () => preferences.update({ language: 'en' }),
   };
-  const editorCommands: Record<string, EditorCommandName> = {
-    'edit.undo': 'undo', 'edit.redo': 'redo', 'edit.find': 'find', 'file.attach': 'attachment',
-    'format.title': 'title', 'format.heading': 'heading', 'format.subheading': 'subheading', 'format.body': 'body', 'format.monostyled': 'monostyled', 'format.quote': 'quote',
-    'format.checklist': 'checklist', 'format.bulletList': 'bullet', 'format.dashedList': 'dashed', 'format.numberedList': 'numbered',
-    'format.bold': 'bold', 'format.italic': 'italic', 'format.underline': 'underline', 'format.strikethrough': 'strike', 'format.inlineCode': 'inlineCode',
-    'format.increaseFontSize': 'fontIncrease', 'format.decreaseFontSize': 'fontDecrease', 'format.resetFontSize': 'fontReset', 'format.clearFormatting': 'clearFormatting',
-    'format.insertLink': 'link', 'format.table': 'table', 'format.sketch': 'sketch', 'format.audio': 'audio', 'format.latex': 'latex', 'format.divider': 'divider',
-    'format.checkAll': 'checkAll', 'format.uncheckAll': 'uncheckAll', 'format.deleteChecked': 'deleteChecked', 'format.indent': 'indent', 'format.outdent': 'outdent',
-    'format.moveLineUp': 'moveLineUp', 'format.moveLineDown': 'moveLineDown', 'format.collapseAll': 'collapseAll', 'format.expandAll': 'expandAll',
-  };
-  for (const [id, name] of Object.entries(editorCommands)) handlers[id] = () => {
+  for (const [id, name] of Object.entries(EDITOR_MENU_COMMANDS)) handlers[id] = () => {
     const active = document.activeElement;
-    if ((name === 'undo' || name === 'redo') && active instanceof HTMLElement && /^(INPUT|TEXTAREA)$/.test(active.tagName)) return document.execCommand(name);
-    return command(name);
+    if ((name === 'undo' || name === 'redo') && active instanceof HTMLElement && /^(INPUT|TEXTAREA)$/.test(active.tagName)) {
+      document.execCommand(name);
+      return true;
+    }
+    const handled = command(name);
+    if (!handled && (name === 'undo' || name === 'redo')) return true;
+    return handled;
   };
   for (const color of ['purple', 'pink', 'orange', 'mint', 'blue', 'none']) handlers['format.highlight.' + color] = () => command('highlight', color === 'none' ? null : color);
   for (const view of ['Table', 'Board', 'List']) handlers['format.database' + view] = () => command('database', view.toLowerCase());
@@ -464,7 +477,7 @@ export function useAppController() {
         const current = useWorkspaceStore.getState();
         const folderId = destination.current.folderId;
         if (/\.drawio$/i.test(path)) {
-          const english = document.documentElement.lang.startsWith('en');
+          const english = isEnglishDocument();
           const title = path.split(/[\\/]/).at(-1)?.slice(0, -7) || (english ? 'Imported Node Flow' : '导入的节点流图');
           const diagram = record(await request('canvas.import', {
             path, title, folderId, icon: 'square.and.arrow.down', accentHex: '#F08705',
@@ -494,12 +507,12 @@ export function useAppController() {
       }
     }),
   });
-  return { state, preferences, authentication, unlock, submitPassword, master, openMasterPassword, welcome, welcomeOpen, setWelcomeOpen, section, selectedId, sessionNoteId, notesActive, viewMode, setViewMode, session, notice, setNotice, onError, notify, run, navigate, onOpen, openEntity, openNote, openNoteFromNodeFlow, openAttachmentNote, reserveSectionIntent, changeSection, selectRail, create, command, mutateNote, duplicate, noteActions, exportActive, openWindow, beforeMutation,
+  return { state, preferences, authentication, unlock, submitPassword, master, openMasterPassword, welcome, welcomeOpen, setWelcomeOpen, section, selectedId, sessionNoteId, notesActive, viewMode, setViewMode, session, notice, setNotice, onError, notify, dismissNotice, run, navigate, onOpen, openEntity, openNote, openNoteFromNodeFlow, openAttachmentNote, reserveSectionIntent, changeSection, selectRail, create, command, mutateNote, duplicate, noteActions, exportActive, openWindow, beforeMutation,
     importFiles, importFolder, sceneActionNote, setPadActionNote, setMapActionNote,
     settingsOpen: !isTauri() && (settingsOpen || state.section === 'settings'), openSettings, closeSettings: () => { setSettingsOpen(false); closeModalSection(); },
     templatesOpen: templatesOpen || state.section === 'templates', openTemplates: () => setTemplatesOpen(true), closeTemplates: () => { setTemplatesOpen(false); closeModalSection(); },
     openSearch, toggleSearch, searchFolderId, goBack, toggleSidebar, toggleFocus, changeView, selectTag, shortcutsOpen, setShortcutsOpen, password, setPassword, deleting, setDeleting, filter, setFilter, visibleNoteIds, setVisibleNoteIds, restoreOpen, setRestoreOpen,
-    restoreBackup: async () => { await withWorkspaceWriteBarrier(async () => { if (await backupWorkspace(true)) notify('工作区已恢复'); }); },
+    restoreBackup: async () => { await withWorkspaceWriteBarrier(async () => { if (await backupWorkspace(true)) notify(isEnglishDocument() ? 'Workspace restored' : '工作区已恢复'); }); },
     getTemplateFolderId: async () => { const catalog = record(await request('catalog.snapshot', { projection: 'sidebar' })); const current = useWorkspaceStore.getState(); const folders = Array.isArray(catalog.folders) ? catalog.folders : []; const pageFolder = current.section === 'pages' && folders.some((folder) => text(record(folder).id) === current.selectedId) ? current.selectedId : null; return pageFolder || destination.current.folderId || text(catalog.defaultFolderId) || undefined; },
     setCreationDestination, attachmentQuery, setAttachmentQuery };
 }

@@ -157,6 +157,7 @@ pub(crate) async fn export_vector_pdf(
     state.insert(key.clone(), export_html(&request.svg_markup, width, height))?;
     let mut job = ExportJob { state, key: key.clone(), window: None };
     let (sender, receiver) = mpsc::channel::<Result<Vec<u8>, String>>();
+    let destroyed_sender = sender.clone();
     let started = AtomicBool::new(false);
     let allowed_url = url.clone();
     let page_url = url.clone();
@@ -187,6 +188,13 @@ pub(crate) async fn export_vector_pdf(
         })
         .build()
         .map_err(|error| format!("Could not create the hidden PDF renderer: {error}"))?;
+    #[cfg(not(target_os = "macos"))]
+    let _ = window.remove_menu();
+    window.on_window_event(move |event| {
+        if matches!(event, tauri::WindowEvent::Destroyed) {
+            let _ = destroyed_sender.send(Err("The hidden PDF renderer closed before export completed.".to_owned()));
+        }
+    });
     job.window = Some(window);
     let bytes = tauri::async_runtime::spawn_blocking(move || {
         receiver.recv_timeout(EXPORT_TIMEOUT)

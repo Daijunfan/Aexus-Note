@@ -113,8 +113,8 @@
 .ax-detached-save { margin-left: auto; flex: 0 0 auto; font-size: 10.5px; }
 .ax-detached-save:empty { display: none; }
 .ax-detached-notice {
-  position: absolute;
-  z-index: 70;
+  position: fixed;
+  z-index: 1700;
   left: 50%;
   bottom: 44px;
   transform: translateX(-50%);
@@ -129,12 +129,13 @@
   border: .5px solid var(--ax-divider, var(--divider, rgba(0, 0, 0, .09)));
   border-radius: 10px;
   box-shadow: 0 8px 26px rgba(0, 0, 0, .12);
-  background: var(--ax-editor-bg, var(--editor-bg, #fff));
+  background: var(--aexus-card, var(--ax-editor-bg, #fff));
   color: var(--ax-text, var(--text, #1d1d1f));
   font-size: 12px;
   line-height: 1.4;
 }
-.ax-detached-notice.is-error { color: var(--ax-danger, var(--danger, #c62828)); }
+.ax-detached-notice.is-error { color: #d53930; }
+[data-resolved-theme="dark"] .ax-detached-notice.is-error { color: #ff6961; }
 .ax-detached-notice > span { min-width: 0; overflow-wrap: anywhere; }
 .ax-detached-notice button { display: inline-flex; align-items: center; border: 0; padding: 2px; background: transparent; color: inherit; flex: 0 0 auto; cursor: pointer; }
 @media (max-width: 500px) {

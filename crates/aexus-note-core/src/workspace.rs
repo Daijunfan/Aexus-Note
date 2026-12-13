@@ -57,7 +57,7 @@ pub(crate) fn execute(conn: &Connection, operation: &str, payload: &Value) -> Re
         "workspace.item.complete" | "workspace.item.reorder" | "workspace.items.reorder" |
         "workspace.subtask.create" | "workspace.subtask.update" | "workspace.subtask.delete" |
         "workspace.item.subtask.add" | "workspace.item.subtask.check" | "workspace.item.subtask.rename" | "workspace.item.subtask.remove" |
-        "workspace.database.columns" | "workspace.database.properties" => mutations::execute(conn, operation, payload),
+        "workspace.database.columns" | "workspace.database.properties" | "workspace.column.delete" => mutations::execute(conn, operation, payload),
         "workspace.item.delete" => mutations::delete_item(conn, required(payload, "id")?),
         "workspace.config.get" => {
             let id=database_id(payload)?;store::database(conn,id)?;store::config(conn,id)

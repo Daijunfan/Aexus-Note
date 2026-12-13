@@ -252,6 +252,16 @@ pub(crate) fn on_window_event(window: &Window, event: &WindowEvent) {
     }
     match event {
         WindowEvent::CloseRequested { api, .. } => {
+            #[cfg(not(target_os = "macos"))]
+            if window.label() == "main" {
+                if !update(app, |state| state.exit_approved()).unwrap_or(false) {
+                    api.prevent_close();
+                    if !is_quit_pending(app) {
+                        app.exit(0);
+                    }
+                    return;
+                }
+            }
             match update(app, |state| state.close_window(window.label())) {
                 Ok(decision) => {
                     if decision.prevent {
@@ -280,6 +290,12 @@ pub(crate) fn on_window_event(window: &Window, event: &WindowEvent) {
                 Err(error) => eprintln!("Unable to release workspace close state: {error}"),
             }
             crate::menu::forget_editor(app, window.label());
+        }
+        WindowEvent::ThemeChanged(theme) if crate::menu::current_theme(app).is_none() => {
+            if let Some(webview) = app.get_webview_window(window.label()) {
+                let color = crate::menu::window_background_color_for(None, Some(*theme));
+                let _ = webview.set_background_color(Some(color));
+            }
         }
         WindowEvent::Focused(_) => crate::menu::refresh_focused_context(app),
         _ => {}

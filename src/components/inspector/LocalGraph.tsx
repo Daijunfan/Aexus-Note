@@ -29,7 +29,7 @@ export function LocalGraph({ noteId, title, color, relations, onOpenNote, label 
     </svg>
     {points.map((point) => <button key={point.id} type="button" aria-label={point.title} title={point.title}
       className={`ax-inspector-graph-node${point.center ? ' is-center' : ''}`}
-      style={{ left: `${point.x}%`, top: `${point.y}%`, '--node-color': point.center ? '#E5A900' : point.colorHex } as CSSProperties}
+      style={{ left: `${point.x}%`, top: `${point.y}%`, '--node-color': point.center ? 'var(--inspector-accent, #E5A900)' : point.colorHex } as CSSProperties}
       onClick={() => { if (!point.center) onOpenNote(point.id); }}>
       <span className="ax-inspector-graph-dot" /><span className="ax-inspector-graph-label">{point.title}</span>
     </button>)}

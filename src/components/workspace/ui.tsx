@@ -3,8 +3,9 @@ import type { CSSProperties, ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, ChevronDown, FileText, Search, Table2, X } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
+import { isEnglishDocument } from '../common/useLanguage';
 
-export function t(zh: string, en: string): string { return (document.documentElement.lang || navigator.language).toLowerCase().startsWith('zh') ? zh : en; }
+export function t(zh: string, en: string): string { return isEnglishDocument() ? en : zh; }
 export function errorText(error: unknown): string {
   if (error instanceof Error) return error.message;
   if (error && typeof error === 'object' && 'message' in error) return String(error.message);
@@ -19,6 +20,13 @@ function registerLayer(id: string, parent: string | null) {
   const child = layers.findIndex(value => value.parent === id);
   if (child < 0) layers.push({ id, parent }); else layers.splice(child, 0, { id, parent });
   return () => { const index = layers.findIndex(value => value.id === id); if (index >= 0) layers.splice(index, 1); };
+}
+const EXTERNAL_PICKER_SELECTOR = '.ax-color-picker-popover, .ax-date-popover, .ax-time-popover, .ax-date-menu-layer';
+function hasExternalPickerOpen(): boolean {
+  return !!document.querySelector(EXTERNAL_PICKER_SELECTOR);
+}
+function isInsideExternalPicker(target: EventTarget | null): boolean {
+  return target instanceof Element && !!target.closest(EXTERNAL_PICKER_SELECTOR);
 }
 function composing(event: KeyboardEvent) { return event.isComposing || event.keyCode === 229; }
 export function IconButton({ icon: Icon, label, onClick, disabled, active, className = '' }: {
@@ -57,21 +65,29 @@ export function Popover({ label, children, title, className = '', menuClassName 
         ? previous : { left, top, width: w, maxHeight, visibility: 'visible' });
     };
     place(); const resize = new ResizeObserver(place); resize.observe(menu.current);
-    window.addEventListener('scroll', place, true);
+    const onScroll = (event: Event) => {
+      if (event.target instanceof Node && menu.current?.contains(event.target)) return;
+      place();
+    };
+    window.addEventListener('scroll', onScroll, true);
     window.addEventListener('resize', place);
-    return () => { resize.disconnect(); window.removeEventListener('scroll', place, true); window.removeEventListener('resize', place); };
+    return () => { resize.disconnect(); window.removeEventListener('scroll', onScroll, true); window.removeEventListener('resize', place); };
   }, [open, width, align]);
   useEffect(() => {
     if (!open) return;
     const unregister = registerLayer(id, parent);
     const outside = (event: PointerEvent) => {
       if (topLayer() !== id) return;
+      if (hasExternalPickerOpen() || isInsideExternalPicker(event.target)) return;
       const target = event.target as Node;
       if (!menu.current?.contains(target) && !button.current?.contains(target)) close();
     };
     const keydown = (event: KeyboardEvent) => {
       if (topLayer() !== id || composing(event)) return;
-      if (event.key === 'Escape') { event.preventDefault(); event.stopImmediatePropagation(); close(); button.current?.focus({ preventScroll: true }); return; }
+      if (event.key === 'Escape') {
+        if (hasExternalPickerOpen()) return;
+        event.preventDefault(); event.stopImmediatePropagation(); close(); button.current?.focus({ preventScroll: true }); return;
+      }
       if (!menu.current?.contains(document.activeElement)) return;
       if ((event.target as Element)?.closest('input,textarea,[contenteditable="true"]')) return;
       if (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'Home' || event.key === 'End') {
@@ -146,7 +162,10 @@ export function Modal({ title, children, onClose, footer, className = '' }: {
     const previous = document.activeElement as HTMLElement | null, unregister = registerLayer(id, parent);
     const keydown = (event: KeyboardEvent) => {
       if (topLayer() !== id || composing(event)) return;
-      if (event.key === 'Escape') { event.preventDefault(); event.stopImmediatePropagation(); closeRef.current(); return; }
+      if (event.key === 'Escape') {
+        if (hasExternalPickerOpen()) return;
+        event.preventDefault(); event.stopImmediatePropagation(); closeRef.current(); return;
+      }
       if (event.key !== 'Tab' || !ref.current) return;
       const nodes = Array.from(ref.current.querySelectorAll<HTMLElement>('button:not([disabled]),input:not([disabled]),textarea,select,a[href],[tabindex="0"]')).filter(node => node.getClientRects().length);
       const first = nodes[0], last = nodes[nodes.length - 1];
@@ -154,11 +173,18 @@ export function Modal({ title, children, onClose, footer, className = '' }: {
       if (event.shiftKey && document.activeElement === first) { last.focus(); event.preventDefault(); }
       if (!event.shiftKey && document.activeElement === last) { first.focus(); event.preventDefault(); }
     };
-    document.addEventListener('keydown', keydown, true); ref.current?.querySelector<HTMLElement>('[autofocus],input,textarea,button')?.focus();
-    return () => { unregister(); document.removeEventListener('keydown', keydown, true); previous?.focus(); };
+    document.addEventListener('keydown', keydown, true);
+    if (!ref.current?.contains(document.activeElement)) {
+      const preferred = ref.current?.querySelector<HTMLElement>('[data-autofocus],[autofocus]')
+        ?? ref.current?.querySelector<HTMLElement>('.ax-modal-body input:not([disabled]),.ax-modal-body textarea:not([disabled]),.ax-modal-body select:not([disabled])')
+        ?? ref.current?.querySelector<HTMLElement>('.ax-modal-body button:not([disabled])')
+        ?? ref.current?.querySelector<HTMLElement>('button:not([disabled])');
+      preferred?.focus({ preventScroll: true });
+    }
+    return () => { unregister(); document.removeEventListener('keydown', keydown, true); if (previous?.isConnected) previous.focus({ preventScroll: true }); };
   }, [id, parent]);
   return createPortal(<LayerContext.Provider value={id}><div className="ax-workspace ax-modal-shade" onPointerDown={event => {
-    if (event.target === event.currentTarget && topLayer() === id) closeRef.current();
+    if (event.target === event.currentTarget && topLayer() === id && !hasExternalPickerOpen()) closeRef.current();
   }}><div ref={ref} className={`ax-modal ${className}`} role="dialog" aria-modal="true" aria-labelledby={id}>
     <header><h2 id={id}>{title}</h2><IconButton icon={X} label={t('关闭', 'Close')} onClick={onClose} /></header>
     <div className="ax-modal-body">{children}</div>{footer && <footer>{footer}</footer>}

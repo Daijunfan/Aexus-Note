@@ -1,7 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { CSSProperties, ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { FileText, LockKeyhole, Search, X } from 'lucide-react';
+import { FileText, Search, StickyNote, X } from 'lucide-react';
 import { errorMessage } from './types';
 import type { PadNoteSummary, Translate } from './types';
 
@@ -14,8 +14,8 @@ export function PadModal({ title, children, onClose, closeLabel = 'Close', accen
     return () => { if (previous instanceof HTMLElement && previous.isConnected) previous.focus({ preventScroll: true }); };
   }, []);
   return createPortal(<div className="pad-modal-backdrop" onPointerDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
-    <div ref={dialog} className="pad-modal" style={accentHex ? { '--pad-accent': accentHex, '--pad-accent-ink': accentHex } as CSSProperties : undefined} data-workspace-focus="dialog" role="dialog" aria-modal="true" aria-labelledby={id} onKeyDown={(event) => {
-      if (event.nativeEvent.isComposing) return;
+    <div ref={dialog} className="pad-modal" style={accentHex ? { '--pad-accent': accentHex } as CSSProperties : undefined} data-workspace-focus="dialog" role="dialog" aria-modal="true" aria-labelledby={id} onKeyDown={(event) => {
+      if (event.nativeEvent.isComposing || event.keyCode === 229) return;
       if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); onClose(); }
       if (event.key === 'Tab') {
         const items = Array.from(dialog.current?.querySelectorAll<HTMLElement>('button:not([disabled]), input:not([disabled]), textarea:not([disabled]), [tabindex="0"]') ?? []);
@@ -57,26 +57,32 @@ export function PadNotePicker({ catalogError, loading, notes, defaultTitle, t, o
   const needle = query.trim().toLocaleLowerCase();
   const matching = useMemo(() => needle ? notes.filter(note => note.title.toLocaleLowerCase().includes(needle)) : notes, [notes, needle]);
   const [limit, setLimit] = useState(noteBatch);
+  const picker = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLDivElement>(null);
   const search = useRef<HTMLInputElement>(null);
   const act = (action: () => Promise<void>) => { setBusy(true); setError(''); void action().then(onClose).catch((reason: unknown) => setError(errorMessage(reason))).finally(() => setBusy(false)); };
   return <PadModal title={t('绑定笔记', 'Bind a note')} closeLabel={t('关闭', 'Close')} accentHex={accentHex} onClose={() => { if (!busy) onClose(); }}>
-    <div className="pad-note-picker" onKeyDown={event => {
+    <div ref={picker} className="pad-note-picker" onKeyDown={event => {
       if (busy || event.nativeEvent.isComposing || event.keyCode === 229) return;
       const field = event.target === search.current;
-      if (field && event.key === 'Enter' && needle && matching.length) {
-        event.preventDefault(); act(() => onPick(matching[0])); return;
+      if (field && event.key === 'Enter' && needle) {
+        event.preventDefault();
+        if (matching.length) act(() => onPick(matching[0]));
+        else if (!loading && !catalogError) act(() => onCreate(title, false));
+        return;
       }
       if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
-      const buttons = list.current?.querySelectorAll('button');
+      const buttons = picker.current?.querySelectorAll<HTMLButtonElement>('.pad-picker-list button:not(:disabled), .pad-picker-action:not(:disabled)');
       if (!buttons?.length) return;
       const index = Array.from(buttons).findIndex(button => button === event.target);
       if (!field && index < 0) return;
       event.preventDefault();
-      const next = Math.min(buttons.length - 1, index + (event.key === 'ArrowDown' ? 1 : -1));
-      (buttons[next] ?? search.current)?.focus();
+      if (field && event.key === 'ArrowUp') return;
+      const next = field ? 0 : index + (event.key === 'ArrowDown' ? 1 : -1);
+      if (next < 0) search.current?.focus();
+      else buttons[Math.min(buttons.length - 1, next)]?.focus();
     }}>
-      <label className="pad-search-field"><Search size={14}/><input ref={search} value={query} placeholder={t('搜索笔记或输入新标题', 'Search notes or enter a title')} aria-label={t('搜索笔记', 'Search notes')} onChange={(event) => { setQuery(event.target.value); setLimit(noteBatch); }}/></label>
+      <label className="pad-search-field"><Search size={14}/><input ref={search} disabled={busy} value={query} placeholder={t('搜索笔记或输入新标题', 'Search notes or enter a title')} aria-label={t('搜索笔记', 'Search notes')} onChange={(event) => { setQuery(event.target.value); setLimit(noteBatch); }}/></label>
       <div ref={list} key={needle} className="pad-picker-list" aria-busy={loading} onScroll={event => {
         const el = event.currentTarget;
         if (limit < matching.length && el.scrollHeight - el.scrollTop - el.clientHeight < 100) setLimit(limit + noteBatch);
@@ -87,7 +93,7 @@ export function PadNotePicker({ catalogError, loading, notes, defaultTitle, t, o
           ? t('正在读取笔记…', 'Loading notes…') : t('没有匹配的笔记', 'No matching notes')}</p>}
       </div>
       <button type="button" className="pad-picker-action" disabled={busy} onClick={() => act(() => onCreate(title, false))}><FileText size={14}/><span>{t(`在 Notes 中新建「${title}」`, `Create in Notes · ${title}`)}</span></button>
-      <button type="button" className="pad-picker-action" disabled={busy} onClick={() => act(() => onCreate(title, true))}><LockKeyhole size={14}/><span>{t(`仅在 Pad 中新建「${title}」`, `Create in Pad only · ${title}`)}</span></button>
+      <button type="button" className="pad-picker-action" disabled={busy} onClick={() => act(() => onCreate(title, true))}><StickyNote size={14}/><span>{t(`仅在 Pad 中新建「${title}」`, `Create in Pad only · ${title}`)}</span></button>
       {error && <p className="pad-inline-error" role="alert">{error}</p>}
     </div>
   </PadModal>;

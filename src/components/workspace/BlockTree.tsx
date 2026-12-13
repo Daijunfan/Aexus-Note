@@ -12,6 +12,7 @@ import type { BlockContext } from './BlockEmbeds';
 import { RichBlockInput } from './RichBlockInput';
 import type { BlockFocusTarget, BlockTextSelection } from './RichBlockInput';
 import { IconButton, MenuRow, Popover, t } from './ui';
+import { useLanguage } from '../common/useLanguage';
 
 const calloutTones = [
   ['blue', '#007AFF'], ['green', '#34C759'], ['yellow', '#E5A900'], ['orange', '#FF9500'],
@@ -33,6 +34,7 @@ interface RowProps {
   isFocused: boolean; rowFocusTarget?: BlockFocusTarget;
   nestedFocusedId: string | null; nestedFocusTarget?: BlockFocusTarget;
   addedForCommand: boolean; setCommandBlock: (id: string | null) => void;
+  lang: string;
 }
 function containsBlock(block: PageBlock, targetId: string | null): boolean {
   if (!targetId) return false;
@@ -97,12 +99,20 @@ const BlockRow = memo(function BlockRow(props: RowProps) {
         for (const column of initial.columns) column.widthRatio = 1 / 3;
       }
       // Keep the row identity on the container. A menu conversion wraps
-      // the original block, while a slash command consumes the typed query.
+      // the original block, while a slash command consumes the typed query
+      // and transfers any nested children into the first column/container.
       const contents = type === 'columnList' ? initial.columns[0].blocks : initial.children;
-      if (!action) contents[0] = { ...block, id: newId(), indentLevel: 0 };
+      if (!action) {
+        contents[0] = { ...block, id: newId(), indentLevel: 0 };
+      } else if (block.children.length > 0) {
+        const preserved = block.children.map(child => ({ ...child, indentLevel: 0 }));
+        if (type === 'columnList') initial.columns[0].blocks = preserved;
+        else initial.children = preserved;
+      }
+      const focusFirst = (type === 'columnList' ? initial.columns[0].blocks : initial.children)[0];
       dismiss();
       update({ ...initial, id: block.id, indentLevel: block.indentLevel });
-      onFocus(contents[0].id, 'end');
+      onFocus(focusFirst.id, 'end');
       return;
     }
     const hoistChildren = block.type === 'columnList' ? block.columns.flatMap(col => col.blocks)
@@ -180,7 +190,7 @@ const BlockRow = memo(function BlockRow(props: RowProps) {
   const swatch = calloutTones.find(([tone]) => tone === calloutTone)?.[1]
     ?? (calloutTone === 'pink' ? '#FF2D55' : '#A27452');
   const embed = { block, update, context, focused: isFocused, onRemove: remove, readOnly, unwrap: (children: PageBlock[]) => onChange(treeRef.current.blocks.flatMap(value => value.id === block.id ? children : [value])) };
-  const rich = <RichBlockInput key={commandRevision} block={block} readOnly={readOnly} focused={isFocused} focusTarget={rowFocusTarget}
+  const rich = <RichBlockInput key={commandRevision} block={block} readOnly={readOnly} focused={isFocused} focusTarget={rowFocusTarget} beforeFlush={context.beforeFlush}
     onChange={(text, richRuns, beforeSelection, textGroup) => update({ ...block, text, richRuns }, beforeSelection, block.id, textGroup)}
     onSelectionChange={sel => treeRef.current.onSelectionChange?.(block.id, sel)}
     onMarkdownConvert={(match, remainingText, remainingRuns, beforeSelection) => {
@@ -265,15 +275,16 @@ const BlockRow = memo(function BlockRow(props: RowProps) {
             <MenuRow icon={IndentIncrease} onClick={() => { indent(1); close(); }}>{t('增加缩进', 'Indent')}</MenuRow>
             <MenuRow icon={IndentDecrease} disabled={block.indentLevel === 0} onClick={() => { indent(-1); close(); }}>{t('减少缩进', 'Outdent')}</MenuRow>
             <div className="ax-menu-divider" /><div className="ax-menu-heading"><Palette size={12} />{t('背景颜色', 'Background Color')}</div>
-            <div className="ax-swatch-row">{blockTones.map(([tone, zh, en, color]) => <button key={tone} className={block.colorTone === tone ? 'is-selected' : undefined} title={t(zh, en)} aria-label={t(zh, en)}
-              style={{ background: color }} onClick={() => update({ ...block, colorTone: tone })}>{block.colorTone === tone && <Check size={11} />}</button>)}</div>
-            <div className="ax-menu-heading">{t('文字颜色', 'Text Color')}</div><div className="ax-swatch-row">{blockTones.map(([tone, zh, en, color]) => <button key={tone}
-              className={block.textColorTone === tone ? 'is-selected' : undefined} title={t(zh, en)} aria-label={t(zh, en)} style={{ background: color }} onClick={() => update({ ...block, textColorTone: tone })}>{block.textColorTone === tone ? <Check size={11} /> : 'A'}</button>)}</div>
+            <div className="ax-swatch-row">{blockTones.map(([tone, zh, en, bgColor]) => <button key={tone} className={block.colorTone === tone ? 'is-selected' : undefined} title={t(zh, en)} aria-label={t(zh, en)}
+              style={{ background: bgColor }} onClick={() => update({ ...block, colorTone: tone })}>{block.colorTone === tone && <Check size={11} />}</button>)}</div>
+            <div className="ax-menu-heading">{t('文字颜色', 'Text Color')}</div><div className="ax-swatch-row">{blockTones.map(([tone, zh, en, , inkColor]) => <button key={tone}
+              className={'ax-ink-swatch' + (block.textColorTone === tone ? ' is-selected' : '')} title={t(zh, en)} aria-label={t(zh, en)}
+              style={{ color: inkColor }} onClick={() => update({ ...block, textColorTone: tone })}>{block.textColorTone === tone ? <Check size={11} /> : 'A'}</button>)}</div>
             <MenuRow icon={Trash2} danger onClick={() => { remove(); close(); }}>{t('删除块', 'Delete Block')}</MenuRow>
           </>}</Popover></div></div>}
     <fieldset className="ax-block-content" disabled={readOnly && block.type !== 'inlineDatabase'
-      && block.type !== 'tableOfContents' && block.type !== 'columnList' && block.type !== 'toggle'
-      && !(block.type === 'subpageLink' && block.targetPageId)}>
+      && block.type !== 'codeBlock' && block.type !== 'tableOfContents' && block.type !== 'columnList'
+      && block.type !== 'toggle' && block.type !== 'syncedBlock' && !(block.type === 'subpageLink' && block.targetPageId)}>
       {block.type === 'divider' ? <hr /> : block.type === 'codeBlock' ? <CodeBlock {...embed} focusTarget={rowFocusTarget}
         onFocus={() => onFocus(block.id)} onSelect={sel => treeRef.current.onSelectionChange?.(block.id, sel)}
         onEdit={(text, selection, group) => update({ ...block, text, richRuns: [] }, selection, block.id, group)} /> : block.type === 'equation' ? <EquationBlock {...embed} />
@@ -332,8 +343,10 @@ const BlockRow = memo(function BlockRow(props: RowProps) {
   && ((textTypes.includes(next.block.type) && next.block.type !== 'toggle')
     || (prev.context.pages === next.context.pages && prev.context.databases === next.context.databases))
   && prev.context.revealBlockId === next.context.revealBlockId
+  && prev.lang === next.lang
 ));
 export function BlockTree(props: TreeProps) {
+  const lang = useLanguage()('zh', 'en');
   const [commandBlock, setCommandBlock] = useState<string | null>(null);
   const treeRef = useRef(props);
   treeRef.current = props;
@@ -348,7 +361,7 @@ export function BlockTree(props: TreeProps) {
     const nestedFocusedId = !isFocused && hasNested && containsBlock(block, props.focusedId) ? props.focusedId : null;
     const nestedFocusTarget = nestedFocusedId && props.focusTarget?.blockId === nestedFocusedId ? props.focusTarget : undefined;
     return <BlockRow key={block.id} treeRef={treeRef} block={block} index={index} number={runningNumber || 1}
-      blockCount={props.blocks.length} context={props.context} depth={depth} readOnly={readOnly}
+      blockCount={props.blocks.length} context={props.context} depth={depth} readOnly={readOnly} lang={lang}
       isFocused={isFocused} rowFocusTarget={props.focusTarget?.blockId === block.id ? props.focusTarget : undefined}
       nestedFocusedId={nestedFocusedId} nestedFocusTarget={nestedFocusTarget}
       addedForCommand={commandBlock === block.id} setCommandBlock={setCommandBlock} />;

@@ -52,7 +52,7 @@ export type EditorCommandName =
   | "checklist" | "bullet" | "dashed" | "numbered" | "indent" | "outdent"
   | "table" | "link" | "divider" | "latex" | "sketch" | "audio" | "attachment"
   | "database" | "drawioDiagram" | "find" | "undo" | "redo" | "focus"
-  | "highlight" | "textColor" | "clearFormatting" | "alignLeft" | "alignCenter" | "alignRight"
+  | "highlight" | "textColor" | "textColorPreview" | "clearFormatting" | "alignLeft" | "alignCenter" | "alignRight"
   | "fontIncrease" | "fontDecrease" | "fontReset" | "checkAll" | "uncheckAll" | "deleteChecked"
   | "collapseAll" | "expandAll" | "moveLineUp" | "moveLineDown" | "task" | "format";
 export interface EditorCommandDetail {

@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react';
+import { EDITOR_TEXT_COLORS } from '../../styles/colors';
 
 export type SmartColorPaletteKind = 'textColor' | 'highlight';
 
@@ -17,18 +18,32 @@ const MAX_VISIBLE = 10;
 const MAX_STORED = 24;
 const STORAGE_PREFIX = 'aexus.smartColorPalette.v1';
 
-export const DEFAULT_TEXT_SWATCHES: readonly SmartColorSwatch[] = [
-  { hex: '#E53935', name: 'Crimson Red', nameZh: '绯红', isPinned: false, manualOrder: null, useCount: 0, lastUsedAt: null, isCustom: false },
-  { hex: '#F4511E', name: 'Coral Orange', nameZh: '珊瑚橙', isPinned: false, manualOrder: null, useCount: 0, lastUsedAt: null, isCustom: false },
-  { hex: '#D97706', name: 'Amber Gold', nameZh: '琥珀金', isPinned: false, manualOrder: null, useCount: 0, lastUsedAt: null, isCustom: false },
-  { hex: '#16A34A', name: 'Emerald Green', nameZh: '翠绿', isPinned: false, manualOrder: null, useCount: 0, lastUsedAt: null, isCustom: false },
-  { hex: '#0D9488', name: 'Teal', nameZh: '青碧', isPinned: false, manualOrder: null, useCount: 0, lastUsedAt: null, isCustom: false },
-  { hex: '#2563EB', name: 'Cobalt Blue', nameZh: '钴蓝', isPinned: false, manualOrder: null, useCount: 0, lastUsedAt: null, isCustom: false },
-  { hex: '#4F46E5', name: 'Indigo', nameZh: '靛蓝', isPinned: false, manualOrder: null, useCount: 0, lastUsedAt: null, isCustom: false },
-  { hex: '#9333EA', name: 'Royal Purple', nameZh: '绛紫', isPinned: false, manualOrder: null, useCount: 0, lastUsedAt: null, isCustom: false },
-  { hex: '#E11D48', name: 'Rose Pink', nameZh: '玫瑰粉', isPinned: false, manualOrder: null, useCount: 0, lastUsedAt: null, isCustom: false },
-  { hex: '#52525B', name: 'Graphite', nameZh: '石墨灰', isPinned: false, manualOrder: null, useCount: 0, lastUsedAt: null, isCustom: false },
-];
+const TEXT_SWATCH_ORDER = ['crimson', 'coral', 'amber', 'emerald', 'teal', 'cobalt', 'indigo', 'purple', 'rose', 'graphite'] as const;
+
+const LEGACY_TEXT_HEX_MIGRATION: Readonly<Record<string, string>> = {
+  '#E53935': '#DC2626',
+  '#F4511E': '#C2410C',
+  '#EA580C': '#C2410C',
+  '#D97706': '#B45309',
+  '#16A34A': '#047857',
+  '#0D9488': '#0F766E',
+  '#9333EA': '#7C3AED',
+  '#52525B': '#4B5563',
+};
+
+export const DEFAULT_TEXT_SWATCHES: readonly SmartColorSwatch[] = TEXT_SWATCH_ORDER
+  .map(id => EDITOR_TEXT_COLORS.find(preset => preset.id === id))
+  .filter((preset): preset is (typeof EDITOR_TEXT_COLORS)[number] & { lightHex: string } => Boolean(preset?.lightHex))
+  .map(preset => ({
+    hex: preset.lightHex,
+    name: preset.name,
+    nameZh: preset.nameZh,
+    isPinned: false,
+    manualOrder: null,
+    useCount: 0,
+    lastUsedAt: null,
+    isCustom: false,
+  }));
 
 export const DEFAULT_HIGHLIGHT_SWATCHES: readonly SmartColorSwatch[] = [
   { hex: '#FEF08A', name: 'Yellow', nameZh: '黄色', isPinned: false, manualOrder: null, useCount: 0, lastUsedAt: null, isCustom: false },
@@ -109,7 +124,11 @@ function loadList(kind: SmartColorPaletteKind): SmartColorSwatch[] {
     for (const entry of parsed) {
       if (!entry || typeof entry !== 'object') continue;
       const obj = entry as Record<string, unknown>;
-      const hex = normalizeHexColor(typeof obj.hex === 'string' ? obj.hex : null);
+      const rawHex = normalizeHexColor(typeof obj.hex === 'string' ? obj.hex : null);
+      const isCustom = obj.isCustom === true;
+      const hex = rawHex && kind === 'textColor' && !isCustom
+        ? (LEGACY_TEXT_HEX_MIGRATION[rawHex] ?? rawHex)
+        : rawHex;
       if (!hex || seen.has(hex)) continue;
       seen.add(hex);
       loaded.push({
@@ -120,7 +139,7 @@ function loadList(kind: SmartColorPaletteKind): SmartColorSwatch[] {
         manualOrder: typeof obj.manualOrder === 'number' && Number.isFinite(obj.manualOrder) ? obj.manualOrder : null,
         useCount: typeof obj.useCount === 'number' && Number.isFinite(obj.useCount) ? obj.useCount : 0,
         lastUsedAt: typeof obj.lastUsedAt === 'number' && Number.isFinite(obj.lastUsedAt) ? obj.lastUsedAt : null,
-        isCustom: obj.isCustom === true,
+        isCustom,
       });
     }
     return loaded.length > 0 ? loaded : defaults;

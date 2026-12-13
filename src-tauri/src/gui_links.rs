@@ -24,23 +24,30 @@ fn file_target(path: &Path) -> Option<OpenTarget> {
     Some(OpenTarget::File { path: path.to_str()?.to_owned() })
 }
 
-fn open_target(value: &str) -> Option<OpenTarget> {
+fn open_target_with_cwd(value: &str, cwd: Option<&Path>) -> Option<OpenTarget> {
     let path = Path::new(value);
     if path.is_absolute() {
         return file_target(path);
     }
-    let url = Url::parse(value).ok()?;
-    match url.scheme() {
-        "file" => file_target(&url.to_file_path().ok()?),
-        "aexus-cross" | "aexus-notes" | "aexus" if url.host_str().is_some() => {
-            Some(OpenTarget::Link(url.into()))
-        }
-        _ => None,
+    if let Ok(url) = Url::parse(value) {
+        return match url.scheme() {
+            "file" => file_target(&url.to_file_path().ok()?),
+            "aexus-cross" | "aexus-notes" | "aexus" if url.host_str().is_some() => {
+                Some(OpenTarget::Link(url.into()))
+            }
+            _ => None,
+        };
     }
+    if !value.is_empty() && !value.starts_with('-') {
+        if let Some(base) = cwd {
+            return file_target(&base.join(path));
+        }
+    }
+    None
 }
 
-pub(crate) fn accept(app: &AppHandle, value: &str) {
-    let Some(target) = open_target(value) else { return };
+fn accept_with_cwd(app: &AppHandle, value: &str, cwd: Option<&Path>) -> bool {
+    let Some(target) = open_target_with_cwd(value, cwd) else { return false };
     if let Ok(mut pending) = app.state::<Pending>().0.lock() {
         pending.push(target);
     }
@@ -48,17 +55,27 @@ pub(crate) fn accept(app: &AppHandle, value: &str) {
     if let Err(error) = app.emit_to("main", "aexus://gui-open-pending", ()) {
         eprintln!("Unable to notify the workspace of an external link: {error}");
     }
+    true
+}
+
+pub(crate) fn accept(app: &AppHandle, value: &str) {
+    let _ = accept_with_cwd(app, value, std::env::current_dir().ok().as_deref());
 }
 
 #[cfg(target_os = "windows")]
-pub(crate) fn forwarded(app: &AppHandle, args: Vec<String>, _: String) {
-    if args.len() > 1 {
-        for target in args.iter().skip(1) {
-            accept(app, target);
+pub(crate) fn forwarded(app: &AppHandle, args: Vec<String>, cwd: String) {
+    let base = (!cwd.is_empty()).then(|| Path::new(&cwd));
+    let mut handled = false;
+    for target in args.iter().skip(1) {
+        if accept_with_cwd(app, target, base) {
+            handled = true;
         }
-    } else if let Some(window) = app.get_webview_window("main") {
-        if let Err(error) = show_main_workspace(window) {
-            eprintln!("Unable to focus the workspace: {error}");
+    }
+    if !handled {
+        if let Some(window) = app.get_webview_window("main") {
+            if let Err(error) = show_main_workspace(window) {
+                eprintln!("Unable to focus the workspace: {error}");
+            }
         }
     }
 }
@@ -96,20 +113,22 @@ mod tests {
         for name in ["测试图.DRAWIO", "A note.md", "A note.markdown", "Note.txt", "Rich Note.rtf"] {
             let path = fixture.path().join(name);
             std::fs::File::create(&path).unwrap();
-            assert!(matches!(open_target(path.to_str().unwrap()), Some(OpenTarget::File { .. })));
+            assert!(matches!(open_target_with_cwd(path.to_str().unwrap(), None), Some(OpenTarget::File { .. })));
+            assert!(matches!(open_target_with_cwd(name, Some(fixture.path())), Some(OpenTarget::File { .. })));
             let url = Url::from_file_path(&path).unwrap();
-            let Some(OpenTarget::File { path: received }) = open_target(url.as_str()) else {
+            let Some(OpenTarget::File { path: received }) = open_target_with_cwd(url.as_str(), None) else {
                 panic!("Associated file URL did not open: {url}");
             };
             assert_eq!(Path::new(&received), path);
         }
         let unsupported = fixture.path().join("foreign.html");
         std::fs::File::create(&unsupported).unwrap();
-        assert!(open_target(unsupported.to_str().unwrap()).is_none());
+        assert!(open_target_with_cwd(unsupported.to_str().unwrap(), None).is_none());
         let folder = fixture.path().join("not-a-file.md");
         std::fs::create_dir(&folder).unwrap();
-        assert!(open_target(folder.to_str().unwrap()).is_none());
-        assert!(matches!(open_target("aexus-notes://new"), Some(OpenTarget::Link(_))));
-        assert!(open_target("https://example.com/not-a-local-note.md").is_none());
+        assert!(open_target_with_cwd(folder.to_str().unwrap(), None).is_none());
+        assert!(matches!(open_target_with_cwd("aexus-notes://new", None), Some(OpenTarget::Link(_))));
+        assert!(open_target_with_cwd("https://example.com/not-a-local-note.md", None).is_none());
+        assert!(open_target_with_cwd("--unknown-flag", Some(fixture.path())).is_none());
     }
 }

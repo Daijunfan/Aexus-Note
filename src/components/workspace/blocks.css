@@ -12,7 +12,7 @@
   --cover-rose:linear-gradient(135deg,#ffdde7,#fce8f1,#ffd4dd);--cover-aurora:linear-gradient(135deg,#d3f6f2,#dcf0ff,#d8f7e6);
   --cover-midnight:linear-gradient(135deg,#dce1f7,#e8ecfc,#cdd6f2);--cover-graphite:linear-gradient(135deg,#eaecef,#d7dbe2,#f4f5f7);
 }
-:root[data-theme="dark"] .ax-workspace {
+:root:is([data-theme="dark"],[data-resolved-theme="dark"]) .ax-workspace {
   --page-canvas:#191919;--page-elevated:#202020;--page-code:#252525;--page-ink:rgba(255,255,255,.81);
   --page-muted:rgba(255,255,255,.5);--page-placeholder:rgba(255,255,255,.28);--page-hover:rgba(255,255,255,.055);--page-border:rgba(255,255,255,.09);
   --tone-gray:#2f2f32;--tone-brown:#3d2c24;--tone-orange:#49311f;--tone-yellow:#443721;--tone-green:#22382c;
@@ -113,7 +113,9 @@
 .ax-workspace :is(.block-paragraph,.block-bulletList,.block-numberedList):not(.is-focused) > .ax-block-content > .ax-text-block > .ax-rich-block .tiptap p.is-editor-empty:first-child::before {opacity:0}
 .ax-workspace .ax-rich-block .tiptap code {font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:.88em;border-radius:3px;background:var(--page-hover);color:#eb5757;padding:2px 4px}
 .ax-workspace .ax-rich-block .tiptap a {color:var(--page-blue);text-decoration:underline;text-underline-offset:3px;cursor:pointer}
-.ax-workspace .ax-rich-block .tiptap mark {border-radius:2px;padding:0 1px}
+.ax-workspace .ax-rich-block .tiptap mark {border-radius:3px;padding:0 2px;background:var(--mark-bg,transparent);color:inherit}
+:root:is([data-theme="dark"],[data-resolved-theme="dark"]) .ax-workspace .ax-rich-block .tiptap mark {background:color-mix(in srgb,var(--mark-bg,transparent) 32%,transparent);color:inherit}
+@media(prefers-color-scheme:dark){:root:not([data-theme="light"]):not([data-theme="dark"]):not([data-resolved-theme="light"]) .ax-workspace .ax-rich-block .tiptap mark {background:color-mix(in srgb,var(--mark-bg,transparent) 32%,transparent);color:inherit}}
 .ax-workspace .ax-inline-toolbar {position:absolute;bottom:calc(100% + 5px);left:0;z-index:30;display:flex;align-items:center;gap:1px;background:var(--ws-card);border-radius:7px;padding:3px;box-shadow:0 4px 20px #0003;max-width:calc(100vw - 32px);white-space:nowrap}
 .ax-workspace .ax-inline-toolbar .ax-icon-button,.ax-workspace .ax-inline-toolbar .ax-popover-trigger {width:27px;height:25px}
 .ax-workspace .block-heading1 {padding-top:16px;padding-bottom:4px}
@@ -171,7 +173,7 @@
   padding:0; margin:0; overflow:hidden; border-radius:14px; background:var(--slash-panel); color:var(--slash-ink);
   box-shadow:inset 0 0 0 .75px var(--ws-border),0 8px 28px #0002,0 1px 4px #0001;
 }
-:root[data-theme="dark"] .ax-workspace.ax-floating-menu.ax-slash-menu {
+:root:is([data-theme="dark"],[data-resolved-theme="dark"]) .ax-workspace.ax-floating-menu.ax-slash-menu {
   --slash-panel:#28282a; --slash-key:#38383a; --slash-tile:#ffffff0d; --slash-ink:#fffd; --slash-muted:#fff9;
 }
 @media(prefers-color-scheme:dark){:root:not([data-theme="light"]):not([data-theme="dark"]) .ax-workspace.ax-floating-menu.ax-slash-menu {
@@ -237,6 +239,7 @@
 .ax-workspace .ax-code-input-wrap {display:flex;min-width:0;padding:7px 14px 14px;overflow:auto}
 .ax-workspace .ax-code-line-numbers {display:flex;flex-direction:column;text-align:right;min-width:20px;margin-right:12px;color:var(--page-placeholder);font:12.5px/1.6 ui-monospace,SFMono-Regular,Consolas,monospace;user-select:none}
 .ax-workspace .ax-code-input-wrap textarea {flex:1;min-width:150px;resize:none;border:0;background:transparent;outline:0;padding:0;border-radius:0;font:12.5px/1.6 ui-monospace,SFMono-Regular,Consolas,monospace;tab-size:4;overflow-x:auto;color:var(--page-ink)}
+.ax-workspace .ax-code-input-wrap textarea[wrap="off"] {box-sizing:border-box;padding-bottom:14px}
 .ax-workspace .ax-equation-block {padding:7px 10px;border-radius:6px;margin-block:4px;background:var(--page-elevated)}
 .ax-workspace .ax-equation-preview {display:block;min-height:46px;width:100%;overflow:auto;text-align:center;font-size:14px}
 .ax-workspace .ax-equation-block textarea {display:block;width:100%;font-family:ui-monospace,monospace;margin-top:5px;background:var(--page-canvas);font-size:12px}
@@ -244,10 +247,10 @@
 .ax-workspace .ax-block-column {position:relative;min-width:80px;flex-basis:0!important}
 .ax-workspace .ax-column-tools {position:absolute;right:0;top:-21px;font-size:10px;color:var(--page-muted);opacity:0}
 .ax-workspace .ax-column-tools > button {display:flex;gap:3px;align-items:center}
-.ax-workspace .ax-block-columns:hover > .ax-column-tools {opacity:1}
+.ax-workspace .ax-block-columns:hover > .ax-column-tools,.ax-workspace .ax-block-columns:focus-within > .ax-column-tools {opacity:1}
 .ax-workspace .ax-column-controls {display:flex;align-items:center;gap:4px;height:16px;opacity:0}
 .ax-workspace .ax-column-controls > input {width:100%;height:10px;flex:1}
-.ax-workspace .ax-block-column:hover > .ax-column-controls {opacity:1}
+.ax-workspace .ax-block-column:hover > .ax-column-controls,.ax-workspace .ax-block-column:focus-within > .ax-column-controls {opacity:1}
 .ax-workspace .ax-block-column .ax-block-gutter {left:-23px;width:22px}
 .ax-workspace .ax-block-column .ax-block-gutter > .ax-icon-button {display:none}
 .ax-workspace .ax-simple-table {margin-block:5px;max-width:100%;min-width:0}
@@ -260,9 +263,9 @@
 .ax-workspace .ax-simple-table input {display:block;min-width:110px;width:100%;padding:7px 9px;border:0;border-radius:0;background:transparent;line-height:1.5}
 .ax-workspace .ax-simple-table tr.is-heading td:not(:last-child) {background:var(--page-elevated);font-weight:600}
 .ax-workspace .ax-simple-table td.ax-simple-table-row-action {min-width:24px;width:24px;border:0;opacity:0}
-.ax-workspace .ax-simple-table tr:hover td.ax-simple-table-row-action {opacity:1}
+.ax-workspace .ax-simple-table tr:hover td.ax-simple-table-row-action,.ax-workspace .ax-simple-table tr:focus-within td.ax-simple-table-row-action {opacity:1}
 .ax-workspace .ax-table-remove-column {position:absolute;right:1px;top:1px;width:14px;height:14px;opacity:0;color:var(--page-muted)}
-.ax-workspace .ax-simple-table td:hover .ax-table-remove-column {opacity:1}
+.ax-workspace .ax-simple-table td:hover .ax-table-remove-column,.ax-workspace .ax-simple-table td:focus-within .ax-table-remove-column,.ax-workspace .ax-table-remove-column:focus-visible {opacity:1}
 .ax-workspace .ax-page-reference,.ax-workspace .ax-map-reference,.ax-workspace .ax-bookmark-block {display:flex;align-items:center;gap:10px;padding:10px;margin-block:2px;border:.75px solid var(--page-border);background:var(--page-elevated);border-radius:8.5px}
 .ax-workspace .ax-page-reference {padding:0 6px 0 0}
 .ax-workspace .ax-reference-main {display:flex;align-items:center;gap:9px;min-width:0;flex:1;padding:7.5px 10px;text-align:left}

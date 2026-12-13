@@ -9,12 +9,12 @@ pub(super) struct NoteOutput {
     pub(super) spans: Vec<ExportSpan>,
 }
 
-pub(super) fn title(note: &Value) -> String {
+pub(super) fn title_localized(note: &Value, english: bool) -> String {
     note["title"].as_str().filter(|value| !value.is_empty())
-        .unwrap_or("Untitled Note").to_owned()
+        .unwrap_or(if english { "Untitled Note" } else { "未命名笔记" }).to_owned()
 }
 
-pub(super) fn prepare(store: &Store, id: &str) -> Result<NoteOutput, String> {
+pub(super) fn prepare(store: &Store, id: &str, english: bool) -> Result<NoteOutput, String> {
     if id.trim().is_empty() {
         return Err("A note identifier is required.".to_owned());
     }
@@ -25,15 +25,16 @@ pub(super) fn prepare(store: &Store, id: &str) -> Result<NoteOutput, String> {
     // the reference's plain table text, paragraph fonts and omitted image blocks.
     // No core mutex is held during native layout or an operating-system dialog.
     let spans = export_spans(&note)?;
-    Ok(NoteOutput { id, title: title(&note), spans })
+    Ok(NoteOutput { id, title: title_localized(&note, english), spans })
 }
 
-pub(super) fn pdf_filename(title: &str) -> String {
+pub(super) fn pdf_filename(title: &str, english: bool) -> String {
     let stem: String = title.chars().take(80)
         .map(|character| if character.is_control() || "\\/:*?\"<>|".contains(character) { '-' } else { character })
         .collect();
     let stem = stem.trim_matches([' ', '.']);
-    format!("{}.pdf", if stem.is_empty() { "Untitled Note" } else { stem })
+    let fallback = if english { "Untitled Note" } else { "未命名笔记" };
+    format!("{}.pdf", if stem.is_empty() { fallback } else { stem })
 }
 
 /// WebView2 renders the same attributed-span content; this never invokes HTML

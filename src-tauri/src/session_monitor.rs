@@ -19,11 +19,19 @@ struct Activity {
     stopped: bool,
 }
 
+const MAX_PUBLISHED_INTERVALS: usize = 32;
+
+#[derive(Default)]
+struct PublishedRanges {
+    generation: u64,
+    intervals: Vec<(u64, u64)>,
+}
+
 struct MonitorState {
     activity: Mutex<Activity>,
     wake: Condvar,
     started: AtomicBool,
-    published_note: Mutex<Option<Projection>>,
+    published_ranges: Mutex<PublishedRanges>,
 }
 
 #[derive(Clone)]
@@ -37,7 +45,7 @@ impl Default for SessionMonitor {
             }),
             wake: Condvar::new(),
             started: AtomicBool::new(false),
-            published_note: Mutex::new(None),
+            published_ranges: Mutex::new(PublishedRanges::default()),
         }))
     }
 }
@@ -92,18 +100,43 @@ impl SessionMonitor {
         Ok(true)
     }
 
-    pub(crate) fn note_published(&self, projection: Projection) {
-        if let Ok(mut published) = self.0.published_note.lock() {
-            *published = Some(projection);
+    pub(crate) fn record_published(&self, before_revision: u64, projection: Projection) {
+        if before_revision.checked_add(1) != Some(projection.revision) {
+            return;
+        }
+        if let Ok(mut published) = self.0.published_ranges.lock() {
+            if published.generation != projection.generation {
+                published.generation = projection.generation;
+                published.intervals.clear();
+            }
+            published.intervals.push((before_revision, projection.revision));
+            published.intervals.sort_unstable_by_key(|&(start, _)| start);
+            let mut merged: Vec<(u64, u64)> = Vec::with_capacity(published.intervals.len());
+            for (start, end) in published.intervals.drain(..) {
+                match merged.last_mut() {
+                    Some(last) if start <= last.1 => last.1 = last.1.max(end),
+                    _ => merged.push((start, end)),
+                }
+            }
+            if merged.len() > MAX_PUBLISHED_INTERVALS {
+                let excess = merged.len() - MAX_PUBLISHED_INTERVALS;
+                merged.drain(0..excess);
+            }
+            published.intervals = merged;
         }
     }
 
     fn already_published(&self, previous: Projection, current: Projection) -> bool {
         // A gap may contain revocations, changes from another process or a
-        // failed broadcast. Only skip the exact single save already delivered.
+        // failed broadcast. Only skip contiguous local revisions already delivered.
         previous.generation == current.generation
-            && previous.revision.checked_add(1) == Some(current.revision)
-            && self.0.published_note.lock().is_ok_and(|published| *published == Some(current))
+            && current.revision > previous.revision
+            && self.0.published_ranges.lock().is_ok_and(|published| {
+                published.generation == current.generation
+                    && published.intervals.iter().any(|&(start, end)| {
+                        start <= previous.revision && end >= current.revision
+                    })
+            })
     }
 
     fn run(&self, app: AppHandle) {
@@ -122,11 +155,17 @@ impl SessionMonitor {
             }
             let check_idle = Instant::now() >= next_idle_check;
             if check_idle { next_idle_check = Instant::now() + IDLE_CHECK_INTERVAL; }
-            let result = poll(&store, check_idle).and_then(|Poll { projection: current, minutes, signal }| {
+            let result = poll(&store, check_idle).and_then(|Poll { projection: current, minutes, signal, revoked_note_ids }| {
                 let reload_requested = signal.is_some() && signal != reload_signal;
                 reload_signal = signal;
-                if reload_requested || (current != previous && !self.already_published(previous, current)) {
-                    events::changed(&app, if reload_requested { "gui.reload" } else { "session.refresh" }, None);
+                let has_revocations = !revoked_note_ids.is_empty();
+                if reload_requested || has_revocations || (current != previous && !self.already_published(previous, current)) {
+                    events::emit_change_with_revocations(
+                        &app,
+                        if reload_requested { "gui.reload" } else { "session.refresh" },
+                        None,
+                        revoked_note_ids,
+                    );
                 }
                 previous = current;
                 let should_lock = match minutes {
@@ -136,12 +175,11 @@ impl SessionMonitor {
                 if should_lock { lifecycle::request_session_lock(&app)?; }
                 Ok(())
             });
-            // Poll has released the SQL mutex, even when refresh/settings failed.
-            // Direct native readers may also have revoked a session since the last tick.
-            events::pending_revocations(&app);
             match result {
                 Ok(()) => last_error = None,
                 Err(error) => {
+                    // Poll failed before draining revocations; drain safely outside lock.
+                    events::pending_revocations(&app);
                     if last_error.as_deref() != Some(error.as_str()) {
                         events::native_error(&app, "session.monitor", None, &error);
                     }
@@ -156,18 +194,20 @@ struct Poll {
     projection: Projection,
     minutes: Option<f64>,
     signal: Option<Vec<u8>>,
+    revoked_note_ids: Vec<String>,
 }
 
 fn poll(store: &Store, check_idle: bool) -> Result<Poll, String> {
     let mut core = store.0.lock().map_err(|_| "The workspace session is unavailable.".to_owned())?;
     core.refresh_session_visibility().map_err(|error| error.to_string())?;
-    let minutes = if check_idle {
+    let minutes = if check_idle && core.has_active_sessions() {
         let settings = core.execute("settings.get", json!({})).map_err(|error| error.to_string())?;
         Some(settings.get("autoLockMinutes").and_then(Value::as_f64).unwrap_or(5.0))
     } else { None };
     let signal = core.gui_reload_signal().map_err(|error| error.to_string())?;
     let projection = Projection { generation: store.generation(), revision: core.projection_revision() };
-    Ok(Poll { projection, minutes, signal })
+    let revoked_note_ids = core.take_revoked_note_ids();
+    Ok(Poll { projection, minutes, signal, revoked_note_ids })
 }
 
 pub(crate) fn start(app: &AppHandle) -> Result<(), String> {
@@ -196,17 +236,29 @@ mod tests {
     use super::{Projection, SessionMonitor};
 
     #[test]
-    fn only_a_published_single_save_can_skip_a_refresh() {
+    fn only_contiguous_published_local_saves_can_skip_a_refresh() {
         let monitor = SessionMonitor::default();
         let previous = Projection { generation: 4, revision: 8 };
         let saved = Projection { generation: 4, revision: 9 };
+        let saved_second = Projection { generation: 4, revision: 10 };
         assert!(!monitor.already_published(previous, saved));
-        monitor.note_published(saved);
+        monitor.record_published(previous.revision, saved);
         assert!(monitor.already_published(previous, saved));
         assert!(!monitor.already_published(Projection { revision: 7, ..previous }, saved));
         assert!(!monitor.already_published(Projection { generation: 3, ..previous }, saved));
-        assert!(!monitor.already_published(saved, Projection { revision: 10, ..saved }));
+        assert!(!monitor.already_published(saved, saved_second));
+        monitor.record_published(saved.revision, saved_second);
+        assert!(monitor.already_published(previous, saved_second));
+        assert!(monitor.already_published(saved, saved_second));
         let replaced = Projection { generation: 5, ..previous };
         assert!(!monitor.already_published(replaced, Projection { generation: 5, ..saved }));
+        // Out-of-order concurrent local broadcasts coalesce cleanly when contiguous.
+        let r1 = Projection { generation: 6, revision: 1 };
+        let r2 = Projection { generation: 6, revision: 2 };
+        let r3 = Projection { generation: 6, revision: 3 };
+        monitor.record_published(r2.revision, r3);
+        assert!(!monitor.already_published(r1, r3));
+        monitor.record_published(r1.revision, r2);
+        assert!(monitor.already_published(r1, r3));
     }
 }

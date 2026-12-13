@@ -73,16 +73,25 @@ export function useBlockHistory(page: BlockPage, change: (update: (current: Bloc
   };
   const stepHistoryRef = useRef(stepBlockHistory);
   stepHistoryRef.current = stepBlockHistory;
-  const ownsEditor = (element: Element | null) => !!element?.matches('[data-block-input],.ax-code-block textarea')
-    && element.closest('[data-block-history]') === root.current;
+  const ownsEditor = (element: Element | null, strictInput = false) => {
+    const host = root.current;
+    if (!host || !host.isConnected || host.closest('[hidden], [inert]') || document.querySelector('[aria-modal="true"]')) return false;
+    if (element?.closest('.ax-inline-database, .ax-database')) return false;
+    if (element?.matches('[data-block-input],.ax-code-block textarea') && element.closest('[data-block-history]') === host) return true;
+    if (strictInput) return false;
+    // Allow page-level undo/redo after block delete, drag reorder, checkbox toggle, or clicking page chrome.
+    if (!element || element === document.body) return !host.parentElement?.closest('[data-block-history]');
+    if (element.closest('input, textarea, [contenteditable="true"]')) return false;
+    return element.closest('[data-block-history]') === host;
+  };
   useEffect(() => {
-    const options = { priority: 40, when: () => ownsEditor(document.activeElement) };
-    const offUndo = registerWorkspaceCommand('edit.undo', () => { stepHistoryRef.current('undo'); }, options);
-    const offRedo = registerWorkspaceCommand('edit.redo', () => { stepHistoryRef.current('redo'); }, options);
+    const options = { priority: 40, when: () => !readOnly && ownsEditor(document.activeElement) };
+    const offUndo = registerWorkspaceCommand('edit.undo', () => stepHistoryRef.current('undo'), options);
+    const offRedo = registerWorkspaceCommand('edit.redo', () => stepHistoryRef.current('redo'), options);
     return () => { offUndo(); offRedo(); };
-  }, []);
+  }, [readOnly]);
   const onKeyDownCapture = (event: KeyboardEvent<HTMLElement>) => {
-    if (readOnly || event.nativeEvent.isComposing || event.keyCode === 229 || !ownsEditor(event.target as Element)) return;
+    if (readOnly || event.nativeEvent.isComposing || event.keyCode === 229 || !ownsEditor(event.target as Element, false)) return;
     const key = event.key.toLowerCase();
     if ((event.metaKey || event.ctrlKey) && !event.altKey && (key === 'z' || (event.ctrlKey && key === 'y'))) {
       event.preventDefault();
@@ -90,7 +99,13 @@ export function useBlockHistory(page: BlockPage, change: (update: (current: Bloc
       stepBlockHistory(event.shiftKey || key === 'y' ? 'redo' : 'undo');
     }
   };
-  return { onKeyDownCapture, tree: {
+  const clearHistory = () => {
+    journal.undo = [];
+    journal.redo = [];
+    journal.sig = '';
+    journal.time = 0;
+  };
+  return { onKeyDownCapture, clearHistory, tree: {
     focusedId: focused, focusTarget, onFocus: focusBlock, onChange: setBlocks,
     onSelectionChange: (blockId: string, selection: BlockTextSelection) => { activeSelectionRef.current = { blockId, ...selection }; },
     onMove: (id: string, targetId: string, after: boolean) => {

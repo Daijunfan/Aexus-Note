@@ -4,7 +4,7 @@ import { ArrowTriangleBranchSymbol } from '../sidebar/ui';
 import { shortcutLabel } from '../../api';
 import { dispatchWorkspaceCommand, nodeFlowDisplayLabel, useWorkspaceStore, withWorkspaceWriteBarrier } from '../../store';
 import type { NodeFlowOrigin } from '../../store';
-import { documentCounts } from '../common/documentMetrics';
+import { documentCounts, readingMinutes } from '../common/documentMetrics';
 import { dateValue, items, message } from '../common/models';
 import type { NoteRecord } from '../common/models';
 import { useLanguage } from '../common/useLanguage';
@@ -80,7 +80,7 @@ export function NoteStatsStrip({ note, zoomScale, saveState, onSelectTag, onErro
     <div className="ax-note-stats">
       <span>{wordCount}{t(' 词', ' words')}</span>
       <span className="ax-stats-characters">· {characterCount}{t(' 字符', ' chars')}</span>
-      {wordCount >= 30 && <span className="ax-stats-minutes">· {t('约 ', '~')}{Math.ceil(wordCount / 220)}{t(' 分钟', ' min read')}</span>}
+      {wordCount >= 30 && <span className="ax-stats-minutes">· {t('约 ', '~')}{readingMinutes(wordCount)}{t(' 分钟', ' min read')}</span>}
     </div>
     {note.tags.length > 0 && <div className="ax-status-tags">{note.tags.slice(0, 4).map((tag) =>
       <button type="button" key={tag} onClick={() => onSelectTag(tag)}>#{tag}</button>)}</div>}

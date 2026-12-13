@@ -13,22 +13,36 @@ interface PadMenuProps {
   onPresent?: () => void;
   className?: string;
   disabled?: boolean;
+  allowOutsidePad?: boolean;
   mode?: 'menu' | 'popover';
   contextPoint?: { x: number; y: number; version: number };
+  contextOnly?: boolean;
 }
 
 /** Arrowless, viewport-clamped menu matching WorkspaceDropdownKit. */
-export function PadMenu({ title, label, children, width = 248, maxHeight: heightLimit, className = '', disabled, contextPoint, onPresent, mode = 'menu' }: PadMenuProps) {
-  const isPadActive = useWorkspaceStore((state) => state.section === 'pad');
+export function PadMenu({ title, label, children, width = 248, maxHeight: heightLimit, className = '', disabled, allowOutsidePad = false, contextPoint, contextOnly = false, onPresent, mode = 'menu' }: PadMenuProps) {
+  const section = useWorkspaceStore((state) => state.section);
+  const canRender = allowOutsidePad || section === 'pad';
   const [open, setOpen] = useState(false);
   const [point, setPoint] = useState<{x: number; y: number} | null>(null);
-  useEffect(() => { if (!isPadActive) { setOpen(false); setPoint(null); } }, [isPadActive]);
-  useEffect(() => { if (contextPoint && !disabled && isPadActive) { setPoint(contextPoint); setOpen(true); } }, [contextPoint?.version, disabled, isPadActive]);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+  useEffect(() => { setOpen(false); setPoint(null); }, [section]);
+  useEffect(() => {
+    if (contextPoint && !disabled && canRender) {
+      previousFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      setPoint(contextPoint);
+      setOpen(true);
+    }
+  }, [contextPoint?.version, disabled, canRender]);
   const [position, setPosition] = useState<CSSProperties>({ visibility: 'hidden' });
   const trigger = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
   const id = useId();
-  const close = () => { setOpen(false); trigger.current?.focus({ preventScroll: true }); };
+  const close = () => {
+    setOpen(false);
+    const target = contextOnly ? previousFocusRef.current : trigger.current;
+    if (target?.isConnected) target.focus({ preventScroll: true });
+  };
 
   useLayoutEffect(() => {
     if (!open) return;
@@ -81,23 +95,25 @@ export function PadMenu({ title, label, children, width = 248, maxHeight: height
     window.addEventListener('resize', resized);
     window.addEventListener('aexus:note-visibility-invalidated', resized);
     window.addEventListener('aexus:user-activity', canvasActivity);
+    window.addEventListener('aexus:pad-canvas-interact', resized);
     return () => {
       document.removeEventListener('pointerdown', outside, true);
       document.removeEventListener('contextmenu', outside, true);
       window.removeEventListener('resize', resized);
       window.removeEventListener('aexus:note-visibility-invalidated', resized);
       window.removeEventListener('aexus:user-activity', canvasActivity);
+      window.removeEventListener('aexus:pad-canvas-interact', resized);
     };
   }, [open]);
 
   return <>
-    <button ref={trigger} type="button" className={`pad-menu-trigger ${className} ${open ? 'is-open' : ''}`} title={title} aria-label={title} aria-haspopup={mode === 'popover' ? 'dialog' : 'menu'} aria-expanded={open} aria-controls={open ? id : undefined} disabled={disabled}
+    <button ref={trigger} type="button" className={`pad-menu-trigger ${className} ${open ? 'is-open' : ''}`} title={title} aria-label={title} aria-haspopup={mode === 'popover' ? 'dialog' : 'menu'} aria-expanded={open} aria-controls={open ? id : undefined} tabIndex={contextOnly ? -1 : undefined} aria-hidden={contextOnly || undefined} disabled={disabled}
       onClick={() => { if (!open) onPresent?.(); setPoint(null); setOpen(value => !value); }} onKeyDown={event => { if (event.key === 'ArrowDown') { event.preventDefault(); if (!open) onPresent?.(); setOpen(true); } }}>
       {label}
     </button>
-    {open && isPadActive && createPortal(<div ref={menu} id={id} className={`pad-menu ${mode === 'popover' ? 'pad-popover' : ''}`} role={mode === 'popover' ? 'dialog' : 'menu'} aria-label={title} style={position}
+    {open && canRender && createPortal(<div ref={menu} id={id} className={`pad-menu ${mode === 'popover' ? 'pad-popover' : ''}`} role={mode === 'popover' ? 'dialog' : 'menu'} aria-label={title} style={position}
       onKeyDown={(event) => {
-        if (event.nativeEvent.isComposing) return;
+        if (event.nativeEvent.isComposing || event.keyCode === 229) return;
         if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(); return; }
         if (mode === 'popover') return;
         if (event.key === 'Tab') { setOpen(false); return; }

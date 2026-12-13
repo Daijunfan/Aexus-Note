@@ -8,6 +8,7 @@ mod task_categories;
 pub(crate) use connections::set_with_session as set_note_connection;
 pub(crate) use edit::updated_document;
 pub(crate) use import_export::export_authorized;
+pub(crate) use indexes::{delete_fts as delete_note_fts, invalidate_fts_cache};
 
 use crate::document;
 use crate::util::{bool_or, new_id, next_timestamp, now, optional_str, required_str};
@@ -274,18 +275,49 @@ fn initial_document(p: &Value) -> Result<Value> {
 }
 
 fn create(conn: &Connection, p: &Value) -> Result<Value> {
+    create_with_options(conn, p, false)
+}
+
+pub(super) fn create_with_options(conn: &Connection, p: &Value, defer_links: bool) -> Result<Value> {
     let id = optional_str(p, "id").map(str::to_owned).unwrap_or_else(new_id);
     uuid::Uuid::parse_str(&id).map_err(|_| Error::Message("Note id must be a UUID.".into()))?;
     let folder = optional_str(p, "folderId").map(str::to_owned).map(Ok).unwrap_or_else(|| default_folder(conn))?;
     let _ = crate::folders::get(conn, &folder)?;
     let doc = initial_document(p)?;
+    let metrics = document::analyze(&doc)?;
+    let title = metrics["title"].as_str().unwrap_or("New Note");
     let timestamp = now();
     let order: i64 = conn.query_row("SELECT COALESCE(MAX(sort_order),-1)+1 FROM notes WHERE folder_id=? AND is_deleted=0", [&folder], |row| row.get(0))?;
     conn.execute(
-        "INSERT INTO notes(id,folder_id,title,snippet,document_json,created_at,updated_at,is_pinned,is_quick_note,sort_order) VALUES(?,?,'New Note','',?,?,?,?,?,?)",
-        params![id,folder,serde_json::to_vec(&doc)?,timestamp,timestamp,bool_or(p,"isPinned",false),bool_or(p,"isQuickNote",false),order],
+        "INSERT INTO notes(id,folder_id,title,snippet,document_json,plain_text,tags_json,has_checklist,has_attachments,has_tables,has_sketches,has_links,has_math,word_count,character_count,thumbnail_attachment_id,created_at,updated_at,is_pinned,is_quick_note,sort_order) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        params![
+            id,
+            folder,
+            title,
+            metrics["snippet"].as_str().unwrap_or(""),
+            serde_json::to_vec(&doc)?,
+            metrics["plainText"].as_str().unwrap_or(""),
+            serde_json::to_string(&metrics["tags"])?,
+            metrics["hasChecklist"].as_bool().unwrap_or(false),
+            metrics["hasAttachments"].as_bool().unwrap_or(false),
+            metrics["hasTables"].as_bool().unwrap_or(false),
+            metrics["hasSketches"].as_bool().unwrap_or(false),
+            metrics["hasLinks"].as_bool().unwrap_or(false),
+            metrics["hasMath"].as_bool().unwrap_or(false),
+            metrics["wordCount"].as_i64().unwrap_or(0),
+            metrics["characterCount"].as_i64().unwrap_or(0),
+            metrics["thumbnailAttachmentId"].as_str(),
+            timestamp,
+            timestamp,
+            bool_or(p,"isPinned",false),
+            bool_or(p,"isQuickNote",false),
+            order,
+        ],
     )?;
-    write_content(conn, &id, &doc, false)?;
+    indexes::refresh_content(conn, &id, &doc, &metrics, false, true, defer_links)?;
+    if !defer_links && title != "New Note" {
+        indexes::refresh_incoming(conn, &id, None, Some(title))?;
+    }
     if p.get("parentNoteId").is_some() || p.get("parentPageId").is_some() || p.get("parent").is_some() {
         move_explicit(conn, &id, p)?;
     }
@@ -396,9 +428,9 @@ pub(crate) fn write_content(conn: &Connection, id: &str, doc: &Value, allow_dele
         return Err(Error::Message(format!("Could not update unlocked note {id}.")));
     }
     let deleted = current["isDeleted"].as_bool() == Some(true);
-    indexes::refresh_content(conn, id, doc, &metrics, deleted)?;
+    indexes::refresh_content(conn, id, doc, &metrics, deleted, false, false)?;
     if !deleted && current["title"] != metrics["title"] {
-        indexes::refresh_incoming(conn, id)?;
+        indexes::refresh_incoming(conn, id, current["title"].as_str(), metrics["title"].as_str())?;
     }
     Ok(())
 }

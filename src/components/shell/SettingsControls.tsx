@@ -55,6 +55,10 @@ export function SettingsPicker({
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
 
+  useEffect(() => {
+    if (disabled) setOpen(false);
+  }, [disabled]);
+
   useLayoutEffect(() => {
     if (!open || !triggerRef.current || !menuRef.current) return;
     const place = () => {
@@ -88,11 +92,17 @@ export function SettingsPicker({
       if (target && !menu?.contains(target) && !triggerRef.current?.contains(target)) setOpen(false);
     };
     const close = () => setOpen(false);
+    const onScroll = (event: Event) => {
+      if (event.target instanceof Node && menu?.contains(event.target)) return;
+      setOpen(false);
+    };
     document.addEventListener('pointerdown', outside, true);
+    window.addEventListener('scroll', onScroll, true);
     window.addEventListener('resize', close);
     window.addEventListener('blur', close);
     return () => {
       document.removeEventListener('pointerdown', outside, true);
+      window.removeEventListener('scroll', onScroll, true);
       window.removeEventListener('resize', close);
       window.removeEventListener('blur', close);
     };

@@ -43,7 +43,14 @@ export function PadHeader({ controller, state, t, shortcut, codeVisible, noteVis
       while (draft.current === value && value.active) {
         if (value.id !== controller.getSnapshot().diagram?.id) throw new Error(t('画板已切换，请重新打开后重命名。', 'The Pad changed. Reopen it before renaming.'));
         const title = value.title.trim();
-        if (!title) throw new Error(t('名称不能为空。', 'The title cannot be empty.'));
+        if (!title) {
+          const fallback = controller.getSnapshot().diagram?.title ?? '';
+          value.title = fallback;
+          value.active = false;
+          setTitleDraft(fallback);
+          setRenaming(false);
+          return;
+        }
         if (title !== controller.getSnapshot().diagram?.title) await controller.update({ title });
         if (draft.current !== value || !value.active) return;
         if (value.title.trim() === title) { value.active = false; setRenaming(false); }
@@ -63,12 +70,18 @@ export function PadHeader({ controller, state, t, shortcut, codeVisible, noteVis
     window.addEventListener('aexus:store-replaced', replaced);
     return () => { unregister(); window.removeEventListener('aexus:store-replaced', replaced); draft.current.active = false; };
   }, []);
+  useEffect(() => {
+    if (draft.current.active && draft.current.id !== (diagram?.id ?? '')) {
+      draft.current.active = false;
+      setRenaming(false);
+    }
+  }, [diagram?.id]);
   const startRename = () => { if (!diagram || unavailable) return; draft.current = { active: true, title: diagram.title, id: diagram.id }; setTitleDraft(diagram.title); setRenaming(true); };
   return <header className="pad-workspace-header">
     {renaming ? <input className="pad-header-title-input" autoFocus aria-label={t('节点流图名称', 'Node Flow title')} value={titleDraft} onFocus={(event) => event.target.select()}
       onChange={(event) => { draft.current.title = event.target.value; setTitleDraft(event.target.value); }}
       onBlur={() => { void commitRename().catch(controller.report); }}
-      onKeyDown={(event) => { event.stopPropagation(); if (event.nativeEvent.isComposing) return; if (event.key === 'Enter') { event.preventDefault(); void commitRename().catch(controller.report); } else if (event.key === 'Escape') { event.preventDefault(); draft.current.active = false; setRenaming(false); } }}/>
+      onKeyDown={(event) => { event.stopPropagation(); if (event.nativeEvent.isComposing || event.keyCode === 229) return; if (event.key === 'Enter') { event.preventDefault(); void commitRename().catch(controller.report); } else if (event.key === 'Escape') { event.preventDefault(); draft.current.active = false; setRenaming(false); } }}/>
       : <h2 title={diagram?.title} onDoubleClick={startRename}>{diagram?.title || t('节点流图', 'Node Flow')}</h2>}
     {state.saving && <span className="pad-saving" role="status">{t('保存中…', 'Saving…')}</span>}
     <div className="pad-header-spacer"/>
@@ -80,7 +93,7 @@ export function PadHeader({ controller, state, t, shortcut, codeVisible, noteVis
       <PadMenuItem icon={<Pencil size={14}/>} disabled={!diagram || unavailable} onClick={() => { close(); onRename(); }}>{t('重命名…', 'Rename…')}</PadMenuItem>
       <PadMenuDivider/>
       <PadMenuItem icon={<Undo2 size={14}/>} shortcut={`${shortcut}Z`} disabled={disabled} onClick={() => { close(); run('performCommand', ['undo']); }}>{t('撤销', 'Undo')}</PadMenuItem>
-      <PadMenuItem icon={<Redo2 size={14}/>} shortcut={`${shortcut}⇧Z`} disabled={disabled} onClick={() => { close(); run('performCommand', ['redo']); }}>{t('重做', 'Redo')}</PadMenuItem>
+      <PadMenuItem icon={<Redo2 size={14}/>} shortcut={shortcut === '⌘' ? '⇧⌘Z' : 'Ctrl+Shift+Z'} disabled={disabled} onClick={() => { close(); run('performCommand', ['redo']); }}>{t('重做', 'Redo')}</PadMenuItem>
       <PadMenuDivider/>
       <PadMenuItem icon={<FilePlus2 size={14}/>} checked={diagram?.autoBindNewNodes ?? false} disabled={!diagram || unavailable} onClick={() => { close(); void controller.update({ autoBindNewNodes: !diagram?.autoBindNewNodes }).catch(controller.report); }}>{diagram?.autoBindNewNodes ? t('关闭自动创建笔记', 'Disable Auto-Create Notes') : t('开启自动创建笔记', 'Enable Auto-Create Notes')}</PadMenuItem>
       <PadMenuItem checked={diagram?.syncEdgesToNoteLinks ?? false} disabled={!diagram || unavailable} onClick={() => { close(); void controller.update({ syncEdgesToNoteLinks: !diagram?.syncEdgesToNoteLinks }).catch(controller.report); }}>{t('同步节点连线为笔记链接', 'Sync edges to note links')}</PadMenuItem>

@@ -1,6 +1,7 @@
 /* DrawioStyleInspectorPopover.swift; adaptive fills from AexusDesignSystem.swift. */
 .pad-style-inspector {
   --pad-style-accent: var(--pad-accent, var(--accent));
+  --pad-style-ink: var(--pad-accent-ink, var(--accent-ink, var(--pad-style-accent)));
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
@@ -9,7 +10,7 @@
   max-width: calc(100vw - 24px);
   padding: 14px;
   color: var(--aexus-ink);
-  font-family: var(--font-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif);
+  font-family: var(--font-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei UI', sans-serif);
   font-size: 11px;
   line-height: 1.2;
 }
@@ -39,7 +40,7 @@
 .pad-style-inspector hr { flex: 0 0 auto; width: 100%; height: 1px; border: 0; margin: 0; background: var(--native-separator); opacity: .45; }
 
 .pad-style-heading { display: flex; align-items: center; gap: 6px; min-width: 0; }
-.pad-style-heading > svg { color: var(--pad-style-accent); }
+.pad-style-heading > svg { color: var(--pad-style-ink); }
 .pad-style-heading > strong { flex: 1; min-width: 0; font-size: 12.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pad-style-heading > span { flex: 0 0 auto; margin-left: 4px; color: var(--aexus-ink-tertiary); font-size: 10.5px; white-space: nowrap; }
 .pad-style-section { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
@@ -73,13 +74,13 @@
 .pad-style-inspector .pad-style-weight { border-radius: 6.5px; padding: 4.5px 8.5px; white-space: nowrap; }
 .pad-style-inspector .pad-style-weight:not(:disabled):hover,
 .pad-style-inspector .pad-style-route:not(:disabled):hover { background: var(--aexus-hover); }
-.pad-style-inspector :is(.pad-style-weight, .pad-style-route)[aria-pressed="true"] { background: var(--aexus-card); color: var(--pad-style-accent); font-weight: 600; }
+.pad-style-inspector :is(.pad-style-weight, .pad-style-route)[aria-pressed="true"] { background: var(--aexus-card); color: var(--pad-style-ink); font-weight: 600; }
 .pad-style-inspector .pad-style-toggle { gap: 4px; padding: 5px 8px; border-radius: 7px; background: var(--aexus-control); white-space: nowrap; }
 .pad-style-inspector .pad-style-toggle:not(:disabled):hover { background: var(--aexus-hover); }
 .pad-style-inspector .pad-style-toggle[aria-pressed="true"] {
   background: color-mix(in srgb, var(--pad-style-accent) 15%, transparent);
   box-shadow: inset 0 0 0 .75px color-mix(in srgb, var(--pad-style-accent) 36%, transparent);
-  color: var(--pad-style-accent);
+  color: var(--pad-style-ink);
   font-weight: 600;
 }
 .pad-style-routing { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; padding: 2.5px; border-radius: 8.5px; background: var(--aexus-control); }
@@ -114,6 +115,7 @@
 
 .pad-style-bound-note {
   --pad-bound-note-accent: var(--pad-style-accent);
+  --pad-bound-note-ink: var(--pad-style-ink);
   display: flex;
   align-items: center;
   gap: 6px;
@@ -123,10 +125,11 @@
   background: color-mix(in srgb, var(--pad-bound-note-accent) 15%, transparent);
 }
 /* Native detached-note purple is also the Pad overlay's #AF52DE. */
-.pad-style-bound-note.is-detached { --pad-bound-note-accent: #AF52DE; }
-.pad-style-bound-note > svg { color: var(--pad-bound-note-accent); }
+.pad-style-bound-note.is-detached { --pad-bound-note-accent: #AF52DE; --pad-bound-note-ink: #8E33BE; }
+:is([data-theme="dark"], [data-resolved-theme="dark"]) .pad-style-bound-note.is-detached { --pad-bound-note-accent: #BF5AF2; --pad-bound-note-ink: #D88CFF; }
+.pad-style-bound-note > svg { color: var(--pad-bound-note-ink); }
 .pad-style-bound-note > strong { flex: 1; min-width: 0; font-size: 12px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.pad-style-inspector .pad-style-bound-note > button { flex: 0 0 auto; border-radius: 6px; padding: 3px 7px; color: var(--pad-bound-note-accent); font-size: 11px; font-weight: 600; white-space: nowrap; }
+.pad-style-inspector .pad-style-bound-note > button { flex: 0 0 auto; border-radius: 6px; padding: 3px 7px; color: var(--pad-bound-note-ink); font-size: 11px; font-weight: 600; white-space: nowrap; }
 .pad-style-inspector .pad-style-bound-note > button:not(:disabled):hover { background: var(--aexus-hover); }
 .pad-style-note-actions { display: flex; gap: 6px; }
 .pad-style-note-actions.is-unbound { gap: 7px; }

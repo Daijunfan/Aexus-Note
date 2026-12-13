@@ -4,13 +4,13 @@ use std::{fs, path::{Component, Path, PathBuf}};
 use rusqlite::Connection;
 
 use super::super::{files, guard, source_copy::ReviewedSource};
-use crate::{util, Error, Result};
+use crate::{managed_store::identity, util, Error, Result};
 
 pub(super) struct Layout {
     pub(super) source: ReviewedSource,
     pub(super) attachments: PathBuf,
     pub(super) directory: PathBuf,
-    identity: same_file::Handle,
+    identity: identity::FileId,
     keep: bool,
 }
 
@@ -57,7 +57,7 @@ impl Layout {
             builder.mode(0o700);
         }
         builder.create(&directory)?;
-        let identity = same_file::Handle::from_path(&directory).map_err(|error| {
+        let identity = identity::entry_id(&directory, true).map_err(|error| {
             // No data has been staged yet. Never recurse without identity.
             let mut failure = Error::Io(error);
             if let Err(cleanup) = fs::remove_dir(&directory) {
@@ -76,7 +76,7 @@ impl Layout {
         // The native selector may have been pending while another process
         // changed this pathname. Only the originally allocated tree is ours.
         if self.directory.canonicalize()? != self.directory
-            || same_file::Handle::from_path(&self.directory)? != self.identity {
+            || identity::entry_id(&self.directory, true)? != self.identity {
             return Err(std::io::Error::other("The import directory changed; preserving it"));
         }
         fs::remove_dir_all(&self.directory)

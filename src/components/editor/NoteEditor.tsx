@@ -7,7 +7,7 @@ import { ArrowDown, ArrowUp, Copy, Trash2 } from "lucide-react";
 import { registerWorkspaceCommand, registerWorkspaceFlush, useWorkspaceStore, withWorkspaceWriteBarrier } from "../../store";
 import { notifyNoteEditorSettled, registerNoteEditorProbe } from "../../store/workspace";
 import { BlockSegment } from "./BlockSegments";
-import { headingFoldLevel, runEditorCommand, selectedParagraphs } from "./commands";
+import { headingFoldLevel, NATIVE_EDITOR_MENU_COMMANDS, runEditorCommand, selectedParagraphs } from "./commands";
 import { insertSegmentsAtSelection, mergeAdjacentRichText, rememberInsertion, segmentKey } from "./documentEditing";
 import { FindBar } from "./FindBar";
 import { FormatPanel, LinkPanel, TaskPanel } from "./EditorPanels";
@@ -29,16 +29,9 @@ interface SavedSelection { segmentId: string; from: number; to: number }
 interface HistoryEntry { doc: DecodedDocument; selection?: SavedSelection }
 interface History { undo: HistoryEntry[]; redo: HistoryEntry[]; group: string; time: number }
 const nativeCommands: Readonly<Record<string, EditorCommandName>> = {
-  "edit.undo": "undo", "edit.redo": "redo", "edit.find": "find", "format.insertLink": "link", "file.attach": "attachment",
-  "view.back": "outdent", "view.forward": "indent", "format.indent": "indent", "format.outdent": "outdent",
-  "format.title": "title", "format.heading": "heading", "format.subheading": "subheading", "format.body": "body",
-  "format.monostyled": "monostyled", "format.quote": "quote", "format.bold": "bold", "format.italic": "italic", "format.underline": "underline",
-  "format.strikethrough": "strike", "format.inlineCode": "inlineCode", "format.checklist": "checklist", "format.bulletList": "bullet",
-  "format.dashedList": "dashed", "format.numberedList": "numbered", "format.table": "table", "format.sketch": "sketch",
-  "format.audio": "audio", "format.latex": "latex", "format.divider": "divider", "format.clearFormatting": "clearFormatting",
-  "format.increaseFontSize": "fontIncrease", "format.decreaseFontSize": "fontDecrease", "format.resetFontSize": "fontReset",
-  "format.checkAll": "checkAll", "format.uncheckAll": "uncheckAll", "format.deleteChecked": "deleteChecked",
-  "format.collapseAll": "collapseAll", "format.expandAll": "expandAll", "format.moveLineUp": "moveLineUp", "format.moveLineDown": "moveLineDown",
+  ...NATIVE_EDITOR_MENU_COMMANDS,
+  "view.back": "outdent",
+  "view.forward": "indent",
 };
 const EMPTY_NOTES: NonNullable<NoteEditorProps["availableNotes"]> = [];
 const EMPTY_TAGS: readonly string[] = [];
@@ -149,7 +142,9 @@ function NoteEditorSession(props: NoteEditorProps) {
   const apply = (next: DecodedDocument, group = "", recordHistory = true, beforeSelection?: SavedSelection) => {
     if (latest.current.readOnly || !current.current.valid) return;
     let nextKey: string | null = null;
-    if (!group.startsWith("text:")) {
+    const isProseMirrorStreaming = group.startsWith("text:") || group === "color-preview";
+    const isStreaming = isProseMirrorStreaming || group.startsWith("block-text:");
+    if (!isStreaming) {
       nextKey = jsonKey({ ...next.root, segments: next.segments });
       if (nextKey === currentDocKey()) return;
     }
@@ -157,7 +152,7 @@ function NoteEditorSession(props: NoteEditorProps) {
     if (recordHistory) {
       const journal = history.current, now = Date.now();
       if (replacing.current) group = "replace";
-      if (!group || journal.group !== group || (!replacing.current && now - journal.time > 700)) {
+      if (!group || journal.group !== group || (!replacing.current && group !== "color-preview" && now - journal.time > 700)) {
         journal.undo.push({ doc: previous, selection: beforeSelection ?? captureSelection() });
         if (journal.undo.length > 100) journal.undo.shift();
       }
@@ -167,7 +162,7 @@ function NoteEditorSession(props: NoteEditorProps) {
     const payload = { ...next.root, segments: next.segments };
     publishedDocuments.current.add(payload);
     latest.current.onChange(payload);
-    if (group.startsWith("text:")) startTransition(() => setDocument(() => current.current));
+    if (isProseMirrorStreaming) startTransition(() => setDocument(() => current.current));
     else setDocument(() => current.current);
   };
   const patch = (id: string, changes: Record<string, unknown>, group = "", beforeSelection?: SavedSelection) => {
@@ -262,7 +257,7 @@ function NoteEditorSession(props: NoteEditorProps) {
     finally { target?.dispose(); }
   };
   const execute = (name: EditorCommandName, value?: unknown, supplied?: Editor): boolean => {
-    if (!visible() || !current.current.valid || composing.current) return false;
+    if (!visible() || !current.current.valid || composing.current || isAnySegmentComposing()) return false;
     const editor = supplied ?? activeEditor();
     if (name === "find") { setFindFocusRequest(value => value + 1); setPanel(null); return true; }
     if (latest.current.readOnly) return name === "focus" ? !!editor?.commands.focus() : false;
@@ -323,6 +318,11 @@ function NoteEditorSession(props: NoteEditorProps) {
       history.current.group = changed ? "" : previousGroup;
       return changed;
     }
+    if (name === "textColor" || name === "highlight") {
+      const changed = runEditorCommand(editor, name, value);
+      history.current.group = "";
+      return changed;
+    }
     return runEditorCommand(editor, name, value);
   };
   const executeRef = useRef(execute); executeRef.current = execute;
@@ -372,10 +372,22 @@ function NoteEditorSession(props: NoteEditorProps) {
     };
   }, []);
   useEffect(() => registerWorkspaceFlush(() => {
-    if (isAnySegmentComposing()) throw new Error(editorText("输入法正在组合文字，请完成输入后重试。", "Finish the current text composition before continuing."));
-    if (pendingImports.current) throw new Error(editorText("附件正在保存，请完成后重试。", "Wait for the attachment to finish saving."));
-    if (audioDraftRef.current) throw new Error(editorText("请先完成或取消新录音，再切换或关闭笔记。", "Finish or cancel the new recording before switching or closing the note."));
-    flushAllSegments();
+    const finalize = () => {
+      if (isAnySegmentComposing()) throw new Error(editorText("输入法正在组合文字，请完成输入后重试。", "Finish the current text composition before continuing."));
+      if (pendingImports.current) throw new Error(editorText("附件正在保存，请完成后重试。", "Wait for the attachment to finish saving."));
+      if (audioDraftRef.current) throw new Error(editorText("请先完成或取消新录音，再切换或关闭笔记。", "Finish or cancel the new recording before switching or closing the note."));
+      flushAllSegments();
+    };
+    if (isAnySegmentComposing() && !host.current?.contains(window.document.activeElement)) {
+      return Promise.race([
+        waitForComposition(),
+        new Promise<void>(resolve => window.setTimeout(resolve, 200)),
+      ]).then(() => {
+        if (!mounted.current) return;
+        finalize();
+      });
+    }
+    finalize();
   }, { priority: -10 }), [flushAllSegments, isAnySegmentComposing]);
   const ready = useCallback((id: string, editor: Editor) => {
     const unregister = registry.register(id, editor);
@@ -546,7 +558,7 @@ function NoteEditorSession(props: NoteEditorProps) {
           onHistoryBoundary={() => { history.current.group = ""; }}
           readOnly={props.readOnly === true} markdown={props.enableMarkdownShortcuts !== false} mathNotes={props.enableMathNotes !== false} sortChecked={props.sortCheckedItemsToBottom === true}
           linesBefore={linesBefore.get(id) ?? []} notes={props.availableNotes ?? EMPTY_NOTES} tags={props.availableTags ?? EMPTY_TAGS} categories={props.taskCategories ?? EMPTY_CATEGORIES}
-          onChange={(paragraphs, options) => patch(id, { paragraphs }, options?.breakHistory ? "" : "text:" + id, options?.beforeSelection ? { segmentId: id, ...options.beforeSelection } : undefined)} onReady={ready} onFlushRegister={registerFlusher} onCompositionSettled={handleCompositionSettled} onFocus={id => { activeId.current = id; }}
+          onChange={(paragraphs, options) => patch(id, { paragraphs }, options?.historyGroup ?? (options?.breakHistory ? "" : "text:" + id), options?.beforeSelection ? { segmentId: id, ...options.beforeSelection } : undefined)} onReady={ready} onFlushRegister={registerFlusher} onCompositionSettled={handleCompositionSettled} onFocus={id => { activeId.current = id; }}
           onCommand={execute} onTask={target => { setPanel(null); setTask(target); }} onOpenNote={(id, subId) => latest.current.onOpenNote?.(id, subId)}
           onSelectTag={tag => latest.current.onSelectTag?.(tag)} onFiles={files => void importFiles(files)} onPasteSegments={(segments, editor) => { insert(segments, editor, true, true); }}
           onCreateNote={props.onCreateNote} onCreateTaskCategory={props.onCreateTaskCategory} onError={report} />;
@@ -558,7 +570,7 @@ function NoteEditorSession(props: NoteEditorProps) {
             <button type="button" title={t("删除", "Delete")} aria-label={t("删除内容块", "Delete Block")} onClick={() => remove(id)}><Trash2 size={12} /></button>
           </div>}
           <BlockSegment noteId={props.noteId} segment={value} autoTranscription={audioRequests.requests.get(segment.id)} onAutoTranscribe={audioRequests.enqueue} onAutoConsumed={audioRequests.consume}
-            readOnly={props.readOnly === true} onChange={changes => patch(id, changes)} onReplace={replacement => {
+            readOnly={props.readOnly === true} onChange={(changes, streaming) => patch(id, changes, streaming ? "block-text:" + id : "")} onReplace={replacement => {
             if (replacement === null) { remove(id); return; }
             flushAllSegments();
             apply({ ...current.current, segments: current.current.segments.map((entry, index) => segmentKey(entry, index) === id ? replacement : entry) });
@@ -575,7 +587,7 @@ function NoteEditorSession(props: NoteEditorProps) {
     </div>}
     {importing && <div className="ax-editor-import-status" role="status">{t("正在保存附件…", "Saving attachments…")}</div>}
     {panel?.kind === "format" && !panel.editor.isDestroyed && <FormatPanel editor={panel.editor} anchor={panel.anchor} trigger={panel.trigger}
-      onClose={() => setPanel(null)} onCommand={(name, value) => execute(name, value, panel.editor)} />}
+      onClose={() => setPanel(null)} onCommand={(name, value) => execute(name, value, panel.editor)} onHistoryBoundary={() => { history.current.group = ""; }} />}
     {panel?.kind === "link" && !panel.editor.isDestroyed && <LinkPanel editor={panel.editor} anchor={panel.anchor} notes={props.availableNotes ?? EMPTY_NOTES} noteId={props.noteId} onClose={() => setPanel(null)} onCreateNote={props.onCreateNote} onError={report} />}
     {task && !task.editor.isDestroyed && <TaskPanel key={task.paragraphId} target={task} categories={props.taskCategories ?? EMPTY_CATEGORIES} onCreateCategory={props.onCreateTaskCategory} onClose={() => setTask(null)} />}
   </div>;

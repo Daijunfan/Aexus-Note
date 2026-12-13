@@ -22,8 +22,13 @@ pub(super) struct SearchDocument {
 }
 
 pub(super) fn invalidate(conn: &Connection) -> Result<()> {
-    conn.execute_batch(STATE)?;
-    conn.execute("UPDATE temp.aexus_search_state SET dirty=1 WHERE singleton=1",[])?;
+    let exists: bool = conn
+        .prepare_cached("SELECT EXISTS(SELECT 1 FROM sqlite_temp_master WHERE type='table' AND name='aexus_search_state')")?
+        .query_row([], |row| row.get(0))?;
+    if exists {
+        conn.prepare_cached("UPDATE temp.aexus_search_state SET dirty=1 WHERE singleton=1")?
+            .execute([])?;
+    }
     Ok(())
 }
 

@@ -11,6 +11,9 @@ window.PLANT_URL = 'REPLACE_WITH_LOCAL';
 window.DRAWIO_VIEWER_URL = null;
 window.DRAWIO_LIGHTBOX_URL = null;
 window.DRAW_MATH_URL = 'math4/es5';
+var AEXUS_DEFAULT_FONT = /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || '')
+  ? 'PingFang SC'
+  : 'Microsoft YaHei';
 window.DRAWIO_CONFIG = {
   showSplashOnStart: false,
   noAutoFocus: true,
@@ -18,7 +21,7 @@ window.DRAWIO_CONFIG = {
   defaultGridEnabled: true,
   defaultPageVisible: false,
   defaultVertexStyle: {
-    fontFamily: 'PingFang SC',
+    fontFamily: AEXUS_DEFAULT_FONT,
     fontSize: '13',
     rounded: '1',
     arcSize: '14',
@@ -35,14 +38,17 @@ window.DRAWIO_CONFIG = {
     html: '1',
     strokeColor: '#64748B',
     strokeWidth: '1.8',
-    fontFamily: 'PingFang SC',
+    fontFamily: AEXUS_DEFAULT_FONT,
     fontSize: '11.5'
   },
   defaultFonts: [
     'PingFang SC',
+    'Microsoft YaHei',
+    'Segoe UI',
     'SF Pro Text',
     'SF Pro Display',
     'SF Mono',
+    'Consolas',
     'Menlo',
     'Helvetica',
     'Times New Roman',

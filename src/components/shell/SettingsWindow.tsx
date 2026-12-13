@@ -1,4 +1,6 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { invoke, isTauri } from '@tauri-apps/api/core';
 import { emitTo } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { getSettingsImportFolder } from '../../api/settings-window';
@@ -6,10 +8,12 @@ import { flushWorkspaceChanges, useWorkspaceStore } from '../../store';
 import { importNoteFiles, importNoteFolderSummary } from '../common/files';
 import { message } from '../common/models';
 import { useLanguage } from '../common/useLanguage';
+import { SETTINGS_FORWARDED_COMMANDS } from './commandMaps';
 import { SettingsPanel } from './SettingsPanel';
 import { useNativeAuthentication } from './useNativeAuthentication';
 import { usePreferences } from './usePreferences';
 import { useShellCommands } from './useShellCommands';
+import type { ShellCommand } from './useShellCommands';
 
 export function SettingsWindow() {
   const t = useLanguage();
@@ -19,7 +23,27 @@ export function SettingsWindow() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const title = t('设置', 'Settings');
-  useShellCommands({}, setError);
+  const close = useCallback(() => {
+    void getCurrentWindow().close().catch((failure: unknown) => setError(message(failure)));
+  }, []);
+  const handlers = useMemo(() => {
+    const map: Record<string, ShellCommand> = {
+      'file.close': close,
+      'app.settings': () => true,
+      'view.zoomIn': () => preferences.zoom(1),
+      'view.zoomOut': () => preferences.zoom(-1),
+      'view.actualSize': () => preferences.zoom(0),
+    };
+    for (const id of SETTINGS_FORWARDED_COMMANDS) {
+      map[id] = () => {
+        if (!isTauri()) return false;
+        void invoke('dispatch_menu_command', { id }).catch((failure: unknown) => setError(message(failure)));
+        return true;
+      };
+    }
+    return map;
+  }, [close, preferences.zoom]);
+  useShellCommands(handlers, setError);
   useEffect(() => {
     void getCurrentWindow().setTitle(title).catch((failure: unknown) => setError(message(failure)));
   }, [title]);
@@ -28,9 +52,6 @@ export function SettingsWindow() {
     const timer = window.setTimeout(() => setNotice(null), 4500);
     return () => window.clearTimeout(timer);
   }, [notice]);
-  const close = useCallback(() => {
-    void getCurrentWindow().close().catch((failure: unknown) => setError(message(failure)));
-  }, []);
   const importFiles = async () => {
     const folderId = await getSettingsImportFolder();
     return importNoteFiles(folderId ?? undefined, id => emitTo('main', 'aexus://open-in-main', { id, kind: 'notes', reveal: false }));
@@ -40,6 +61,6 @@ export function SettingsWindow() {
       onChange={preferences.update} onClose={close} onChanged={refresh} onNotice={setNotice} onBeforeMutation={flushWorkspaceChanges}
       onReload={async () => { setError(null); await preferences.reload(); }} onImportFiles={importFiles} onImportFolder={importNoteFolderSummary}
       onOpenPassword={() => emitTo('main', 'aexus://open-in-main', { openPassword: true })} />
-    {notice && <div className="ax-settings-window-notice" role="status">{notice}</div>}
+    {notice && createPortal(<div className="ax-settings-window-notice" role="status">{notice}</div>, document.body)}
   </>;
 }

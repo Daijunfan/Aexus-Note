@@ -16,7 +16,7 @@ interface Props {
   sourceLoading?: boolean;
   sourceError?: string;
   readOnly: boolean;
-  onChange: (patch: JsonRecord) => void;
+  onChange: (patch: JsonRecord, streaming?: boolean) => void;
   onCreateAttachment?: NoteEditorProps["onCreateAttachment"];
   onError: (message: string) => void;
   autoRequest?: AudioTranscriptionRequest;
@@ -185,6 +185,6 @@ export function AudioBlock({ noteId, data, source, sourceLoading, sourceError, r
     {transcription.error && <p className="ax-editor-transcription-error" role="alert">{transcription.error}</p>}
     <textarea className="ax-editor-transcript" value={text(data.transcript)} readOnly={readOnly}
       aria-label={t("语音转写", "Transcript")} placeholder={t("添加转写或录音备注…", "Add a transcript or recording notes…")} rows={2}
-      onCompositionStart={transcription.cancel} onChange={event => { transcription.cancel(); onChange({ transcript: event.target.value }); }} />
+      onCompositionStart={transcription.cancel} onChange={event => { transcription.cancel(); onChange({ transcript: event.target.value }, true); }} />
   </div>;
 }

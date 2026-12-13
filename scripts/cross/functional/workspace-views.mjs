@@ -629,6 +629,25 @@ export const workspaceViewCases = [
     const saved = await t.rpc('pages.get', { id });
     t.assert(saved.blocks[0].richRuns.some(run => run.text === 'Important' && run.isBold) && saved.blocks[1].text === 'Other' &&
       saved.blocks[2].columns[0].blocks[0].text === 'Next', 'The saved text, formatting or insertion point changed');
+    // Converting a populated toggle via /columns must preserve its nested children across reload.
+    const toggled = await t.rpc('pages.create', {
+      title: t.prefix + '-toggle-columns',
+      blocks: [{ type: 'toggle', text: 'Group', isExpanded: true, children: [{ type: 'paragraph', text: 'NestedChild' }] }],
+    });
+    const togglePage = await t.newPage(); await t.navigate(togglePage, 'pages', toggled.id);
+    const toggleHeading = togglePage.locator('.ax-block-page [data-block-input]').first();
+    await toggleHeading.click();
+    await togglePage.keyboard.press('ControlOrMeta+a');
+    await togglePage.keyboard.type('/columns');
+    await togglePage.keyboard.press('Enter');
+    await t.until(() => togglePage.locator('.ax-block-column [data-block-input]').allTextContents(),
+      rows => rows.some(text => text.includes('NestedChild')),
+      'Converting a populated toggle via /columns dropped nested children');
+    await t.flush(togglePage);
+    const reloadedToggle = await t.rpc('pages.get', { id: toggled.id });
+    t.assert(reloadedToggle.blocks[0].type === 'columnList' &&
+      reloadedToggle.blocks[0].columns[0].blocks.some(child => child.text === 'NestedChild'),
+      'Reloaded column layout did not persist the preserved toggle children');
   }},
   { id: 'W23', title: 'Duplicate and existing mirrors share unsaved text, undo history and one durable source', async run(t) {
     const target = await t.rpc('pages.create', { title: t.prefix + '-target', blocks: [{ type: 'paragraph', text: 'Destination' }] });

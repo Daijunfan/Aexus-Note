@@ -61,20 +61,23 @@ pub(crate) async fn request(
         if outcome.projection_changed {
             if let Ok(value) = &outcome.result {
                 let id = value.get("id").and_then(Value::as_str).or(requested_id.as_deref());
-                if let (Some(projection), Some(note_id)) = (outcome.note_update, id) {
-                    events::note_updated(&app, note_id, window.label(), projection);
-                } else {
-                    events::changed_with_purged(&app, &operation, id, events::purged_note_ids(&operation, value));
-                }
+                let purged = events::purged_note_ids(&operation, value);
+                events::local_change(
+                    &app,
+                    &operation,
+                    id,
+                    window.label(),
+                    outcome.revoked_note_ids,
+                    purged,
+                    outcome.published,
+                );
             } else {
                 // A rejected lock or password change is not a committed transition.
                 // Preserve the projection refresh without falsely announcing success.
-                events::changed(&app, "session.refresh", None);
+                events::emit_change_with_revocations(&app, "session.refresh", None, outcome.revoked_note_ids);
             }
-        } else if !aexus_note_canvas::is_pure_operation(&operation) {
-            // A core refresh can revoke access even on failure. Pure canvas work
-            // never touches a session and must not queue behind the SQL mutex.
-            events::pending_revocations(&app);
+        } else if !outcome.revoked_note_ids.is_empty() {
+            events::emit_revocations(&app, outcome.revoked_note_ids);
         }
         let result = outcome.result?;
         if operation == "note.unlock" {
@@ -363,7 +366,7 @@ pub(crate) async fn pick_page_cover(
         .ok_or_else(|| "Unsupported cover image format.".to_owned())?;
     tauri::async_runtime::spawn_blocking(move || {
         store.require_current()?;
-        let status = store.execute("status", serde_json::json!({})).result?;
+        let status = store.execute_core("status", serde_json::json!({}))?;
         let attachments_raw = status
             .get("attachmentsPath")
             .and_then(Value::as_str)
@@ -396,7 +399,7 @@ pub(crate) async fn migrate_legacy_page_cover(
     }
     tauri::async_runtime::spawn_blocking(move || {
         store.require_current()?;
-        let Ok(page) = store.execute("pages.get", serde_json::json!({ "id": page_id })).result else {
+        let Ok(page) = store.execute_core("pages.get", serde_json::json!({ "id": page_id })) else {
             return Ok(None);
         };
         if page.get("isDeleted").and_then(Value::as_bool) == Some(true) {
@@ -415,7 +418,7 @@ pub(crate) async fn migrate_legacy_page_cover(
         let Some(ext) = cover_extension(&source) else {
             return Ok(None);
         };
-        let status = store.execute("status", serde_json::json!({})).result?;
+        let status = store.execute_core("status", serde_json::json!({}))?;
         let Some(attachments_raw) = status
             .get("attachmentsPath")
             .and_then(Value::as_str)

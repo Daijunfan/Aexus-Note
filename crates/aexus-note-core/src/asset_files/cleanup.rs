@@ -2,7 +2,7 @@
 //! Only a displaced backup bundle can grant permission to remove a directory.
 use std::{fs, io, path::{Path, PathBuf}, time::SystemTime};
 
-use crate::{Error, Result};
+use crate::{managed_store::identity, Error, Result};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind { CreatedFile, RetiredFile, PreviousBackup }
@@ -10,25 +10,11 @@ enum Kind { CreatedFile, RetiredFile, PreviousBackup }
 pub(super) struct Cleanup {
     pub(super) path: PathBuf,
     kind: Kind,
-    identity: Identity,
+    // Store value-type volume/file identity instead of retaining live OS handles,
+    // avoiding descriptor exhaustion on macOS and sharing violations on Windows.
+    identity: identity::FileId,
     stamp: Option<Stamp>,
 }
-
-// Avoid holding one descriptor per file when restoring a large archive on macOS.
-#[cfg(unix)]
-#[derive(PartialEq, Eq)]
-struct Identity(u64, u64);
-
-#[cfg(unix)]
-impl From<&fs::Metadata> for Identity {
-    fn from(metadata: &fs::Metadata) -> Self {
-        use std::os::unix::fs::MetadataExt;
-        Self(metadata.dev(), metadata.ino())
-    }
-}
-
-#[cfg(not(unix))]
-type Identity = same_file::Handle;
 
 #[derive(PartialEq, Eq)]
 struct Stamp {
@@ -52,10 +38,7 @@ impl Stamp {
 
 impl Cleanup {
     pub(super) fn created(path: PathBuf, file: &fs::File) -> Result<Self> {
-        #[cfg(unix)]
-        let identity = Identity::from(&file.metadata()?);
-        #[cfg(not(unix))]
-        let identity = Identity::from_file(file.try_clone()?)?;
+        let identity = identity::opened_entry_id(file)?;
         // Length and timestamps will change as the caller writes this file.
         Ok(Self { path, kind: Kind::CreatedFile, identity, stamp: None })
     }
@@ -76,9 +59,9 @@ impl Cleanup {
     fn capture(path: PathBuf, kind: Kind) -> Result<Option<Self>> {
         let Some(metadata) = checked(&path, kind)? else { return Ok(None) };
         #[cfg(unix)]
-        let identity = Identity::from(&metadata);
+        let identity = identity::entry_id_from_metadata(&metadata);
         #[cfg(not(unix))]
-        let identity = Identity::from_path(&path)?;
+        let identity = identity::entry_id(&path, kind == Kind::PreviousBackup)?;
         let stamp = Some(Stamp::read(&metadata)?);
         Ok(Some(Self { path, kind, identity, stamp }))
     }
@@ -86,9 +69,9 @@ impl Cleanup {
     pub(super) fn remove(&self) -> io::Result<()> {
         let Some(metadata) = checked(&self.path, self.kind)? else { return Ok(()) };
         #[cfg(unix)]
-        let identity = Identity::from(&metadata);
+        let identity = identity::entry_id_from_metadata(&metadata);
         #[cfg(not(unix))]
-        let identity = Identity::from_path(&self.path)?;
+        let identity = identity::entry_id(&self.path, self.kind == Kind::PreviousBackup)?;
         if self.identity != identity || (self.stamp.is_some() && self.stamp.as_ref() != Some(&Stamp::read(&metadata)?)) {
             return Err(io::Error::other("Cleanup target was replaced or modified; preserving it"));
         }

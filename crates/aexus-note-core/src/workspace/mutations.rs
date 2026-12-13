@@ -17,8 +17,22 @@ pub(super) fn execute(conn: &Connection, operation: &str, payload: &Value) -> Re
             if item.get("propertyValues").is_none(){item["propertyValues"]=json!({});}
             let database=store::database(conn,required(&item,"databaseId")?)?;
             super::wire::assign_properties(&mut item,payload,&database)?;
+            let explicit_completed = item.get("isCompleted").and_then(Value::as_bool);
+            if explicit_completed.is_none() {
+                let target_col_done = if let Some(column_id) = string(&item, "columnId") {
+                    array(&database, "columns").iter().any(|c| {
+                        string(c, "id") == Some(column_id) && boolean(c, "isCompletedStage", false)
+                    })
+                } else {
+                    store::default_column(&database, false)
+                        .is_ok_and(|c| boolean(&c, "isCompletedStage", false))
+                };
+                if target_col_done {
+                    item["isCompleted"] = json!(true);
+                }
+            }
             let saved = store::save_item(conn,&item)?;
-            if let Some(completed) = item.get("isCompleted").and_then(Value::as_bool) {
+            if let Some(completed) = explicit_completed {
                 complete(conn,saved,completed)
             } else { Ok(saved) }
         }
@@ -50,6 +64,7 @@ pub(super) fn execute(conn: &Connection, operation: &str, payload: &Value) -> Re
             value[key] = payload.get(key).cloned().ok_or_else(||Error::Message(format!("Missing {key}")))?;
             store::save_database(conn,&value)
         }
+        "workspace.column.delete" => delete_column(conn,payload),
         "workspace.relation.set" | "workspace.relation.toggle" => relation(conn,operation,payload),
         "workspace.timeline.update" => timeline(conn,payload),
         "workspace.dependency.create" | "workspace.dependency.delete" => dependency(conn,operation,payload),
@@ -66,7 +81,11 @@ fn complete(conn: &Connection, mut item: Value, completed: bool) -> Result<Value
     let current_done = columns.iter().find(|c|string(c,"id")==Some(column_id.as_str()))
         .is_some_and(|c|boolean(c,"isCompletedStage",false));
     let target = if completed {
-        columns.iter().find(|c|boolean(c,"isCompletedStage",false)).cloned()
+        if current_done {
+            None
+        } else {
+            columns.iter().find(|c|boolean(c,"isCompletedStage",false)).cloned()
+        }
     } else if current_done {
         columns.iter().find(|c|boolean(c,"isDefaultNewItemStage",false) && !boolean(c,"isCompletedStage",false))
             .or_else(|| columns.iter().find(|c|!boolean(c,"isCompletedStage",false)))
@@ -82,6 +101,54 @@ fn complete(conn: &Connection, mut item: Value, completed: bool) -> Result<Value
     item["isCompleted"] = json!(completed);
     item["completedAt"] = if completed { json!(number(&item,"completedAt",crate::util::now())) } else { Value::Null };
     store::save_item(conn,&item)
+}
+
+fn delete_column(conn: &Connection, payload: &Value) -> Result<Value> {
+    let database_id = database_id(payload)?;
+    let column_id = required(payload, "columnId")?;
+    let target_column_id = required(payload, "targetColumnId")?;
+    if column_id == target_column_id {
+        return Err(Error::Message("Target column must differ from the deleted column".into()));
+    }
+    let mut database = store::database(conn, database_id)?;
+    let mut columns = store::sorted_columns(&database);
+    if columns.len() <= 1 {
+        return Err(Error::Message("A workspace database requires at least one column".into()));
+    }
+    if !columns.iter().any(|c| string(c, "id") == Some(column_id)) {
+        return Err(Error::Message(format!("Kanban column not found: {column_id}")));
+    }
+    let target_done = columns.iter().find(|c| string(c, "id") == Some(target_column_id))
+        .map(|c| boolean(c, "isCompletedStage", false))
+        .ok_or_else(|| Error::Message(format!("Kanban column not found: {target_column_id}")))?;
+    let moving: Vec<Value> = store::items(conn, Some(database_id))?.into_iter()
+        .filter(|item| string(item, "columnId") == Some(column_id))
+        .collect();
+    let start_order = store::next_sort(conn, database_id, target_column_id)?;
+    let now = crate::util::now();
+    let mut moved_items = Vec::with_capacity(moving.len());
+    for (next_order, mut item) in (start_order..).zip(moving) {
+        let item_id = required(&item, "id")?.to_owned();
+        let completed_at = if target_done { Some(number(&item, "completedAt", now)) } else { None };
+        let updated_at: f64 = conn.query_row(
+            "UPDATE workspace_items SET column_id=?1,sort_order=?2,is_completed=?3,completed_at=?4,updated_at=MAX(?5,updated_at+0.000001) WHERE id=?6 RETURNING updated_at",
+            params![target_column_id, next_order, target_done, completed_at, now, item_id],
+            |row| row.get(0),
+        )?;
+        item["columnId"] = json!(target_column_id);
+        item["sortOrder"] = json!(next_order);
+        item["isCompleted"] = json!(target_done);
+        item["completedAt"] = completed_at.map(|ts| json!(ts)).unwrap_or(Value::Null);
+        item["updatedAt"] = json!(updated_at);
+        moved_items.push(item);
+    }
+    columns.retain(|c| string(c, "id") != Some(column_id));
+    for (index, column) in columns.iter_mut().enumerate() {
+        column["sortOrder"] = json!(index);
+    }
+    database["columns"] = Value::Array(columns);
+    let saved = store::save_database(conn, &database)?;
+    Ok(json!({ "database": saved, "movedItems": moved_items }))
 }
 
 fn move_item(conn: &Connection, payload: &Value) -> Result<Value> {

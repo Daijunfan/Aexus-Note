@@ -25,7 +25,6 @@ export function AttachmentsSidebar({ revision, selectedId, onSelect, onError, on
   const [epoch, setEpoch] = useState(0);
   useEffect(() => {
     let active = true;
-    setAttachments([]);
     void Promise.all([request<AttachmentSummary[]>('attachment.list'), loadNotes({ projection: 'sidebar' })])
       .then(([items, nextNotes]) => {
         if (!active) return;

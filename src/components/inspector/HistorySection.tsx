@@ -48,7 +48,7 @@ export function HistorySection({ noteId, revision, currentText, language, t, onC
   t: (zh: string, en: string) => string; onChanged?: () => void; onError?: (message: string) => void;
   onBeforeMutation?: () => Promise<void>;
 }) {
-  const history = useInspectorResource(`${noteId}:${revision}`, true, NO_VERSIONS, () => loadVersions(noteId));
+  const history = useInspectorResource(`${noteId}:${revision}`, true, NO_VERSIONS, () => loadVersions(noteId), noteId);
   const now = useSnapshotClock(history.value[0]?.createdAt);
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
   const [diffs, setDiffs] = useState<Record<string, DiffState>>({});
@@ -108,10 +108,13 @@ export function HistorySection({ noteId, revision, currentText, language, t, onC
           const isExpanded = expanded.has(version.id);
           const state = diffs[version.id];
           const difference = isExpanded && state?.result && state.text !== currentText ? textDiff(version.plainText, currentText) : state?.result;
+          const validDate = version.createdAt > 0 && Number.isFinite(version.createdAt);
+          const createdDate = validDate ? new Date(version.createdAt * 1000) : null;
+          const hasValidTime = createdDate !== null && Number.isFinite(createdDate.getTime());
           return <article className="ax-inspector-version" key={version.id}>
             <div className="ax-inspector-version-toolbar">
-              <time dateTime={new Date(version.createdAt * 1000).toISOString()}
-                title={new Date(version.createdAt * 1000).toLocaleString(language)}>{relativeDate(version.createdAt, now, language)}</time>
+              <time dateTime={hasValidTime ? createdDate.toISOString() : undefined}
+                title={hasValidTime ? createdDate.toLocaleString(language) : undefined}>{hasValidTime ? relativeDate(version.createdAt, now, language) : '—'}</time>
               <button className="ax-inspector-text-button" type="button" disabled={busy !== null}
                 aria-expanded={isExpanded} onClick={() => void showDiff(version)}>{isExpanded ? t('收起', 'Hide') : t('对比', 'Diff')}</button>
               <button className="ax-inspector-mini-button" type="button" disabled={busy !== null}

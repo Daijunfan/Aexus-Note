@@ -27,14 +27,14 @@ export function MapPopover({ anchor, onClose, children, className = '', label }:
       const left = Math.max(inset, Math.min(rect.left, window.innerWidth - width - inset));
       const below = rect.bottom + gap;
       const top = below + height <= window.innerHeight - inset ? below : Math.max(inset, rect.top - height - gap);
-      setPosition({ left, top });
+      setPosition(current => (current.left === left && current.top === top ? current : { left, top }));
     };
     const closeOutside = (event: PointerEvent) => {
       if (event.target instanceof Node && !target.contains(event.target)
         && !(anchor instanceof HTMLElement && anchor.contains(event.target))) onCloseRef.current();
     };
     const keys = (event: KeyboardEvent) => {
-      if (event.isComposing) return;
+      if (event.isComposing || event.keyCode === 229) return;
       if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); onCloseRef.current(); return; }
       const items = [...target.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), [tabindex="0"]')];
       if (!items.length) return;
@@ -47,19 +47,23 @@ export function MapPopover({ anchor, onClose, children, className = '', label }:
         items[(index + (event.shiftKey ? -1 : 1) + items.length) % items.length]?.focus();
       }
     };
+    const onScroll = (event: Event) => {
+      if (event.target instanceof Node && target.contains(event.target)) return;
+      reposition();
+    };
     reposition();
     const observer = new ResizeObserver(reposition); observer.observe(target);
     document.addEventListener('pointerdown', closeOutside, true);
     target.addEventListener('keydown', keys);
     window.addEventListener('resize', reposition);
-    window.addEventListener('scroll', reposition, true);
+    window.addEventListener('scroll', onScroll, true);
     target.querySelector<HTMLElement>('input, button:not(:disabled), [tabindex="0"]')?.focus();
     return () => {
       observer.disconnect();
       document.removeEventListener('pointerdown', closeOutside, true);
       target.removeEventListener('keydown', keys);
       window.removeEventListener('resize', reposition);
-      window.removeEventListener('scroll', reposition, true);
+      window.removeEventListener('scroll', onScroll, true);
       if (previousFocus?.isConnected) previousFocus.focus({ preventScroll: true });
     };
   }, [anchor]);

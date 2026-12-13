@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Dialog } from '../common/Dialog';
 import { useLanguage } from '../common/useLanguage';
 import { message } from '../common/models';
@@ -14,13 +14,24 @@ export function PasswordDialog({ mode, title: customTitle, passwordHint, onClose
   const t = useLanguage();
   const [password, setPassword] = useState(''), [repeat, setRepeat] = useState(''), [oldPassword, setOldPassword] = useState(''), [hint, setHint] = useState(mode === 'change' ? passwordHint ?? '' : '');
   const [busy, setBusy] = useState(false), [error, setError] = useState('');
+  const busyRef = useRef(false), mounted = useRef(true);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const creating = mode === 'set' || mode === 'change';
   const title = customTitle ?? (mode === 'unlock' ? t('解锁笔记', 'Unlock Note') : mode === 'lock' ? t('锁定笔记', 'Lock Note') : mode === 'remove' ? t('移除笔记锁', 'Remove Note Lock') : mode === 'change' ? t('更改主密码', 'Change Master Password') : t('设置主密码', 'Set Master Password'));
   const submit = async () => {
+    if (busyRef.current) return;
     if (creating && password !== repeat) { setError(t('两次输入的密码不一致。', 'The passwords do not match.')); return; }
     if (!password) return;
-    setBusy(true); setError('');
-    try { await onSubmit(password, { oldPassword, hint }); onClose(); } catch (failure) { setError(message(failure)); setBusy(false); }
+    busyRef.current = true; setBusy(true); setError('');
+    try {
+      await onSubmit(password, { oldPassword, hint });
+      if (mounted.current) onClose();
+    } catch (failure) {
+      if (mounted.current) setError(message(failure));
+    } finally {
+      busyRef.current = false;
+      if (mounted.current) setBusy(false);
+    }
   };
   return <Dialog title={title} onClose={onClose} busy={busy} footer={<><button type="button" className="ax-button" disabled={busy} onClick={onClose}>{t('取消', 'Cancel')}</button><button type="submit" form="ax-password-form" className="ax-button ax-primary" disabled={busy || !password || (creating && !repeat) || (mode === 'change' && !oldPassword)}>{busy ? t('处理中…', 'Working…') : title}</button></>}>
     <form id="ax-password-form" className="ax-form-stack" onSubmit={(event) => { event.preventDefault(); void submit(); }}>

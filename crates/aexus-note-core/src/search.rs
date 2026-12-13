@@ -79,8 +79,12 @@ pub fn execute(conn: &Connection, p: &Value) -> Result<Value> {
         None => "",
         _ => return Err(Error::Message("query must be a string.".into())),
     };
-    let limit = p.get("limit").map(|v| v.as_u64().ok_or_else(|| Error::Message("limit must be nonnegative.".into()))).transpose()?.unwrap_or(100);
-    let limit = usize::try_from(limit).unwrap_or(usize::MAX);
+    let ids_only = scope == "notes" && p["projection"] == "ids";
+    let limit = match p.get("limit") {
+        Some(v) => usize::try_from(v.as_u64().ok_or_else(|| Error::Message("limit must be nonnegative.".into()))?).unwrap_or(usize::MAX),
+        None if ids_only => usize::MAX,
+        None => 100,
+    };
     let filter = filters(p,!query.is_empty())?;
     let empty = || json!({"query":query,"total":0,"results":[],"notes":[],"attachments":[],"pages":[],"databases":[],"items":[],"canvases":[],"topology":[]});
     if limit==0 || (filter.names.contains("locked") && (!query.is_empty() || filter.names.len()>1 || !filter.tags.is_empty())) {
@@ -89,7 +93,6 @@ pub fn execute(conn: &Connection, p: &Value) -> Result<Value> {
     if filter.tags.iter().any(|tag| crate::tags::clean(tag).is_empty()) { return Ok(empty()); }
     let terms: Vec<String> = query.split(|c: char| !c.is_alphanumeric()).filter(|s| !s.is_empty()).map(str::to_owned).collect();
     let display_terms = if terms.is_empty() && !query.is_empty() { vec![query.to_owned()] } else { terms.clone() };
-    let ids_only = scope == "notes" && p["projection"] == "ids";
     let (mut note_results,total_notes) = if matches!(scope,"all"|"notes") {
         let expression = terms.iter().map(|term| format!("\"{}\"*",term.replace('"',"\"\""))).collect::<Vec<_>>().join(" ");
         note_results(conn,query,&filter,&expression,&display_terms,ids_only,limit)?

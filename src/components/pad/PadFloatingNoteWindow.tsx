@@ -91,7 +91,7 @@ export function PadFloatingNoteWindow({ target, detached, title, t, onClose, onD
     event.stopPropagation();
   };
   const moveWithKeyboard = (event: KeyboardEvent<HTMLElement>) => {
-    if (event.target !== event.currentTarget || event.nativeEvent.isComposing || !['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home'].includes(event.key)) return;
+    if (event.target !== event.currentTarget || event.nativeEvent.isComposing || event.keyCode === 229 || !['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home'].includes(event.key)) return;
     event.preventDefault(); event.stopPropagation();
     const step = event.shiftKey ? 24 : 12;
     const next = event.key === 'Home' ? { x: 0, y: 0 } : clamp({
@@ -110,7 +110,7 @@ export function PadFloatingNoteWindow({ target, detached, title, t, onClose, onD
       role="dialog" aria-modal="false" aria-label={displayTitle} tabIndex={-1} data-workspace-focus="editor"
       onPointerDown={event => event.stopPropagation()} onWheel={event => event.stopPropagation()}
       onKeyDown={event => {
-        if (event.key !== 'Escape' || event.defaultPrevented || event.nativeEvent.isComposing) return;
+        if (event.key !== 'Escape' || event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229) return;
         event.preventDefault(); event.stopPropagation(); onClose();
       }}>
       <header className="pad-floating-note-titlebar" tabIndex={0} aria-label={t('移动笔记小窗', 'Move Note Window')}

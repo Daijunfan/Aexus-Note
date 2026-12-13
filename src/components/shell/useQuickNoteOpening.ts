@@ -6,6 +6,7 @@ import { completeQuickNoteOpen, listenQuickNoteOpens, pendingQuickNoteOpens } fr
 import type { QuickNoteOpen } from '../../api/note-output';
 import { useWorkspaceStore, withWorkspaceWriteBarrier } from '../../store';
 import { message, record, text } from '../common/models';
+import { isEnglishDocument } from '../common/useLanguage';
 import { resolveSceneNoteId } from '../common/sceneNoteId';
 
 interface OwnerCommit { id: string; generation: number; resolve: () => void; reject: (error: Error) => void }
@@ -15,7 +16,9 @@ export interface QuickNoteTransition {
   adopt: (id: string, stillRequested?: () => Promise<boolean>) => Promise<boolean>;
 }
 
-function closedError(): Error { return new Error('The Quick Note window is no longer available.'); }
+function closedError(): Error {
+  return new Error(isEnglishDocument() ? 'The Quick Note window is no longer available.' : '快速笔记窗口已不可用。');
+}
 
 /** Owns only this scene. Native open events are wake-ups; the native queue owns order and identity. */
 export function useQuickNoteOpening(initialId: string, onError: (error: string) => void) {
@@ -55,9 +58,9 @@ export function useQuickNoteOpening(initialId: string, onError: (error: string) 
     const token = generation.current;
     const assertCurrent = () => { if (!mounted.current || token !== generation.current) throw closedError(); };
     assertCurrent();
-    if (useWorkspaceStore.getState().isComposing) throw new Error(document.documentElement.lang.startsWith('en')
+    if (useWorkspaceStore.getState().isComposing) throw new Error(isEnglishDocument()
       ? 'Finish the current text composition before switching Quick Notes.' : '请完成当前输入法组合，再切换快速笔记。');
-    if (document.querySelector('[role="dialog"][aria-modal="true"]')) throw new Error(document.documentElement.lang.startsWith('en')
+    if (document.querySelector('[role="dialog"][aria-modal="true"]')) throw new Error(isEnglishDocument()
       ? 'Close the current dialog before switching Quick Notes.' : '请先关闭当前对话框，再切换快速笔记。');
     if (freezing.current === 0) {
       frozenElement.current = container.current;
@@ -77,7 +80,7 @@ export function useQuickNoteOpening(initialId: string, onError: (error: string) 
           assertCurrent();
           if (resolvedId !== storedId || note.isQuickNote !== true
             || note.isDeleted === true || note.isLocked === true || note.isRedacted === true || note.isLockedRedacted === true) {
-            throw new Error(document.documentElement.lang.startsWith('en')
+            throw new Error(isEnglishDocument()
               ? 'This note is locked, deleted, or no longer a Quick Note.'
               : '这篇笔记已锁定、已删除或不再是快速笔记。');
           }

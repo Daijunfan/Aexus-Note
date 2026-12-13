@@ -72,7 +72,7 @@ function snapDays(distance: number, width: number): number {
 }
 
 export function TimelineView(props: DatabaseViewProps) {
-  const { database, items, config, compact = false, onOpen, onSave, onCreate, onConfig, onError } = props;
+  const { database, items, config, compact = false, readOnly = false, onOpen, onSave, onCreate, onConfig, onError } = props;
   const today = useLocalToday();
   const [explicitAnchor, setExplicitAnchor] = useState<number | null>(null);
   const anchor = explicitAnchor ?? addDays(today, -5);
@@ -194,7 +194,7 @@ export function TimelineView(props: DatabaseViewProps) {
       startLabel: formatShortDate(span.startDate), endLabel: formatShortDate(span.endDate) };
   }
   function beginDrag(event: ReactPointerEvent<HTMLButtonElement>, item: WorkspaceItem, span: TimelineSpan, mode: BarDrag['mode']) {
-    if (event.button !== 0 || busyRef.current) return;
+    if (readOnly || event.button !== 0 || busyRef.current) return;
     event.stopPropagation();
     const next: BarDrag = { itemId: item.id, pointerId: event.pointerId, originX: event.clientX, mode, original: span, delta: 0, started: false };
     dragRef.current = next; setDrag(next); capturedRef.current = event.currentTarget;
@@ -226,9 +226,11 @@ export function TimelineView(props: DatabaseViewProps) {
     if (latestItem) void mutate(() => persistSpan(latestItem, dragSpan(finished)));
   }
   function openContext(item: WorkspaceItem, event: MouseEvent<HTMLElement>) {
+    if (readOnly) return;
     event.preventDefault(); setContext({ itemId: item.id, position: { x: event.clientX, y: event.clientY }, dependencies: false });
   }
   function keyboardContext(item: WorkspaceItem, event: ReactKeyboardEvent<HTMLElement>) {
+    if (readOnly) return;
     if (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return;
     event.preventDefault();
     const rect = event.currentTarget.getBoundingClientRect();
@@ -298,11 +300,11 @@ export function TimelineView(props: DatabaseViewProps) {
             <i style={{ background: row.group.colorHex }} /><span>{row.group.title}</span><small>{row.group.items.length}</small>
           </button> : <div key={row.key} className={`ax-timeline-name-row${hoveredItem === row.item.id ? ' is-hovered' : ''}${row.item.isCompleted ? ' is-complete' : ''}`}
             style={{ height: rowHeight }} onPointerEnter={() => setHoveredItem(row.item.id)} onPointerLeave={() => setHoveredItem(null)}>
-            <DateCompletionButton item={row.item} disabled={busy} onToggle={() => toggleCompleted(row.item)} />
-            <button type="button" className="ax-timeline-name" onClick={() => onOpen(row.item)}
+            <DateCompletionButton item={row.item} disabled={busy || readOnly} onToggle={() => { if (!readOnly) toggleCompleted(row.item); }} />
+            <button type="button" disabled={readOnly} className="ax-timeline-name" onClick={() => { if (!readOnly) onOpen(row.item); }}
               onContextMenu={event => openContext(row.item, event)} onKeyDown={event => keyboardContext(row.item, event)}>{row.item.title}</button>
             {layoutFor(row.item) ? <span className="ax-timeline-duration">{layoutFor(row.item)?.duration}</span>
-              : <button type="button" className="ax-timeline-set" disabled={busy} onClick={() => schedule(row.item, today)}
+              : !readOnly && <button type="button" className="ax-timeline-set" disabled={busy} onClick={() => schedule(row.item, today)}
                 title={t('从今天开始排期（3 天）', 'Schedule starting today (3 days)')}>{t('+ 排期', '+ Set')}</button>}
           </div>)}
         </div>
@@ -330,24 +332,24 @@ export function TimelineView(props: DatabaseViewProps) {
               return <div key={row.key} className={`ax-timeline-lane${hoveredItem === row.item.id ? ' is-hovered' : ''}`}
                 style={{ top: row.top, height: rowHeight }} onPointerEnter={() => setHoveredItem(row.item.id)} onPointerLeave={() => setHoveredItem(null)}
                 onDoubleClick={event => {
-                  if (span || busy) return;
+                  if (readOnly || span || busy) return;
                   const index = Math.floor((event.clientX - event.currentTarget.getBoundingClientRect().left) / dayWidth);
                   if (index >= 0 && index < dayCount) schedule(row.item, days[index]);
-                }} title={!span ? t('双击空白行即可排期', 'Double-click an empty lane to schedule') : undefined}>
+                }} title={!readOnly && !span ? t('双击空白行即可排期', 'Double-click an empty lane to schedule') : undefined}>
                 {layout && span && (box || dragging) && <div className={`ax-timeline-bar-wrap${dragging ? ' is-dragging' : ''}${row.item.isCompleted ? ' is-complete' : ''}`}
                   style={{ left: box?.left ?? 0, width: box?.width ?? 18, height: barHeight, visibility: box ? undefined : 'hidden',
                     '--ax-task-color': color } as CSSProperties}>
-                  <button type="button" className="ax-timeline-bar" disabled={busy}
+                  <button type="button" className="ax-timeline-bar" disabled={busy || readOnly}
                     onPointerDown={event => beginDrag(event, row.item, span, 'move')} onPointerMove={moveDrag}
                     onPointerUp={event => finishDrag(event)} onPointerCancel={event => finishDrag(event, true)}
                     onLostPointerCapture={event => finishDrag(event, true)}
-                    onClick={event => { if (event.detail === 0 || Date.now() >= suppressClickUntil.current) onOpen(row.item); }}
+                    onClick={event => { if (!readOnly && (event.detail === 0 || Date.now() >= suppressClickUntil.current)) onOpen(row.item); }}
                     onContextMenu={event => openContext(row.item, event)} onKeyDown={event => keyboardContext(row.item, event)}
                     aria-label={row.item.title + ', ' + layout.startLabel + ' – ' + layout.endLabel}>
                     {row.item.priority > 0 && <b>{'!'.repeat(Math.max(1, Math.min(3, row.item.priority)))}</b>}
                     <span>{row.item.title}</span>
                   </button>
-                  <button type="button" className="ax-timeline-resize" disabled={busy}
+                  {!readOnly && <button type="button" className="ax-timeline-resize" disabled={busy}
                     aria-label={t('调整截止日期', 'Adjust end date') + ': ' + layout.endLabel}
                     title={t('拖动或使用方向键调整截止日期', 'Drag or use arrow keys to adjust end date')}
                     onPointerDown={event => beginDrag(event, row.item, span, 'resizeEnd')} onPointerMove={moveDrag}
@@ -357,7 +359,7 @@ export function TimelineView(props: DatabaseViewProps) {
                       if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
                         event.preventDefault(); event.stopPropagation(); shiftSpan(row.item, span, 0, event.key === 'ArrowLeft' ? -1 : 1);
                       }
-                    }}><span /></button>
+                    }}><span /></button>}
                   {dragging && <span className="ax-timeline-drag-label">{layout.startLabel} → {layout.endLabel} · {layout.duration}</span>}
                 </div>}
               </div>;
@@ -377,21 +379,22 @@ export function TimelineView(props: DatabaseViewProps) {
         </div>
       </div>
       {rows.length === 0 && <div className="ax-timeline-empty"><BarChart3 /><strong>{t('暂无排期记录', 'No timeline items yet')}</strong>
-        <button type="button" className="ax-date-primary" disabled={busy} onClick={() => createItem(t('新任务', 'New Task'))}>
+        {!readOnly && <button type="button" className="ax-date-primary" disabled={busy} onClick={() => createItem(t('新任务', 'New Task'))}>
           <Plus />{t('添加第一条排期', 'Add First Timeline Item')}
-        </button>
+        </button>}
       </div>}
     </div>
-    {!compact && <form className="ax-timeline-composer" onSubmit={event => {
+    {!compact && !readOnly && <form className="ax-timeline-composer" onSubmit={event => {
       event.preventDefault();
       if (!composing.current && titleInput.current) createItem(titleInput.current.value);
     }}>
       <Plus /><input aria-label={t('新建时间轴项目', 'New timeline item')} placeholder={t('新建时间轴项目…', 'New timeline item…')}
         ref={titleInput} disabled={busy}
+        onKeyDown={event => { if (event.key === 'Enter' && (event.nativeEvent.isComposing || event.keyCode === 229)) event.preventDefault(); }}
         onCompositionStart={() => { composing.current = true; }} onCompositionEnd={() => { composing.current = false; }} />
       <span>{t('拖动以移动或调整周期 · 双击空白行即可排期', 'Drag to move or resize · Double-click an empty lane to schedule')}</span>
     </form>}
-    {context && contextItem && <WorkspaceContextMenu key={context.dependencies ? 'dependencies' : 'actions'}
+    {!readOnly && context && contextItem && <WorkspaceContextMenu key={context.dependencies ? 'dependencies' : 'actions'}
       position={context.position} onClose={closeContext} label={contextItem.title}>
       {context.dependencies ? <>
         <button type="button" role="menuitem" onClick={() => setContext({ ...context, dependencies: false })}><ArrowLeft />{t('返回', 'Back')}</button>

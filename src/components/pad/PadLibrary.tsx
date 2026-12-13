@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useResource } from '../common/useResource';
 import { EllipsisSymbol, FolderBadgePlusSymbol, FolderSymbol, PadFlowchartSymbol, SquareAndArrowDownSymbol } from '../sidebar/ui';
 import { ArrowUpToLine, ChevronRight, Ellipsis, Pencil, Plus, Search, Trash2, WandSparkles, XCircle } from 'lucide-react';
-import { afterWorkspaceInert, isTextEditingTarget, registerWorkspaceCommand, useWorkspaceStore } from '../../store';
+import { afterWorkspaceInert, isTextEditingTarget, isWorkspaceInert, registerWorkspaceCommand, useWorkspaceStore } from '../../store';
 import { registerWorkspaceFlush, withWorkspaceWriteBarrier } from '../../store/transitions';
 import { padApi } from './padApi';
 import { padVersion } from './padVersion';
@@ -286,8 +286,10 @@ export function PadLibrary({ selectedId, onSelect }: PadLibraryProps = {}) {
   }), []);
   useEffect(() => registerWorkspaceCommand('file.delete', () => {
     const focused = document.activeElement?.closest<HTMLElement>('[role="treeitem"]');
-    const targetId = (focused && tree.current?.contains(focused) ? focused.dataset.padId : null) ?? focusedFolderRef.current ?? currentId;
-    const row = rows.find((item) => item.id === targetId && (focusedFolderRef.current ? item.folder : true));
+    const inTree = Boolean(focused && tree.current?.contains(focused));
+    const targetId = (inTree ? focused?.dataset.padId : null) ?? focusedFolderRef.current ?? currentId;
+    const focusedKind = inTree ? focused?.dataset.padKind : undefined;
+    const row = rows.find((item) => item.id === targetId && (focusedKind ? (focusedKind === 'folder') === item.folder : (focusedFolderRef.current ? item.folder : true)));
     if (!row) return false;
     requestDelete(row); return true;
   }, { priority: 90, when: () => useWorkspaceStore.getState().section === 'pad' && useWorkspaceStore.getState().focusContext === 'tree' && !useWorkspaceStore.getState().isComposing && !isTextEditingTarget(document.activeElement) }), [rows, currentId]);
@@ -340,16 +342,17 @@ export function PadLibrary({ selectedId, onSelect }: PadLibraryProps = {}) {
         setRootMenu((current) => ({ x: event.clientX, y: event.clientY, version: (current?.version ?? 0) + 1 }));
       }}
       onKeyDown={(event) => {
-      if (event.nativeEvent.isComposing || event.target instanceof HTMLInputElement) return;
+      if (event.nativeEvent.isComposing || event.keyCode === 229 || event.target instanceof HTMLInputElement) return;
       const elements = Array.from(tree.current?.querySelectorAll<HTMLElement>('[role="treeitem"]') ?? []);
       const index = elements.indexOf(document.activeElement as HTMLElement);
       const row = rows[index];
       if (event.key === 'ArrowDown' || event.key === 'ArrowUp') { event.preventDefault(); elements[Math.max(0, Math.min(elements.length - 1, index + (event.key === 'ArrowDown' ? 1 : -1)))]?.focus(); }
       else if (row && (event.key === 'ArrowRight' || event.key === 'ArrowLeft') && row.folder) { event.preventDefault(); setExpanded((current) => { const next = new Set(current); if (event.key === 'ArrowRight') next.add(row.id); else next.delete(row.id); return next; }); }
       else if (row && (event.key === 'Enter' || event.key === 'F2')) { event.preventDefault(); beginRename(row); }
-      else if (row && (event.key === 'Backspace' || event.key === 'Delete') && (isMac ? event.metaKey : event.ctrlKey)) { event.preventDefault(); event.stopPropagation(); requestDelete(row); }
+      else if (row && (((isMac ? event.metaKey : event.ctrlKey) && (event.key === 'Backspace' || event.key === 'Delete'))
+        || (!isMac && event.key === 'Delete' && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey))) { event.preventDefault(); event.stopPropagation(); requestDelete(row); }
     }}>
-      {rows.map((row) => <div key={`${row.folder}:${row.id}`} role="treeitem" data-pad-id={row.id} aria-level={row.depth + 1} aria-expanded={row.folder ? expanded.has(row.id) : undefined} aria-selected={row.folder ? focusedFolder === row.id : currentId === row.id && !focusedFolder} tabIndex={0}
+      {rows.map((row) => <div key={`${row.folder}:${row.id}`} role="treeitem" data-pad-id={row.id} data-pad-kind={row.folder ? 'folder' : 'diagram'} aria-level={row.depth + 1} aria-expanded={row.folder ? expanded.has(row.id) : undefined} aria-selected={row.folder ? focusedFolder === row.id : currentId === row.id && !focusedFolder} tabIndex={0}
         className={`pad-library-row ${(row.folder ? focusedFolder === row.id : currentId === row.id && !focusedFolder) ? 'is-selected' : ''}`} data-active={!row.folder && currentId === row.id} data-drop={row.folder && dropFolder === row.id} style={{ paddingLeft: row.depth * 14 + 6 }} draggable={!renaming}
         onContextMenu={(event) => { event.preventDefault(); event.currentTarget.focus(); setContextMenu((current) => ({ id: row.id, x: event.clientX, y: event.clientY, version: (current?.version ?? 0) + 1 })); }}
         onDragEnd={() => { setDragging(false); setDropFolder(null); }}
@@ -380,9 +383,9 @@ export function PadLibrary({ selectedId, onSelect }: PadLibraryProps = {}) {
         {renaming?.id === row.id ? <input ref={focusRename} value={renaming.value} placeholder={row.folder ? t('文件夹名称', 'Folder Name') : t('画板名称', 'Pad Name')} aria-label={t('名称', 'Name')} onFocus={event => { if (renaming.value === renaming.original) event.target.select(); }} onClick={(event) => event.stopPropagation()} onChange={(event) => {
           const value = renameDraft.current;
           if (value?.id === row.id) { value.value = event.target.value; setRenaming({ ...value }); }
-        }} onBlur={() => { if (!document.body.inert) act(commitRename); }} onKeyDown={(event) => { event.stopPropagation(); if (event.nativeEvent.isComposing) return; if (event.key === 'Enter') { event.preventDefault(); act(commitRename); } else if (event.key === 'Escape') { event.preventDefault(); installRename(null); } }}/>
+        }} onBlur={() => { if (!isWorkspaceInert()) act(commitRename); }} onKeyDown={(event) => { event.stopPropagation(); if (event.nativeEvent.isComposing || event.keyCode === 229) return; if (event.key === 'Enter') { event.preventDefault(); act(commitRename); } else if (event.key === 'Escape') { event.preventDefault(); installRename(null); } }}/>
           : <span className="pad-tree-title">{row.title.trim() || t('未命名画板', 'Untitled Pad')}</span>}
-        <span onClick={(event) => event.stopPropagation()} className="pad-row-menu"><PadMenu contextPoint={contextMenu?.id === row.id ? contextMenu : undefined} title={t('项目操作', 'Item actions')} label={<Ellipsis size={13}/>}>{(close) => <>
+        <span onClick={(event) => event.stopPropagation()} className="pad-row-menu"><PadMenu contextOnly contextPoint={contextMenu?.id === row.id ? contextMenu : undefined} title={t('项目操作', 'Item actions')} label={<Ellipsis size={13}/>}>{(close) => <>
           {row.folder && <>
             <PadMenuItem icon={<Plus size={14}/>} onClick={() => { close(); create(false, row.id); }}>{t('在此文件夹新建画板', 'New Pad Here')}</PadMenuItem>
             <PadMenuItem icon={<FolderBadgePlusSymbol size={15}/>} onClick={() => { close(); create(true, row.id); }}>{t('新建子文件夹', 'New Subfolder')}</PadMenuItem>
@@ -401,7 +404,7 @@ export function PadLibrary({ selectedId, onSelect }: PadLibraryProps = {}) {
       {rows.length === 0 && !query?.trim() && <div className="pad-library-empty"><strong>{t('从一张空白画板开始', 'Start with a blank pad')}</strong><p>{t('新建画板或文件夹来组织流程图与架构图。', 'Create a pad or folder to organize diagrams.')}</p></div>}
       <div onClick={() => focusFolder(null)} className={`pad-root-drop ${dragging ? 'is-dragging' : ''}`} onDragOver={(event) => { if (event.dataTransfer.types.includes('text/plain')) event.preventDefault(); }} onDrop={(event) => { event.preventDefault(); drop(event.dataTransfer.getData('text/plain'), null); }}>{dragging ? t('拖放到此处移至顶层', 'Drop here to move to top level') : null}</div>
     </div>
-    {rootMenu && <span className="pad-row-menu" style={{ position: 'fixed', left: rootMenu.x, top: rootMenu.y, width: 0, height: 0, overflow: 'hidden' }}><PadMenu contextPoint={rootMenu} title={t('画板操作', 'Pad actions')} label={null}>{(close) => <>
+    {rootMenu && <span className="pad-row-menu" style={{ position: 'fixed', left: rootMenu.x, top: rootMenu.y, width: 0, height: 0, overflow: 'hidden' }}><PadMenu contextOnly contextPoint={rootMenu} title={t('画板操作', 'Pad actions')} label={null}>{(close) => <>
       <PadMenuItem icon={<PadFlowchartSymbol size={14} strokeWidth={1.6}/>} onClick={() => { close(); setRootMenu(null); create(false, null); }}>{t('新建画板', 'New Pad')}</PadMenuItem>
       <PadMenuItem icon={<FolderBadgePlusSymbol size={15}/>} onClick={() => { close(); setRootMenu(null); create(true, null); }}>{t('新建文件夹', 'New Folder')}</PadMenuItem>
     </>}</PadMenu></span>}

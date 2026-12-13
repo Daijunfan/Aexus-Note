@@ -2,13 +2,14 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { request } from '../../api';
 import { useWorkspaceStore } from '../../store';
 import { message, record, text } from '../common/models';
+import { isEnglishDocument } from '../common/useLanguage';
 
 interface PasswordStatus { configured: boolean; hint: string | null; }
 
 export async function readMasterPassword(): Promise<PasswordStatus> {
   const result = record(await request('security.status', {}));
   if (typeof result.hasMasterPassword !== 'boolean') {
-    throw new Error(document.documentElement.lang.startsWith('en')
+    throw new Error(isEnglishDocument()
       ? 'Could not determine password status.' : '无法确定主密码状态。');
   }
   return { configured: result.hasMasterPassword, hint: text(result.passwordHint) || null };

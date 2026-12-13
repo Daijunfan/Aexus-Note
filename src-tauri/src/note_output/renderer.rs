@@ -83,7 +83,14 @@ async fn run(
     let started = AtomicBool::new(false);
     let allowed_url = url.clone();
     let page_url = url.clone();
-    let caption = if mode == Mode::Print { format!("Print — {title}") } else { "Aexus Note PDF Export".to_owned() };
+    let english = crate::menu::is_english(app);
+    let caption = if mode == Mode::Print {
+        if english { format!("Print — {title}") } else { format!("打印 — {title}") }
+    } else if english {
+        "Aexus Note PDF Export".to_owned()
+    } else {
+        "Aexus Note PDF 导出".to_owned()
+    };
     let window = WebviewWindowBuilder::new(app, &label, WebviewUrl::External(url))
         .title(caption)
         .visible(false)
@@ -114,6 +121,8 @@ async fn run(
             }
         })
         .build().map_err(|error| format!("Could not create the native note renderer: {error}"))?;
+    #[cfg(not(target_os = "macos"))]
+    let _ = window.remove_menu();
     let cleanup_state = state;
     window.on_window_event(move |event| {
         if matches!(event, WindowEvent::Destroyed) {

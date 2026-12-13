@@ -44,16 +44,22 @@ export function NoteInspector({ noteId, note: noteValue, document: liveDocument,
   const { language, t } = useInspectorLanguage();
   const [converting, setConverting] = useState(false), [compiling, setCompiling] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [studioRetryVisible, setStudioRetryVisible] = useState(false);
   const mounted = useRef(true), currentId = useRef(noteId); currentId.current = noteId;
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
-  useEffect(() => { setActionError(null); setConverting(false); setCompiling(false); }, [noteId]);
+  useEffect(() => { setActionError(null); setConverting(false); setCompiling(false); setStudioRetryVisible(false); }, [noteId]);
   const key = `${noteId}:${revision}`;
-  const folders = useInspectorResource(String(revision), Boolean(noteId), NO_FOLDERS, loadFolders);
+  const folders = useInspectorResource(String(revision), Boolean(noteId), NO_FOLDERS, loadFolders, 'folders');
   const relations = useMemo(() => relatedNotes(note.outgoingLinks, note.backlinks, folders.value),
     [note.outgoingLinks, note.backlinks, folders.value]);
   const linked = relations.outgoing.length + relations.backlinks.length > 0;
-  const studios = useInspectorResource(key, readable, NO_STUDIOS, () => loadStudios(noteId));
-  const bindings = useInspectorResource(key, readable, NO_BINDINGS, () => loadPadBindings(noteId));
+  const studios = useInspectorResource(key, readable, NO_STUDIOS, () => loadStudios(noteId), noteId);
+  useEffect(() => {
+    if (studios.error) setStudioRetryVisible(true);
+    else if (!studios.loading && studios.value.length === 0) setStudioRetryVisible(false);
+  }, [studios.error, studios.loading, studios.value.length]);
+  const displayTitle = formatForDisplay(title) || t('无标题笔记', 'Untitled Note');
+  const bindings = useInspectorResource(key, readable, NO_BINDINGS, () => loadPadBindings(noteId), noteId);
   const folder = folders.value.find((item) => item.id === string(note.folderId));
   const color = folderColor(string(note.folderId), folder?.colorHex);
   const tags = useMemo(() => [...new Set(tagsFor(noteValue))], [noteValue]);
@@ -176,7 +182,7 @@ export function NoteInspector({ noteId, note: noteValue, document: liveDocument,
         {onClose && <button className="ax-inspector-close" type="button" onClick={onClose}
           aria-label={t('关闭检查器', 'Close Inspector')}><X size={13} aria-hidden="true" /></button>}
       </div>
-      <h2>{title || t('无标题笔记', 'Untitled Note')}</h2>
+      <h2>{displayTitle}</h2>
     </div>
     {actionError && <p className="ax-inspector-action-error" role="alert">{actionError}</p>}
     {!readable ? <div className="ax-inspector-locked">
@@ -217,7 +223,7 @@ export function NoteInspector({ noteId, note: noteValue, document: liveDocument,
             {relations.backlinks.length > 0 && <><h3>{t('反链', 'Backlinks')} ({relations.backlinks.length})</h3>{relations.backlinks.map((item) => noteRow(item, true))}</>}
           </div>}
       </InspectorSection>
-      {(studios.error || studios.value.length > 0) && <InspectorSection title={t('关联工作区', 'Connected Studios')} icon={Layers}>
+      {(studios.error || studios.value.length > 0 || (studioRetryVisible && studios.loading)) && <InspectorSection title={t('关联工作区', 'Connected Studios')} icon={Layers}>
         <InspectorLoadState loading={studios.loading} error={studios.error} onRetry={studios.reload} t={t}>
           <div className="ax-inspector-links">{studios.value.map((item) => {
             const Icon = STUDIO_ICONS[item.kind] ?? Layers;
@@ -242,7 +248,7 @@ export function NoteInspector({ noteId, note: noteValue, document: liveDocument,
         </button>
       </InspectorSection>
       <InspectorSection title={t('局部图谱', 'Local Graph')} icon="cluster">
-        {linked ? <LocalGraph noteId={noteId} title={title || t('无标题笔记', 'Untitled Note')} color={color}
+        {linked ? <LocalGraph noteId={noteId} title={displayTitle} color={color}
           relations={relations} onOpenNote={openNote} label={t('局部图谱', 'Local Graph')} />
           : <p className="ax-inspector-graph-empty">{t('暂无直接关联节点', 'No directly linked notes')}</p>}
         <button className="ax-inspector-full-button" type="button" onClick={openMap}>

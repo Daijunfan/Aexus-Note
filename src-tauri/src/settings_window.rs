@@ -41,21 +41,31 @@ pub(crate) async fn open_settings_window(app: AppHandle, title: String) -> Resul
     #[cfg(not(debug_assertions))]
     let hidden = false;
     if let Some(window) = app.get_webview_window(LABEL) {
+        let _ = window.set_title(&title);
         return reveal(&window, hidden);
     }
     let builder = WebviewWindowBuilder::new(&app, LABEL, WebviewUrl::App("index.html".into()))
-        .title(title)
+        .title(&title)
+        .theme(crate::menu::current_theme(&app))
+        .background_color(crate::menu::window_background_color(&app))
         .inner_size(620.0, 600.0)
         .min_inner_size(500.0, 540.0)
         .max_inner_size(680.0, 760.0)
         .maximizable(false)
         .center()
-        .visible(!hidden)
-        .focused(!hidden);
+        .visible(false)
+        .focused(false);
     match builder.build() {
-        Ok(_) => Ok(()),
+        Ok(window) => {
+            #[cfg(not(target_os = "macos"))]
+            let _ = window.remove_menu();
+            reveal(&window, hidden)
+        }
         Err(error) => match app.get_webview_window(LABEL) {
-            Some(window) => reveal(&window, hidden),
+            Some(window) => {
+                let _ = window.set_title(&title);
+                reveal(&window, hidden)
+            }
             None => Err(format!("Could not open Settings: {error}")),
         },
     }

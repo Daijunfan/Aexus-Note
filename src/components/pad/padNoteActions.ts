@@ -72,7 +72,21 @@ export function projectPadNote(note: PadNoteSummary): PadNoteProjection {
   const checklist = countPadChecklist(note.document);
   const parts: string[] = [];
   if (checklist.total > 0) parts.push(`Tasks ${checklist.done}/${checklist.total}`);
-  const snippet = (note.snippet ?? '').trim();
+  let snippet = (note.snippet ?? '').trim();
+  if (!snippet) {
+    const titleLower = note.title.trim().toLocaleLowerCase();
+    let skippedTitle = false;
+    for (const paragraph of documentParagraphs(note.document)) {
+      const line = paragraphText(paragraph).trim();
+      if (!line) continue;
+      if (!skippedTitle && (paragraph.style === 'title' || line.toLocaleLowerCase() === titleLower)) {
+        skippedTitle = true;
+        continue;
+      }
+      snippet = line;
+      break;
+    }
+  }
   if (snippet) parts.push(prefix(snippet, 64));
   return { title: note.title || 'Untitled Note', specSubtitle: parts.join(' · '), latexFormula };
 }

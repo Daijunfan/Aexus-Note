@@ -247,7 +247,7 @@ export function AttachmentView({ revision, selectedId, kind, query, onQueryChang
         <input ref={search} value={term} onChange={event => changeQuery(event.target.value)}
           placeholder={t('搜索文件名或识别文字', 'Search filename or OCR')} aria-label={t('搜索附件', 'Search Attachments')}
           onKeyDown={event => {
-            if (event.key !== 'Enter' || event.nativeEvent.isComposing) return;
+            if (event.key !== 'Enter' || event.nativeEvent.isComposing || event.keyCode === 229) return;
             event.preventDefault();
             if (pending) submitted.current = { revision, query: term, category };
             else selectFirst();
@@ -271,12 +271,20 @@ export function AttachmentView({ revision, selectedId, kind, query, onQueryChang
       : <div ref={grid} className="ax-attachment-grid" role="listbox" aria-label={t('附件', 'Attachments')} tabIndex={0}
         aria-activedescendant={selected ? gridId + '-' + selected.token : undefined}
         onKeyDown={event => {
-          if (event.nativeEvent.isComposing || pending || event.target !== grid.current) return;
+          if (event.nativeEvent.isComposing || event.keyCode === 229 || pending || event.target !== grid.current) return;
           const index = visible.findIndex(row => row.id === selectedId);
           if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) {
             event.preventDefault();
-            const delta = event.key === 'ArrowLeft' || event.key === 'ArrowUp' ? -1 : 1;
-            const next = visible[Math.max(0, Math.min(visible.length - 1, index + delta))];
+            let stride = 1;
+            if ((event.key === 'ArrowUp' || event.key === 'ArrowDown') && grid.current) {
+              const cols = getComputedStyle(grid.current).gridTemplateColumns.split(/\s+/).filter(Boolean).length;
+              if (cols > 0) stride = cols;
+            }
+            const delta = event.key === 'ArrowLeft' ? -1 : event.key === 'ArrowRight' ? 1 : event.key === 'ArrowUp' ? -stride : stride;
+            const targetIndex = index < 0
+              ? (delta < 0 ? visible.length - 1 : 0)
+              : Math.max(0, Math.min(visible.length - 1, index + delta));
+            const next = visible[targetIndex];
             if (next) select(next);
           }
           if (event.key === ' ' && selected) { event.preventDefault(); preview(selected); }
@@ -300,9 +308,9 @@ export function AttachmentView({ revision, selectedId, kind, query, onQueryChang
             <TileContents row={row} owns={owns} date={created ? date.format(created) : ''} title={title}
               pending={pending} openLabel={openLabel} openNote={openNote} />
             <div className="ax-file-actions" onClick={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}>
-              <button type="button" title={previewLabel} disabled={pending} onClick={() => preview(row)}><Eye size={13} /></button>
-              <button type="button" title={openLabel} disabled={pending} onClick={() => openNote(row)}><FileText size={13} /></button>
-              <button type="button" title={deleteLabel} disabled={pending} onClick={() => requestRemoval(row)}><Trash2 size={13} /></button>
+              <button type="button" title={previewLabel} aria-label={previewLabel} disabled={pending} onClick={() => preview(row)}><Eye size={13} /></button>
+              <button type="button" title={openLabel} aria-label={openLabel} disabled={pending} onClick={() => openNote(row)}><FileText size={13} /></button>
+              <button type="button" title={deleteLabel} aria-label={deleteLabel} disabled={pending} onClick={() => requestRemoval(row)}><Trash2 size={13} /></button>
             </div>
           </div>;
         })}

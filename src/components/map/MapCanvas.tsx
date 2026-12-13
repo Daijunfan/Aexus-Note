@@ -150,8 +150,9 @@ export const MapCanvas = forwardRef<MapCanvasHandle, MapCanvasProps>(function Ma
         // Swift's Command/Option gestures zoom about the canvas center.
         // Retain pointer anchoring for the cross-platform Ctrl+wheel shortcut.
         const anchor = event.ctrlKey ? localPoint(event) : undefined;
-        const delta = event.deltaY * (precise ? 0.004 : 0.04);
-        applyViewport(zoomAround(current, current.zoom * (1 - delta), anchor));
+        const clamped = Math.max(-120, Math.min(120, event.deltaY));
+        const factor = Math.exp(-clamped * (precise ? 0.0018 : 0.05));
+        applyViewport(zoomAround(current, current.zoom * factor, anchor));
       } else {
         const scale = precise ? 1 : 12;
         applyViewport({ ...current, pan: { x: current.pan.x - event.deltaX * scale, y: current.pan.y - event.deltaY * scale } });

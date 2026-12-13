@@ -1,13 +1,12 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { withWorkspaceWriteBarrier } from '../../store';
+import { registerWorkspaceFlush, withWorkspaceWriteBarrier } from '../../store';
 import type { ReactNode } from 'react';
 import { ArrowUpRight, Copy, FileText, Globe, Link2, Network, Plus, RefreshCw, Table2, Trash2 } from 'lucide-react';
 import katex from 'katex';
-import { writeText } from '@tauri-apps/plugin-clipboard-manager';
-import { workspaceRequest as request } from './api';
+import { writeClipboardText } from '../common/clipboard';
 import { workspaceApi } from './api';
 import type { BlockPage, PageBlock, WorkspaceDatabase } from './domain';
-import { BLOCK_CODE_LANGUAGES, defaultColumns, defaultConfig, makeBlock, newId, object } from './domain';
+import { BLOCK_CODE_LANGUAGES, defaultColumns, defaultConfig, makeBlock, newId } from './domain';
 import type { BlockFocusTarget, BlockTextSelection } from './RichBlockInput';
 import { cloneBlock, headingList } from './blockTreeModel';
 import { PageDatabaseEmbed } from './PageDatabaseEmbed';
@@ -15,7 +14,7 @@ import { EntityIcon, IconButton, MenuRow, Popover, Select, t } from './ui';
 import { createBlockJournal, useBlockHistory } from './useBlockHistory';
 import type { BlockChange } from './useBlockHistory';
 import { createDraftState, useDurableDraft } from './useDurableDraft';
-import { retryEntityWrites } from './persistence';
+import { acknowledged, discardEntityWrite, hasPendingOrFailedWrite, retryEntityWrites } from './persistence';
 import { assertWorkspaceGeneration, workspaceGeneration } from './lifecycle';
 import 'katex/dist/katex.min.css';
 
@@ -29,6 +28,7 @@ type SharedSource = ReturnType<typeof sharedSource>;
 
 export interface BlockContext {
   sources: Map<string, Promise<SharedSource>>;
+  beforeFlush?: Set<() => void>;
   pageId: string; pages: BlockPage[]; databases: WorkspaceDatabase[]; allBlocks: PageBlock[]; revealBlockId?: string;
   onOpenPage: (id: string) => void; onOpenNote?: (id: string) => void; onOpenMap: (id: string) => void;
   onError: (error: unknown) => void; onCatalogChange: () => void;
@@ -45,37 +45,108 @@ export function CodeBlock({ block, update, context, focused = false, readOnly = 
   const wrapRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const prior = useRef({ from: 0, to: 0 });
+  const pendingSelectionRef = useRef<{ from: number; to: number } | null>(null);
   const typing = useRef<{ group: symbol; kind: string; caret: number } | null>(null);
+  const [composingText, setComposingText] = useState<string | null>(null);
+  const composingRef = useRef(false);
+  const composingValueRef = useRef<string | null>(null);
+  const composeStartSel = useRef<BlockTextSelection>({ from: 0, to: 0 });
+  const latestCodeRef = useRef({ readOnly, text: block.text, onEdit });
+  latestCodeRef.current = { readOnly, text: block.text, onEdit };
+  const flushComposing = () => {
+    if (!composingRef.current) return;
+    composingRef.current = false;
+    const finalValue = composingValueRef.current;
+    composingValueRef.current = null;
+    if (finalValue !== null && !latestCodeRef.current.readOnly && finalValue !== latestCodeRef.current.text) {
+      latestCodeRef.current.onEdit(finalValue, composeStartSel.current, Symbol());
+    }
+  };
+  useEffect(() => registerWorkspaceFlush(() => {
+    if (composingRef.current) {
+      flushComposing();
+      setComposingText(null);
+    }
+  }, { priority: -5 }), []);
+  useEffect(() => {
+    const registry = context.beforeFlush;
+    if (!registry) return;
+    const handler = () => { flushComposing(); };
+    registry.add(handler);
+    return () => { registry.delete(handler); };
+  }, [context.beforeFlush]);
+  useEffect(() => () => { flushComposing(); }, []);
+  useLayoutEffect(() => {
+    const pending = pendingSelectionRef.current;
+    const input = inputRef.current;
+    if (!pending || !input) return;
+    pendingSelectionRef.current = null;
+    input.setSelectionRange(pending.from, pending.to);
+    prior.current = pending;
+    onSelect(pending);
+  }, [block.text, onSelect]);
   useLayoutEffect(() => {
     const input = inputRef.current;
     if (!focused || readOnly || !input) return;
     if (!wrapRef.current?.contains(document.activeElement)) input.focus({ preventScroll: true });
     if (focusTarget && 'from' in focusTarget) input.setSelectionRange(focusTarget.from, focusTarget.to);
   }, [focused, readOnly, focusTarget]);
-  const lines = block.text.split('\n').length;
+  const displayText = composingText ?? block.text;
+  const lines = displayText.split('\n').length;
   const baseOptions = BLOCK_CODE_LANGUAGES.map(([value, label]) => ({ value, label: value === 'text' ? t('纯文本', label) : label }));
   const known = new Set(BLOCK_CODE_LANGUAGES.map(([value]) => value));
   const options = block.codeLanguage && !known.has(block.codeLanguage)
     ? [...baseOptions, { value: block.codeLanguage, label: block.codeLanguage }]
     : baseOptions;
   return <div ref={wrapRef} className="ax-code-block"><div className="ax-code-toolbar">
-    <Select value={block.codeLanguage} options={options} onChange={codeLanguage => update({ ...block, codeLanguage })} label={t('代码语言', 'Code language')} />
-    <label className="ax-check-line"><input type="checkbox" checked={block.showLineNumbers} onChange={event => update({ ...block, showLineNumbers: event.target.checked })} />{t('行号', 'Line numbers')}</label>
-    <label className="ax-check-line"><input type="checkbox" checked={block.wrapCode} onChange={event => update({ ...block, wrapCode: event.target.checked })} />{t('自动换行', 'Wrap')}</label>
+    <Select disabled={readOnly} value={block.codeLanguage} options={options} onChange={codeLanguage => update({ ...block, codeLanguage })} label={t('代码语言', 'Code language')} />
+    <label className="ax-check-line"><input type="checkbox" disabled={readOnly} checked={block.showLineNumbers} onChange={event => update({ ...block, showLineNumbers: event.target.checked })} />{t('行号', 'Line numbers')}</label>
+    <label className="ax-check-line"><input type="checkbox" disabled={readOnly} checked={block.wrapCode} onChange={event => update({ ...block, wrapCode: event.target.checked })} />{t('自动换行', 'Wrap')}</label>
     <IconButton icon={Copy} label={t('复制代码', 'Copy code')} onClick={() => {
-      const write = async () => { if ('__TAURI_INTERNALS__' in window) { await writeText(block.text); } else await navigator.clipboard.writeText(block.text); };
-      void write().catch(context.onError);
+      void writeClipboardText(displayText).catch(context.onError);
     }} />
   </div><div className="ax-code-input-wrap">
-    {block.showLineNumbers && <div className="ax-code-line-numbers" aria-hidden="true">{Array.from({ length: lines }, (_, index) => <span key={index}>{index + 1}</span>)}</div>}
-    <textarea ref={inputRef} readOnly={readOnly} value={block.text} rows={Math.max(2, lines)} wrap={block.wrapCode ? 'soft' : 'off'} spellCheck={false} aria-label={t('代码', 'Code')}
-      onFocus={onFocus} onBlur={() => { typing.current = null; }}
+    {block.showLineNumbers && !block.wrapCode && <div className="ax-code-line-numbers" aria-hidden="true">{Array.from({ length: lines }, (_, index) => <span key={index}>{index + 1}</span>)}</div>}
+    <textarea ref={inputRef} readOnly={readOnly} value={displayText} rows={Math.max(2, lines)} wrap={block.wrapCode ? 'soft' : 'off'} spellCheck={false} aria-label={t('代码', 'Code')}
+      onFocus={onFocus}
+      onBlur={event => {
+        typing.current = null;
+        if (composingRef.current) {
+          composingRef.current = false;
+          composingValueRef.current = null;
+          const finalValue = event.currentTarget.value;
+          setComposingText(null);
+          if (!readOnly && finalValue !== block.text) onEdit(finalValue, composeStartSel.current, Symbol());
+        }
+      }}
+      onCompositionStart={event => {
+        composingRef.current = true;
+        composingValueRef.current = event.currentTarget.value;
+        typing.current = null;
+        composeStartSel.current = { from: event.currentTarget.selectionStart, to: event.currentTarget.selectionEnd };
+        setComposingText(event.currentTarget.value);
+      }}
+      onCompositionEnd={event => {
+        composingRef.current = false;
+        composingValueRef.current = null;
+        typing.current = null;
+        const { value, selectionStart: caret } = event.currentTarget;
+        setComposingText(null);
+        if (!readOnly && value !== block.text) onEdit(value, composeStartSel.current, Symbol());
+        prior.current = { from: caret, to: caret }; onSelect(prior.current);
+      }}
       onSelect={event => {
+        if (composingRef.current) return;
         const { selectionStart: from, selectionEnd: to } = event.currentTarget;
         if (from !== to || from !== typing.current?.caret) typing.current = null;
         prior.current = { from, to }; onSelect(prior.current);
       }}
       onChange={event => {
+        if (composingRef.current || (event.nativeEvent as InputEvent).isComposing) {
+          composingValueRef.current = event.currentTarget.value;
+          setComposingText(event.currentTarget.value);
+          return;
+        }
         const { inputType: kind } = event.nativeEvent as InputEvent;
         const { value, selectionStart: caret } = event.currentTarget;
         const previous = typing.current, before = prior.current;
@@ -84,10 +155,41 @@ export function CodeBlock({ block, update, context, focused = false, readOnly = 
         onEdit(value, before, group);
         prior.current = { from: caret, to: caret }; onSelect(prior.current);
       }} onKeyDown={event => {
-        if (event.key !== 'Tab' || event.nativeEvent.isComposing) return;
-        event.preventDefault(); const target = event.currentTarget, from = target.selectionStart, to = target.selectionEnd;
-        const text = block.text.slice(0, from) + '    ' + block.text.slice(to);
-        update({ ...block, text, richRuns: [] }); requestAnimationFrame(() => { target.selectionStart = target.selectionEnd = from + 4; });
+        if (readOnly || event.key !== 'Tab' || event.metaKey || event.ctrlKey || event.altKey || event.nativeEvent.isComposing || event.keyCode === 229) return;
+        event.preventDefault();
+        const target = event.currentTarget, from = target.selectionStart, to = target.selectionEnd;
+        const src = block.text;
+        typing.current = null;
+        if (!event.shiftKey && from === to) {
+          const text = src.slice(0, from) + '    ' + src.slice(to);
+          pendingSelectionRef.current = { from: from + 4, to: from + 4 };
+          onEdit(text, { from, to }, Symbol());
+          return;
+        }
+        const lineStart = from === 0 ? 0 : src.lastIndexOf('\n', from - 1) + 1;
+        const endAnchor = to > from && src[to - 1] === '\n' ? to - 1 : to;
+        const lineEndRaw = src.indexOf('\n', endAnchor);
+        const lineEnd = lineEndRaw < 0 ? src.length : lineEndRaw;
+        const selectedLines = src.slice(lineStart, lineEnd).split('\n');
+        let firstDelta = 0, totalDelta = 0;
+        const updated = selectedLines.map((line, idx) => {
+          if (event.shiftKey) {
+            const match = line.match(/^(?:\t| {1,4})/);
+            const removed = match ? match[0].length : 0;
+            if (idx === 0) firstDelta = -removed;
+            totalDelta -= removed;
+            return line.slice(removed);
+          }
+          if (idx === 0) firstDelta = 4;
+          totalDelta += 4;
+          return '    ' + line;
+        }).join('\n');
+        const nextText = src.slice(0, lineStart) + updated + src.slice(lineEnd);
+        if (nextText === src) return;
+        const nextFrom = Math.max(lineStart, from + firstDelta);
+        const nextTo = Math.max(nextFrom, to + totalDelta);
+        pendingSelectionRef.current = { from: nextFrom, to: nextTo };
+        onEdit(nextText, { from, to }, Symbol());
       }} /></div></div>;
 }
 export function EquationBlock({ block, update }: BlockEmbedProps) {
@@ -182,16 +284,8 @@ export function InlineDatabaseBlock(props: BlockEmbedProps) {
       <EntityIcon icon={value.icon} database size={12} />{value.title}</button>)}</div>
   </div>;
 }
-export function ReferenceBlock({ block, update, context }: BlockEmbedProps) {
+export function ReferenceBlock({ block, update, context, readOnly }: BlockEmbedProps) {
   const deferredHeadings = useContext(DeferredHeadingsContext);
-  const [maps, setMaps] = useState<{ id: string; title: string }[]>([]);
-  useEffect(() => {
-    if (block.type !== 'mindMapEmbed' || block.embeddedEntityId) return;
-    let cancelled = false; void request<unknown[]>('mindmap.list').then(values => {
-      if (!cancelled) setMaps(values.map(value => { const raw = object(value); return { id: String(raw.id), title: String(raw.title ?? raw.name ?? '') }; }));
-    }).catch(context.onError);
-    return () => { cancelled = true; };
-  }, [block.type, block.embeddedEntityId]);
   if (block.type === 'tableOfContents') {
     const headings = deferredHeadings ?? headingList(context.allBlocks);
     return <nav className="ax-page-toc" aria-label={t('页面目录', 'Table of contents')}><strong>{t('目录', 'Table of Contents')}</strong>
@@ -207,15 +301,12 @@ export function ReferenceBlock({ block, update, context }: BlockEmbedProps) {
     };
     return <div className="ax-page-reference"><button className="ax-reference-main" onClick={() => void open().catch(context.onError)}><EntityIcon icon={page?.icon} size={16} />
       <strong>{page?.title || block.text || t('无标题子页面', 'Untitled Subpage')}</strong><ArrowUpRight size={12} /></button>
-      <Popover label={<Link2 size={12} />} title={t('关联已有页面', 'Link Existing Page')}>{close => context.pages.filter(value => value.id !== context.pageId).map(candidate =>
-        <MenuRow key={candidate.id} icon={FileText} onClick={() => { update({ ...block, targetPageId: candidate.id, text: candidate.title }); close(); }}>{candidate.title || t('无标题', 'Untitled')}</MenuRow>)}</Popover></div>;
+      {!readOnly && <Popover label={<Link2 size={12} />} title={t('关联已有页面', 'Link Existing Page')}>{close => context.pages.filter(value => value.id !== context.pageId).map(candidate =>
+        <MenuRow key={candidate.id} icon={FileText} onClick={() => { update({ ...block, targetPageId: candidate.id, text: candidate.title }); close(); }}>{candidate.title || t('无标题', 'Untitled')}</MenuRow>)}</Popover>}</div>;
   }
-  if (block.type === 'mindMapEmbed') return <div className="ax-map-reference"><Network size={22} /><div><input value={block.text}
-    placeholder={t('思维导图标题…', 'Mind map title…')} aria-label={t('思维导图标题', 'Mind map title')} onChange={event => update({ ...block, text: event.target.value })} />
-    <small>{block.metadata.summary || t('结构化思维导图引用', 'Structured Mind Map Reference')}</small></div>
-    {block.embeddedEntityId ? <button className="ax-text-button" onClick={() => context.onOpenMap(block.embeddedEntityId!)}>{t('打开导图', 'Open Map')}<ArrowUpRight size={12} /></button>
-      : <Select value="" label={t('选择导图', 'Choose Map')} options={[{ value: '', label: t('选择导图…', 'Choose map…') }, ...maps.map(value => ({ value: value.id, label: value.title }))]}
-        onChange={id => { const map = maps.find(value => value.id === id); if (map) update({ ...block, embeddedEntityId: map.id, text: map.title }); }} />}</div>;
+  if (block.type === 'mindMapEmbed') return <div className="ax-map-reference"><Network size={22} /><div>
+    <strong>{block.text || t('思维导图（已移除）', 'Mind Map (Removed)')}</strong>
+    <small>{t('旧版思维导图功能已移除，此引用块仅作只读保留。', 'The legacy Mind Map feature has been removed. This reference is read-only.')}</small></div></div>;
   const raw = block.bookmarkURL?.trim() ?? '', url = raw.includes('://') ? raw : raw ? 'https://' + raw : '';
   const safeURL = /^https?:\/\//i.test(url) ? url : '';
   return <div className="ax-bookmark-block"><Globe size={20} /><div><input value={block.text} placeholder={t('书签标题', 'Bookmark title')}
@@ -232,28 +323,76 @@ type SyncedBlockProps = BlockEmbedProps & {
 };
 function SyncedContent({ source, block, update, context, children, unwrap, readOnly }: SyncedBlockProps & { source: SharedSource }) {
   // The core propagates a saved hidden source to every mirror in the same transaction.
+  const runBeforeFlush = () => {
+    if (context.beforeFlush) {
+      for (const callback of context.beforeFlush) callback();
+    }
+  };
   const saver = (next: BlockPage) => workspaceApi.savePage(next);
-  const { draft, change, flush, status } = useDurableDraft(source.page, saver, context.onError, undefined, source.state);
+  const { draft, change, flush, cancelTimer, reset, draftVersion, reconcileRetried, status } = useDurableDraft(source.page, saver, context.onError, undefined, source.state, 'page', runBeforeFlush);
   const root = useRef<HTMLDivElement>(null);
-  const { tree, onKeyDownCapture } = useBlockHistory(draft, change, root, !!readOnly, source.journal);
+  const { tree, onKeyDownCapture, clearHistory } = useBlockHistory(draft, change, root, !!readOnly, source.journal);
   const owner = useRef(workspaceGeneration());
-  const retry = async () => { assertWorkspaceGeneration(owner.current); await retryEntityWrites(); assertWorkspaceGeneration(owner.current); await flush(); };
+  const clearHistoryRef = useRef(clearHistory); clearHistoryRef.current = clearHistory;
+  const resetRef = useRef(reset); resetRef.current = reset;
+  const draftBlocksKey = useMemo(() => JSON.stringify(draft.blocks), [draft.blocks]);
+  const hostChildrenKey = useMemo(() => JSON.stringify(block.children), [block.children]);
+  useEffect(() => {
+    if (status !== 'saved' || hasPendingOrFailedWrite('page', draft.id)) return;
+    if (hostChildrenKey === draftBlocksKey) return;
+    let cancelled = false;
+    void workspaceApi.page(draft.id).then(fresh => {
+      if (cancelled || owner.current !== workspaceGeneration()) return;
+      if (fresh.updatedAt <= draft.updatedAt || hasPendingOrFailedWrite('page', draft.id)) return;
+      source.page = fresh;
+      clearHistoryRef.current();
+      resetRef.current(fresh);
+    }).catch(() => undefined);
+    return () => { cancelled = true; };
+  }, [hostChildrenKey, draftBlocksKey, status, draft.id, draft.updatedAt, source]);
+  const retry = async () => {
+    assertWorkspaceGeneration(owner.current);
+    const beforeVersion = draftVersion();
+    const beforeDraft = draft;
+    await retryEntityWrites(['page:' + draft.id]);
+    assertWorkspaceGeneration(owner.current);
+    const ack = acknowledged<BlockPage>('page', draft.id);
+    if (ack && reconcileRetried(ack, beforeVersion, beforeDraft)) {
+      source.page = ack;
+      clearHistoryRef.current();
+    }
+    await flush();
+  };
+  const discardChanges = async () => {
+    cancelTimer();
+    assertWorkspaceGeneration(owner.current);
+    const fresh = (await discardEntityWrite('page', draft.id)) as BlockPage | undefined ?? await workspaceApi.page(draft.id);
+    assertWorkspaceGeneration(owner.current);
+    clearHistory();
+    reset(fresh);
+  };
   const mirror = async (targetId: string) => {
     await flush(); assertWorkspaceGeneration(owner.current); const target = await workspaceApi.page(targetId);
+    if (target.isDeleted || target.isTemplate || target.properties.isLocked === '1') {
+      throw new Error(t('目标页面已锁定，无法同步镜像。', 'Cannot sync mirror to a locked page.'));
+    }
     const linked = { ...makeBlock('syncedBlock'), syncedSourceId: draft.id, children: structuredClone(draft.blocks) };
     await workspaceApi.savePage({ ...target, blocks: [...target.blocks, linked] }); context.onCatalogChange();
   };
   return <div className="ax-synced-block" ref={root} data-block-history onKeyDownCapture={onKeyDownCapture}><header><RefreshCw size={12} /><strong>{t('同步块', 'Synced Block')}</strong><span />
-    {status === 'error' ? <button className="ax-text-button" onClick={() => void retry().catch(context.onError)}>{t('重新载入并重试保存', 'Reload and Retry Save')}</button>
+    {status === 'error' ? <>
+        <button className="ax-text-button" onClick={() => void retry().catch(context.onError)}>{t('重新载入并重试保存', 'Reload and Retry Save')}</button>
+        <button className="ax-text-button is-danger" onClick={() => void discardChanges().catch(context.onError)}>{t('放弃更改', 'Discard Changes')}</button>
+      </>
       : status === 'saving' && <small role="status">{t('正在同步…', 'Syncing…')}</small>}
-    <Popover align="end" title={t('同步选项', 'Sync Options')} label={t('同步选项', 'Sync Options')}>
+    {!readOnly && <Popover align="end" title={t('同步选项', 'Sync Options')} label={t('同步选项', 'Sync Options')}>
       {close => <><div className="ax-menu-heading">{t('同步镜像到页面', 'Sync Mirror to Page')}</div>
-        {context.pages.filter(value => value.id !== context.pageId && value.id !== draft.id).map(page => <MenuRow key={page.id}
+        {context.pages.filter(value => value.id !== context.pageId && value.id !== draft.id && value.properties.isLocked !== '1').map(page => <MenuRow key={page.id}
           onClick={() => { void mirror(page.id).catch(context.onError); close(); }}>{page.title || t('无标题', 'Untitled')}</MenuRow>)}
         <div className="ax-menu-divider" /><MenuRow onClick={() => {
           void flush().then(() => { const children = syncedChildren(block, draft.blocks.map(cloneBlock)); if (unwrap) unwrap(children); else update({ ...block, text: '', richRuns: [], syncedSourceId: null, children }); }).catch(context.onError); close();
         }}>{t('取消此处同步', 'Unsync Here')}</MenuRow></>}
-    </Popover></header>
+    </Popover>}</header>
     {children(draft.blocks, tree.onChange, tree)}
   </div>;
 }
@@ -289,6 +428,6 @@ export function SyncedBlock({ block, update, context, children, unwrap, readOnly
     update({ ...block, text: '', richRuns: [], syncedSourceId: page.id, children: page.blocks }); setSource(created);
   };
   return <div className="ax-synced-block"><header><RefreshCw size={12} /><strong>{t('同步块', 'Synced Block')}</strong><span />
-    <button className="ax-text-button" onClick={() => void withWorkspaceWriteBarrier(activate).catch(context.onError)}>{t('启用跨页面同步', 'Enable Page Sync')}</button></header>
+    {!readOnly && <button className="ax-text-button" onClick={() => void withWorkspaceWriteBarrier(activate).catch(context.onError)}>{t('启用跨页面同步', 'Enable Page Sync')}</button>}</header>
     {children(block.children, (next, selection, id, group) => update({ ...block, children: next }, selection, id, group))}</div>;
 }

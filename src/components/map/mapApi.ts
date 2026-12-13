@@ -32,6 +32,10 @@ export const mapApi = {
     return Promise.all(summaries.map(async summary => normalizeMap(await request<MapDocument>('topology.get', { id: summary.id }))));
   },
   get: async (id: string): Promise<MapDocument> => normalizeMap(await request<MapDocument>('topology.get', { id })),
+  findByNote: async (noteId: string): Promise<MapDocument | null> => {
+    const raw = await request<MapDocument | null>('topology.findByNote', { noteId });
+    return raw ? normalizeMap(raw) : null;
+  },
   create: async (title: string, folderId: string | null = null): Promise<MapDocument> =>
     normalizeMap(await request<MapDocument>('topology.create', { title, folderId, nodes: [], edges: [] })),
   patch: async (id: string, patch: MapPatch, expectedUpdatedAt: number): Promise<MapDocument> => {
@@ -56,9 +60,22 @@ export const mapApi = {
   createNote: (title: string): Promise<NoteSummary> => request('note.create', { title, text: title }),
   detachedNotes: (mapId?: string): Promise<DetachedNote[]> => request('topology.detached.list', mapId ? { mapId } : {}),
   detachedNote: (id: string): Promise<DetachedNote> => request('topology.detached.get', { id }),
-  referencedDetached: (map: MapDocument): Promise<DetachedNote[]> => {
+  referencedDetached: async (map: MapDocument): Promise<DetachedNote[]> => {
     const ids = new Set(map.nodes.flatMap(node => node.noteBinding.kind === 'detachedMapNote' ? [node.noteBinding.mapNoteId] : []));
-    return Promise.all([...ids].map(id => request<DetachedNote>('topology.detached.get', { id })));
+    if (!ids.size) return [];
+    const listed = await request<DetachedNote[]>('topology.detached.list', { mapId: map.id });
+    const byId = new Map<string, DetachedNote>();
+    for (const note of listed) {
+      if (ids.has(note.id)) byId.set(note.id, note);
+    }
+    const missing = [...ids].filter(id => !byId.has(id));
+    if (missing.length) {
+      const settled = await Promise.allSettled(missing.map(id => request<DetachedNote>('topology.detached.get', { id })));
+      for (const result of settled) {
+        if (result.status === 'fulfilled') byId.set(result.value.id, result.value);
+      }
+    }
+    return [...ids].map(id => byId.get(id)).filter((note): note is DetachedNote => Boolean(note));
   },
   createDetached: (mapId: string, title: string, document?: unknown, id?: string): Promise<DetachedNote> =>
     request('topology.detached.create', { mapId, title, ...(document === undefined ? {} : { document }), ...(id ? { id } : {}) }),

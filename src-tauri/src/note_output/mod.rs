@@ -109,9 +109,10 @@ fn interactive_allowed(_app: &AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-async fn prepare(store: &Store, id: String) -> Result<document::NoteOutput, String> {
+async fn prepare(app: &AppHandle, store: &Store, id: String) -> Result<document::NoteOutput, String> {
     let reader = store.clone();
-    let note = tauri::async_runtime::spawn_blocking(move || document::prepare(&reader, &id))
+    let english = crate::menu::is_english(app);
+    let note = tauri::async_runtime::spawn_blocking(move || document::prepare(&reader, &id, english))
         .await.map_err(|error| format!("The note output task failed: {error}"))??;
     store.require_current()?;
     Ok(note)
@@ -120,8 +121,9 @@ async fn prepare(store: &Store, id: String) -> Result<document::NoteOutput, Stri
 #[tauri::command]
 pub(crate) async fn export_note_pdf(app: AppHandle, id: String) -> Result<NotePdfFile, String> {
     let store = app.state::<Store>().snapshot();
-    let note = prepare(&store, id).await?;
-    let filename = document::pdf_filename(&note.title);
+    let english = crate::menu::is_english(&app);
+    let note = prepare(&app, &store, id).await?;
+    let filename = document::pdf_filename(&note.title, english);
     let bytes = platform::export_pdf(&app, note.spans, note.title).await?;
     store.require_current()?;
     Ok(NotePdfFile {
@@ -138,7 +140,7 @@ pub(crate) async fn export_note_pdf(app: AppHandle, id: String) -> Result<NotePd
 pub(crate) async fn print_note(app: AppHandle, id: String) -> Result<NotePrintResult, String> {
     interactive_allowed(&app)?;
     let store = app.state::<Store>().snapshot();
-    let note = prepare(&store, id).await?;
+    let note = prepare(&app, &store, id).await?;
     let window_label = platform::print(&app, note.spans, note.title).await?;
     // This acknowledges the native dialog request only, never a printed or saved document.
     Ok(NotePrintResult { id: note.id, dialog_opened: true, window_label })

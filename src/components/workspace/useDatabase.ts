@@ -4,7 +4,8 @@ import { workspaceApi } from './api';
 import type { QueryResult } from './api';
 import type { DatabaseConfig, WorkspaceDatabase, WorkspaceItem } from './domain';
 import { retainActiveView } from './domain';
-import { acknowledged, applyDelta, deltaEmpty, entityDelta, flushEntityWrites, renderSnapshot, retryEntityWrites, sourceSnapshot, versionedSource } from './persistence';
+import { acknowledged, applyDelta, combineSupersedeMasks, deltaEmpty, discardEntityWrite, discardEntityWritesFor, entityDelta, failedWriteError, flushEntityWrites, hasFailedWrite as hasEntityFailedWrite, hasFailedWrites, hasQueuedOrFailedWrite, inFlightSupersedeMask, mergeSupersedeMask, reconcileClean, renderSnapshot, retryEntityWritesFor, sourceSnapshot, versionedSource } from './persistence';
+import type { Persisted, SupersedeMask } from './persistence';
 import { errorText } from './ui';
 import { assertWorkspaceGeneration, workspaceGeneration } from './lifecycle';
 
@@ -26,7 +27,7 @@ function projectedRows(values: WorkspaceItem[], current: WorkspaceItem[], pendin
   return rows;
 }
 
-export function useDatabase(id: string, refreshRevision?: number) {
+export function useDatabase(id: string, refreshRevision?: number, previewConfig?: DatabaseConfig | null) {
   const revision = useWorkspaceStore(state => state.revision);
   const owner = useRef(workspaceGeneration());
   const ownsStore = () => owner.current === workspaceGeneration();
@@ -35,12 +36,36 @@ export function useDatabase(id: string, refreshRevision?: number) {
   const [appliedQuery, setAppliedQuery] = useState('');
   const searchTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const [loading, setLoading] = useState(true), [error, setError] = useState(''), [saving, setSaving] = useState(0);
-  const databaseRef = useRef<WorkspaceDatabase | null>(null), itemRef = useRef<WorkspaceItem[]>([]);
+  const [hasFailedWrite, setHasFailedWrite] = useState(false);
+  const databaseRef = useRef<WorkspaceDatabase | null>(null), itemRef = useRef<WorkspaceItem[]>([]), itemIdsRef = useRef(new Set<string>());
+  const previewConfigRef = useRef<DatabaseConfig | null>(previewConfig ?? null);
+  previewConfigRef.current = previewConfig ?? null;
   const queryRef = useRef(''), queue = useRef<Promise<void>>(Promise.resolve()), serial = useRef(0);
   const currentId = useRef(id), lastWriteError = useRef<unknown>(null), rowVersions = useRef(new Map<string, number>());
   const pendingRows = useRef(new Set<string>()), configVersion = useRef(0), confirmedConfig = useRef(0);
+  const pendingItemMasks = useRef(new Map<string, SupersedeMask>()), pendingDbMask = useRef<SupersedeMask | null>(null);
   currentId.current = id;
-  const onError = useCallback((value: unknown) => { if (ownsStore()) setError(errorText(value)); }, []);
+  const ownsEntity = useCallback((key: string, value: Persisted) => {
+    if (key === 'database:' + id) return true;
+    if (!key.startsWith('item:')) return false;
+    const itemId = key.slice(5);
+    return value.databaseId === id || pendingRows.current.has(itemId) || itemIdsRef.current.has(itemId);
+  }, [id]);
+  const syncFailedState = useCallback(() => {
+    if (!ownsStore() || currentId.current !== id) return;
+    setHasFailedWrite(lastWriteError.current != null || hasFailedWrites(ownsEntity));
+  }, [id, ownsEntity]);
+  const onError = useCallback((value: unknown) => {
+    if (!ownsStore()) return;
+    setError(errorText(value));
+    syncFailedState();
+  }, [syncFailedState]);
+  useEffect(() => {
+    lastWriteError.current = null;
+    pendingItemMasks.current.clear();
+    pendingDbMask.current = null;
+    syncFailedState();
+  }, [id, syncFailedState]);
   const replaceDatabase = (value: WorkspaceDatabase) => {
     if (!ownsStore() || currentId.current !== id || value.id.toUpperCase() !== id.toUpperCase()) return;
     databaseRef.current = value; setDatabase(value);
@@ -67,13 +92,16 @@ export function useDatabase(id: string, refreshRevision?: number) {
   const replaceItems = (values: WorkspaceItem[]) => {
     if (!ownsStore() || currentId.current !== id) return;
     const merged = projectedRows(values, itemRef.current, pendingRows.current, true);
-    itemRef.current = merged; setAllItems(merged);
+    itemRef.current = merged;
+    itemIdsRef.current = new Set(merged.map(item => item.id));
+    setAllItems(merged);
   };
   const applyItem = (item: WorkspaceItem) => {
     const marked = renderSnapshot(item);
     const rows = itemRef.current;
     itemRef.current = rows.some(value => value.id === marked.id)
       ? rows.map(value => value.id === marked.id ? marked : value) : [...rows, marked];
+    itemIdsRef.current.add(marked.id);
     setAllItems(itemRef.current);
     setResult(current => current ? { ...current, items: current.items.map(value => value.id === marked.id ? marked : value) } : current);
   };
@@ -82,19 +110,23 @@ export function useDatabase(id: string, refreshRevision?: number) {
     const optimistic = pendingRows.current.has(saved.id) ? itemRef.current.find(item => item.id === saved.id) : undefined;
     applyItem(optimistic ? { ...optimistic, updatedAt: saved.updatedAt } : saved);
   };
-  const reloadQuery = useCallback(async (config?: DatabaseConfig) => {
-    const db = databaseRef.current; if (!ownsStore() || !db || db.id.toUpperCase() !== id.toUpperCase()) return;
+  const reloadQuery = useCallback(async (config?: DatabaseConfig): Promise<QueryResult | undefined> => {
+    const db = databaseRef.current; if (!ownsStore() || !db || db.id.toUpperCase() !== id.toUpperCase()) return undefined;
     if (!config) clearTimeout(searchTimer.current);
     const ticket = ++serial.current, search = queryRef.current;
+    const effective = config ?? previewConfigRef.current ?? db.advancedConfig;
     const current = () => ownsStore() && currentId.current === id && ticket === serial.current && queryRef.current === search;
     try {
-      const next = await workspaceApi.query(db.id, config ?? db.advancedConfig, search);
+      const next = await workspaceApi.query(db.id, effective, search);
       if (current()) {
         setAppliedQuery(search);
         setResult({ ...next, items: projectedRows(next.items, itemRef.current, pendingRows.current, false) });
+        return next;
       }
+      return undefined;
     } catch (reason) {
       if (current()) throw reason;
+      return undefined;
     }
   }, [id]);
   useEffect(() => {
@@ -108,16 +140,27 @@ export function useDatabase(id: string, refreshRevision?: number) {
         await tail;
         if (!current()) return;
         if (tail !== queue.current) continue;
-        const snapshot = await Promise.all([workspaceApi.database(id), workspaceApi.items(id)]).catch(reason => {
+        const db = await workspaceApi.database(id).catch(reason => {
           if (!current() || tail !== queue.current) return null;
           throw reason;
         });
         if (!current()) return;
-        if (!snapshot || tail !== queue.current) continue;
-        const [db, items] = snapshot;
+        if (!db || tail !== queue.current) continue;
         if (!lastWriteError.current) acceptDatabaseRead(db);
-        replaceItems(items);
-        await reloadQuery();
+        const queryResult = await reloadQuery();
+        if (!current()) return;
+        if (tail !== queue.current) continue;
+        if (queryResult && queryResult.total === queryResult.items.length) {
+          replaceItems(queryResult.items);
+        } else {
+          const items = await workspaceApi.items(id).catch(reason => {
+            if (!current() || tail !== queue.current) return null;
+            throw reason;
+          });
+          if (!current()) return;
+          if (!items || tail !== queue.current) continue;
+          replaceItems(items);
+        }
         return;
       }
     };
@@ -143,26 +186,73 @@ export function useDatabase(id: string, refreshRevision?: number) {
     ++serial.current;
     setSaving(count => count + 1);
     const pending = queue.current.then(() => { assertWorkspaceGeneration(owner.current); return action(); });
-    queue.current = pending.then(() => { lastWriteError.current = null; }, value => { lastWriteError.current = value; });
+    queue.current = pending.then(() => {
+      if (!hasFailedWrites(ownsEntity)) {
+        lastWriteError.current = null;
+        if (ownsStore() && currentId.current === id) setError('');
+      }
+      syncFailedState();
+    }, value => {
+      lastWriteError.current = value;
+      syncFailedState();
+    });
     return pending.catch(value => { onError(value); throw value; }).finally(() => { if (ownsStore()) setSaving(count => Math.max(0, count - 1)); });
   };
   const refreshItems = async () => {
-    const items = await workspaceApi.items(id); if (currentId.current === id) replaceItems(items);
-    await reloadQuery();
+    const queryResult = await reloadQuery();
+    if (queryResult && queryResult.total === queryResult.items.length) {
+      if (currentId.current === id) replaceItems(queryResult.items);
+      return;
+    }
+    const items = await workspaceApi.items(id);
+    if (currentId.current === id) replaceItems(items);
   };
-  const onSave = (item: WorkspaceItem): Promise<void> => {
+  const onSave = (item: WorkspaceItem): Promise<WorkspaceItem | void> => {
     const changes = entityDelta(versionedSource('item', item), item);
-    if (deltaEmpty(changes)) return Promise.resolve();
+    if (deltaEmpty(changes)) {
+      const revertMask = combineSupersedeMasks(inFlightSupersedeMask('item', item.id), pendingItemMasks.current.get(item.id) ?? null);
+      if (!hasQueuedOrFailedWrite('item', item.id) && !revertMask) return Promise.resolve();
+      const reconciled = reconcileClean<WorkspaceItem>('item', item.id, item);
+      if (reconciled) {
+        pendingRows.current.delete(item.id);
+        pendingItemMasks.current.delete(item.id);
+        applyItem(reconciled);
+        if (!hasFailedWrites(ownsEntity)) {
+          lastWriteError.current = null;
+          if (ownsStore() && currentId.current === id) setError('');
+        }
+        syncFailedState();
+        return Promise.resolve(reconciled);
+      }
+      if (hasEntityFailedWrite('item', item.id)) {
+        const reason = failedWriteError('item', item.id);
+        onError(reason);
+        return Promise.reject(reason);
+      }
+      if (!revertMask) return Promise.resolve();
+      // An earlier save for this row is still in flight or queued; capture its mask before awaiting queue.
+      const version = (rowVersions.current.get(item.id) ?? 0) + 1; rowVersions.current.set(item.id, version); pendingRows.current.add(item.id);
+      applyItem(item);
+      return write(async () => {
+        const saved = await workspaceApi.saveItem(item, changes, revertMask);
+        if (rowVersions.current.get(item.id) === version) { pendingRows.current.delete(item.id); pendingItemMasks.current.delete(item.id); }
+        acceptItemWrite(saved);
+        await reloadQuery();
+        return saved;
+      });
+    }
     const current = itemRef.current.find(value => value.id === item.id) ?? item;
     const version = (rowVersions.current.get(item.id) ?? 0) + 1; rowVersions.current.set(item.id, version); pendingRows.current.add(item.id);
+    pendingItemMasks.current.set(item.id, mergeSupersedeMask(pendingItemMasks.current.get(item.id) ?? null, changes));
     applyItem(applyDelta(current, changes));
     return write(async () => {
       const saved = await workspaceApi.saveItem(item, changes);
-      if (rowVersions.current.get(item.id) === version) pendingRows.current.delete(item.id);
+      if (rowVersions.current.get(item.id) === version) { pendingRows.current.delete(item.id); pendingItemMasks.current.delete(item.id); }
       acceptItemWrite(saved);
       // Deadline changes and deletions can update the database's saved timeline.
       if ('dueDate' in changes.fields) acceptDatabaseRead(await workspaceApi.database(id));
       await reloadQuery();
+      return saved;
     });
   };
   const onCreate = (values: Partial<WorkspaceItem>): Promise<WorkspaceItem | undefined> => write(async () => {
@@ -171,6 +261,17 @@ export function useDatabase(id: string, refreshRevision?: number) {
   const onDelete = (itemId: string): Promise<void> => write(async () => {
     await workspaceApi.deleteItem(itemId); pendingRows.current.delete(itemId);
     acceptDatabaseRead(await workspaceApi.database(id));
+    await refreshItems();
+  });
+  const onDiscardItem = (itemId: string): Promise<void> => write(async () => {
+    await discardEntityWrite('item', itemId);
+    pendingRows.current.delete(itemId);
+    pendingItemMasks.current.delete(itemId);
+    if (!hasFailedWrites(ownsEntity)) {
+      lastWriteError.current = null;
+      if (ownsStore() && currentId.current === id) setError('');
+    }
+    syncFailedState();
     await refreshItems();
   });
   const onMove = (itemId: string, columnId: string | null, targetId?: string, after?: boolean): Promise<void> => write(async () => {
@@ -216,47 +317,132 @@ export function useDatabase(id: string, refreshRevision?: number) {
     });
   };
   const onDatabase = (value: WorkspaceDatabase): Promise<void> => {
-    const changes = entityDelta(versionedSource('database', value), value), version = ++configVersion.current;
+    const changes = entityDelta(versionedSource('database', value), value);
+    if (deltaEmpty(changes)) {
+      const revertMask = combineSupersedeMasks(inFlightSupersedeMask('database', value.id), pendingDbMask.current);
+      if (!hasQueuedOrFailedWrite('database', value.id) && !revertMask) return Promise.resolve();
+      const reconciled = reconcileClean<WorkspaceDatabase>('database', value.id, value);
+      if (reconciled) {
+        pendingDbMask.current = null;
+        confirmedConfig.current = configVersion.current;
+        acceptDatabaseRead(reconciled);
+        if (!hasFailedWrites(ownsEntity)) {
+          lastWriteError.current = null;
+          if (ownsStore() && currentId.current === id) setError('');
+        }
+        syncFailedState();
+        return Promise.resolve();
+      }
+      if (hasEntityFailedWrite('database', value.id)) {
+        const reason = failedWriteError('database', value.id);
+        onError(reason);
+        return Promise.reject(reason);
+      }
+      if (!revertMask) return Promise.resolve();
+      const version = ++configVersion.current;
+      replaceDatabase(renderSnapshot(value));
+      return write(async () => {
+        const saved = await workspaceApi.saveDatabase(value, changes, revertMask);
+        if (configVersion.current === version) pendingDbMask.current = null;
+        acceptDatabaseWrite(version, saved);
+        await refreshItems();
+      });
+    }
+    const version = ++configVersion.current;
+    pendingDbMask.current = mergeSupersedeMask(pendingDbMask.current, changes);
     const current = databaseRef.current;
     if (current) replaceDatabase(renderSnapshot(applyDelta(current, changes)));
     return write(async () => {
       const saved = await workspaceApi.saveDatabase(value, changes);
+      if (configVersion.current === version) pendingDbMask.current = null;
       acceptDatabaseWrite(version, saved);
       await refreshItems();
     });
   };
-  const retry = () => {
+  const onDeleteColumn = (columnId: string, targetColumnId: string): Promise<void> => {
+    const version = ++configVersion.current;
+    return write(async () => {
+      const { database: saved, movedItems } = await workspaceApi.deleteColumn(id, columnId, targetColumnId);
+      acceptDatabaseWrite(version, saved);
+      for (const item of movedItems) acceptItemWrite(item);
+      await refreshItems();
+    });
+  };
+  const retry = (onlyItemId?: string) => {
     // Retry only clears the drafts it actually retried. Edits submitted while
     // the user-authorized replay is in flight wait behind it in this same queue.
     const version = configVersion.current;
-    const rows = [...pendingRows.current].map(key => [key, rowVersions.current.get(key)] as const);
+    const rows = onlyItemId
+      ? [[onlyItemId, rowVersions.current.get(onlyItemId)] as const]
+      : [...pendingRows.current].map(key => [key, rowVersions.current.get(key)] as const);
+    const predicate = onlyItemId
+      ? ((key: string) => key === 'item:' + onlyItemId)
+      : ownsEntity;
     return write(async () => {
-      await retryEntityWrites();
+      await retryEntityWritesFor(predicate);
+      assertWorkspaceGeneration(owner.current);
+      if (currentId.current !== id) return;
+      if (!onlyItemId) {
+        confirmedConfig.current = version;
+        if (configVersion.current === version) pendingDbMask.current = null;
+      }
+      for (const [key, rowVersion] of rows) {
+        if (rowVersions.current.get(key) === rowVersion) {
+          pendingRows.current.delete(key);
+          pendingItemMasks.current.delete(key);
+        }
+      }
+      if (!onlyItemId) {
+        const restored = await workspaceApi.database(id);
+        acceptDatabaseRead(restored);
+      }
+      await refreshItems();
+      if (!hasFailedWrites(ownsEntity)) {
+        lastWriteError.current = null;
+        if (ownsStore() && currentId.current === id) setError('');
+      }
+      syncFailedState();
+    });
+  };
+  const discardAll = () => {
+    const version = configVersion.current;
+    return write(async () => {
+      await discardEntityWritesFor(ownsEntity);
       assertWorkspaceGeneration(owner.current);
       if (currentId.current !== id) return;
       confirmedConfig.current = version;
-      for (const [key, rowVersion] of rows) {
-        if (rowVersions.current.get(key) === rowVersion) pendingRows.current.delete(key);
-      }
+      pendingRows.current.clear();
+      pendingItemMasks.current.clear();
+      pendingDbMask.current = null;
+      lastWriteError.current = null;
       const restored = await workspaceApi.database(id);
       acceptDatabaseRead(restored);
       await refreshItems();
       if (ownsStore() && currentId.current === id) setError('');
+      syncFailedState();
     });
   };
   const flush = useCallback(async () => {
     if (!ownsStore()) return;
     let tail: Promise<void>;
-    do {
-      tail = queue.current;
-      await tail;
-      if (!ownsStore()) return;
-      await flushEntityWrites();
-    } while (ownsStore() && tail !== queue.current);
-    if (ownsStore() && lastWriteError.current) throw lastWriteError.current;
-  }, []);
+    try {
+      do {
+        tail = queue.current;
+        await tail;
+        if (!ownsStore()) return;
+        await flushEntityWrites(ownsEntity);
+      } while (ownsStore() && tail !== queue.current);
+      if (ownsStore() && lastWriteError.current) throw lastWriteError.current;
+    } catch (reason) {
+      if (ownsStore() && currentId.current === id) {
+        setError(errorText(reason));
+        setHasFailedWrite(true);
+      }
+      throw reason;
+    }
+  }, [id, ownsEntity]);
   useEffect(() => registerWorkspaceFlush(flush), [flush]);
   const currentItem = (itemId: string) => acknowledged<WorkspaceItem>('item', itemId) ?? itemRef.current.find(item => item.id === itemId);
-  return { database, allItems, items: result?.items ?? [], result, query: queryRef.current, appliedQuery, setQuery, loading, error, setError, saving,
-    onSave, onCreate, onDelete, onMove, onTimeline, onConfig, onDatabase, onError, flush, retry, currentItem, preview: reloadQuery };
+  return { database, allItems, items: result?.items ?? [], result, query: queryRef.current, appliedQuery, setQuery, loading, error, setError, hasFailedWrite, saving,
+    onSave, onCreate, onDelete, onDiscardItem, onMove, onTimeline, onConfig, onDatabase, onDeleteColumn, onError, flush, retry, discardAll, currentItem, preview: reloadQuery };
 }

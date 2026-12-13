@@ -95,6 +95,11 @@ pub(crate) fn collect_fresh_ids(block:&mut Value,ids:&mut HashMap<String,String>
     if let Some(old)=string(block,"id").map(str::to_owned){
         block["id"]=json!(ids.entry(old).or_insert_with(crate::util::new_id).clone());
     }
+    if string(block,"type")==Some("syncedBlock")
+        && string(block,"syncedSourceId").is_some_and(|source|!source.trim().is_empty())
+    {
+        return;
+    }
     if let Some(children)=block.get_mut("children").and_then(Value::as_array_mut){
         for child in children{collect_fresh_ids(child,ids);}
     }

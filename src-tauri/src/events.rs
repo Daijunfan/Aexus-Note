@@ -58,16 +58,36 @@ fn emit_change(app: &AppHandle, change: DataChanged<'_>) -> bool {
     delivery.is_ok()
 }
 
-pub(crate) fn note_updated(app: &AppHandle, id: &str, source_window: &str, projection: crate::routing::Projection) {
-    let revoked_note_ids = take_revocations(app);
+pub(crate) fn local_change(
+    app: &AppHandle,
+    operation: &str,
+    id: Option<&str>,
+    source_window: &str,
+    revoked_note_ids: Vec<String>,
+    purged_note_ids: Option<Vec<String>>,
+    published: Option<(u64, crate::routing::Projection)>,
+) {
     let isolated = revoked_note_ids.is_empty();
+    let purged_note_ids = if is_purge_operation(operation) { purged_note_ids } else { None };
     let delivered = emit_change(app, DataChanged {
-        operation: "note.update", id: Some(id), source_window: Some(source_window),
-        revoked_note_ids, purged_note_ids: None,
+        operation, id, source_window: Some(source_window), revoked_note_ids, purged_note_ids,
     });
     if delivered && isolated {
-        app.state::<crate::session_monitor::SessionMonitor>().note_published(projection);
+        if let Some((before_revision, projection)) = published {
+            app.state::<crate::session_monitor::SessionMonitor>().record_published(before_revision, projection);
+        }
     }
+}
+
+pub(crate) fn emit_change_with_revocations(
+    app: &AppHandle,
+    operation: &str,
+    id: Option<&str>,
+    revoked_note_ids: Vec<String>,
+) {
+    emit_change(app, DataChanged {
+        operation, id, source_window: None, revoked_note_ids, purged_note_ids: None,
+    });
 }
 
 pub(crate) fn changed(app: &AppHandle, operation: &str, id: Option<&str>) {
@@ -86,15 +106,18 @@ pub(crate) fn changed_with_purged(
     });
 }
 
-/// Cover requests that failed before a revision bump and native services that
-/// use the shared store directly. An empty drain never schedules a UI refresh.
-pub(crate) fn pending_revocations(app: &AppHandle) {
-    let revoked_note_ids = take_revocations(app);
+pub(crate) fn emit_revocations(app: &AppHandle, revoked_note_ids: Vec<String>) {
     if !revoked_note_ids.is_empty() {
         emit_change(app, DataChanged {
             operation: "session.refresh", id: None, source_window: None, revoked_note_ids, purged_note_ids: None,
         });
     }
+}
+
+/// Cover requests that failed before a revision bump and native services that
+/// use the shared store directly. An empty drain never schedules a UI refresh.
+pub(crate) fn pending_revocations(app: &AppHandle) {
+    emit_revocations(app, take_revocations(app));
 }
 
 pub(crate) fn store_replaced(app: &AppHandle, operation: &str) {

@@ -10,11 +10,12 @@
 :root:is([data-theme="dark"],[data-resolved-theme="dark"]) .ax-workspace:where(:not(.ax-shell-client)) { --ws-subtle:rgba(255,255,255,.06); color-scheme:dark; }
 @media(prefers-color-scheme:dark){:root:not([data-theme="light"]):not([data-theme="dark"]) .ax-workspace:where(:not(.ax-shell-client)),:root[data-theme="system"] .ax-workspace:where(:not(.ax-shell-client)) {--ws-subtle:rgba(255,255,255,.06);color-scheme:dark}}
 .ax-workspace:where(:not(.ax-shell-client)) * { box-sizing:border-box }
-.ax-workspace:where(:not(.ax-shell-client)) button,.ax-workspace:where(:not(.ax-shell-client)) input,.ax-workspace:where(:not(.ax-shell-client)) textarea,.ax-workspace:where(:not(.ax-shell-client)) select { font:inherit; color:inherit }
-.ax-workspace:where(:not(.ax-shell-client)) button { appearance:none; border:0; background:transparent; cursor:pointer; padding:0; line-height:inherit }
-.ax-workspace:where(:not(.ax-shell-client)) button:disabled { opacity:.45; cursor:default }
+:where(.ax-workspace:not(.ax-shell-client)) button,:where(.ax-workspace:not(.ax-shell-client)) input,:where(.ax-workspace:not(.ax-shell-client)) textarea,:where(.ax-workspace:not(.ax-shell-client)) select { font:inherit; color:inherit }
+:where(.ax-workspace:not(.ax-shell-client)) button { appearance:none; border:0; background:transparent; cursor:pointer; padding:0; line-height:inherit }
+:where(.ax-workspace:not(.ax-shell-client)) button:disabled { opacity:.45; cursor:default }
 .ax-workspace:where(:not(.ax-shell-client)) input,.ax-workspace:where(:not(.ax-shell-client)) textarea { min-width:0; border:1px solid var(--ws-border); background:var(--ws-canvas); border-radius:5px; padding:5px 7px; outline:none }
 .ax-workspace:where(:not(.ax-shell-client)) input:focus,.ax-workspace:where(:not(.ax-shell-client)) textarea:focus { border-color:color-mix(in srgb,var(--ws-accent) 65%,transparent) }
+.ax-workspace:where(:not(.ax-shell-client)) input[aria-invalid="true"] { border-color:var(--ws-danger); background:color-mix(in srgb,var(--ws-danger) 6%,var(--ws-canvas)) }
 .ax-workspace:where(:not(.ax-shell-client)) textarea { resize:vertical }
 .ax-workspace:where(:not(.ax-shell-client)) input[type="checkbox"] { width:13px;height:13px;padding:0; accent-color:var(--ws-accent);flex:none }
 .ax-workspace:where(:not(.ax-shell-client)) input[type="color"] { width:28px;height:25px;padding:2px; }
@@ -35,17 +36,17 @@
 .ax-workspace:where(:not(.ax-shell-client)) .ax-select > span { overflow:hidden;text-overflow:ellipsis;min-width:0;flex:1 }
 .ax-workspace:where(:not(.ax-shell-client)) .ax-select > svg:last-child { margin-inline-start:auto;color:var(--ws-faint) }
 .ax-workspace:where(:not(.ax-shell-client)) .ax-primary-button,.ax-workspace:where(:not(.ax-shell-client)) .ax-secondary-button,.ax-workspace:where(:not(.ax-shell-client)) .ax-danger-button,.ax-workspace:where(:not(.ax-shell-client)) .ax-text-button { display:inline-flex;align-items:center;justify-content:center;gap:5px;min-height:28px;padding:4px 10px;border-radius:7px;white-space:nowrap;font-size:12px;font-weight:500 }
-.ax-workspace:where(:not(.ax-shell-client)) .ax-primary-button { background:var(--ws-accent);color:white }
+.ax-workspace:where(:not(.ax-shell-client)) .ax-primary-button { background:color-mix(in srgb,var(--ws-accent) 80%,#000);color:white }
 .ax-workspace:where(:not(.ax-shell-client)) .ax-primary-button:hover { filter:brightness(.94) }
 .ax-workspace:where(:not(.ax-shell-client)) .ax-secondary-button { background:var(--ws-canvas);box-shadow:inset 0 0 0 1px var(--ws-border) }
 .ax-workspace:where(:not(.ax-shell-client)) .ax-secondary-button:hover,.ax-workspace:where(:not(.ax-shell-client)) .ax-text-button:hover { background:var(--ws-hover) }
-.ax-workspace:where(:not(.ax-shell-client)) .ax-danger-button { color:white;background:var(--ws-danger) }
+.ax-workspace:where(:not(.ax-shell-client)) .ax-danger-button { color:white;background:color-mix(in srgb,var(--ws-danger) 76%,#000) }
 .ax-workspace:where(:not(.ax-shell-client)) .ax-text-button { padding-inline:6px;color:var(--ws-muted) }
 .ax-workspace:where(:not(.ax-shell-client)) .ax-text-button.is-danger {color:var(--ws-danger)}
 .ax-workspace:where(:not(.ax-shell-client)) .ax-control-line {display:flex;align-items:center;gap:7px;min-width:0}
 .ax-workspace:where(:not(.ax-shell-client)) .ax-control-line > input:not([type="checkbox"]):not([type="color"]):not([type="range"]),.ax-workspace:where(:not(.ax-shell-client)) .ax-control-line > .ax-select {flex:1}
 .ax-workspace:where(:not(.ax-shell-client)) .ax-check-line {display:flex;align-items:center;gap:7px;font-size:12px;color:var(--ws-muted)}
-.ax-workspace:where(:not(.ax-shell-client)) .ax-color-dot {width:7px;height:7px;border-radius:50%;display:inline-block;flex:none;margin-inline-end:3px}
+.ax-workspace:where(:not(.ax-shell-client)) i.ax-color-dot {width:7px;height:7px;border-radius:50%;display:inline-block;flex:none;margin-inline-end:3px}
 .ax-workspace:where(:not(.ax-shell-client)) .ax-control-popover {display:flex;flex-direction:column;gap:10px;padding:9px}
 .ax-workspace:where(:not(.ax-shell-client)) .ax-control-popover > label:not(.ax-check-line) {display:flex;flex-direction:column;gap:5px}
 .ax-workspace.ax-floating-menu {display:block;flex:none;box-sizing:border-box;min-width:0;min-height:0;position:fixed;z-index:1500;overflow:auto;padding:5px;background:var(--ws-card);border:0;border-radius:10px;box-shadow:0 7px 28px #00000025,0 1px 4px #00000015;backdrop-filter:blur(24px);font-size:12px;animation:ax-menu-in .1s ease-out}
@@ -57,7 +58,8 @@
 .ax-workspace:where(:not(.ax-shell-client)) .ax-menu-heading {display:flex;align-items:center;gap:5px;padding:7px 8px 4px;color:var(--ws-muted);font-size:11px;font-weight:600}
 .ax-workspace:where(:not(.ax-shell-client)) .ax-menu-divider {height:1px;background:var(--ws-border);margin:4px 5px}
 .ax-workspace:where(:not(.ax-shell-client)) .ax-swatch-row {display:flex;align-items:center;flex-wrap:wrap;gap:7px;padding:6px 2px}
-.ax-workspace:where(:not(.ax-shell-client)) .ax-swatch-row > button {display:grid;place-items:center;width:20px;height:20px;border-radius:50%;box-shadow:inset 0 0 0 .75px #8884;color:#3a3a3a}
+.ax-workspace:where(:not(.ax-shell-client)) .ax-swatch-row > button {display:grid;place-items:center;width:20px;height:20px;border-radius:50%;box-shadow:inset 0 0 0 .75px #8884;color:var(--ws-ink);font-size:11px;font-weight:700}
+.ax-workspace:where(:not(.ax-shell-client)) .ax-swatch-row > button.ax-ink-swatch {background:var(--ws-subtle)}
 .ax-workspace:where(:not(.ax-shell-client)) .ax-swatch-row > button:is(:hover, .is-selected) {outline:2px solid var(--ws-accent);outline-offset:2px}
 .ax-workspace:where(:not(.ax-shell-client)) .ax-loading {display:grid;place-items:center;flex:1;min-height:140px;color:var(--ws-muted);font-size:13px}
 .ax-workspace:where(:not(.ax-shell-client)) .ax-workspace-error {padding:16px;color:var(--ws-danger)}
@@ -149,6 +151,7 @@
 .ax-workspace .ax-inline-resize span {height:4px;width:38px;border-radius:99px;background:var(--ws-faint);opacity:.45}
 .ax-workspace .ax-inline-resize:hover span,.ax-workspace .is-resizing .ax-inline-resize span {width:54px;background:var(--ws-accent);opacity:1}
 .ax-workspace .ax-view-tabs,.ax-workspace .ax-query-strip {display:flex;align-items:center;gap:4px;padding:6px 18px;border-bottom:.5px solid var(--db-line);flex:none;overflow-x:auto;scrollbar-width:none;background:var(--ws-panel)}
+.ax-workspace .ax-view-tabs::-webkit-scrollbar,.ax-workspace .ax-query-strip::-webkit-scrollbar {display:none}
 .ax-workspace .ax-view-tab {position:relative;display:flex;align-items:center;height:29px;flex:none;border-radius:7.5px;color:var(--ws-muted);line-height:16px;transition:background-color var(--duration-snappy) var(--ease-snappy),box-shadow var(--duration-snappy) var(--ease-snappy),color var(--duration-hover) ease-out}
 .ax-workspace .ax-view-tab > button:first-child {display:flex;align-items:center;gap:5.5px;padding:0 11px;font-size:12px;height:29px;font-weight:500;white-space:nowrap}
 .ax-workspace .ax-view-tab > .ax-popover-trigger {position:absolute;right:0;width:12px;min-height:20px;opacity:0;pointer-events:none}
@@ -204,6 +207,7 @@
 .ax-workspace .ax-table-title.is-completed > span {text-decoration:line-through;opacity:.6}
 .ax-workspace .ax-table-cell {min-width:0;display:flex;align-items:center;padding:3px 7px;border-right:1px solid var(--ws-border);overflow:hidden}
 .ax-workspace .ax-table-cell > input:not([type="checkbox"]),.ax-workspace .ax-editable-cell {width:100%;min-width:0;border:0;border-radius:0;padding:4px 0;background:transparent;font-size:12px}
+.ax-workspace .ax-table-cell > input[aria-invalid="true"] {border-radius:4px;padding:3px 5px;box-shadow:inset 0 0 0 1.5px var(--ws-danger);background:color-mix(in srgb,var(--ws-danger) 8%,transparent)}
 .ax-workspace .ax-table-cell .ax-select {border:0;background:transparent;min-height:24px;padding:2px 4px;font-size:11px;max-width:100%}
 .ax-workspace .ax-table-cell .ax-stage-pill {background:var(--ws-subtle);border-radius:5px}
 .ax-workspace .ax-table-cell .ax-date-cell {font-size:11px;text-align:left;color:var(--ws-muted);white-space:nowrap}
@@ -344,8 +348,8 @@
 @media(max-width:720px){.ax-workspace .ax-pages-home {padding:24px 20px}.ax-workspace .ax-query-strip{overflow-x:auto;scrollbar-width:none}.ax-workspace .ax-control-pill{flex:none}.ax-workspace .ax-filter-rule{flex-wrap:wrap}.ax-workspace .ax-modal-body{padding:12px}.ax-workspace.ax-modal-shade{padding:12px}.ax-workspace .ax-modal{max-height:calc(100dvh - 24px)}}
 @media(prefers-reduced-motion:reduce){.ax-workspace *{animation-duration:0s!important;transition-duration:0s!important;scroll-behavior:auto!important}}
 
-.ax-workspace fieldset.ax-database-content{border:0;padding:0;margin:0;width:100%}
-.ax-workspace .ax-database-content.is-readonly .ax-item-card,.ax-workspace .ax-database-content.is-readonly .ax-timeline-bar,.ax-workspace .ax-database-content.is-readonly .ax-timeline-resize{pointer-events:none;cursor:default}
+.ax-workspace .ax-database-content{border:0;padding:0;margin:0;width:100%}
+.ax-workspace .ax-database-content.is-readonly .ax-table-check,.ax-workspace .ax-database-content.is-readonly .ax-table-picker button,.ax-workspace .ax-database-content.is-readonly .ax-editable-cell,.ax-workspace .ax-database-content.is-readonly .ax-table-creator,.ax-workspace .ax-database-content.is-readonly .ax-new-card,.ax-workspace .ax-database-content.is-readonly .ax-list-quick,.ax-workspace .ax-database-content.is-readonly .ax-timeline-composer,.ax-workspace .ax-database-content.is-readonly .ax-timeline-resize,.ax-workspace .ax-database-content.is-readonly .ax-completion,.ax-workspace .ax-database-content.is-readonly .ax-card-menu{pointer-events:none;opacity:.55;cursor:default}
 .ax-workspace .ax-database-content.is-readonly button:disabled,.ax-workspace .ax-database-content.is-readonly input:disabled{opacity:1;cursor:default}
 .ax-workspace.ax-database-embed{display:flex;flex-direction:column;min-width:0;overflow:hidden;border:1px solid var(--ws-border);border-radius:9px;background:var(--ws-canvas)}
 .ax-workspace .ax-database-embed-actions{display:flex;justify-content:flex-end;height:24px;padding-inline:7px;flex:none}

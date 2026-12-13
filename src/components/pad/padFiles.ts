@@ -1,11 +1,10 @@
 import { isTauri } from '@tauri-apps/api/core';
 import { save } from '@tauri-apps/plugin-dialog';
 import { writeFile, writeTextFile } from '@tauri-apps/plugin-fs';
-import { writeText } from '@tauri-apps/plugin-clipboard-manager';
+import { writeClipboardText } from '../common/clipboard';
 
-export async function copyPadText(text: string): Promise<void> {
-  if (isTauri()) await writeText(text);
-  else await navigator.clipboard.writeText(text);
+export function copyPadText(text: string): Promise<void> {
+  return writeClipboardText(text);
 }
 
 export async function savePadFile(filename: string, content: string, mimeType: string, base64 = false, isCurrent?: () => boolean): Promise<void> {

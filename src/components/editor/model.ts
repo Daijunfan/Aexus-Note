@@ -1,5 +1,5 @@
 import type { JsonRecord, ParagraphStyle, SegmentKind } from "./types";
-import { canonicalEditorTextColor } from "../../styles/theme";
+import { canonicalEditorTextColor, EDITOR_HIGHLIGHTS, EDITOR_TEXT_COLORS } from "../../styles/colors";
 import { editorText } from "./localization";
 
 export const SEGMENT_KINDS: readonly SegmentKind[] = [
@@ -8,19 +8,13 @@ export const SEGMENT_KINDS: readonly SegmentKind[] = [
 export const PARAGRAPH_STYLES: readonly ParagraphStyle[] = [
   "title", "heading", "subheading", "body", "monostyled", "blockQuote", "checklist", "bulletList", "dashedList", "numberedList",
 ];
-export const HIGHLIGHTS: Readonly<Record<string, string>> = {
-  purple: "#AF52DE", pink: "#FF2D55", orange: "#FF9500", mint: "#00C7BE", blue: "#007AFF",
-};
+export const HIGHLIGHTS: Readonly<Record<string, string>> = EDITOR_HIGHLIGHTS;
 export const HIGHLIGHT_RGB: Readonly<Record<string, readonly [number, number, number]>> = {
   purple: [.686, .322, .871], pink: [1, .176, .333], orange: [1, .584, 0], mint: [0, .780, .745], blue: [0, .478, 1],
 };
-export const TEXT_COLORS = [
-  ["graphite", "石墨灰", "#4B5563", "#9CA3AF", "Graphite"], ["crimson", "绯红", "#DC2626", "#F87171", "Crimson Red"],
-  ["coral", "珊瑚橙", "#C2410C", "#FB923C", "Coral Orange"], ["amber", "琥珀金", "#B45309", "#FBBF24", "Amber Gold"],
-  ["emerald", "翠绿", "#047857", "#34D399", "Emerald Green"], ["teal", "青碧", "#0F766E", "#2DD4BF", "Teal"],
-  ["cobalt", "钴蓝", "#2563EB", "#60A5FA", "Cobalt Blue"], ["indigo", "靛蓝", "#4F46E5", "#818CF8", "Indigo"],
-  ["purple", "绛紫", "#7C3AED", "#A78BFA", "Royal Purple"], ["rose", "玫瑰粉", "#E11D48", "#FB7185", "Rose Pink"],
-] as const;
+export const TEXT_COLORS: ReadonlyArray<readonly [string, string, string, string, string]> = EDITOR_TEXT_COLORS
+  .filter((preset): preset is typeof preset & { lightHex: string; darkHex: string } => preset.lightHex !== null && preset.darkHex !== null)
+  .map(preset => [preset.id, preset.nameZh, preset.lightHex, preset.darkHex, preset.name] as const);
 
 export function record(value: unknown): JsonRecord {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? value as JsonRecord : {};
@@ -140,9 +134,7 @@ export function inlineLinkHref(value: unknown): string | undefined {
   if (noteId) return UUID.test(noteId) ? "aexus://note/" + noteId.toUpperCase() : undefined;
   return safeURL(record(link.url)._0);
 }
-export function modifierLabel(): string {
-  return typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘" : "Ctrl+";
-}
+export { modifierLabel } from "../common/models";
 export function localDateValue(seconds: unknown): string {
   const value = number(seconds, NaN);
   if (!Number.isFinite(value)) return "";

@@ -8,6 +8,12 @@ window.ICON_SERVICE_PATH = null;
 (function () {
   'use strict';
 
+  var DEFAULT_NODE_FONT = (
+    window.DRAWIO_CONFIG &&
+    window.DRAWIO_CONFIG.defaultVertexStyle &&
+    window.DRAWIO_CONFIG.defaultVertexStyle.fontFamily
+  ) || (navigator.platform && /win/i.test(navigator.platform) ? 'Microsoft YaHei' : 'PingFang SC');
+
   function postMessageToNative(type, payload) {
     try {
       var handler = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.aexusDrawio;
@@ -138,7 +144,7 @@ window.ICON_SERVICE_PATH = null;
   // 2. CJK IME Composition & HTML Input Focus Guards
   // =========================================================================
   var isIMEComposing = false;
-  var lastCompositionEndAt = 0;
+  var lastCompositionEndAt = -Infinity;
 
   function inIMEProtectionWindow() {
     return isIMEComposing || (performance.now() - lastCompositionEndAt < 45);
@@ -171,8 +177,47 @@ window.ICON_SERVICE_PATH = null;
     setTimeout(notifyHtmlInputFocusIfNeeded, 0);
   }, true);
 
+  var imeFlushTimer = null;
+  function scheduleDeferredIMEFlush(bridge, delayMs) {
+    if (!bridge || !bridge._pendingAfterIME) return;
+    var expectedDiagram = bridge.diagramId;
+    if (imeFlushTimer) clearTimeout(imeFlushTimer);
+    imeFlushTimer = setTimeout(function () {
+      imeFlushTimer = null;
+      if (isIMEComposing) return;
+      var current = window.AexusDrawioBridge;
+      if (!current || current.diagramId !== expectedDiagram || !current._pendingAfterIME) return;
+      current._pendingAfterIME = false;
+      current.scheduleSnapshotSync();
+    }, delayMs);
+  }
+
+  function finishIMEComposition(fromBlur) {
+    var bridge = window.AexusDrawioBridge;
+    if (fromBlur) {
+      isIMEComposing = false;
+      lastCompositionEndAt = -Infinity;
+      if (imeFlushTimer) { clearTimeout(imeFlushTimer); imeFlushTimer = null; }
+      if (bridge && bridge._pendingAfterIME) {
+        bridge._pendingAfterIME = false;
+        bridge.scheduleSnapshotSync();
+      }
+      return;
+    }
+    if (!isIMEComposing) return;
+    isIMEComposing = false;
+    lastCompositionEndAt = performance.now();
+    scheduleDeferredIMEFlush(bridge, 50);
+  }
+
+  window.addEventListener('blur', function (event) {
+    if (event && event.target !== window) return;
+    finishIMEComposition(true);
+  }, false);
+
   window.addEventListener('compositionstart', function (event) {
     isIMEComposing = true;
+    if (imeFlushTimer) { clearTimeout(imeFlushTimer); imeFlushTimer = null; }
     var ui = window.AexusDrawioBridge && window.AexusDrawioBridge.ui;
     if (ui && ui.editor && ui.editor.graph && !isHtmlTextInputFocused() && event.target !== ui.typingShim) {
       var graph = ui.editor.graph;
@@ -190,12 +235,7 @@ window.ICON_SERVICE_PATH = null;
   }, true);
 
   window.addEventListener('compositionend', function () {
-    isIMEComposing = false;
-    lastCompositionEndAt = performance.now();
-    if (window.AexusDrawioBridge && window.AexusDrawioBridge._pendingAfterIME) {
-      window.AexusDrawioBridge._pendingAfterIME = false;
-      window.AexusDrawioBridge.scheduleSnapshotSync();
-    }
+    finishIMEComposition();
   }, true);
 
   window.addEventListener('keydown', function (e) {
@@ -440,7 +480,7 @@ window.ICON_SERVICE_PATH = null;
       '<svg xmlns="http://www.w3.org/2000/svg" width="' + width + '" height="' + height + '" viewBox="0 0 ' + width + ' ' + height + '">' +
       '<rect x="0.75" y="0.75" width="' + (width - 1.5) + '" height="' + (height - 1.5) + '" rx="7.25" fill="' + bg + '" fill-opacity="' + bgOpacity + '" stroke="' + border + '" stroke-width="1"/>' +
       heatmapIcon +
-      '<text x="14.6" y="11.1" fill="' + textColor + '" font-family="-apple-system, BlinkMacSystemFont, PingFang SC, sans-serif" font-size="9.0" font-weight="600">' +
+      '<text x="14.6" y="11.1" fill="' + textColor + '" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, PingFang SC, Microsoft YaHei UI, sans-serif" font-size="9.0" font-weight="600">' +
       escapeHtml(badgeText) +
       '</text></svg>';
     return {
@@ -705,7 +745,7 @@ window.ICON_SERVICE_PATH = null;
         '  border: 1px solid rgba(28, 28, 30, 0.12) !important;',
         '  border-radius: 7px !important;',
         '  padding: 5px 9px !important;',
-        '  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", sans-serif !important;',
+        '  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif !important;',
         '  font-size: 11.5px !important;',
         '  line-height: 1.4 !important;',
         '  max-width: 340px !important;',
@@ -721,7 +761,7 @@ window.ICON_SERVICE_PATH = null;
         '  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.42) !important;',
         '}',
         '.mxCellEditor {',
-        '  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;',
+        '  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif;',
         '}',
         '.mxPopupMenu {',
         '  border-radius: 11px !important;',
@@ -956,6 +996,10 @@ window.ICON_SERVICE_PATH = null;
     },
 
     _emitChromeState: function () {
+      if (this._deferChromeEmit) {
+        this._chromeEmitPending = true;
+        return;
+      }
       postMessageToNative('chromeStateChanged', {
         diagramId: this.diagramId,
         chromeStyle: this.chromeStyle,
@@ -994,6 +1038,7 @@ window.ICON_SERVICE_PATH = null;
           }
         } catch (_err) {}
       }
+      this._emitChromeState();
     },
 
     // 120Hz ProMotion Cursor-Anchored MacBook Trackpad Pinch-to-Zoom (`gesturestart`/`gesturechange`/`gestureend`)
@@ -1020,6 +1065,7 @@ window.ICON_SERVICE_PATH = null;
         var nextScale = Math.min(4.0, Math.max(0.15, Math.round(targetScale * 1000) / 1000));
         if (Math.abs(nextScale - prevScale) < 0.0008) return;
 
+        self._cancelPostLoadTimer();
         self._autoFitCanvas = false;
         if (typeof ui.setFitWindowEnabled === 'function') {
           ui.setFitWindowEnabled(false);
@@ -1206,6 +1252,11 @@ window.ICON_SERVICE_PATH = null;
         clearTimeout(this._snapshotTimer);
         this._snapshotTimer = null;
       }
+      if (imeFlushTimer) {
+        clearTimeout(imeFlushTimer);
+        imeFlushTimer = null;
+      }
+      this._pendingAfterIME = false;
       this._snapshotDirty = false;
 
       if (typeof options.language === 'string' && options.language.length > 0) {
@@ -1299,15 +1350,22 @@ window.ICON_SERVICE_PATH = null;
       }
 
       this._connectSourceCellId = null;
-      if (typeof options.chromeStyle === 'string') {
-        this.setChromeStyle(options.chromeStyle);
-      } else {
-        this.setChromeStyle(this.chromeStyle);
-      }
-      if (typeof options.showGrid === 'boolean' || typeof options.gridSize === 'number') {
-        this.setGridPreferences(options.showGrid, options.gridSize);
-      } else {
-        this.setGridPreferences(this.showGrid, this.gridSize);
+      this._deferChromeEmit = true;
+      this._chromeEmitPending = false;
+      try {
+        if (typeof options.chromeStyle === 'string') {
+          this.setChromeStyle(options.chromeStyle);
+        } else {
+          this.setChromeStyle(this.chromeStyle);
+        }
+        if (typeof options.showGrid === 'boolean' || typeof options.gridSize === 'number') {
+          this.setGridPreferences(options.showGrid, options.gridSize);
+        } else {
+          this.setGridPreferences(this.showGrid, this.gridSize);
+        }
+      } finally {
+        this._deferChromeEmit = false;
+        this._chromeEmitPending = false;
       }
 
       this._installTrackpadPinchZoom(ui);
@@ -1322,7 +1380,12 @@ window.ICON_SERVICE_PATH = null;
       var owner = this;
       var frame = 0;
       var timer = 0;
+      var hiddenAttempts = 0;
       var disposed = false;
+      if (this._postLoadTimer) {
+        window.clearTimeout(this._postLoadTimer);
+        this._postLoadTimer = 0;
+      }
       function cancelReady() {
         disposed = true;
         if (frame) window.cancelAnimationFrame(frame);
@@ -1343,14 +1406,28 @@ window.ICON_SERVICE_PATH = null;
           var graph = ui.editor.graph;
           var pane = graph.view && graph.view.drawPane;
           var host = graph.container;
-          if (!pane || !pane.isConnected || !host || !host.contains(pane) ||
-              !host.clientWidth || !host.clientHeight || graph.model.updateLevel > 0) return;
-          // A populated page needs rendered geometry. A truly empty page
-          // needs the mounted SVG viewport but has no measurable shapes.
-          var layer = graph.getDefaultParent();
-          if (!layer || typeof pane.getBBox !== 'function') return;
-          var bounds = pane.getBBox();
-          if (graph.model.getChildCount(layer) && !(bounds.width > 0 || bounds.height > 0)) return;
+          var notReady = !pane || !pane.isConnected || !host || !host.contains(pane) ||
+            !host.clientWidth || !host.clientHeight || graph.model.updateLevel > 0;
+          if (!notReady) {
+            // A populated page needs rendered geometry. A truly empty page
+            // needs the mounted SVG viewport but has no measurable shapes.
+            var layer = graph.getDefaultParent();
+            if (!layer || typeof pane.getBBox !== 'function') {
+              notReady = true;
+            } else {
+              var bounds = pane.getBBox();
+              if (graph.model.getChildCount(layer) && !(bounds.width > 0 || bounds.height > 0)) {
+                notReady = true;
+              }
+            }
+          }
+          if (notReady) {
+            if (hiddenAttempts < 15) {
+              hiddenAttempts += 1;
+              observeLayout();
+            }
+            return;
+          }
           ready('hidden-svg-layout');
         }, 100);
       }
@@ -1370,7 +1447,8 @@ window.ICON_SERVICE_PATH = null;
         var haloMs = (typeof options.haloDurationMs === 'number' && options.haloDurationMs > 0)
           ? options.haloDurationMs
           : 820;
-        setTimeout(function () {
+        this._postLoadTimer = window.setTimeout(function () {
+          returnSelf._postLoadTimer = 0;
           if (returnSelf.diagramId !== diagramId) return;
           if (returnSelf.chromeStyle === 'freeformClean') {
             returnSelf.fitCanvas();
@@ -1379,14 +1457,16 @@ window.ICON_SERVICE_PATH = null;
         }, 80);
       } else if (options.spotlightCellId || options.spotlightNoteId) {
         var self = this;
-        setTimeout(function () {
+        this._postLoadTimer = window.setTimeout(function () {
+          self._postLoadTimer = 0;
           if (self.diagramId !== diagramId) return;
           var exactShape = Boolean(options.targetPageId && options.spotlightCellId);
           self.spotlightTarget(options.targetPageId, options.spotlightCellId, options.spotlightNoteId, exactShape);
         }, 80);
       } else if (this.chromeStyle === 'freeformClean') {
         var bridge = this;
-        setTimeout(function () {
+        this._postLoadTimer = window.setTimeout(function () {
+          bridge._postLoadTimer = 0;
           if (bridge.diagramId === diagramId) bridge.fitCanvas();
         }, 80);
       }
@@ -1460,41 +1540,55 @@ window.ICON_SERVICE_PATH = null;
 
     setDiagramPreferences: function (prefs) {
       if (!prefs) return;
-      if (typeof prefs.language === 'string' && prefs.language.length > 0) {
-        this.setLanguage(prefs.language);
-      }
-      if (typeof prefs.autoBindNewNodes === 'boolean') {
-        this.autoBindNewNodes = prefs.autoBindNewNodes;
-      }
-      if (typeof prefs.heatmapMode === 'boolean') {
-        this.heatmapMode = prefs.heatmapMode;
-        this.refreshAllCellOverlays();
-      }
-      if (typeof prefs.darkMode === 'boolean' && this.ui && typeof this.ui.setDarkMode === 'function') {
-        var darkChanged = (Editor.isDarkMode() !== prefs.darkMode);
-        if (darkChanged) {
-          this.ui.setDarkMode(prefs.darkMode);
+      this._deferOverlayRefresh = true;
+      this._overlayRefreshPending = false;
+      this._deferChromeEmit = true;
+      this._chromeEmitPending = false;
+      try {
+        if (typeof prefs.language === 'string' && prefs.language.length > 0 && normalizeLangCode(prefs.language) !== this.language) {
+          this.setLanguage(prefs.language);
         }
-        if (this.chromeStyle === 'freeformClean') {
-          this._enforceFreeformInfiniteCanvas(this.ui);
-        } else if (this.ui.editor && this.ui.editor.graph) {
-          if (this.ui.editor.graph.view && typeof this.ui.editor.graph.view.validateBackgroundStyles === 'function') {
-            this.ui.editor.graph.view.validateBackgroundStyles();
-          }
+        if (typeof prefs.autoBindNewNodes === 'boolean') {
+          this.autoBindNewNodes = prefs.autoBindNewNodes;
         }
-        if (darkChanged) {
+        if (typeof prefs.heatmapMode === 'boolean' && this.heatmapMode !== prefs.heatmapMode) {
+          this.heatmapMode = prefs.heatmapMode;
           this.refreshAllCellOverlays();
         }
-      }
-      if (typeof prefs.advancedShapesOpen === 'boolean') {
-        this.setAdvancedShapesDrawerVisible(prefs.advancedShapesOpen);
-      }
-      if (typeof prefs.chromeStyle === 'string') {
-        this.setChromeStyle(prefs.chromeStyle);
-      }
-      if (typeof prefs.showGrid === 'boolean' || typeof prefs.gridSize === 'number') {
-        this.setGridPreferences(prefs.showGrid, prefs.gridSize);
-        this._emitChromeState();
+        if (typeof prefs.darkMode === 'boolean' && this.ui && typeof this.ui.setDarkMode === 'function') {
+          var darkChanged = (Editor.isDarkMode() !== prefs.darkMode);
+          if (darkChanged) {
+            this.ui.setDarkMode(prefs.darkMode);
+            if (this.chromeStyle === 'freeformClean') {
+              this._enforceFreeformInfiniteCanvas(this.ui);
+            } else if (this.ui.editor && this.ui.editor.graph && this.ui.editor.graph.view && typeof this.ui.editor.graph.view.validateBackgroundStyles === 'function') {
+              this.ui.editor.graph.view.validateBackgroundStyles();
+            }
+            this.refreshAllCellOverlays();
+          }
+        }
+        if (typeof prefs.advancedShapesOpen === 'boolean' && Boolean(this.advancedShapesOpen) !== prefs.advancedShapesOpen) {
+          this.setAdvancedShapesDrawerVisible(prefs.advancedShapesOpen);
+        }
+        if (typeof prefs.chromeStyle === 'string' && prefs.chromeStyle !== this.chromeStyle) {
+          this.setChromeStyle(prefs.chromeStyle);
+        }
+        var gridShowChanged = typeof prefs.showGrid === 'boolean' && prefs.showGrid !== this.showGrid;
+        var gridSizeChanged = typeof prefs.gridSize === 'number' && isFinite(prefs.gridSize) && prefs.gridSize !== this.gridSize;
+        if (gridShowChanged || gridSizeChanged) {
+          this.setGridPreferences(prefs.showGrid, prefs.gridSize);
+        }
+      } finally {
+        this._deferOverlayRefresh = false;
+        this._deferChromeEmit = false;
+        if (this._overlayRefreshPending) {
+          this._overlayRefreshPending = false;
+          this.refreshAllCellOverlays();
+        }
+        if (this._chromeEmitPending) {
+          this._chromeEmitPending = false;
+          this._emitChromeState();
+        }
       }
     },
 
@@ -1869,6 +1963,7 @@ window.ICON_SERVICE_PATH = null;
         if (!changes.length) return;
 
         var hasStructural = false;
+        var needsOverlayRefresh = false;
         var createdNodes = [];
         var restoredNodes = [];
         var renamedNodes = [];
@@ -1927,6 +2022,7 @@ window.ICON_SERVICE_PATH = null;
 
           if (ch instanceof mxChildChange) {
             hasStructural = true;
+            needsOverlayRefresh = true;
             if (ch.parent != null && ch.previous == null && ch.child != null) {
               var addedCells = [];
               self._collectSubtreeFromCell(ch.child, addedCells);
@@ -2005,6 +2101,7 @@ window.ICON_SERVICE_PATH = null;
             }
           } else if (ch instanceof mxValueChange) {
             hasStructural = true;
+            needsOverlayRefresh = true;
             var vCell = ch.cell;
             var prevNoteId = null;
             if (ch.previous != null && mxUtils.isNode(ch.previous)) {
@@ -2043,13 +2140,17 @@ window.ICON_SERVICE_PATH = null;
               }
             }
           } else if (
-            ch instanceof mxTerminalChange ||
-            ch instanceof mxGeometryChange ||
-            ch instanceof mxStyleChange ||
             ch instanceof mxRootChange ||
             ch instanceof mxCollapseChange ||
             ch instanceof mxVisibleChange ||
             ch instanceof mxCellAttributeChange
+          ) {
+            hasStructural = true;
+            needsOverlayRefresh = true;
+          } else if (
+            ch instanceof mxTerminalChange ||
+            ch instanceof mxGeometryChange ||
+            ch instanceof mxStyleChange
           ) {
             hasStructural = true;
           }
@@ -2092,7 +2193,9 @@ window.ICON_SERVICE_PATH = null;
 
         if (hasStructural) {
           self._markPageDirty(ui.currentPage);
-          self.refreshAllCellOverlays();
+          if (needsOverlayRefresh) {
+            self.refreshAllCellOverlays();
+          }
           self._emitSelectionState();
           self.scheduleSnapshotSync();
         }
@@ -2181,12 +2284,12 @@ window.ICON_SERVICE_PATH = null;
         var mouseEvt = evt.getProperty('event');
         var cell = evt.getProperty('cell');
         if (mouseEvt && mouseEvt.altKey && cell) {
-          var nid = getCellNoteId(cell) || (cell.parent ? getCellNoteId(cell.parent) : null);
-          if (nid && self._hasLiveBoundNote(nid)) {
+          var resolved = self._resolveBoundCellForInteraction(cell);
+          if (resolved && resolved.noteId && self._hasLiveBoundNote(resolved.noteId)) {
             postMessageToNative('openNoteInSplitStudio', {
               diagramId: self.diagramId,
-              noteId: nid,
-              cellId: cell.id
+              noteId: resolved.noteId,
+              cellId: resolved.cell.id
             });
             return;
           }
@@ -2554,13 +2657,16 @@ window.ICON_SERVICE_PATH = null;
               cellId: target.id
             });
           });
-          menu.addItem(L('将笔记大纲展开为子节点', 'Expand Note Outline to Nodes'), null, function () {
-            postMessageToNative('expandNoteOutlineDownstream', {
-              diagramId: self.diagramId,
-              noteId: noteId,
-              cellId: target.id
+          var noteMeta = self.noteMetadataMap && self.noteMetadataMap[noteId];
+          if (!noteMeta || !noteMeta.isDetached) {
+            menu.addItem(L('将笔记大纲展开为子节点', 'Expand Note Outline to Nodes'), null, function () {
+              postMessageToNative('expandNoteOutlineDownstream', {
+                diagramId: self.diagramId,
+                noteId: noteId,
+                cellId: target.id
+              });
             });
-          });
+          }
         } else {
           menu.addItem(L('绑定或新建笔记…', 'Bind or Create Note…'), null, function () {
             requestBinding(false);
@@ -2610,6 +2716,10 @@ window.ICON_SERVICE_PATH = null;
     },
 
     refreshAllCellOverlays: function () {
+      if (this._deferOverlayRefresh) {
+        this._overlayRefreshPending = true;
+        return;
+      }
       if (!this.ui || !this.ui.editor || !this.ui.editor.graph) return;
       var self = this;
       var graph = this.ui.editor.graph;
@@ -2673,7 +2783,10 @@ window.ICON_SERVICE_PATH = null;
           if (meta.checklistTotal > 0) tooltipParts.push('✓ ' + meta.checklistDone + '/' + meta.checklistTotal);
           if (meta.tags && meta.tags.length > 0) tooltipParts.push('#' + meta.tags.join(' #'));
         }
-        tooltipParts.push(L('点击图标或双击形状打开笔记（⌥点击分屏预览）', 'Click badge or double-click shape to open note (⌥-click for split preview)'));
+        var isMacHost = /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || '');
+        tooltipParts.push(isMacHost
+          ? L('点击图标或双击形状打开笔记（⌥点击分屏预览）', 'Click badge or double-click shape to open note (⌥-click for split preview)')
+          : L('点击图标或双击形状打开笔记（Alt+点击分屏预览）', 'Click badge or double-click shape to open note (Alt-click for split preview)'));
 
         var offset;
         if (badge.isHeatmap) {
@@ -2936,6 +3049,10 @@ window.ICON_SERVICE_PATH = null;
       if (!wasDirty) postMessageToNative('canvasTouched', { diagramId: this.diagramId || null });
       if (!immediate && this.isComposing()) {
         this._pendingAfterIME = true;
+        if (!isIMEComposing) {
+          var remaining = Math.max(10, Math.ceil(45 - (performance.now() - lastCompositionEndAt)) + 5);
+          scheduleDeferredIMEFlush(this, remaining);
+        }
         return;
       }
       if (this._snapshotTimer) {
@@ -2958,6 +3075,11 @@ window.ICON_SERVICE_PATH = null;
         clearTimeout(this._snapshotTimer);
         this._snapshotTimer = null;
       }
+      if (imeFlushTimer) {
+        clearTimeout(imeFlushTimer);
+        imeFlushTimer = null;
+      }
+      this._pendingAfterIME = false;
       if (!this.ui || !this.diagramId) return null;
       var graph = this.ui.editor && this.ui.editor.graph;
       if (graph && graph.isEditing() && !this.isComposing() && !keepActiveEditor) {
@@ -3071,6 +3193,145 @@ window.ICON_SERVICE_PATH = null;
       return changed;
     },
 
+    _walkAndMutateAllPagesAndHistory: function (opts) {
+      var self = this;
+      var graph = this.ui.editor.graph;
+      var model = graph.getModel();
+      this._ensureAllPageRootsMaterialized();
+
+      var changedCount = 0;
+      var isLikelyMxCellObject = function (obj) {
+        return Boolean(obj && typeof obj === 'object' && !obj.nodeType && ('value' in obj || 'children' in obj || typeof obj.getChildCount === 'function'));
+      };
+      var extractElementNoteId = function (val) {
+        if (val && typeof val === 'object' && val.nodeType === 1 && typeof val.getAttribute === 'function') {
+          var attr = val.getAttribute('aexusNoteId');
+          if (attr && String(attr).trim().length > 0) {
+            return String(attr).trim().toUpperCase();
+          }
+        }
+        return null;
+      };
+      var visitDiagramPageObject = function (pgObj) {
+        if (!pgObj || pgObj === self.ui.currentPage) return;
+        if (!pgObj.root && typeof self.ui.updatePageRoot === 'function') {
+          var prevSync = self.isApplyingExternalSync;
+          self.isApplyingExternalSync = true;
+          try {
+            self.ui.updatePageRoot(pgObj);
+          } catch (_e) {} finally {
+            self.isApplyingExternalSync = prevSync;
+          }
+        }
+        if (!pgObj.root) return;
+        var pSub = [];
+        self._collectSubtreeFromCell(pgObj.root, pSub);
+        var pChanged = false;
+        for (var ps = 0; ps < pSub.length; ps++) {
+          if (opts.mutateCell(pSub[ps], false)) {
+            pChanged = true;
+            changedCount++;
+          }
+        }
+        if (pChanged) {
+          self._reencodeInactivePageNode(pgObj);
+        }
+      };
+
+      // 1) Mutate active page `model.cells` FIRST
+      var cells = model.cells || {};
+      var currentChanged = false;
+      for (var cid in cells) {
+        if (!Object.prototype.hasOwnProperty.call(cells, cid)) continue;
+        if (opts.mutateCell(cells[cid], true)) {
+          currentChanged = true;
+          changedCount++;
+        }
+      }
+      if (currentChanged) {
+        this._markPageDirty(this.ui.currentPage);
+        if (typeof opts.onCurrentPageChanged === 'function') {
+          opts.onCurrentPageChanged(graph);
+        }
+      }
+
+      // 2) Mutate ALL inactive `this.ui.pages` BEFORE `undoManager.history` (whose `candidateRoots` share live `mxCell` refs)
+      if (Array.isArray(this.ui.pages)) {
+        for (var p = 0; p < this.ui.pages.length; p++) {
+          var pg = this.ui.pages[p];
+          if (!pg || pg === this.ui.currentPage || !pg.root) continue;
+          var pgChanged = false;
+          var sub = [];
+          this._collectSubtreeFromCell(pg.root, sub);
+          for (var s = 0; s < sub.length; s++) {
+            if (opts.mutateCell(sub[s], false)) {
+              pgChanged = true;
+              changedCount++;
+            }
+          }
+          if (pgChanged) {
+            this._reencodeInactivePageNode(pg);
+          }
+        }
+      }
+
+      // 3) Mutate ALL `undoManager.history` entries
+      if (this.ui.editor.undoManager && Array.isArray(this.ui.editor.undoManager.history)) {
+        var hist = this.ui.editor.undoManager.history;
+        var helpers = { isLikelyMxCellObject: isLikelyMxCellObject, extractElementNoteId: extractElementNoteId };
+        for (var hi = 0; hi < hist.length; hi++) {
+          var uEdit = hist[hi];
+          var uChanges = (uEdit && uEdit.changes) ? uEdit.changes : [];
+          for (var uiIdx = 0; uiIdx < uChanges.length; uiIdx++) {
+            var uch = uChanges[uiIdx];
+            if (!uch) continue;
+            changedCount += opts.mutateUndoChange(uch, helpers) || 0;
+
+            if (uch.relatedPage) visitDiagramPageObject(uch.relatedPage);
+            if (uch.page) visitDiagramPageObject(uch.page);
+            if (uch.previousPage) visitDiagramPageObject(uch.previousPage);
+
+            var candidateRoots = [];
+            if (isLikelyMxCellObject(uch.child)) candidateRoots.push(uch.child);
+            if (isLikelyMxCellObject(uch.root)) candidateRoots.push(uch.root);
+            if (isLikelyMxCellObject(uch.previous)) candidateRoots.push(uch.previous);
+            if (uch.repairIntent && uch.repairIntent.objs) {
+              if (isLikelyMxCellObject(uch.repairIntent.objs.undo)) candidateRoots.push(uch.repairIntent.objs.undo);
+              if (isLikelyMxCellObject(uch.repairIntent.objs.redo)) candidateRoots.push(uch.repairIntent.objs.redo);
+            }
+
+            for (var cr = 0; cr < candidateRoots.length; cr++) {
+              var detachedSub = [];
+              this._collectSubtreeFromCell(candidateRoots[cr], detachedSub);
+              for (var ds = 0; ds < detachedSub.length; ds++) {
+                if (opts.mutateCell(detachedSub[ds], false)) {
+                  changedCount++;
+                }
+              }
+            }
+          }
+        }
+      }
+
+      // 4) Re-encode inactive pages and refresh overlays/snapshot when any mutation occurred
+      if (currentChanged || changedCount > 0) {
+        if (Array.isArray(this.ui.pages)) {
+          for (var rp = 0; rp < this.ui.pages.length; rp++) {
+            var inactivePg = this.ui.pages[rp];
+            if (inactivePg && inactivePg !== this.ui.currentPage) {
+              this._reencodeInactivePageNode(inactivePg);
+            }
+          }
+        }
+        this.refreshAllCellOverlays();
+        if (opts.emitSelection) {
+          this._emitSelectionState();
+        }
+        this.scheduleSnapshotSync(true);
+      }
+      return changedCount;
+    },
+
     redactLockedNotesAcrossAllPages: function (noteIds) {
       if (!this.ui || !Array.isArray(noteIds) || noteIds.length === 0) return 0;
       var targetSet = Object.create(null);
@@ -3078,7 +3339,6 @@ window.ICON_SERVICE_PATH = null;
         if (noteIds[i]) targetSet[String(noteIds[i]).toUpperCase()] = true;
       }
       var graph = this.ui.editor.graph;
-      var model = graph.getModel();
 
       // Cancel active inline cell editor BEFORE scrubbing if the user was editing a newly-locked note cell
       // so a subsequent `flushSnapshotNow` (`stopEditing(false)`) never commits stale plaintext back!
@@ -3094,209 +3354,78 @@ window.ICON_SERVICE_PATH = null;
         }
       }
 
-      this._ensureAllPageRootsMaterialized();
-      var redactedCount = 0;
-
       var hasProjectedSecretMarkup = function (raw) {
         return !!raw && (raw.indexOf('data-aexus-spec') !== -1 || /<hr\b[^>]*>\s*\$\$/i.test(raw));
       };
 
-      var scrubCellSpecIfLocked = function (cell, isCurrentPage) {
-        var nid = getCellNoteId(cell);
-        if (!nid || !targetSet[nid]) return false;
-        var raw = getCellRawLabel(graph, cell);
-        if (!hasProjectedSecretMarkup(raw)) {
-          return false;
-        }
-        var primary = extractPrimaryNoteTitle(raw) || 'Locked Note';
-        stampCellNoteIdSilently(cell, nid, '<b>' + escapeHtml(primary) + '</b>');
-        if (isCurrentPage) {
-          graph.view.invalidate(cell, false, false);
-        }
-        return true;
-      };
-
-      // Scrub projected spec/LaTeX markup across ALL undo/redo history entries:
-      // 1) `mxValueChange` (`value` / `previous`), even if the cell was subsequently unbound;
-      // 2) `mxChildChange` (`uch.child` subtree for deleted vertices/groups/containers);
-      // 3) `ChangePage` (`uch.relatedPage.root` / `uch.page.root` for deleted/moved pages);
-      // 4) `mxRootChange` (`uch.root` / `uch.previous` root cell subtrees).
-      var extractElementNoteId = function (val) {
-        if (val && typeof val === 'object' && val.nodeType === 1 && typeof val.getAttribute === 'function') {
-          var attr = val.getAttribute('aexusNoteId');
-          if (attr && String(attr).trim().length > 0) {
-            return String(attr).trim().toUpperCase();
+      return this._walkAndMutateAllPagesAndHistory({
+        mutateCell: function (cell, isCurrentPage) {
+          var nid = getCellNoteId(cell);
+          if (!nid || !targetSet[nid]) return false;
+          var raw = getCellRawLabel(graph, cell);
+          if (!hasProjectedSecretMarkup(raw)) return false;
+          var primary = extractPrimaryNoteTitle(raw) || 'Locked Note';
+          stampCellNoteIdSilently(cell, nid, '<b>' + escapeHtml(primary) + '</b>');
+          if (isCurrentPage) {
+            graph.view.invalidate(cell, false, false);
           }
-        }
-        return null;
-      };
-      var scrubUndoValue = function (val, forceTarget) {
-        if (!val) return val;
-        if (typeof val === 'string') {
-          if (!forceTarget || !hasProjectedSecretMarkup(val)) return val;
-          redactedCount++;
-          var pTitle = extractPrimaryNoteTitle(val) || 'Locked Note';
-          return '<b>' + escapeHtml(pTitle) + '</b>';
-        }
-        if (typeof val === 'object' && val.nodeType === 1 && typeof val.getAttribute === 'function') {
-          var vNid = extractElementNoteId(val);
-          var isTargetNode = Boolean((vNid && targetSet[vNid]) || (!vNid && forceTarget));
-          if (!isTargetNode) return val;
-          var vLbl = val.getAttribute('label') || '';
-          if (!hasProjectedSecretMarkup(vLbl)) return val;
-          redactedCount++;
-          var cTitle = extractPrimaryNoteTitle(vLbl) || 'Locked Note';
-          var safeHtml = '<b>' + escapeHtml(cTitle) + '</b>';
-          var cloned = val.cloneNode(true);
-          cloned.setAttribute('label', safeHtml);
-          return cloned;
-        }
-        return val;
-      };
-      var isLikelyMxCellObject = function (obj) {
-        return Boolean(obj && typeof obj === 'object' && !obj.nodeType && ('value' in obj || 'children' in obj || typeof obj.getChildCount === 'function'));
-      };
-      var scrubDiagramPageObject = function (pgObj) {
-        if (!pgObj || pgObj === self.ui.currentPage) return;
-        if (!pgObj.root && typeof self.ui.updatePageRoot === 'function') {
-          var prevSync = self.isApplyingExternalSync;
-          self.isApplyingExternalSync = true;
-          try {
-            self.ui.updatePageRoot(pgObj);
-          } catch (_e) {} finally {
-            self.isApplyingExternalSync = prevSync;
+          return true;
+        },
+        onCurrentPageChanged: function (g) {
+          g.view.validate();
+        },
+        mutateUndoChange: function (uch, helpers) {
+          var cellNid = uch.cell ? getCellNoteId(uch.cell) : null;
+          var valNid = ('value' in uch) ? helpers.extractElementNoteId(uch.value) : null;
+          var prevNid = ('previous' in uch) ? helpers.extractElementNoteId(uch.previous) : null;
+          var repUndoNid = (uch.repairIntent && uch.repairIntent.values) ? helpers.extractElementNoteId(uch.repairIntent.values.undo) : null;
+          var repRedoNid = (uch.repairIntent && uch.repairIntent.values) ? helpers.extractElementNoteId(uch.repairIntent.values.redo) : null;
+          var matchesValueTarget = Boolean(
+            (cellNid && targetSet[cellNid]) ||
+            (valNid && targetSet[valNid]) ||
+            (prevNid && targetSet[prevNid]) ||
+            (repUndoNid && targetSet[repUndoNid]) ||
+            (repRedoNid && targetSet[repRedoNid])
+          );
+          if (!matchesValueTarget) return 0;
+          var delta = 0;
+          var scrubUndoValue = function (val) {
+            if (!val) return val;
+            if (typeof val === 'string') {
+              if (!hasProjectedSecretMarkup(val)) return val;
+              delta++;
+              var pTitle = extractPrimaryNoteTitle(val) || 'Locked Note';
+              return '<b>' + escapeHtml(pTitle) + '</b>';
+            }
+            if (typeof val === 'object' && val.nodeType === 1 && typeof val.getAttribute === 'function') {
+              var vNid = helpers.extractElementNoteId(val);
+              if (vNid && !targetSet[vNid]) return val;
+              var vLbl = val.getAttribute('label') || '';
+              if (!hasProjectedSecretMarkup(vLbl)) return val;
+              delta++;
+              var cTitle = extractPrimaryNoteTitle(vLbl) || 'Locked Note';
+              var cloned = val.cloneNode(true);
+              cloned.setAttribute('label', '<b>' + escapeHtml(cTitle) + '</b>');
+              return cloned;
+            }
+            return val;
+          };
+          if ('value' in uch) uch.value = scrubUndoValue(uch.value);
+          if ('previous' in uch && !helpers.isLikelyMxCellObject(uch.previous)) {
+            uch.previous = scrubUndoValue(uch.previous);
           }
-        }
-        if (!pgObj.root) return;
-        var pSub = [];
-        self._collectSubtreeFromCell(pgObj.root, pSub);
-        var pChanged = false;
-        for (var ps = 0; ps < pSub.length; ps++) {
-          if (scrubCellSpecIfLocked(pSub[ps], false)) {
-            pChanged = true;
-            redactedCount++;
-          }
-        }
-        if (pChanged) {
-          self._reencodeInactivePageNode(pgObj);
-        }
-      };
-
-      var self = this;
-
-      // 1) Scrub active page `model.cells` FIRST
-      var cells = model.cells || {};
-      var currentChanged = false;
-      for (var cid in cells) {
-        if (!Object.prototype.hasOwnProperty.call(cells, cid)) continue;
-        if (scrubCellSpecIfLocked(cells[cid], true)) {
-          currentChanged = true;
-          redactedCount++;
-        }
-      }
-      if (currentChanged) {
-        this._markPageDirty(this.ui.currentPage);
-        graph.view.validate();
-      }
-
-      // 2) Scrub ALL inactive `this.ui.pages` BEFORE `undoManager.history` (whose `candidateRoots` share live `mxCell` refs!)
-      if (Array.isArray(this.ui.pages)) {
-        for (var p = 0; p < this.ui.pages.length; p++) {
-          var pg = this.ui.pages[p];
-          if (!pg || pg === this.ui.currentPage || !pg.root) continue;
-          var pgChanged = false;
-          var sub = [];
-          this._collectSubtreeFromCell(pg.root, sub);
-          for (var s = 0; s < sub.length; s++) {
-            if (scrubCellSpecIfLocked(sub[s], false)) {
-              pgChanged = true;
-              redactedCount++;
+          if (uch.repairIntent && uch.repairIntent.values) {
+            if ('undo' in uch.repairIntent.values && !helpers.isLikelyMxCellObject(uch.repairIntent.values.undo)) {
+              uch.repairIntent.values.undo = scrubUndoValue(uch.repairIntent.values.undo);
+            }
+            if ('redo' in uch.repairIntent.values && !helpers.isLikelyMxCellObject(uch.repairIntent.values.redo)) {
+              uch.repairIntent.values.redo = scrubUndoValue(uch.repairIntent.values.redo);
             }
           }
-          if (pgChanged) {
-            this._reencodeInactivePageNode(pg);
-          }
-        }
-      }
-
-      // 3) Scrub ALL `undoManager.history` entries
-      if (this.ui.editor.undoManager && Array.isArray(this.ui.editor.undoManager.history)) {
-        var hist = this.ui.editor.undoManager.history;
-        for (var hi = 0; hi < hist.length; hi++) {
-          var uEdit = hist[hi];
-          var uChanges = (uEdit && uEdit.changes) ? uEdit.changes : [];
-          for (var uiIdx = 0; uiIdx < uChanges.length; uiIdx++) {
-            var uch = uChanges[uiIdx];
-            if (!uch) continue;
-
-            var cellNid = uch.cell ? getCellNoteId(uch.cell) : null;
-            var valNid = ('value' in uch) ? extractElementNoteId(uch.value) : null;
-            var prevNid = ('previous' in uch) ? extractElementNoteId(uch.previous) : null;
-            var repUndoNid = (uch.repairIntent && uch.repairIntent.values) ? extractElementNoteId(uch.repairIntent.values.undo) : null;
-            var repRedoNid = (uch.repairIntent && uch.repairIntent.values) ? extractElementNoteId(uch.repairIntent.values.redo) : null;
-            var matchesValueTarget = Boolean(
-              (cellNid && targetSet[cellNid]) ||
-              (valNid && targetSet[valNid]) ||
-              (prevNid && targetSet[prevNid]) ||
-              (repUndoNid && targetSet[repUndoNid]) ||
-              (repRedoNid && targetSet[repRedoNid])
-            );
-            if (matchesValueTarget) {
-              if ('value' in uch) uch.value = scrubUndoValue(uch.value, true);
-              if ('previous' in uch && !isLikelyMxCellObject(uch.previous)) {
-                uch.previous = scrubUndoValue(uch.previous, true);
-              }
-              if (uch.repairIntent && uch.repairIntent.values) {
-                if ('undo' in uch.repairIntent.values && !isLikelyMxCellObject(uch.repairIntent.values.undo)) {
-                  uch.repairIntent.values.undo = scrubUndoValue(uch.repairIntent.values.undo, true);
-                }
-                if ('redo' in uch.repairIntent.values && !isLikelyMxCellObject(uch.repairIntent.values.redo)) {
-                  uch.repairIntent.values.redo = scrubUndoValue(uch.repairIntent.values.redo, true);
-                }
-              }
-            }
-
-            if (uch.relatedPage) scrubDiagramPageObject(uch.relatedPage);
-            if (uch.page) scrubDiagramPageObject(uch.page);
-            if (uch.previousPage) scrubDiagramPageObject(uch.previousPage);
-
-            var candidateRoots = [];
-            if (isLikelyMxCellObject(uch.child)) candidateRoots.push(uch.child);
-            if (isLikelyMxCellObject(uch.root)) candidateRoots.push(uch.root);
-            if (isLikelyMxCellObject(uch.previous)) candidateRoots.push(uch.previous);
-            if (uch.repairIntent && uch.repairIntent.objs) {
-              if (isLikelyMxCellObject(uch.repairIntent.objs.undo)) candidateRoots.push(uch.repairIntent.objs.undo);
-              if (isLikelyMxCellObject(uch.repairIntent.objs.redo)) candidateRoots.push(uch.repairIntent.objs.redo);
-            }
-
-            for (var cr = 0; cr < candidateRoots.length; cr++) {
-              var detachedSub = [];
-              this._collectSubtreeFromCell(candidateRoots[cr], detachedSub);
-              for (var ds = 0; ds < detachedSub.length; ds++) {
-                if (scrubCellSpecIfLocked(detachedSub[ds], false)) {
-                  redactedCount++;
-                }
-              }
-            }
-          }
-        }
-      }
-
-      // 4) Whenever any redaction occurred, unconditionally invalidate & re-encode `pg.node` on all inactive pages
-      // so `ui.getXmlFileData` NEVER serializes stale pre-redaction `pg.node` XML!
-      if (redactedCount > 0) {
-        if (Array.isArray(this.ui.pages)) {
-          for (var rp = 0; rp < this.ui.pages.length; rp++) {
-            var inactivePg = this.ui.pages[rp];
-            if (inactivePg && inactivePg !== this.ui.currentPage) {
-              this._reencodeInactivePageNode(inactivePg);
-            }
-          }
-        }
-        this.refreshAllCellOverlays();
-        this.scheduleSnapshotSync(true);
-      }
-      return redactedCount;
+          return delta;
+        },
+        emitSelection: false
+      });
     },
 
     unbindNotesFromAllPages: function (noteIds) {
@@ -3312,12 +3441,7 @@ window.ICON_SERVICE_PATH = null;
           }
         }
       }
-      this._ensureAllPageRootsMaterialized();
-      var self = this;
       var graph = this.ui.editor.graph;
-      var model = graph.getModel();
-      var removed = 0;
-
       if (graph.isEditing && graph.isEditing() && graph.cellEditor && typeof graph.cellEditor.getEditingCell === 'function') {
         var editingCell = graph.cellEditor.getEditingCell();
         var editingNid = editingCell ? getCellNoteId(editingCell) : null;
@@ -3326,157 +3450,41 @@ window.ICON_SERVICE_PATH = null;
         }
       }
 
-      var extractElementNoteId = function (val) {
-        if (val && typeof val === 'object' && val.nodeType === 1 && typeof val.getAttribute === 'function') {
-          var attr = val.getAttribute('aexusNoteId');
-          if (attr && String(attr).trim().length > 0) {
-            return String(attr).trim().toUpperCase();
+      return this._walkAndMutateAllPagesAndHistory({
+        mutateCell: function (cell) {
+          var nid = getCellNoteId(cell);
+          if (!nid || !targetSet[nid]) return false;
+          removeCellNoteIdSilently(cell);
+          return true;
+        },
+        mutateUndoChange: function (uch, helpers) {
+          var delta = 0;
+          var stripNoteIdFromUndoValue = function (val) {
+            var vNid = helpers.extractElementNoteId(val);
+            if (!vNid || !targetSet[vNid]) return val;
+            var cloned = val.cloneNode(true);
+            bindingKeys.forEach(function (key) { cloned.removeAttribute(key); });
+            delta++;
+            return cloned;
+          };
+          if ('value' in uch && !helpers.isLikelyMxCellObject(uch.value)) {
+            uch.value = stripNoteIdFromUndoValue(uch.value);
           }
-        }
-        return null;
-      };
-      var stripNoteIdFromUndoValue = function (val) {
-        var vNid = extractElementNoteId(val);
-        if (!vNid || !targetSet[vNid]) return val;
-        var cloned = val.cloneNode(true);
-        bindingKeys.forEach(function (key) { cloned.removeAttribute(key); });
-        removed++;
-        return cloned;
-      };
-      var isLikelyMxCellObject = function (obj) {
-        return Boolean(obj && typeof obj === 'object' && !obj.nodeType && ('value' in obj || 'children' in obj || typeof obj.getChildCount === 'function'));
-      };
-      var stripDiagramPageObject = function (pgObj) {
-        if (!pgObj || pgObj === self.ui.currentPage) return;
-        if (!pgObj.root && typeof self.ui.updatePageRoot === 'function') {
-          var prevSync = self.isApplyingExternalSync;
-          self.isApplyingExternalSync = true;
-          try {
-            self.ui.updatePageRoot(pgObj);
-          } catch (_e) {} finally {
-            self.isApplyingExternalSync = prevSync;
+          if ('previous' in uch && !helpers.isLikelyMxCellObject(uch.previous)) {
+            uch.previous = stripNoteIdFromUndoValue(uch.previous);
           }
-        }
-        if (!pgObj.root) return;
-        var pSub = [];
-        self._collectSubtreeFromCell(pgObj.root, pSub);
-        var pChanged = false;
-        for (var ps = 0; ps < pSub.length; ps++) {
-          var psNid = getCellNoteId(pSub[ps]);
-          if (psNid && targetSet[psNid]) {
-            removeCellNoteIdSilently(pSub[ps]);
-            pChanged = true;
-            removed++;
-          }
-        }
-        if (pChanged) {
-          self._reencodeInactivePageNode(pgObj);
-        }
-      };
-
-      // 1) Strip active page `model.cells` FIRST
-      var cells = model.cells || {};
-      var currentChanged = false;
-      for (var cid in cells) {
-        if (!Object.prototype.hasOwnProperty.call(cells, cid)) continue;
-        var nid = getCellNoteId(cells[cid]);
-        if (nid && targetSet[nid]) {
-          removeCellNoteIdSilently(cells[cid]);
-          removed++;
-          currentChanged = true;
-        }
-      }
-
-      // 2) Strip ALL inactive `this.ui.pages` BEFORE `undoManager.history`
-      if (Array.isArray(this.ui.pages)) {
-        for (var p = 0; p < this.ui.pages.length; p++) {
-          var pg = this.ui.pages[p];
-          if (!pg || pg === this.ui.currentPage || !pg.root) continue;
-          var pageRemoved = false;
-          var sub = [];
-          this._collectSubtreeFromCell(pg.root, sub);
-          for (var s = 0; s < sub.length; s++) {
-            var snid = getCellNoteId(sub[s]);
-            if (snid && targetSet[snid]) {
-              removeCellNoteIdSilently(sub[s]);
-              removed++;
-              pageRemoved = true;
+          if (uch.repairIntent && uch.repairIntent.values) {
+            if ('undo' in uch.repairIntent.values && !helpers.isLikelyMxCellObject(uch.repairIntent.values.undo)) {
+              uch.repairIntent.values.undo = stripNoteIdFromUndoValue(uch.repairIntent.values.undo);
+            }
+            if ('redo' in uch.repairIntent.values && !helpers.isLikelyMxCellObject(uch.repairIntent.values.redo)) {
+              uch.repairIntent.values.redo = stripNoteIdFromUndoValue(uch.repairIntent.values.redo);
             }
           }
-          if (pageRemoved) {
-            this._reencodeInactivePageNode(pg);
-          }
-        }
-      }
-
-      // 3) Strip ALL `undoManager.history` entries
-      if (this.ui.editor.undoManager && Array.isArray(this.ui.editor.undoManager.history)) {
-        var hist = this.ui.editor.undoManager.history;
-        for (var hi = 0; hi < hist.length; hi++) {
-          var uEdit = hist[hi];
-          var uChanges = (uEdit && uEdit.changes) ? uEdit.changes : [];
-          for (var uiIdx = 0; uiIdx < uChanges.length; uiIdx++) {
-            var uch = uChanges[uiIdx];
-            if (!uch) continue;
-            if ('value' in uch && !isLikelyMxCellObject(uch.value)) {
-              uch.value = stripNoteIdFromUndoValue(uch.value);
-            }
-            if ('previous' in uch && !isLikelyMxCellObject(uch.previous)) {
-              uch.previous = stripNoteIdFromUndoValue(uch.previous);
-            }
-            if (uch.repairIntent && uch.repairIntent.values) {
-              if ('undo' in uch.repairIntent.values && !isLikelyMxCellObject(uch.repairIntent.values.undo)) {
-                uch.repairIntent.values.undo = stripNoteIdFromUndoValue(uch.repairIntent.values.undo);
-              }
-              if ('redo' in uch.repairIntent.values && !isLikelyMxCellObject(uch.repairIntent.values.redo)) {
-                uch.repairIntent.values.redo = stripNoteIdFromUndoValue(uch.repairIntent.values.redo);
-              }
-            }
-            if (uch.relatedPage) stripDiagramPageObject(uch.relatedPage);
-            if (uch.page) stripDiagramPageObject(uch.page);
-            if (uch.previousPage) stripDiagramPageObject(uch.previousPage);
-
-            var candidateRoots = [];
-            if (isLikelyMxCellObject(uch.child)) candidateRoots.push(uch.child);
-            if (isLikelyMxCellObject(uch.root)) candidateRoots.push(uch.root);
-            if (isLikelyMxCellObject(uch.previous)) candidateRoots.push(uch.previous);
-            if (uch.repairIntent && uch.repairIntent.objs) {
-              if (isLikelyMxCellObject(uch.repairIntent.objs.undo)) candidateRoots.push(uch.repairIntent.objs.undo);
-              if (isLikelyMxCellObject(uch.repairIntent.objs.redo)) candidateRoots.push(uch.repairIntent.objs.redo);
-            }
-
-            for (var cr = 0; cr < candidateRoots.length; cr++) {
-              var detachedSub = [];
-              this._collectSubtreeFromCell(candidateRoots[cr], detachedSub);
-              for (var ds = 0; ds < detachedSub.length; ds++) {
-                var dsNid = getCellNoteId(detachedSub[ds]);
-                if (dsNid && targetSet[dsNid]) {
-                  removeCellNoteIdSilently(detachedSub[ds]);
-                  removed++;
-                }
-              }
-            }
-          }
-        }
-      }
-
-      if (currentChanged || removed > 0) {
-        if (currentChanged) {
-          this._markPageDirty(this.ui.currentPage);
-        }
-        if (Array.isArray(this.ui.pages)) {
-          for (var up = 0; up < this.ui.pages.length; up++) {
-            var inactivePage = this.ui.pages[up];
-            if (inactivePage && inactivePage !== this.ui.currentPage) {
-              this._reencodeInactivePageNode(inactivePage);
-            }
-          }
-        }
-        this.refreshAllCellOverlays();
-        this._emitSelectionState();
-        this.scheduleSnapshotSync(true);
-      }
-      return removed;
+          return delta;
+        },
+        emitSelection: true
+      });
     },
 
     autoBindAllUnboundPrimaryVertices: function () {
@@ -3634,7 +3642,7 @@ window.ICON_SERVICE_PATH = null;
           var uo = doc.createElement('UserObject');
           var titleHtml = '<b>' + escapeHtml(n.title || 'Untitled Note') + '</b>';
           if (n.subtitle) {
-            titleHtml += '<div data-aexus-spec="1" style="margin-top:3px;font-size:11px;color:#64748B;">' + escapeHtml(n.subtitle) + '</div>';
+            titleHtml += '<div data-aexus-spec="1" style="margin-top:3px;font-size:11px;color:inherit;opacity:0.72;">' + escapeHtml(n.subtitle) + '</div>';
           }
           uo.setAttribute('label', titleHtml);
           uo.setAttribute('aexusNoteId', nid);
@@ -3642,7 +3650,7 @@ window.ICON_SERVICE_PATH = null;
 
           var style = 'rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=' + sw.fill +
             ';strokeColor=' + sw.stroke + ';fontColor=' + sw.text +
-            ';strokeWidth=2;fontSize=13;fontFamily=PingFang SC;spacing=8;';
+            ';strokeWidth=2;fontSize=13;fontFamily=' + DEFAULT_NODE_FONT + ';spacing=8;';
           var v = graph.insertVertex(parent, null, uo, x, y, 216, 82, style);
           createdCells.push(v);
           cellByNoteId[nid] = v;
@@ -3699,7 +3707,7 @@ window.ICON_SERVICE_PATH = null;
         );
       } else if (specSubtitle && String(specSubtitle).trim().length > 0) {
         htmlParts.push(
-          '<div data-aexus-spec="1" style="margin-top:3px;font-size:11px;color:#475569;">' +
+          '<div data-aexus-spec="1" style="margin-top:3px;font-size:11px;color:inherit;opacity:0.75;">' +
           escapeHtml(specSubtitle) +
           '</div>'
         );
@@ -3763,7 +3771,7 @@ window.ICON_SERVICE_PATH = null;
             uo.setAttribute('aexusNoteId', childNid);
             this._markPendingBoundNoteId(childNid);
           }
-          var style = 'rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#F5F3FF;strokeColor=#7C3AED;fontColor=#3B0764;strokeWidth=1.8;fontSize=12.5;fontFamily=PingFang SC;spacing=6;';
+          var style = 'rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#F5F3FF;strokeColor=#7C3AED;fontColor=#3B0764;strokeWidth=1.8;fontSize=12.5;fontFamily=' + DEFAULT_NODE_FONT + ';spacing=6;';
           var v = graph.insertVertex(parent, null, uo, Math.round(startX), Math.round(curY), 200, 64, style);
           graph.insertEdge(parent, null, '', source, v, edgeStyle);
           spawned.push(v);
@@ -3868,7 +3876,15 @@ window.ICON_SERVICE_PATH = null;
       }
     },
 
+    _cancelPostLoadTimer: function () {
+      if (this._postLoadTimer) {
+        window.clearTimeout(this._postLoadTimer);
+        this._postLoadTimer = 0;
+      }
+    },
+
     focusAndSelectCell: function (pageId, cellId, haloDurationMs) {
+      this._cancelPostLoadTimer();
       var ui = this.ui;
       if (!ui || !ui.editor || !ui.editor.graph || !cellId) return false;
       this._ensureAllPageRootsMaterialized();
@@ -3923,7 +3939,8 @@ window.ICON_SERVICE_PATH = null;
       var runCenterAndHalo = function () {
         if (!self.ui || !self.ui.editor || !self.ui.editor.graph) return;
         if (self._smoothCenterCell(graph, target)) {
-          self._autoFitCanvas = false;
+          self._cancelPostLoadTimer();
+        self._autoFitCanvas = false;
         }
 
         while (self._activeHighlights.length > 0) {
@@ -3961,6 +3978,7 @@ window.ICON_SERVICE_PATH = null;
     },
 
     spotlightTarget: function (pageId, cellId, noteId, preferReadableZoom) {
+      this._cancelPostLoadTimer();
       var ui = this.ui;
       if (!ui || !ui.editor || !ui.editor.graph) return false;
       this._ensureAllPageRootsMaterialized();
@@ -4232,6 +4250,7 @@ window.ICON_SERVICE_PATH = null;
     },
 
     fitCanvas: function () {
+      this._cancelPostLoadTimer();
       var ui = this.ui;
       if (!ui) return false;
       if (this.chromeStyle !== 'freeformClean') {
@@ -4239,7 +4258,11 @@ window.ICON_SERVICE_PATH = null;
         if (action) action.funct();
       } else {
         var graph = ui.editor.graph;
-        if (graph.isEditing() || graph.container.clientWidth <= 48 || graph.container.clientHeight <= 48) {
+        if (graph.isEditing()) {
+          return false;
+        }
+        if (graph.container.clientWidth <= 48 || graph.container.clientHeight <= 48) {
+          this._autoFitCanvas = true;
           return false;
         }
         ui.setFitWindowEnabled(false);
@@ -4254,6 +4277,7 @@ window.ICON_SERVICE_PATH = null;
       var graph = this.ui && this.ui.editor && this.ui.editor.graph;
       if (!graph || !graph.view) return false;
       var clamped = Math.max(0.2, Math.min(4.0, Number(scale) || 1.0));
+      this._cancelPostLoadTimer();
       this._autoFitCanvas = false;
       if (this.ui && typeof this.ui.setFitWindowEnabled === 'function') {
         this.ui.setFitWindowEnabled(false);
@@ -4307,91 +4331,91 @@ window.ICON_SERVICE_PATH = null;
           w: 188, h: 68, title: L('核心模块', 'Core Module'),
           style: 'rounded=1;arcSize=16;whiteSpace=wrap;html=1;fillColor=' + (isDark ? '#262629' : '#FFFFFF') +
             ';strokeColor=' + (isDark ? '#52525B' : '#CBD5E1') + ';fontColor=' + (isDark ? '#F4F4F5' : '#1E293B') +
-            ';strokeWidth=1.6;fontSize=13;fontFamily=PingFang SC;spacing=8;'
+            ';strokeWidth=1.6;fontSize=13;fontFamily=' + DEFAULT_NODE_FONT + ';spacing=8;'
         },
         rectangle: {
           w: 180, h: 64, title: L('处理单元', 'Process'),
           style: 'rounded=1;arcSize=6;whiteSpace=wrap;html=1;fillColor=' + (isDark ? '#27272A' : '#F8FAFC') +
             ';strokeColor=#64748B;fontColor=' + (isDark ? '#F8FAFC' : '#0F172A') +
-            ';strokeWidth=1.6;fontSize=13;fontFamily=PingFang SC;spacing=8;'
+            ';strokeWidth=1.6;fontSize=13;fontFamily=' + DEFAULT_NODE_FONT + ';spacing=8;'
         },
         pill: {
           w: 168, h: 52, title: L('起止 / 阶段', 'Start / Stage'),
           style: 'rounded=1;arcSize=50;whiteSpace=wrap;html=1;fillColor=' + (isDark ? '#172554' : '#EFF6FF') +
             ';strokeColor=#3B82F6;fontColor=' + (isDark ? '#DBEAFE' : '#1E3A8A') +
-            ';strokeWidth=1.8;fontSize=13;fontFamily=PingFang SC;spacing=10;'
+            ';strokeWidth=1.8;fontSize=13;fontFamily=' + DEFAULT_NODE_FONT + ';spacing=10;'
         },
         diamond: {
           w: 150, h: 86, title: L('条件分支', 'Decision'),
           style: 'rhombus;whiteSpace=wrap;html=1;rounded=1;arcSize=12;fillColor=' + (isDark ? '#451A03' : '#FFFBEB') +
             ';strokeColor=#F59E0B;fontColor=' + (isDark ? '#FEF3C7' : '#78350F') +
-            ';strokeWidth=1.8;fontSize=12.5;fontFamily=PingFang SC;'
+            ';strokeWidth=1.8;fontSize=12.5;fontFamily=' + DEFAULT_NODE_FONT + ';'
         },
         circle: {
           w: 88, h: 88, title: L('状态点', 'State'),
           style: 'ellipse;whiteSpace=wrap;html=1;aspect=fixed;fillColor=' + (isDark ? '#064E3B' : '#ECFDF5') +
             ';strokeColor=#10B981;fontColor=' + (isDark ? '#D1FAE5' : '#064E3B') +
-            ';strokeWidth=1.8;fontSize=12.5;fontFamily=PingFang SC;'
+            ';strokeWidth=1.8;fontSize=12.5;fontFamily=' + DEFAULT_NODE_FONT + ';'
         },
         database: {
           w: 126, h: 88, title: L('数据存储', 'Database'),
           style: 'shape=cylinder3;whiteSpace=wrap;html=1;boundedLbl=1;backgroundOutline=1;size=12;fillColor=' +
             (isDark ? '#2E1065' : '#F5F3FF') + ';strokeColor=#8B5CF6;fontColor=' + (isDark ? '#EDE9FE' : '#4C1D95') +
-            ';strokeWidth=1.8;fontSize=12.5;fontFamily=PingFang SC;'
+            ';strokeWidth=1.8;fontSize=12.5;fontFamily=' + DEFAULT_NODE_FONT + ';'
         },
         text: {
           w: 156, h: 38, title: L('文本批注', 'Text Label'),
           style: 'text;html=1;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;whiteSpace=wrap;rounded=0;fontSize=14;fontStyle=1;fontColor=' +
-            (isDark ? '#E4E4E7' : '#334155') + ';fontFamily=PingFang SC;'
+            (isDark ? '#E4E4E7' : '#334155') + ';fontFamily=' + DEFAULT_NODE_FONT + ';'
         },
         container: {
           w: 320, h: 210, title: L('系统子域 / 分组泳道', 'Group / Swimlane'),
           style: 'swimlane;whiteSpace=wrap;html=1;rounded=1;arcSize=10;startSize=30;fillColor=' +
             (isDark ? '#27272A' : '#F1F5F9') + ';swimlaneFillColor=' + (isDark ? '#1E1E21' : '#FFFFFF') +
             ';strokeColor=#94A3B8;fontColor=' + (isDark ? '#F4F4F5' : '#0F172A') +
-            ';strokeWidth=1.6;fontSize=13;fontStyle=1;fontFamily=PingFang SC;'
+            ';strokeWidth=1.6;fontSize=13;fontStyle=1;fontFamily=' + DEFAULT_NODE_FONT + ';'
         },
         parallelogram: {
           w: 176, h: 62, title: L('数据输入 / 输出', 'Data I/O'),
           style: 'shape=parallelogram;perimeter=parallelogramPerimeter;whiteSpace=wrap;html=1;fixedSize=1;rounded=1;fillColor=' +
             (isDark ? '#134E4A' : '#F0FDFA') + ';strokeColor=#14B8A6;fontColor=' + (isDark ? '#CCFBF1' : '#134E4A') +
-            ';strokeWidth=1.6;fontSize=12.5;fontFamily=PingFang SC;'
+            ';strokeWidth=1.6;fontSize=12.5;fontFamily=' + DEFAULT_NODE_FONT + ';'
         },
         hexagon: {
           w: 172, h: 66, title: L('核心算子 / 服务', 'Service / Operator'),
           style: 'shape=hexagon;perimeter=hexagonPerimeter2;whiteSpace=wrap;html=1;fixedSize=1;size=18;rounded=1;fillColor=' +
             (isDark ? '#500724' : '#FDF2F8') + ';strokeColor=#EC4899;fontColor=' + (isDark ? '#FCE7F3' : '#831843') +
-            ';strokeWidth=1.6;fontSize=12.5;fontFamily=PingFang SC;'
+            ';strokeWidth=1.6;fontSize=12.5;fontFamily=' + DEFAULT_NODE_FONT + ';'
         },
         cloud: {
           w: 178, h: 96, title: L('云端集群 / API', 'Cloud / API'),
           style: 'ellipse;shape=cloud;whiteSpace=wrap;html=1;fillColor=' + (isDark ? '#0C4A6E' : '#F0F9FF') +
             ';strokeColor=#0284C7;fontColor=' + (isDark ? '#E0F2FE' : '#0C4A6E') +
-            ';strokeWidth=1.6;fontSize=12.5;fontFamily=PingFang SC;'
+            ';strokeWidth=1.6;fontSize=12.5;fontFamily=' + DEFAULT_NODE_FONT + ';'
         },
         document: {
           w: 162, h: 78, title: L('规范文档 / 产物', 'Document'),
           style: 'shape=document;whiteSpace=wrap;html=1;boundedLbl=1;fillColor=' + (isDark ? '#431407' : '#FFF7ED') +
             ';strokeColor=#EA580C;fontColor=' + (isDark ? '#FFEDD5' : '#7C2D12') +
-            ';strokeWidth=1.6;fontSize=12.5;fontFamily=PingFang SC;'
+            ';strokeWidth=1.6;fontSize=12.5;fontFamily=' + DEFAULT_NODE_FONT + ';'
         },
         actor: {
           w: 44, h: 76, title: L('智能体 / 用户', 'Actor / User'),
           style: 'shape=umlActor;verticalLabelPosition=bottom;verticalAlign=top;html=1;outlineConnect=0;fillColor=' +
             (isDark ? '#1E3A8A' : '#EFF6FF') + ';strokeColor=#2563EB;fontColor=' + (isDark ? '#F4F4F5' : '#1E293B') +
-            ';strokeWidth=1.8;fontSize=12;fontFamily=PingFang SC;'
+            ';strokeWidth=1.8;fontSize=12;fontFamily=' + DEFAULT_NODE_FONT + ';'
         },
         queue: {
           w: 186, h: 60, title: L('消息队列 / 总线', 'Queue / Bus'),
           style: 'shape=process;whiteSpace=wrap;html=1;backgroundOutline=1;rounded=1;fillColor=' +
             (isDark ? '#422006' : '#FEFCE8') + ';strokeColor=#CA8A04;fontColor=' + (isDark ? '#FEF08A' : '#713F12') +
-            ';strokeWidth=1.6;fontSize=12.5;fontFamily=PingFang SC;'
+            ';strokeWidth=1.6;fontSize=12.5;fontFamily=' + DEFAULT_NODE_FONT + ';'
         },
         callout: {
           w: 182, h: 82, title: L('关键设计批注', 'Callout Note'),
           style: 'shape=callout;whiteSpace=wrap;html=1;perimeter=calloutPerimeter;rounded=1;size=22;position=0.25;fillColor=' +
             (isDark ? '#422006' : '#FEF9C3') + ';strokeColor=#EAB308;fontColor=' + (isDark ? '#FEF9C3' : '#713F12') +
-            ';strokeWidth=1.5;fontSize=12;fontFamily=PingFang SC;'
+            ';strokeWidth=1.5;fontSize=12;fontFamily=' + DEFAULT_NODE_FONT + ';'
         }
       };
 
@@ -4575,6 +4599,9 @@ window.ICON_SERVICE_PATH = null;
 
     performCommand: function (cmd) {
       if (this.isComposing()) return false;
+      if (cmd === 'zoomIn' || cmd === 'zoomOut' || cmd === 'resetZoom' || cmd === 'fitWindow' || cmd === 'fitCanvas' || cmd === 'refitCanvas') {
+        this._cancelPostLoadTimer();
+      }
       var ui = this.ui;
       if (!ui || !ui.actions) return false;
       var graph = ui.editor.graph;

@@ -13,4 +13,5 @@
 .ax-shortcut-sections dt { font-size: 12.5px; }
 .ax-shortcut-sections dd { margin: 0; flex-shrink: 0; }
 .ax-shortcut-sections kbd { padding: 3px 7px; border-radius: 5px; background: var(--ax-surface); color: var(--ax-text-secondary); font: 600 11px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.ax-shortcut-empty { margin: 28px 0; text-align: center; color: var(--ax-text-secondary); font-size: 12.5px; }
 @media (max-width: 500px) { .ax-shortcut-header { flex-wrap: wrap; } .ax-shortcut-header .ax-search-field { order: 3; width: 100%; } .ax-shortcut-sections dl > div { align-items: flex-start; } }

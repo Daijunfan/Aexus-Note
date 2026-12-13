@@ -74,7 +74,7 @@ pub(super) fn workspace(conn:&Connection,operation:&str,payload:&Value)->Result<
 
 pub(crate) fn pages(conn:&Connection,operation:&str,payload:&Value)->Result<()>{
     if payload.get("expectedUpdatedAt").is_none(){return Ok(());}
-    if matches!(operation,"pages.get"|"pages.list"|"pages.export"|"pages.template.list"|"blocks.synced.references"){return Ok(());}
+    if matches!(operation,"pages.get"|"pages.list"|"pages.todos"|"pages.export"|"pages.template.list"|"blocks.synced.references"){return Ok(());}
     let id=if operation=="pages.template.apply"{
         string(payload,"targetPageId").ok_or_else(||Error::Message("A template creation has no target version; use targetPageId for a versioned replacement".into()))?
     }else if operation=="blocks.synced.update"{

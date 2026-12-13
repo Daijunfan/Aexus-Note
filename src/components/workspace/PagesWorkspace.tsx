@@ -13,6 +13,8 @@ import type { TreeNode } from '../../types/tree';
 import { applyPageTemplate, listPageTemplates } from './pageTemplates';
 import type { PageTemplate } from './pageTemplates';
 import { EmptyState, EntityIcon, IconButton, MenuRow, Modal, Popover, errorText, t } from './ui';
+import { discardEntityWrite, hasPendingOrFailedWrite } from './persistence';
+import { useLanguage } from '../common/useLanguage';
 import { assertWorkspaceGeneration, useWorkspaceGeneration, workspaceGeneration } from './lifecycle';
 import './workspace.css';
 import './blocks.css';
@@ -41,6 +43,7 @@ export function PagesWorkspace(props: PagesWorkspaceProps = {}) {
   return <PagesWorkspaceOwner key={generation} {...props} />;
 }
 function PagesWorkspaceOwner({ selectedId: controlledId, folderId: controlledFolder, onSelect, onOpenNote, onNotice }: PagesWorkspaceProps) {
+  useLanguage();
   const storedId = useWorkspaceStore(state => state.selectedId), revision = useWorkspaceStore(state => state.revision);
   const select = useWorkspaceStore(state => state.navigateTo), refresh = useWorkspaceStore(state => state.refresh);
   const selectedId = controlledId === undefined ? storedId : controlledId;
@@ -52,10 +55,12 @@ function PagesWorkspaceOwner({ selectedId: controlledId, folderId: controlledFol
   const overview = !selectedId && !folderId;
   const [recentNotes, setRecentNotes] = useState<NoteSummary[]>([]);
   const [page, setPage] = useState<BlockPage | null>(null), [loading, setLoading] = useState(true);
-  const [catalogReady, setCatalogReady] = useState(false), [error, setError] = useState(''), [query, setQuery] = useState('');
+  const [catalogReady, setCatalogReady] = useState(false), [libraryReady, setLibraryReady] = useState(false), [error, setError] = useState(''), [query, setQuery] = useState('');
   const [templatePicker, setTemplatePicker] = useState<{ templates: PageTemplate[]; target?: BlockPage; selected?: PageTemplate; error?: string } | null>(null);
   const [busy, setBusy] = useState(false), [reloadPage, setReloadPage] = useState(0);
   const currentId = useRef(selectedId), owner = useRef(workspaceGeneration()); currentId.current = selectedId;
+  const pageRef = useRef<BlockPage | null>(null); pageRef.current = page;
+  const loadedPageKeyRef = useRef<string | null>(null);
   const onError = useCallback((value: unknown) => { if (owner.current === workspaceGeneration()) setError(errorText(value)); }, []);
   const writeBarrier = <T,>(action: () => T | Promise<T>) => withWorkspaceWriteBarrier(async () => {
     assertWorkspaceGeneration(owner.current); const result = await action(); assertWorkspaceGeneration(owner.current); return result;
@@ -87,14 +92,26 @@ function PagesWorkspaceOwner({ selectedId: controlledId, folderId: controlledFol
         if (cancelled || generation !== catalogGeneration.current) return;
         if (library.recent) setRecentNotes(library.recent);
         else {
-          setDefaultFolderId(library.defaultFolderId); setTree(library.entries); setFolders(library.folders);
+          setDefaultFolderId(library.defaultFolderId); setTree(library.entries); setFolders(library.folders); setLibraryReady(true);
         }
         setPages(nextPages); setDatabases(nextDatabases); setCatalogReady(true);
-      }).catch(value => { if (!cancelled && generation === catalogGeneration.current) { setCatalogReady(true); setLoading(false); onError(value); } });
+        const current = pageRef.current;
+        if (current) {
+          const fresh = nextPages.find(candidate => candidate.id === current.id);
+          if (fresh && fresh.updatedAt > current.updatedAt && !hasPendingOrFailedWrite('page', current.id)) {
+            void workspaceApi.page(current.id).then(fullPage => {
+              if (cancelled || generation !== catalogGeneration.current || currentId.current !== fullPage.id) return;
+              if (hasPendingOrFailedWrite('page', fullPage.id)) return;
+              setPage(latest => latest && latest.id === fullPage.id && fullPage.updatedAt > latest.updatedAt ? fullPage : latest);
+            }).catch(() => undefined);
+          }
+        }
+      }).catch(value => { if (!cancelled && generation === catalogGeneration.current) { setCatalogReady(true); setLibraryReady(true); setLoading(false); onError(value); } });
     return () => { cancelled = true; };
   }, [revision, visibilityRevision, overview, onError]);
   const selectedFolder = controlledFolder ?? (folders.some(value => value.id === selectedId) ? selectedId : folderId);
   const database = databases.find(value => value.id === selectedId);
+  const pageListed = !!selectedId && pages.some(value => value.id === selectedId);
   const databaseId = database?.id, catalogTitle = database?.title;
   const onDatabaseTitle = useCallback((title: string) => {
     if (!databaseId || databaseId !== currentId.current || owner.current !== workspaceGeneration() || title === catalogTitle) return;
@@ -110,12 +127,40 @@ function PagesWorkspaceOwner({ selectedId: controlledId, folderId: controlledFol
   useEffect(() => {
     if (!catalogReady) return;
     let cancelled = false;
-    if (!selectedId || database || selectedFolder) { setPage(null); setLoading(false); return; }
+    if (!selectedId || database || selectedFolder) {
+      loadedPageKeyRef.current = null;
+      setPage(null); setLoading(false);
+      return;
+    }
+    if (!pageListed && !libraryReady) {
+      setLoading(true);
+      return;
+    }
+    const loadKey = `${selectedId}:${reloadPage}`;
+    if (loadedPageKeyRef.current === loadKey && pageRef.current?.id === selectedId) {
+      setLoading(false);
+      return;
+    }
+    loadedPageKeyRef.current = loadKey;
     setLoading(true); setError('');
-    void workspaceApi.page(selectedId).then(value => { if (!cancelled && currentId.current === selectedId) setPage(value); })
-      .catch(value => { if (!cancelled) { setPage(null); onError(value); } }).finally(() => { if (!cancelled) setLoading(false); });
+    void workspaceApi.page(selectedId).then(value => {
+      if (!cancelled && currentId.current === selectedId) {
+        loadedPageKeyRef.current = `${value.id}:${reloadPage}`;
+        setPage(value);
+      }
+    }).catch(value => {
+      if (!cancelled) {
+        loadedPageKeyRef.current = null;
+        setPage(null);
+        onError(value);
+      }
+    }).finally(() => {
+      if (!cancelled) setLoading(false);
+      else if (loadedPageKeyRef.current === loadKey && pageRef.current?.id !== selectedId) loadedPageKeyRef.current = null;
+    });
     return () => { cancelled = true; };
-  }, [selectedId, database?.id, catalogReady, selectedFolder, reloadPage, onError]);
+  }, [selectedId, database?.id, catalogReady, libraryReady, pageListed, selectedFolder, reloadPage, onError]);
+  useEffect(() => () => { useWorkspaceStore.getState().setComposing(false); }, []);
   const navigate = (id: string | null) => {
     void writeBarrier(() => {
       setFolderId(null); setError(''); if (onSelect) onSelect(id); else select('pages', id);
@@ -135,6 +180,7 @@ function PagesWorkspaceOwner({ selectedId: controlledId, folderId: controlledFol
         ? { parentPageId: parent.id, folderId: parent.folderId, title: t('无标题子页面', 'Untitled Subpage'), icon: 'doc.text', blocks: [makeBlock()] }
         : { title: '', folderId: selectedFolder, blocks: [makeBlock()] });
       assertWorkspaceGeneration(owner.current);
+      setPages(values => values.some(value => value.id === created.id) ? values : [...values, created]);
       setFolderId(null); refresh(); if (onSelect) onSelect(created.id); else select('pages', created.id);
     }); } catch (value) { onError(value); } finally { setBusy(false); }
   };
@@ -145,14 +191,34 @@ function PagesWorkspaceOwner({ selectedId: controlledId, folderId: controlledFol
       setDatabases(values => [...values, created]); setFolderId(null); refresh(); if (onSelect) onSelect(created.id); else select('pages', created.id);
     }); } catch (value) { onError(value); } finally { setBusy(false); }
   };
-  const deletePage = () => { if (!page) return; void writeBarrier(async () => {
-    await workspaceApi.deletePage(page.id); setPage(null); refresh(); if (onSelect) onSelect(null); else select('pages', null);
-  }).catch(onError); };
+  const deletePage = async (discardCurrentDraft = false): Promise<void> => {
+    const target = pageRef.current;
+    if (!target) return;
+    const executeDelete = async () => {
+      assertWorkspaceGeneration(owner.current);
+      await workspaceApi.deletePage(target.id);
+      assertWorkspaceGeneration(owner.current);
+      loadedPageKeyRef.current = null;
+      setPage(null);
+      setPages(values => values.filter(value => value.id !== target.id));
+      refresh();
+      if (onSelect) onSelect(null); else select('pages', null);
+    };
+    if (discardCurrentDraft) {
+      await executeDelete();
+    } else {
+      await writeBarrier(executeDelete);
+    }
+  };
   const duplicatePage = () => { if (!page) return; void writeBarrier(async () => {
-    const copy = await workspaceApi.duplicatePage(page.id); refresh(); if (onSelect) onSelect(copy.id); else select('pages', copy.id);
+    const copy = await workspaceApi.duplicatePage(page.id);
+    assertWorkspaceGeneration(owner.current);
+    setPages(values => values.some(value => value.id === copy.id) ? values : [...values, copy]);
+    refresh(); if (onSelect) onSelect(copy.id); else select('pages', copy.id);
   }).catch(onError); };
   const reloadCurrentPage = (updated: BlockPage) => {
-    setPage(updated); setReloadPage(value => value + 1); refresh();
+    loadedPageKeyRef.current = `${updated.id}:${reloadPage}`;
+    setPage(updated); refresh();
   };
   const convertPage = () => { if (!page) return; void writeBarrier(async () => {
     await workspaceApi.convertPage(page.id);
@@ -164,9 +230,17 @@ function PagesWorkspaceOwner({ selectedId: controlledId, folderId: controlledFol
     reloadCurrentPage(updated);
     onNotice?.(t('已在页面内嵌入多视图数据库', 'Embedded multi-view database'));
   }).catch(onError); };
-  const deleteDatabase = (id: string) => { void writeBarrier(async () => {
-    await workspaceApi.deleteDatabase(id); refresh(); if (onSelect) onSelect(null); else select('pages', null);
-  }).catch(onError); };
+  const deleteDatabase = (id: string, discardFailed = false) => {
+    const executeDelete = async () => {
+      assertWorkspaceGeneration(owner.current);
+      await workspaceApi.deleteDatabase(id);
+      assertWorkspaceGeneration(owner.current);
+      setDatabases(values => values.filter(value => value.id !== id));
+      refresh();
+      if (onSelect) onSelect(null); else select('pages', null);
+    };
+    void (discardFailed ? executeDelete() : writeBarrier(executeDelete)).catch(onError);
+  };
   const openTemplates = async (target?: BlockPage) => {
     try { setTemplatePicker({ templates: await listPageTemplates(), target }); } catch (value) { onError(value); }
   };
@@ -197,9 +271,16 @@ function PagesWorkspaceOwner({ selectedId: controlledId, folderId: controlledFol
       await writeBarrier(async () => {
         const today = localDayKey(new Date());
         const existing = (await workspaceApi.pages()).find(value => value.title.startsWith(today));
-        const id = existing?.id ?? (await applyPageTemplate('daily-brief', {
-          title: today + ' · ' + t('今日情报与行动手记', 'Daily Brief & Action Log'),
-        })).entity.id;
+        let id = existing?.id;
+        if (!id) {
+          const applied = await applyPageTemplate('daily-brief', {
+            title: today + ' · ' + t('今日情报与行动手记', 'Daily Brief & Action Log'),
+          });
+          id = applied.entity.id;
+          if (applied.kind === 'page') {
+            setPages(values => values.some(value => value.id === applied.entity.id) ? values : [...values, applied.entity]);
+          }
+        }
         assertWorkspaceGeneration(owner.current);
         setFolderId(null); refresh();
         if (onSelect) onSelect(id); else select('pages', id);
@@ -207,13 +288,31 @@ function PagesWorkspaceOwner({ selectedId: controlledId, folderId: controlledFol
     } catch (value) { onError(value); }
     finally { setBusy(false); }
   };
-  const toggleTodo = (pageId: string, blockId: string) => writeBarrier(async () => {
-    const current = await workspaceApi.page(pageId);
-    if (current.isDeleted || current.isTemplate) return;
-    const blocks = updateBlock(current.blocks, blockId, block => block.type === 'todo' ? { ...block, isChecked: !block.isChecked } : block);
-    const updated = await workspaceApi.savePage({ ...current, blocks });
-    assertWorkspaceGeneration(owner.current);
-    setPages(values => values.map(value => value.id === pageId ? updated : value));
+  const toggleTodo = (targetPageId: string, blockId: string) => writeBarrier(async () => {
+    const current = await workspaceApi.page(targetPageId);
+    if (current.isDeleted || current.isTemplate || current.properties.isLocked === '1') return;
+    let found = false;
+    const blocks = updateBlock(current.blocks, blockId, block => {
+      if (block.type !== 'todo') return block;
+      found = true;
+      return { ...block, isChecked: !block.isChecked };
+    });
+    if (!found) {
+      refresh();
+      throw new Error(t('找不到该待办项，页面内容可能已更新。', 'This to-do item could not be found because the page changed.'));
+    }
+    try {
+      const updated = await workspaceApi.savePage({ ...current, blocks });
+      assertWorkspaceGeneration(owner.current);
+      if (updated.properties._syncedSource === 'true') {
+        refresh();
+      } else {
+        setPages(values => values.map(value => value.id === targetPageId ? updated : value));
+      }
+    } catch (reason) {
+      await discardEntityWrite('page', targetPageId).catch(() => undefined);
+      throw reason;
+    }
   });
   const folder = folders.find(value => value.id === selectedFolder);
   const needle = query.trim().toLocaleLowerCase();
@@ -223,7 +322,7 @@ function PagesWorkspaceOwner({ selectedId: controlledId, folderId: controlledFol
   const visibleDatabases = selectedFolder ? databases.filter(value => !value.parentPageId && value.folderId === selectedFolder && matches(value.title)) : [];
   const childFolders = selectedFolder ? folders.filter(value => value.parentId === selectedFolder && matches(value.name)) : [];
   const home = !selectedId || !!selectedFolder;
-  const heading = folder?.name || (home ? 'Pages' : database?.title || page?.title || t('无标题', 'Untitled'));
+  const heading = folder?.name || (home ? t('页面', 'Pages') : database?.title || page?.title || t('无标题', 'Untitled'));
   const targetPage = templatePicker?.target;
   const selectedTemplate = templatePicker?.selected;
   const saved = (value: BlockPage) => {
@@ -244,6 +343,7 @@ function PagesWorkspaceOwner({ selectedId: controlledId, folderId: controlledFol
       </Popover></>}
       <span />{createMenu}</header>;
   return <div className="ax-workspace ax-pages-workspace" onFocusCapture={() => useWorkspaceStore.getState().setFocusContext('editor')}
+    onBlurCapture={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) useWorkspaceStore.getState().setComposing(false); }}
     onCompositionStart={() => useWorkspaceStore.getState().setComposing(true)} onCompositionEnd={() => useWorkspaceStore.getState().setComposing(false)}>
     {catalogReady && !loading && !!selectedId && !home && !page && !database && !!error && navigation}
     {error && <div className="ax-error-banner" role="alert"><span>{error}</span><IconButton icon={X} label={t('关闭', 'Dismiss')} onClick={() => setError('')} /></div>}

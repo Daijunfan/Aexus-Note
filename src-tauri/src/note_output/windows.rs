@@ -70,6 +70,7 @@ async fn open_scene(
     available(&app)?;
     let workspace = app.state::<Store>().snapshot();
     let store = workspace.clone();
+    let english = crate::menu::is_english(&app);
     let (id, title) = tauri::async_runtime::spawn_blocking(move || {
         let note = store.execute_core("note.get", json!({ "id": id }))?;
         let id = note["id"].as_str().filter(|value| valid_note_id(value))
@@ -80,10 +81,12 @@ async fn open_scene(
                 if !quick_note::is_eligible(&note) {
                     return Err("Choose an unlocked, nondeleted quick note.".to_owned());
                 }
-                "Quick Note".to_owned()
+                if english { "Quick Note" } else { "快速笔记" }.to_owned()
             }
-            Scene::Detached if note["isRedacted"].as_bool() == Some(true) => "Locked Note".to_owned(),
-            Scene::Detached => super::document::title(&note),
+            Scene::Detached if note["isRedacted"].as_bool() == Some(true) => {
+                if english { "Locked Note" } else { "已锁定笔记" }.to_owned()
+            }
+            Scene::Detached => super::document::title_localized(&note, english),
         };
         Ok::<_, String>((id, title))
     }).await.map_err(|error| format!("Could not prepare the note window: {error}"))??;
@@ -104,13 +107,21 @@ async fn open_scene(
     let ((width, height), (minimum_width, minimum_height)) = scene.size();
     let window = match WebviewWindowBuilder::new(&app, &label, WebviewUrl::App(scene.route(&id).into()))
         .title(&title)
+        .theme(crate::menu::current_theme(&app))
+        .background_color(crate::menu::window_background_color(&app))
         .inner_size(width, height)
         .min_inner_size(minimum_width, minimum_height)
         .decorations(true)
         .center()
+        .visible(false)
+        .focused(false)
         .build()
     {
-        Ok(window) => window,
+        Ok(window) => {
+            #[cfg(not(target_os = "macos"))]
+            let _ = window.remove_menu();
+            window
+        }
         Err(error) => {
             let message = format!("Could not open the note window: {error}");
             drop(error);
@@ -132,6 +143,8 @@ async fn open_scene(
         let _ = window.destroy();
         return Err(error);
     }
+    let _ = window.show();
+    let _ = window.set_focus();
     Ok(NoteWindowResult { id, label, owner_request_id: None })
 }
 

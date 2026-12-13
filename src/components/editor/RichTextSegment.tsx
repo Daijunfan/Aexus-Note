@@ -24,7 +24,8 @@ import { FindHighlights } from "./find";
 import { SyntaxHighlighting, syntaxKey } from "./syntax";
 import { MathNotes, mathNotesKey } from "./mathNotes";
 import { headingLevel, isList, array, isRecord, jsonKey, makeParagraph, makeRun, newId, noteDestination, number, paragraphText, readSegment, record, safeColor, text } from "./model";
-import { insertInlineLink, setRunStyle, updateParagraphs } from "./commands";
+import { COLOR_PREVIEW_META, insertInlineLink, setRunStyle, updateParagraphs } from "./commands";
+import { readClipboardText, writeClipboardText } from "../common/clipboard";
 import { looksLikeMarkdownOrLaTeX, parseMarkdownDocument } from "./markdown";
 import { BREAK_HISTORY_META, matchSmartTrigger } from "./smartInput";
 import type { SmartTrigger } from "./smartInput";
@@ -37,6 +38,7 @@ import type { EditorCommandName, JsonRecord, NoteEditorProps } from "./types";
 
 const CLIPBOARD_TYPE = "com.aexus.notes.paragraphs";
 function breaksHistory(tr: Transaction) {
+  if (tr.getMeta(COLOR_PREVIEW_META) === true) return false;
   return tr.getMeta(BREAK_HISTORY_META) === true ||
     (tr.steps.length > 0 && tr.steps.every(step => step instanceof AddMarkStep || step instanceof RemoveMarkStep));
 }
@@ -60,7 +62,7 @@ export interface RichTextSegmentProps {
   notes: NonNullable<NoteEditorProps["availableNotes"]>;
   tags: readonly string[];
   categories: NonNullable<NoteEditorProps["taskCategories"]>;
-  onChange: (paragraphs: unknown[], options?: { breakHistory?: boolean; beforeSelection?: { from: number; to: number } }) => void;
+  onChange: (paragraphs: unknown[], options?: { breakHistory?: boolean; beforeSelection?: { from: number; to: number }; historyGroup?: string }) => void;
   onReady: (id: string, editor: Editor) => () => void;
   onFlushRegister?: (id: string, handle: SegmentFlushHandle) => () => void;
   onCompositionSettled?: (committed: boolean) => void;
@@ -239,7 +241,7 @@ export function RichTextSegment(props: RichTextSegmentProps) {
   const compositionTimer = useRef<number | null>(null);
   const compositionRaf = useRef<number | null>(null);
   const pendingBeforeSel = useRef<{ from: number; to: number } | null>(null);
-  const typing = useRef<"insert" | "backspace" | "delete" | null>(null);
+  const typing = useRef<"insert" | "backspace" | "delete" | "color-preview" | null>(null);
   const [trigger, setTrigger] = useState<SmartTrigger | null>(null);
   const [anchor, setAnchor] = useState<DOMRect | null>(null);
   const [selected, setSelected] = useState(0);
@@ -285,7 +287,7 @@ export function RichTextSegment(props: RichTextSegmentProps) {
     pendingBeforeSel.current = null;
     typing.current = null;
   };
-  const emitDoc = (pmDoc: ProseMirrorNode, breakHistory: boolean, beforeSelection: { from: number; to: number }): boolean => {
+  const emitDoc = (pmDoc: ProseMirrorNode, breakHistory: boolean, beforeSelection: { from: number; to: number }, historyGroup?: string): boolean => {
     if (lastEmittedPmDoc.current === pmDoc) return false;
     if (pendingEmitTimer.current !== null) { window.clearTimeout(pendingEmitTimer.current); pendingEmitTimer.current = null; }
     pendingBeforeSel.current = null;
@@ -293,7 +295,7 @@ export function RichTextSegment(props: RichTextSegmentProps) {
     lastEmittedPmDoc.current = pmDoc;
     lastEmittedParagraphs.current = paragraphs;
     lastEmitted.current = "";
-    latest.current.onChange(paragraphs, { breakHistory, beforeSelection: { ...beforeSelection } });
+    latest.current.onChange(paragraphs, { breakHistory, beforeSelection: { ...beforeSelection }, historyGroup });
     return true;
   };
   const flushPendingEmit = (target?: Editor | null): boolean => {
@@ -321,6 +323,15 @@ export function RichTextSegment(props: RichTextSegmentProps) {
     const before = preDocSelection.current;
     if (editor.view.composing) {
       pendingBeforeSel.current ??= before;
+      return;
+    }
+    if (transaction.getMeta(COLOR_PREVIEW_META) === true) {
+      if (typing.current && typing.current !== "color-preview") {
+        emitDoc(transaction.before, false, pendingBeforeSel.current ?? before);
+        latest.current.onHistoryBoundary();
+      }
+      typing.current = "color-preview";
+      emitDoc(editor.state.doc, false, before, "color-preview");
       return;
     }
     const after = editor.state.selection.from;
@@ -437,7 +448,7 @@ export function RichTextSegment(props: RichTextSegmentProps) {
     onSelectionUpdate: ({ editor: instance, transaction }) => {
       // Moving the caret or selecting text starts a new typing group. Otherwise
       // Undo can erase both the prior typing and its replacement.
-      if (transaction.selectionSet && !transaction.docChanged && !applyingExternalRef.current && !instance.view.composing) {
+      if (transaction.selectionSet && !transaction.docChanged && !transaction.getMeta(COLOR_PREVIEW_META) && !applyingExternalRef.current && !instance.view.composing) {
         endTyping(instance);
       }
       updateTrigger(instance, false);
@@ -778,9 +789,9 @@ export function RichTextSegment(props: RichTextSegmentProps) {
     const { from, to } = editor.state.selection;
     const plain = editor.state.doc.textBetween(from, to, "\n", node => text(record(node.attrs.raw).text));
     const ran = typeof document.execCommand === "function" && document.execCommand(cut ? "cut" : "copy");
-    if (!ran && navigator.clipboard?.writeText) {
+    if (!ran) {
       const docAtCopy = editor.state.doc;
-      void navigator.clipboard.writeText(plain).then(() => {
+      void writeClipboardText(plain).then(() => {
         if (!cut || editor.isDestroyed || !editor.isEditable || editor.view.composing || editor.state.doc !== docAtCopy) return;
         editor.view.dispatch(editor.state.tr.delete(from, to).setMeta(BREAK_HISTORY_META, true).scrollIntoView());
       }).catch(() => {
@@ -790,15 +801,13 @@ export function RichTextSegment(props: RichTextSegmentProps) {
   };
   const pastePlain = () => {
     if (!editor || editor.isDestroyed || !editor.isEditable) return;
-    if (navigator.clipboard?.readText) {
-      const { doc, selection } = editor.state;
-      void navigator.clipboard.readText().then(raw => {
-        if (!raw || editor.isDestroyed || !editor.isEditable || editor.view.composing
-          || editor.state.doc !== doc || !editor.state.selection.eq(selection)) return;
-        const normalized = raw.replace(/\r\n?/g, "\n").replace(/\uFFFC/g, "");
-        insertPlainMultiline(editor, normalized);
-      }).catch(() => undefined);
-    }
+    const { doc, selection } = editor.state;
+    void readClipboardText().then(raw => {
+      if (!raw || editor.isDestroyed || !editor.isEditable || editor.view.composing
+        || editor.state.doc !== doc || !editor.state.selection.eq(selection)) return;
+      const normalized = raw.replace(/\r\n?/g, "\n").replace(/\uFFFC/g, "");
+      insertPlainMultiline(editor, normalized);
+    }).catch(() => undefined);
   };
   const pasteClipboard = () => {
     if (!editor || editor.isDestroyed || !editor.isEditable) return;
@@ -906,25 +915,21 @@ export function RichTextSegment(props: RichTextSegmentProps) {
       kind={colorPicker.kind}
       title={colorPicker.kind === "textColor" ? t("自定义文字颜色", "Custom Text Color") : t("自定义高亮颜色", "Custom Highlight Color")}
       onChange={hex => {
-        const max = editor.state.doc.content.size;
-        const from = Math.min(colorPicker.from, max);
-        const to = Math.min(colorPicker.to, max);
-        editor.view.dispatch(editor.state.tr.setSelection(TextSelection.between(editor.state.doc.resolve(from), editor.state.doc.resolve(to))));
         const patch = colorPicker.kind === "textColor" ? { textColorHex: hex } : resolveNoteHighlightPatch(hex);
-        setRunStyle(editor, patch, false);
+        setRunStyle(editor, patch, false, true, { from: colorPicker.from, to: colorPicker.to });
       }}
       onCommit={hex => {
         recordColorUsage(colorPicker.kind, hex);
-        const max = editor.state.doc.content.size;
-        editor.chain().focus().setTextSelection({ from: Math.min(colorPicker.from, max), to: Math.min(colorPicker.to, max) }).run();
-        latest.current.onCommand(colorPicker.kind === "textColor" ? "textColor" : "highlight", hex, editor);
+        const patch = colorPicker.kind === "textColor" ? { textColorHex: hex } : resolveNoteHighlightPatch(hex);
+        setRunStyle(editor, patch, true, true, { from: colorPicker.from, to: colorPicker.to });
+        latest.current.onHistoryBoundary();
       }}
       onReset={() => {
         const max = editor.state.doc.content.size;
         editor.chain().focus().setTextSelection({ from: Math.min(colorPicker.from, max), to: Math.min(colorPicker.to, max) }).run();
         latest.current.onCommand(colorPicker.kind === "textColor" ? "textColor" : "highlight", null, editor);
       }}
-      onClose={() => setColorPicker(null)}
+      onClose={() => { setColorPicker(null); latest.current.onHistoryBoundary(); }}
     />}
   </div>;
 }

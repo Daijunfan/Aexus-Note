@@ -50,7 +50,7 @@ export function useMoreActions(app: ReturnType<typeof useAppController>): MenuIt
     { id: 'rtf', label: t('富文本 (.rtf)', 'Rich Text (.rtf)'), icon: <FileText size={15} />, shortcut: '.rtf', onSelect: () => app.run(() => app.exportActive('rtf')) },
     { id: 'text', label: t('纯文本 (.txt)', 'Plain Text (.txt)'), icon: <FileText size={15} />, shortcut: '.txt', onSelect: () => app.run(() => app.exportActive('text')) },
   );
-  items.push({ id: 'delete-divider', separator: true }, { id: 'delete', label: note.isDeleted ? t('永久删除', 'Delete Permanently') : t('删除笔记', 'Move to Trash'), icon: <Trash2 size={15} />, shortcut: getPlatform() === 'macos' ? '⌘⌫' : 'Ctrl+Backspace', danger: true, onSelect: () => {
+  items.push({ id: 'delete-divider', separator: true }, { id: 'delete', label: note.isDeleted ? t('永久删除', 'Delete Permanently') : t('删除笔记', 'Move to Trash'), icon: <Trash2 size={15} />, shortcut: getPlatform() === 'macos' ? '⌘⌫' : 'Delete', danger: true, onSelect: () => {
     if (gallery) { app.run(() => dispatchWorkspaceCommand('gallery.deleteSelection')); return; }
     const title = note.title || (note.isLocked ? t('已锁定笔记', 'Locked Note') : t('无标题笔记', 'Untitled Note'));
     app.setDeleting({ id: note.id, title, permanent: note.isDeleted });

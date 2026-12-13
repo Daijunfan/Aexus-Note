@@ -1,5 +1,9 @@
 import { convertFileSrc, isTauri } from '@tauri-apps/api/core';
+import { isEnglishDocument } from '../components/common/useLanguage';
+import { isWorkspaceInert } from '../store/inert';
 import { getInterfaceLanguage } from './platform';
+
+const bridgeMsg = (zh: string, en: string) => isEnglishDocument() ? en : zh;
 
 export interface DrawioEntryOptions {
   dark?: boolean;
@@ -133,6 +137,9 @@ export function createDrawioBridge(
       if (typeof message.type !== 'string') return;
       if (message.type === 'userActivity') {
         window.dispatchEvent(new Event('aexus:user-activity'));
+      } else if (message.type === 'canvasInteract') {
+        window.dispatchEvent(new Event('aexus:pad-canvas-interact'));
+        return;
       }
       const nextEvent: DrawioEvent = {
         type: message.type,
@@ -142,7 +149,7 @@ export function createDrawioBridge(
       };
       if (nextEvent.type === 'dropIdentifierString') {
         // The iframe cannot inspect its cross-origin host's write/readiness lease.
-        if (!isDrawioIdentifierDropEvent(nextEvent) || !frame.isConnected || document.body.inert
+        if (!isDrawioIdentifierDropEvent(nextEvent) || !frame.isConnected || isWorkspaceInert()
           || frame.closest('[inert], [hidden], [disabled], [aria-disabled="true"]')) return;
         const style = window.getComputedStyle(frame);
         if (style.visibility !== 'visible' || style.display === 'none' || style.pointerEvents === 'none'
@@ -153,19 +160,19 @@ export function createDrawioBridge(
   }
 
   function reload(): void {
-    if (initialLoadObserved) rejectPending('The Pad frame reloaded before the command completed.');
+    if (initialLoadObserved) rejectPending(bridgeMsg('画布框架在命令完成前重新载入。', 'The Pad frame reloaded before the command completed.'));
     initialLoadObserved = true;
   }
 
   const call: DrawioBridge['call'] = <T = unknown>(method: string, ...args: unknown[]) => {
-    if (disposed) return Promise.reject<T>(new Error('The Pad bridge has been disposed.'));
+    if (disposed) return Promise.reject<T>(new Error(bridgeMsg('画布桥接已释放。', 'The Pad bridge has been disposed.')));
     const target = frame.contentWindow;
-    if (!target) return Promise.reject<T>(new Error('The Pad frame is unavailable.'));
+    if (!target) return Promise.reject<T>(new Error(bridgeMsg('画布框架不可用。', 'The Pad frame is unavailable.')));
     const requestId = sessionId + ':' + String(++sequence);
     return new Promise<T>((resolve, reject) => {
       const timer = setTimeout(() => {
         pending.delete(requestId);
-        reject(new Error('The Pad command timed out: ' + method));
+        reject(new Error(bridgeMsg('画布命令超时：' + method, 'The Pad command timed out: ' + method)));
       }, timeoutMs);
       pending.set(requestId, { resolve: (value) => resolve(value as T), reject, timer });
       try {
@@ -191,7 +198,7 @@ export function createDrawioBridge(
       const snapshot = await call<DrawioSnapshot>('__flushChecked', expectedDiagramId);
       if (!snapshot || typeof snapshot.xmlContent !== 'string' || !Array.isArray(snapshot.bindings) ||
           (expectedDiagramId !== undefined && snapshot.diagramId !== expectedDiagramId)) {
-        throw new Error('The Pad snapshot did not match its original diagram.');
+        throw new Error(bridgeMsg('画布快照与原画板不匹配。', 'The Pad snapshot did not match its original diagram.'));
       }
       return snapshot;
     },
@@ -200,7 +207,7 @@ export function createDrawioBridge(
       disposed = true;
       window.removeEventListener('message', receive);
       frame.removeEventListener('load', reload);
-      rejectPending('The Pad bridge was disposed before the command completed.');
+      rejectPending(bridgeMsg('画布连接在命令完成前已关闭。', 'The Pad bridge was disposed before the command completed.'));
     },
   };
 }

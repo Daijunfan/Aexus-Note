@@ -5,6 +5,7 @@ import { SidebarLeftSymbol } from '../sidebar/ui';
 import { IconButton } from '../common/IconButton';
 import { Dropdown } from '../common/Dropdown';
 import type { MenuItem } from '../common/Dropdown';
+import { shortcutLabel } from '../../api';
 import { isMac, modifierLabel } from '../common/models';
 import { useLanguage } from '../common/useLanguage';
 import type { EditorCommandName, FormatAnchor } from '../editor/types';
@@ -26,7 +27,6 @@ export function Toolbar({
   onSidebar, onInspector, onBack, onNew, onSearch, onEditorCommand, moreItems,
 }: Props) {
   const t = useLanguage(), modifier = modifierLabel(), mac = isMac();
-  const option = mac ? '⌥' : 'Alt+', shift = mac ? '⇧' : 'Shift+';
   const toolbar = useRef<HTMLElement>(null), navigation = useRef<HTMLDivElement>(null), actions = useRef<HTMLDivElement>(null);
   const scale = Math.min(1.12, Math.max(.95, Number.isFinite(zoomScale) ? zoomScale : 1));
   const [formatOpen, setFormatOpen] = useState(false);
@@ -57,15 +57,15 @@ export function Toolbar({
   }, [canGoBack, showEditorTools, showInspectorToggle, showNewNote, scale]);
   const insert: MenuItem[] = [
     { id: 'media', section: t('内容与媒体', 'Content & Media') },
-    { id: 'table', label: t('表格', 'Table'), icon: <Table2 size={12.5} />, shortcut: option + modifier + 'T', onSelect: () => onEditorCommand('table') },
+    { id: 'table', label: t('表格', 'Table'), icon: <Table2 size={12.5} />, shortcut: shortcutLabel('T', { alt: true }), onSelect: () => onEditorCommand('table') },
     { id: 'attachment', label: t('添加附件…', 'Attach File…'), icon: <Paperclip size={12.5} />, onSelect: () => onEditorCommand('attachment') },
-    { id: 'link', label: t('添加链接…', 'Add Link…'), icon: <Link size={12.5} />, shortcut: option + modifier + 'K', onSelect: () => onEditorCommand('link') },
+    { id: 'link', label: t('添加链接…', 'Add Link…'), icon: <Link size={12.5} />, shortcut: shortcutLabel('K', { alt: true }), onSelect: () => onEditorCommand('link') },
     { id: 'sketch', label: t('手绘草图', 'Sketch'), icon: <PenTool size={12.5} />, onSelect: () => onEditorCommand('sketch') },
     { id: 'audio', label: t('语音录制', 'Audio Recording'), icon: <Mic size={12.5} />, onSelect: () => onEditorCommand('audio') },
     { id: 'latex', label: t('LaTeX 公式', 'LaTeX Equation'), icon: <Sigma size={12.5} />, onSelect: () => onEditorCommand('latex') },
     { id: 'divider', label: t('分隔线', 'Divider'), icon: <Minus size={12.5} />, onSelect: () => onEditorCommand('divider') },
     { id: 'd1', separator: true }, { id: 'tasks', section: t('任务与数据库', 'Tasks & Databases') },
-    { id: 'checklist', label: t('待办事项', 'Checklist'), icon: <ListChecks size={12.5} className="ax-toolbar-insert-accent" />, shortcut: shift + modifier + 'L', onSelect: () => onEditorCommand('checklist') },
+    { id: 'checklist', label: t('待办事项', 'Checklist'), icon: <ListChecks size={12.5} className="ax-toolbar-insert-accent" />, shortcut: shortcutLabel('L', { shift: true }), onSelect: () => onEditorCommand('checklist') },
     { id: 'db-list', label: t('嵌入列表数据库', 'Inline List Database'), icon: <List size={12.5} />, shortcut: '/list', onSelect: () => onEditorCommand('database', 'list') },
     { id: 'db-board', label: t('嵌入看板视图', 'Inline Board View'), icon: <Columns3 size={12.5} />, shortcut: '/board', onSelect: () => onEditorCommand('database', 'board') },
     { id: 'db-table', label: t('嵌入数据表', 'Inline Table Database'), icon: <Table2 size={12.5} />, shortcut: '/database', onSelect: () => onEditorCommand('database', 'table') },
@@ -77,14 +77,14 @@ export function Toolbar({
   const searchLabel = searchLayout.size === 'full' ? t('搜索笔记、画板与图谱…', 'Search notes, Pad & Map…')
     : searchLayout.size === 'compact' ? t('搜索…', 'Search…') : t('搜索', 'Search');
   const searchHint = t('搜索笔记、画板与图谱', 'Search notes, Pad & Map')
-    + ' (' + modifier + 'K / ' + modifier + 'O / ' + shift + modifier + 'F)';
+    + ' (' + shortcutLabel('K') + ' / ' + shortcutLabel('O') + ' / ' + shortcutLabel('F', { shift: true }) + ')';
   const clearSearchLabel = t('清除当前搜索与筛选', 'Clear search and filters');
   // The search backdrop starts below this toolbar. Dismiss it before other toolbar actions run.
   return <header ref={toolbar} className="ax-toolbar" data-tauri-drag-region onPointerDownCapture={event => {
     if (searchOpen && event.target instanceof Element && !event.target.closest('.ax-toolbar-search-trigger')) onSearch();
   }}>
     <div ref={navigation} className="ax-toolbar-navigation">
-      <IconButton label={(sidebarVisible ? t('隐藏侧边栏', 'Hide Sidebar') : t('显示侧边栏', 'Show Sidebar')) + ' (' + option + modifier + 'S)'}
+      <IconButton label={(sidebarVisible ? t('隐藏侧边栏', 'Hide Sidebar') : t('显示侧边栏', 'Show Sidebar')) + ' (' + shortcutLabel('S', { alt: true }) + ')'}
         active={sidebarVisible} onClick={onSidebar}><SidebarLeftSymbol size={16.5} strokeWidth={sidebarVisible ? 1.7 : 1.45} /></IconButton>
       {(canGoBack || nodeFlowLabel) && <IconButton label={(nodeFlowLabel ? t('返回节点流图 · ', 'Back to Node Flow · ') + nodeFlowLabel : t('返回上一篇', 'Back')) + ' (' + modifier + '[)'}
         active={!!nodeFlowLabel} disabled={!canGoBack} onClick={onBack}>{nodeFlowLabel ? <Undo2 size={16.5} strokeWidth={1.85} /> : <ChevronLeft size={17} strokeWidth={1.6} />}</IconButton>}
@@ -110,13 +110,13 @@ export function Toolbar({
           onClick={event => onEditorCommand('format', { element: event.currentTarget, onOpenChange: setFormatOpen } satisfies FormatAnchor)}>
           <span className="ax-format-symbol">Aa</span>
         </IconButton>
-        <IconButton label={t('核对清单', 'Checklist') + ' (' + shift + modifier + 'L)'} disabled={!canEdit}
+        <IconButton label={t('核对清单', 'Checklist') + ' (' + shortcutLabel('L', { shift: true }) + ')'} disabled={!canEdit}
           preserveSelection onClick={() => onEditorCommand('checklist')}><ListChecks size={17} strokeWidth={1.55} /></IconButton>
         <Dropdown label={t('插入', 'Insert')} disabled={!canEdit} trigger={<Plus size={17} strokeWidth={1.7} />} items={insert}
           help={t('插入待办、数据库、表格、附件、链接、手绘、语音、公式或节点流图', 'Insert checklist, database, table, attachment, link, sketch, audio, math, or Node Flow')}
           minWidth={288} maxWidth={340} maxHeight={540} resignFirstResponderOnOpen={false} />
       </>}
-      {showInspectorToggle && <IconButton className="ax-toolbar-inspector" label={t('切换右侧检查器', 'Toggle Inspector') + ' (' + option + modifier + 'I)'}
+      {showInspectorToggle && <IconButton className="ax-toolbar-inspector" label={t('切换右侧检查器', 'Toggle Inspector') + ' (' + shortcutLabel('I', { alt: true }) + ')'}
         active={inspectorVisible} onClick={onInspector}><SidebarLeftSymbol size={17} strokeWidth={inspectorVisible ? 1.85 : 1.5} /></IconButton>}
       <Dropdown className="ax-toolbar-more" label={t('更多操作', 'More Actions')} trigger={<CircleEllipsis size={17.5} strokeWidth={1.5} />}
         help={t('更多操作（模板、画廊、专注模式、锁定、导出、删除）', 'More Actions (Templates, Gallery, Focus, Lock, Export, Delete)')} items={moreItems} minWidth={288} maxWidth={340} maxHeight={560} resignFirstResponderOnOpen />

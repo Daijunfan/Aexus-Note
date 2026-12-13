@@ -16,12 +16,13 @@ import { CATEGORY_COLORS, CATEGORY_ICON_OPTIONS } from "./taskCategories";
 import type { TaskTarget } from "./extensions";
 import type { EditorCommandName, FormatAnchor, JsonRecord, NoteEditorProps, NoteReference, TaskCategoryReference } from "./types";
 
-export function FormatPanel({ editor, anchor, trigger, onClose, onCommand }: {
-  editor: Editor; anchor: DOMRect; trigger?: FormatAnchor; onClose: () => void; onCommand: (name: EditorCommandName, value?: unknown) => void;
+export function FormatPanel({ editor, anchor, trigger, onClose, onCommand, onHistoryBoundary }: {
+  editor: Editor; anchor: DOMRect; trigger?: FormatAnchor; onClose: () => void; onCommand: (name: EditorCommandName, value?: unknown) => void; onHistoryBoundary?: () => void;
 }) {
   const t = useLanguage();
   const [, refresh] = useState(0);
   const [pickerAnchor, setPickerAnchor] = useState<{ x: number; y: number } | null>(null);
+  const customColorBtnRef = useRef<HTMLButtonElement>(null);
   const highlightNames: Record<string, string> = { purple: t("紫色", "Purple"), pink: t("粉色", "Pink"), orange: t("橙色", "Orange"), mint: t("薄荷绿", "Mint"), blue: t("蓝色", "Blue") };
   useEffect(() => { const listener = () => refresh(value => value + 1); editor.on("transaction", listener); return () => { editor.off("transaction", listener); }; }, [editor]);
   useEffect(() => {
@@ -36,8 +37,8 @@ export function FormatPanel({ editor, anchor, trigger, onClose, onCommand }: {
     ["body", t("正文", "Body")], ["monostyled", t("等宽", "Mono")],
   ];
   const inline = [
-    ["bold", "B", t("粗体", "Bold"), "b"], ["italic", "I", t("斜体", "Italic"), "i"],
-    ["underline", "U", t("下划线", "Underline"), "u"], ["strike", "S", t("删除线", "Strikethrough"), ""],
+    ["bold", "B", t("粗体", "Bold"), shortcutLabel("B")], ["italic", "I", t("斜体", "Italic"), shortcutLabel("I")],
+    ["underline", "U", t("下划线", "Underline"), shortcutLabel("U")], ["strike", "S", t("删除线", "Strikethrough"), shortcutLabel("X", { shift: true })],
   ] as const;
   const alignment = [
     ["alignLeft", AlignLeft, t("左对齐", "Align Left"), "leading"], ["alignCenter", AlignCenter, t("居中对齐", "Align Center"), "center"],
@@ -59,10 +60,10 @@ export function FormatPanel({ editor, anchor, trigger, onClose, onCommand }: {
         type="button" key={command} data-style={command} aria-pressed={paragraph.style === command} onClick={() => onCommand(command)}>{label}</button>)}</div>
       <div className="ax-editor-format-divider" />
       <div className="ax-editor-format-icons">
-        {inline.map(([command, letter, label, key]) => <button type="button" key={command} data-format={command}
-          title={key ? label + " (" + shortcutLabel(key) + ")" : label} aria-label={label} aria-pressed={editor.isActive(command)}
+        {inline.map(([command, letter, label, shortcut]) => <button type="button" key={command} data-format={command}
+          title={shortcut ? label + " (" + shortcut + ")" : label} aria-label={label} aria-pressed={editor.isActive(command)}
           onClick={() => onCommand(command)}>{letter}</button>)}
-        <button type="button" title={t("行内代码", "Inline Code")} aria-label={t("行内代码", "Inline Code")} aria-pressed={editor.isActive("code")}
+        <button type="button" title={t("行内代码", "Inline Code") + " (" + shortcutLabel("E") + ")"} aria-label={t("行内代码", "Inline Code")} aria-pressed={editor.isActive("code")}
           onClick={() => onCommand("inlineCode")}><CodeXml size={13} /></button>
         <div className="ax-editor-format-align">{alignment.map(([command, Icon, label, value]) => <button type="button" key={command}
           title={label} aria-label={label} aria-pressed={paragraph.alignment === value} onClick={() => onCommand(command)}><Icon size={13} /></button>)}</div>
@@ -84,7 +85,7 @@ export function FormatPanel({ editor, anchor, trigger, onClose, onCommand }: {
           <span>{t("文字颜色", "Text Color")}</span>
           <button type="button" disabled={!color} title={t("恢复默认文字颜色", "Reset to Default Text Color")}
             onClick={() => onCommand("textColor", null)}>{t("重置", "Reset")}</button>
-          <button type="button" className="ax-editor-custom-color" title={t("自定义文字颜色…", "Custom Text Color…")}
+          <button ref={customColorBtnRef} type="button" className="ax-editor-custom-color" title={t("自定义文字颜色…", "Custom Text Color…")}
             aria-label={t("自定义文字颜色", "Custom Text Color")}
             onClick={event => {
               const rect = event.currentTarget.getBoundingClientRect();
@@ -94,13 +95,14 @@ export function FormatPanel({ editor, anchor, trigger, onClose, onCommand }: {
           </button>
           {pickerAnchor && <UniversalColorPicker
             anchor={pickerAnchor}
+            triggerRef={customColorBtnRef}
             initialHex={color ?? "#4B5563"}
             kind="textColor"
             title={t("自定义文字颜色", "Custom Text Color")}
-            onChange={hex => onCommand("textColor", hex)}
+            onChange={hex => onCommand("textColorPreview", hex)}
             onCommit={hex => { recordColorUsage("textColor", hex); onCommand("textColor", hex); }}
             onReset={() => onCommand("textColor", null)}
-            onClose={() => setPickerAnchor(null)}
+            onClose={() => { setPickerAnchor(null); onHistoryBoundary?.(); }}
           />}
         </div>
         <div className="ax-editor-format-swatches">

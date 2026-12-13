@@ -162,12 +162,16 @@ fn safe_relative_path(raw: &str) -> Option<PathBuf> {
     if decoded.contains(['\\', '\0', ':']) {
         return None;
     }
-    let path = PathBuf::from(decoded.trim_start_matches('/'));
-    if path
-        .components()
-        .any(|component| !matches!(component, Component::Normal(_)))
-    {
-        return None;
+    let trimmed = decoded.trim_start_matches('/');
+    if trimmed.is_empty() {
+        return Some(PathBuf::from("index.html"));
+    }
+    let mut path = PathBuf::new();
+    for component in Path::new(trimmed).components() {
+        match component {
+            Component::Normal(segment) => path.push(segment),
+            _ => return None,
+        }
     }
     Some(if path.as_os_str().is_empty() {
         PathBuf::from("index.html")
@@ -177,7 +181,14 @@ fn safe_relative_path(raw: &str) -> Option<PathBuf> {
 }
 
 fn contained_file(root: &Path, relative: &Path) -> Option<PathBuf> {
-    let file = root.join(relative).canonicalize().ok()?;
+    let mut candidate = root.to_path_buf();
+    for component in relative.components() {
+        match component {
+            Component::Normal(segment) => candidate.push(segment),
+            _ => return None,
+        }
+    }
+    let file = candidate.canonicalize().ok()?;
     (file.starts_with(root) && file.is_file()).then_some(file)
 }
 

@@ -1,10 +1,9 @@
 .ax-attachment-workspace {
   min-width:0;
-  --file-link:rgb(58% 39% 2%);
+  --file-link:var(--ax-accent-ink, #8f6000);
   --file-key:var(--ax-accent);
   --file-outline:color-mix(in srgb,var(--native-separator) 55%,transparent);
 }
-[data-resolved-theme="dark"] .ax-attachment-workspace { --file-link:var(--file-key); }
 .ax-attachment-workspace .ax-utility-header { justify-content:space-between; padding-inline:20px; }
 .ax-attachment-workspace .ax-utility-header > div { display:grid; gap:2px; min-width:0; }
 .ax-attachment-workspace .ax-utility-header h1 { line-height:18px; font-size:15px; font-weight:600; }
@@ -28,8 +27,8 @@
   box-shadow:inset 0 0 0 .75px var(--aexus-hairline); color:var(--ax-text);
 }
 .ax-file-tabs button span { border-radius:12px; padding:1px 5.5px; font-size:10.5px; font-variant-numeric:tabular-nums; background:color-mix(in srgb,var(--ax-text) 8%,transparent); }
-.ax-file-tabs button[aria-pressed="true"],.ax-file-empty button { background:var(--file-key); color:rgb(0 0 0 / 88%); font-weight:600; box-shadow:none; }
-.ax-file-tabs button[aria-pressed="true"] span { background:rgb(0 0 0 / 14%); }
+.ax-file-tabs button[aria-pressed="true"],.ax-file-empty button { background:var(--file-key); color:var(--on-accent, rgb(0 0 0 / 88%)); font-weight:600; box-shadow:none; }
+.ax-file-tabs button[aria-pressed="true"] span { background:color-mix(in srgb,currentColor 16%,transparent); }
 .ax-file-tabs button:active,.ax-file-empty button:active { transform:scale(.97); }
 .ax-file-empty { flex:1; min-height:0; overflow:auto; display:grid; place-items:center; padding:20px; }
 .ax-file-empty .ax-empty-state {
@@ -118,6 +117,6 @@
   flex:none; font-size:12px; line-height:16px; font-weight:600; padding:5.5px 11px;
   background:var(--aexus-control); box-shadow:inset 0 0 0 .75px var(--aexus-hairline);
 }
-.ax-attachment-workspace .ax-attachment-footer .ax-file-open { color:rgb(0 0 0 / 88%); background:var(--file-key); box-shadow:none; }
+.ax-attachment-workspace .ax-attachment-footer .ax-file-open { color:var(--on-accent, rgb(0 0 0 / 88%)); background:var(--file-key); box-shadow:none; }
 .ax-attachment-workspace .ax-attachment-footer .ax-destructive { width:28px; height:28px; background:rgb(255 59 48 / 11%); }
 .ax-attachment-workspace .ax-attachment-footer button:hover:not(:disabled) { filter:brightness(.94); }

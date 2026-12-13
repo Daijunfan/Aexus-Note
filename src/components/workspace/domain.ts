@@ -69,17 +69,19 @@ export interface WorkspaceDatabase {
   createdAt: number; updatedAt: number; [key: string]: unknown;
 }
 export interface WorkspaceItemGroup {
-  key: string; title: string; colorHex: string; items: WorkspaceItem[]; collapsed: boolean; defaults?: Partial<WorkspaceItem>;
+  key: string; title: string; colorHex: string; items: WorkspaceItem[]; collapsed: boolean; defaults?: Partial<WorkspaceItem>; assignable?: boolean;
 }
 export interface DatabaseViewProps {
-  database: WorkspaceDatabase; items: WorkspaceItem[]; config: DatabaseConfig; compact?: boolean; groups?: WorkspaceItemGroup[];
+  database: WorkspaceDatabase; items: WorkspaceItem[]; config: DatabaseConfig; compact?: boolean; readOnly?: boolean; groups?: WorkspaceItemGroup[];
   onOpen: (item: WorkspaceItem) => void; onOpenNote?: (id: string) => void;
-  onSave: (item: WorkspaceItem) => Promise<void>;
+  onSave: (item: WorkspaceItem) => Promise<WorkspaceItem | void>;
   onCreate: (values: Partial<WorkspaceItem>) => Promise<WorkspaceItem | undefined>;
   onDelete: (id: string) => Promise<void>; onConfig: (config: DatabaseConfig) => Promise<void>;
   onMove: (itemId: string, columnId: string | null, targetId?: string, after?: boolean) => Promise<void>;
   onTimeline: (item: WorkspaceItem, span: { startDate: number; endDate: number }) => Promise<void>;
-  onDatabase: (database: WorkspaceDatabase) => Promise<void>; onError: (error: unknown) => void;
+  onDatabase: (database: WorkspaceDatabase) => Promise<void>;
+  onDeleteColumn?: (columnId: string, targetColumnId: string) => Promise<void>;
+  onError: (error: unknown) => void;
 }
 export type BlockType = 'paragraph' | 'heading1' | 'heading2' | 'heading3' | 'todo' | 'bulletList'
   | 'numberedList' | 'toggle' | 'callout' | 'quote' | 'codeBlock' | 'equation' | 'divider'

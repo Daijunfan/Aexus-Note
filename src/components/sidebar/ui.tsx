@@ -1,24 +1,17 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { CSSProperties, KeyboardEvent, ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, Layers, X } from 'lucide-react';
 import { PageBadge } from '../common/PageBadge';
+import { isMac as isMacPlatform } from '../common/models';
+import { useLanguage } from '../common/useLanguage';
 import type { TreeRow } from './model';
 
 export type Labeler = (chinese: string, english: string) => string;
 export function useSidebarLabels(): Labeler {
-  const readLanguage = () => typeof document === 'undefined' ? 'zh' : document.documentElement.lang || navigator.language || 'zh';
-  const [language, setLanguage] = useState(readLanguage);
-  useEffect(() => {
-    const update = () => setLanguage(readLanguage());
-    const observer = new MutationObserver(update);
-    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['lang'] });
-    window.addEventListener('languagechange', update);
-    return () => { observer.disconnect(); window.removeEventListener('languagechange', update); };
-  }, []);
-  return useCallback((chinese: string, english: string) => language.toLowerCase().startsWith('en') ? english : chinese, [language]);
+  return useLanguage();
 }
-export function isMacPlatform(): boolean { return typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform); }
+export { isMacPlatform };
 export function primaryModifier(event: { metaKey: boolean; ctrlKey: boolean }): boolean { return isMacPlatform() ? event.metaKey : event.ctrlKey; }
 export function primaryKey(): string { return isMacPlatform() ? '⌘' : 'Ctrl+'; }
 export function FolderSymbol({ className = 'ax-sidebar-row-icon is-folder', filled = false, size }: { className?: string; filled?: boolean; size?: number }) {
@@ -277,12 +270,15 @@ export function SidebarTextDialog({ state, onClose, onError }: { state: TextDial
     return () => { if (before?.isConnected) before.focus({ preventScroll: true }); };
   }, []);
   const keyboard = (event: KeyboardEvent<HTMLFormElement>) => {
-    if (event.nativeEvent.isComposing) return;
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     if (event.key === 'Escape' && !busy) { event.preventDefault(); onClose(); }
     if (event.key === 'Tab') {
       const controls = Array.from(dialogRef.current?.querySelectorAll<HTMLElement>('input:not(:disabled), button:not(:disabled)') ?? []);
+      if (!controls.length) return;
       const first = controls[0], last = controls[controls.length - 1];
-      if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
+      const inside = document.activeElement instanceof HTMLElement && controls.includes(document.activeElement);
+      if (!inside) { event.preventDefault(); (event.shiftKey ? last : first)?.focus(); }
+      else if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
       else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
     }
   };
@@ -311,7 +307,8 @@ export function SidebarConfirmDialog({ title, description, confirmLabel, onConfi
     return () => { if (before?.isConnected) before.focus({ preventScroll: true }); };
   }, []);
   return createPortal(<div className="ax-sidebar-dialog-backdrop"><section className="ax-sidebar-dialog" role="alertdialog" aria-modal="true" data-workspace-focus="dialog" aria-label={title}
-    onKeyDown={event => { if (event.key === 'Escape' && !busy) { event.preventDefault(); onClose(); }
+    onKeyDown={event => { if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+      if (event.key === 'Escape' && !busy) { event.preventDefault(); onClose(); }
       if (event.key === 'Tab') { event.preventDefault(); if (document.activeElement === cancelRef.current) confirmRef.current?.focus(); else cancelRef.current?.focus(); } }}>
     <h2>{title}</h2><p>{description}</p>{error && <p className="ax-sidebar-error" role="alert">{error}</p>}
     <footer><button ref={cancelRef} type="button" disabled={busy} onClick={onClose}>{l('取消', 'Cancel')}</button><button ref={confirmRef} type="button" disabled={busy} className="is-destructive"

@@ -38,7 +38,7 @@ function EdgeActions({ edge, translate: t, onEdgeChange, onColor, onDelete, onRe
     <input value={label} aria-label={t('连线标签', 'Edge label')} placeholder={t('输入连线说明…', 'Edge label…')}
       onChange={event => setLabel(event.target.value)} onBlur={commit} onKeyDown={event => {
         event.stopPropagation();
-        if (event.nativeEvent.isComposing) return;
+        if (event.nativeEvent.isComposing || event.keyCode === 229) return;
         if (event.key === 'Enter') { event.preventDefault(); commit(); }
         if (event.key === 'Escape') { event.preventDefault(); setLabel(edge.label); }
       }} />

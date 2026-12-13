@@ -54,7 +54,8 @@ pub(crate) fn execute(conn:&Connection,operation:&str,payload:&Value)->Result<Va
         let function=string(&payload,"function").unwrap_or("count");
         return Ok(context.summary(&filtered,field,function));
     }
-    let groups=group::group(&context,&filtered);
+    let compact_groups=boolean(&payload,"compactGroups",false);
+    let groups=group::group(&context,&filtered,compact_groups);
     let mut summaries=serde_json::Map::new();
     if let Some(specs)=context.config["columnSummaries"].as_object(){
         for (field,function) in specs{
@@ -113,8 +114,13 @@ struct Context{
     config:Value,
     items:Vec<Value>,
     databases:HashMap<String,Value>,
-    all_items:HashMap<String,Vec<Value>>,
+    target_items:HashMap<String,Vec<Value>>,
+    item_index:HashMap<String,HashMap<String,usize>>,
     now:f64,
+}
+
+fn build_item_index(items:&[Value])->HashMap<String,usize>{
+    items.iter().enumerate().filter_map(|(idx,item)|string(item,"id").map(|id|(id.to_owned(),idx))).collect()
 }
 
 impl Context{
@@ -137,18 +143,41 @@ impl Context{
             crate::workspace::wire::config_value(patch)?;
             config=merge(config,patch);
         }
-        // Only relations can dereference items outside the selected database.
-        // Preserve legacy configurations with orphaned relationship mappings.
+        // Load only the selected database and relation target databases actually referenced.
+        let items = store::items(conn, Some(id))?;
         if entries(&config,"relations").is_empty()
             && config["itemRelationsByKey"].as_object().is_none_or(|map|map.is_empty()){
-            let items=store::items(conn,Some(id))?;
-            return Ok(Self{database,config,items,databases:HashMap::new(),all_items:HashMap::new(),now:crate::util::now()});
+            return Ok(Self{database,config,items,databases:HashMap::new(),target_items:HashMap::new(),item_index:HashMap::new(),now:crate::util::now()});
         }
-        let mut all_items:HashMap<String,Vec<Value>>=HashMap::new();
-        for item in store::items(conn,None)?{all_items.entry(required(&item,"databaseId")?.into()).or_default().push(item);}
-        let items=all_items.get(id).cloned().unwrap_or_default();
-        let databases=store::databases(conn)?.into_iter().filter_map(|database|string(&database,"id").map(str::to_owned).map(|id|(id,database))).collect();
-        Ok(Self{database,config,items,databases,all_items,now:crate::util::now()})
+        let mut needed_targets: HashSet<String> = HashSet::new();
+        for relation in entries(&config, "relations") {
+            if let Some(target_id) = string(relation, "targetDatabaseId").filter(|s| !s.is_empty()) {
+                needed_targets.insert(target_id.to_owned());
+            }
+        }
+        let mut target_items: HashMap<String, Vec<Value>> = HashMap::new();
+        let mut databases: HashMap<String, Value> = HashMap::new();
+        let mut item_index: HashMap<String, HashMap<String, usize>> = HashMap::new();
+        item_index.insert(id.to_owned(), build_item_index(&items));
+        for target_id in needed_targets {
+            if target_id == id { continue; }
+            if let Some(target_db) = store::database_optional(conn, &target_id)? {
+                databases.insert(target_id.clone(), target_db);
+                let loaded = store::items(conn, Some(&target_id))?;
+                item_index.insert(target_id.clone(), build_item_index(&loaded));
+                target_items.insert(target_id, loaded);
+            }
+        }
+        Ok(Self{database,config,items,databases,target_items,item_index,now:crate::util::now()})
+    }
+
+    fn item_by_id(&self, db_id: &str, item_id: &str) -> Option<&Value> {
+        let index = *self.item_index.get(db_id)?.get(item_id)?;
+        if string(&self.database, "id") == Some(db_id) {
+            self.items.get(index)
+        } else {
+            self.target_items.get(db_id)?.get(index)
+        }
     }
 
     fn value(&self,item:&Value,field:&str,visiting:&mut HashSet<String>)->ResultValue{
@@ -173,9 +202,8 @@ impl Context{
             if targets.is_empty(){return ResultValue::Null;}
             let relation=entries(config,"relations").iter().find(|r|string(r,"id")==Some(id));
             let target_id=relation.and_then(|r|string(r,"targetDatabaseId")).or_else(||string(database,"id")).unwrap_or("");
-            let pool=self.all_items.get(target_id);
             return ResultValue::List(targets.iter().filter_map(Value::as_str).map(|id|{
-                let title=pool.and_then(|pool|pool.iter().find(|item|string(item,"id")==Some(id))).and_then(|item|string(item,"title")).unwrap_or(id);
+                let title=self.item_by_id(target_id,id).and_then(|item|string(item,"title")).unwrap_or(id);
                 ResultValue::Text(title.into())
             }).collect());
         }
@@ -211,8 +239,12 @@ impl Context{
         let targets=entries(&config["itemRelationsByKey"][string(item,"id").unwrap_or("")],relation_id);
         if targets.is_empty(){return aggregate::summarize(field,function,&[]);}
         let target_database=self.databases.get(target).unwrap_or(database);
-        let values=self.all_items.get(target).into_iter().flatten().filter(|item|targets.iter().any(|id|id==&item["id"]))
-            .map(|item|self.value_in(item,field,target_database,&json!({}),visiting)).collect::<Vec<_>>();
+        let mut seen=HashSet::new();
+        let empty_config=json!({});
+        let values=targets.iter().filter_map(Value::as_str)
+            .filter(|id|seen.insert(*id))
+            .filter_map(|id|self.item_by_id(target,id))
+            .map(|item|self.value_in(item,field,target_database,&empty_config,visiting)).collect::<Vec<_>>();
         aggregate::summarize(field,function,&values)
     }
 

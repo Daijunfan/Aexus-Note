@@ -7,9 +7,11 @@ import {
   acquireWorkspaceInert,
   dispatchWorkspaceCommand,
   isTextEditingTarget,
+  isWorkspaceInert,
   useWorkspaceStore,
   withWorkspaceWriteBarrier,
 } from '../store';
+import { isEnglishDocument } from '../components/common/useLanguage';
 import type { WorkspaceSection } from '../types';
 import { applyPlatform } from '../styles/theme';
 import { getPlatform } from './platform';
@@ -37,7 +39,7 @@ function reportError(value: unknown): void {
 }
 
 async function routeMenuCommand(id: string): Promise<void> {
-  if (document.body.inert || document.querySelector('[role="alertdialog"][aria-modal="true"]')) return;
+  if (isWorkspaceInert() || document.querySelector('[role="alertdialog"][aria-modal="true"]')) return;
   const state = useWorkspaceStore.getState();
   if (state.isComposing) return;
   if (id === 'file.delete' && (
@@ -47,7 +49,7 @@ async function routeMenuCommand(id: string): Promise<void> {
   if (await dispatchWorkspaceCommand(id)) return;
   const sections: Record<string, WorkspaceSection> = {
     'view.notes': 'notes', 'view.pad': 'pad', 'view.map': 'map',
-    'view.pages': 'pages', 'view.tags': 'tags', 'view.attachments': 'attachments',
+    'view.pages': 'pages', 'view.tags': 'tags', 'view.attachments': 'attachments', 'view.sidebarAttachments': 'attachments',
     'view.trash': 'trash', 'file.fromTemplate': 'templates',
   };
   if (sections[id]) {
@@ -55,7 +57,7 @@ async function routeMenuCommand(id: string): Promise<void> {
     return;
   }
   switch (id) {
-    case 'app.settings': await openSettingsWindow(document.documentElement.lang.startsWith('en') ? 'Settings' : '设置'); return;
+    case 'app.settings': await openSettingsWindow(isEnglishDocument() ? 'Settings' : '设置'); return;
     case 'view.sidebar': state.toggleSidebar(); return;
     case 'view.inspector': state.toggleInspector(); return;
     case 'view.focus': state.setFocusMode(!state.focusMode); return;
@@ -114,7 +116,7 @@ async function installIntegration(): Promise<() => void> {
       || (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight')) return;
     const primaryOnly = mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
     if (!primaryOnly || event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229
-      || closeCoordinator.pending || document.body.inert) return;
+      || closeCoordinator.pending || isWorkspaceInert()) return;
     const state = useWorkspaceStore.getState();
     const back = event.key === 'ArrowLeft';
     if (state.isComposing || !(back ? state.canNavigateBack : state.canNavigateForward)
@@ -128,7 +130,7 @@ async function installIntegration(): Promise<() => void> {
 
   const registrations = await Promise.allSettled([
     listen<{ id: string }>('aexus://menu', ({ payload }) => {
-      if (closeCoordinator.pending || document.body.inert) return;
+      if (closeCoordinator.pending || isWorkspaceInert()) return;
       trackCommand(routeMenuCommand(payload.id));
     }),
     listen<NativeCloseRequest>('aexus://close-requested', ({ payload }) => {
@@ -149,16 +151,28 @@ async function installIntegration(): Promise<() => void> {
       dispatchNoteEviction(payload.operation, payload.id, payload.purgedNoteIds);
       if (payload.operation === 'settings.update' || payload.operation === 'gui.reload') {
         window.dispatchEvent(new CustomEvent('aexus:settings-changed'));
+        if (payload.operation === 'settings.update' && !payload.revokedNoteIds?.length && !payload.purgedNoteIds?.length) {
+          return;
+        }
       }
       if (['native.auth.changed', 'security.setPassword', 'security.changePassword'].includes(payload.operation)) {
         window.dispatchEvent(new Event('aexus:auth-changed'));
       }
-      // Only debounce our own editor's save echo. Peer edits and revoked
-      // credentials must revalidate immediately, even with this note focused.
-      const ownSave = payload.operation === 'note.update' && !!payload.id
-        && payload.sourceWindow === windowLabel && !payload.revokedNoteIds?.length
-        && document.activeElement?.closest('.ax-note-editor[data-note-id]')?.getAttribute('data-note-id') === payload.id;
-      if (ownSave) {
+      // Only debounce our own window's routine content saves. Peer edits,
+      // structural tree mutations and revoked credentials revalidate immediately.
+      const isOwnWindow = payload.sourceWindow === windowLabel
+        && !payload.revokedNoteIds?.length && !payload.purgedNoteIds?.length;
+      const ownContentSave = isOwnWindow && (
+        (payload.operation === 'note.update' && !!payload.id
+          && document.activeElement?.closest('.ax-note-editor[data-note-id]')?.getAttribute('data-note-id') === payload.id)
+        || payload.operation === 'pages.update'
+        || payload.operation === 'blocks.update'
+        || payload.operation === 'workspace.item.update'
+        || payload.operation === 'workspace.view.update'
+        || payload.operation === 'canvas.save'
+        || payload.operation === 'topology.save'
+      );
+      if (ownContentSave) {
         if (refreshFrame !== null) return;
         if (noteRefreshTimer !== null) window.clearTimeout(noteRefreshTimer);
         noteRefreshTimer = window.setTimeout(() => {
@@ -196,18 +210,23 @@ async function installIntegration(): Promise<() => void> {
     const active = document.activeElement;
     const textEditing = isTextEditingTarget(active);
     const modalOpen = !!document.querySelector('[aria-modal="true"]');
-    const interactive = !document.body.inert && !state.isComposing && !modalOpen;
+    const interactive = !isWorkspaceInert() && !state.isComposing && !modalOpen;
     const padActive = state.section === 'pad';
     const padCanvasFocused = interactive && padActive && (active?.matches('.pad-drawio-frame') === true
       || (state.focusContext === 'canvas' && !textEditing));
     const main = document.querySelector('.ax-app[data-section]');
     const focusedNote = active?.closest('.ProseMirror')?.closest('.ax-note-editor[data-readonly="false"]');
+    const focusedAnyNote = active?.closest('.ax-note-editor');
     // A Notes scene still owns formatting after focus moves to its sidebar or toolbar.
-    const sceneNote = (main?.querySelector('.ax-detail .ax-note-pane') ?? (main ? null : document.body))
-      ?.querySelector('.ax-note-editor[data-readonly="false"]');
+    const noteHost = main?.querySelector('.ax-detail .ax-note-pane') ?? (main ? null : document.body);
+    const sceneNote = noteHost?.querySelector('.ax-note-editor[data-readonly="false"]');
+    const anySceneNote = noteHost?.querySelector('.ax-note-editor');
     const editor = focusedNote ?? sceneNote;
+    const findEditor = focusedAnyNote ?? anySceneNote;
     const canFormatNote = interactive && !padCanvasFocused && !!editor
       && !editor.closest('[hidden], [inert], [data-revalidating-mask="true"]');
+    const canFindNote = interactive && !padCanvasFocused && !!findEditor
+      && !findEditor.closest('[hidden], [inert], [data-revalidating-mask="true"]');
     const noteSection = state.section === 'notes' || state.section === 'tags' || state.section === 'smart-folders';
     const context = {
       padActive,
@@ -217,7 +236,7 @@ async function installIntegration(): Promise<() => void> {
       canDelete: interactive && !textEditing && (state.focusContext === 'tree' || state.focusContext === 'canvas'),
       canFormatNote,
       padCanvasFocused,
-      canFind: canFormatNote || (interactive && padActive),
+      canFind: canFindNote || (interactive && padActive),
       canNavigateBack: interactive && state.canNavigateBack,
       canNavigateForward: interactive && state.canNavigateForward,
     };
@@ -256,7 +275,7 @@ async function installIntegration(): Promise<() => void> {
       || containsHost(record.addedNodes) || containsHost(record.removedNodes))) scheduleContext();
   });
   menuObserver.observe(document.body, { subtree: true, childList: true, attributes: true,
-    attributeFilter: ['data-readonly', 'data-section', 'data-revalidating-mask', 'aria-modal', 'hidden', 'inert'] });
+    attributeFilter: ['data-readonly', 'data-section', 'data-revalidating-mask', 'data-workspace-busy', 'aria-modal', 'hidden', 'inert'] });
   document.addEventListener('focusin', scheduleContext, true);
   document.addEventListener('focusout', scheduleContext, true);
   cleanups.push(() => {
@@ -294,10 +313,10 @@ async function installIntegration(): Promise<() => void> {
     // Registration can join an already collecting close/lock/quit cohort.
     // Let that coordinator finish before the initial readiness owner releases.
     await closeCoordinator.waitUntilIdle();
-    // Also cover a replacement that finished before listener installation or
-    // the first readiness check. Synchronous retirement prevents an old editor
-    // from accepting input before React has installed its fresh loading state.
-    flushSync(() => notifyStoreReplaced('workspace.ready'));
+    // Only force a post-readiness teardown if readiness had to wait out an in-flight replacement.
+    if (retiredWhileBlocked) {
+      flushSync(() => notifyStoreReplaced('workspace.ready'));
+    }
     releaseReadiness();
   } catch (error) {
     // An acknowledgement could have reached native before its IPC reply failed.

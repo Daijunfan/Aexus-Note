@@ -37,7 +37,7 @@ fn imported_text(text: &str) -> Value {
     doc
 }
 
-fn import(conn: &Connection, p: &Value) -> Result<Value> {
+pub(super) fn import_with_options(conn: &Connection, p: &Value, defer_incoming: bool) -> Result<Value> {
     for key in ["path", "format", "content", "title"] {
         if p.get(key).is_some_and(|value| !value.is_string()) {
             return Err(Error::Message(format!("Import {key} must be a string.")));
@@ -76,7 +76,11 @@ fn import(conn: &Connection, p: &Value) -> Result<Value> {
     for key in ["folderId","isQuickNote","parentNoteId","parentPageId"] {
         if let Some(value) = p.get(key) { payload[key] = value.clone(); }
     }
-    super::execute(conn,"note.create",&payload)
+    super::create_with_options(conn, &payload, defer_incoming)
+}
+
+fn import(conn: &Connection, p: &Value) -> Result<Value> {
+    import_with_options(conn, p, false)
 }
 
 fn decode_import(bytes: &[u8], format: &str) -> Result<Value> {

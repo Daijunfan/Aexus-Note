@@ -23,7 +23,7 @@ import { errorText, mapApi } from './mapApi';
 import { acknowledgeMapFocus, subscribeMapFocus } from './navigation';
 import { isTextInput, useMapLanguage } from './platform';
 import { bindingId, canRenameNode, newMapEdge, newMapNode, NODE_COLORS } from './types';
-import type { MapDocument, MapEdge, MapNode, MapWorkspaceProps, NoteBinding, NoteSummary, Point, Selection } from './types';
+import type { DetachedNote, MapDocument, MapEdge, MapNode, MapWorkspaceProps, NoteBinding, NoteSummary, Point, Selection } from './types';
 import { useMapDocument } from './useMapDocument';
 import { copyMapDraft } from './mapRecovery';
 import { createMapFromCode, materializeCodeNotes } from './mapCode';
@@ -57,12 +57,13 @@ function MapWorkspaceOwner({ selectedId, onSelect, onOpenNote, onActionNoteChang
   const [codeTarget, setCodeTarget] = useState<MapDocument | null>(null);
   const [codeVisibility, setCodeVisibility] = useState(visibility);
   const [renamingMap, setRenamingMap] = useState(false);
-  const [confirmUnbind, setConfirmUnbind] = useState<MapNode | null>(null);
+  const [confirmUnbind, setConfirmUnbind] = useState<{ node: MapNode; choice: BindingChoice } | null>(null);
   const [notes, setNotes] = useState<NoteSummary[]>([]);
   const [catalogVisibility, setCatalogVisibility] = useState(-1);
-  const masked = state.checkingVisibility || (visibility > 0 && catalogVisibility !== visibility);
+  const catalogReady = catalogVisibility === visibility;
+  const masked = state.checkingVisibility || (visibility > 0 && !catalogReady);
   const maskedRef = useRef(masked); maskedRef.current = masked;
-  const map = useMemo(() => state.map ? projectMap(state.map, notes) : null, [state.map, notes]);
+  const map = useMemo(() => state.map ? (catalogReady ? projectMap(state.map, notes) : state.map) : null, [state.map, notes, catalogReady]);
   const [message, setMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [splitWidth, setSplitWidth] = useState(420);
@@ -95,12 +96,11 @@ function MapWorkspaceOwner({ selectedId, onSelect, onOpenNote, onActionNoteChang
   const lastNotesKeyRef = useRef('');
   useEffect(() => {
     const key = `${revision}:${visibility}`;
-    const visibilityChanged = !lastNotesKeyRef.current.endsWith(`:${visibility}`);
     if (lastNotesKeyRef.current !== key) {
       lastNotesKeyRef.current = key;
       notesDirtyRef.current = true;
     }
-    if (!isMapActive && !visibilityChanged) return;
+    if (!isMapActive) return;
     if (!notesDirtyRef.current) return;
     let active = true;
     void mapApi.notes().then(result => {
@@ -137,9 +137,10 @@ function MapWorkspaceOwner({ selectedId, onSelect, onOpenNote, onActionNoteChang
   }, []);
   useEffect(() => {
     let active = true;
-    if (!isMapActive || masked) return;
+    if (!isMapActive || masked || state.loading || (id && map?.id !== id)) return;
     const unsubscribe = subscribeMapFocus(noteId => {
-      const node = map?.nodes.find(item => bindingId(item.noteBinding) === noteId);
+      const targetKey = noteId.toUpperCase();
+      const node = map?.nodes.find(item => bindingId(item.noteBinding)?.toUpperCase() === targetKey);
       if (node) {
         run(flush().then(() => {
           if (!active) return;
@@ -147,16 +148,19 @@ function MapWorkspaceOwner({ selectedId, onSelect, onOpenNote, onActionNoteChang
           acknowledgeMapFocus(noteId); requestAnimationFrame(() => canvas.current?.fit());
         }));
       } else {
-        run(mapApi.allDocuments().then(async maps => {
-          const owner = maps.find(item => item.nodes.some(candidate => bindingId(candidate.noteBinding) === noteId));
-          if (!active || !owner || owner.id === id) return;
+        run(mapApi.findByNote(noteId).then(async owner => {
+          if (!active) return;
+          if (!owner || owner.id === id) {
+            acknowledgeMapFocus(noteId);
+            return;
+          }
           await flush();
           if (active) selectMap(owner.id);
         }));
       }
     });
     return () => { active = false; unsubscribe(); };
-  }, [id, map, masked, isMapActive, run, selectMap]);
+  }, [id, map, masked, isMapActive, state.loading, run, selectMap]);
 
   const editSelection = (next: Selection) => {
     if (next?.kind === 'node') {
@@ -233,13 +237,14 @@ function MapWorkspaceOwner({ selectedId, onSelect, onOpenNote, onActionNoteChang
   const revealBoundNote = (nodeId: string) => {
     run(flush().then(() => setOpenNodeId(nodeId)));
   };
-  const bind = async (nodeId: string, choice: BindingChoice) => {
+  const bind = async (nodeId: string, choice: BindingChoice, confirmed = false) => {
     const node = map?.nodes.find(item => item.id === nodeId);
     if (!map || !node) return;
-    if (choice.kind === 'none' && node.noteBinding.kind === 'detachedMapNote' && !confirmUnbind) {
-      setConfirmUnbind(node); setMenu(null); return;
+    if (node.noteBinding.kind === 'detachedMapNote' && !confirmed) {
+      setConfirmUnbind({ node, choice }); setMenu(null); return;
     }
     setBusy(true); setMessage(null);
+    let createdDetached: DetachedNote | null = null;
     try {
       await flush();
       if (visibility !== mapVisibility()) return;
@@ -252,13 +257,21 @@ function MapWorkspaceOwner({ selectedId, onSelect, onOpenNote, onActionNoteChang
       }
       if (choice.kind === 'detached') {
         const created = await mapApi.createDetached(map.id, node.title);
+        createdDetached = created;
         if (visibility !== mapVisibility()) {
-          await mapApi.removeDetached(created.id, created.updatedAt);
+          await mapApi.removeDetached(created.id, created.updatedAt).catch(() => undefined);
+          createdDetached = null;
           return;
         }
         state.registerDetached(created); noteBinding = { kind: 'detachedMapNote', mapNoteId: created.id };
       }
-      if (visibility !== mapVisibility()) return;
+      if (visibility !== mapVisibility()) {
+        if (createdDetached) {
+          await mapApi.removeDetached(createdDetached.id, createdDetached.updatedAt).catch(() => undefined);
+          createdDetached = null;
+        }
+        return;
+      }
       // Unbinding must not republish a title retained by a pre-lock optimistic draft.
       await state.mutate(current => {
         const visible = projectMap(current, notes).nodes.find(item => item.id === nodeId);
@@ -266,11 +279,17 @@ function MapWorkspaceOwner({ selectedId, onSelect, onOpenNote, onActionNoteChang
         const rebound = { ...visible, noteBinding };
         // The prior binding's redaction flag is not the new binding's access state.
         delete rebound.isRedacted;
+        createdDetached = null;
         return { ...current, nodes: current.nodes.map(item => item.id === nodeId ? rebound : item) };
       });
       setOpenNodeId(noteBinding.kind === 'none' ? null : nodeId); setMenu(null); setConfirmUnbind(null);
       useWorkspaceStore.getState().refresh();
-    } catch (cause) { setMessage(errorText(cause)); }
+    } catch (cause) {
+      if (createdDetached) {
+        await mapApi.removeDetached(createdDetached.id, createdDetached.updatedAt).catch(() => undefined);
+      }
+      setMessage(errorText(cause));
+    }
     finally { setBusy(false); }
   };
   const travelHistory = (direction: 'undo' | 'redo') => flush().then(() => direction === 'undo' ? state.undo() : state.redo());
@@ -322,7 +341,7 @@ function MapWorkspaceOwner({ selectedId, onSelect, onOpenNote, onActionNoteChang
     useWorkspaceStore.getState().refresh(); requestAnimationFrame(() => canvas.current?.fit());
   };
   const onCanvasKey = (event: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (event.nativeEvent.isComposing || isTextInput(event.target)) return;
+    if (event.nativeEvent.isComposing || event.keyCode === 229 || isTextInput(event.target)) return;
     const modifier = primaryModifier(event), key = event.key.toLowerCase();
     if (modifier && key === 'z') { event.preventDefault(); event.stopPropagation(); run(travelHistory(event.shiftKey ? 'redo' : 'undo')); }
     else if (modifier && key === 'y') { event.preventDefault(); event.stopPropagation(); run(travelHistory('redo')); }
@@ -361,6 +380,17 @@ function MapWorkspaceOwner({ selectedId, onSelect, onOpenNote, onActionNoteChang
   const maximumSplit = Math.max(280, Math.min(680, workspaceWidth * .56, workspaceWidth - 320));
   const contextNode = menu?.kind === 'context' && menu.nodeId ? map?.nodes.find(node => node.id === menu.nodeId) ?? null : null;
   const bindingNode = menu?.kind === 'binding' ? map?.nodes.find(node => node.id === menu.nodeId) ?? null : null;
+  const lastOpenNodeRef = useRef<{ mapId: string; node: NonNullable<typeof openNode> } | null>(null);
+  if (openNode && map) lastOpenNodeRef.current = { mapId: map.id, node: openNode };
+  else if (!openNodeId || (!state.loading && map)) lastOpenNodeRef.current = null;
+  useEffect(() => {
+    if (!state.loading && map && openNodeId && !openNode) {
+      lastOpenNodeRef.current = null;
+      setOpenNodeId(null);
+    }
+  }, [state.loading, map, openNodeId, openNode]);
+  const paneNode = openNode ?? (state.loading && openNodeId && lastOpenNodeRef.current?.mapId === (map?.id ?? id)
+    ? lastOpenNodeRef.current.node : null);
 
   return <section ref={workspace} className="aexus-map-theme map-workspace" data-workspace-focus="canvas" aria-label={t('图谱', 'Map')}>
     {masked && <div className="map-pane-status" role="status">
@@ -376,7 +406,7 @@ function MapWorkspaceOwner({ selectedId, onSelect, onOpenNote, onActionNoteChang
       }}>
       <TopologySymbol size={15} strokeWidth={1.9} className="map-accent" />
       {renamingMap && map ? <MapInlineField value={map.title} label={t('图谱名称', 'Map title')} onCancel={() => setRenamingMap(false)}
-        onCommit={title => { setRenamingMap(false); if (title) run(state.mutate(current => ({ ...current, title })).then(() => useWorkspaceStore.getState().refresh())); }} />
+        onCommit={title => { setRenamingMap(false); if (title && title !== map.title) run(state.mutate(current => ({ ...current, title })).then(() => useWorkspaceStore.getState().refresh())); }} />
         : <strong onDoubleClick={() => { if (map) setRenamingMap(true); }}>{map?.title || t('图谱', 'Map')}</strong>}
       {map && <span className="map-header-count">{map.nodes.length} {t('节点', map.nodes.length === 1 ? 'node' : 'nodes')} · {map.edges.length} {t('连线', map.edges.length === 1 ? 'edge' : 'edges')}</span>}
       <span className="map-header-spacer" />
@@ -403,8 +433,8 @@ function MapWorkspaceOwner({ selectedId, onSelect, onOpenNote, onActionNoteChang
       }}>{t('草稿另存为新图谱', 'Save Draft as New Map')}</button>}
       {message && <button className="map-icon-button" onClick={() => setMessage(null)} aria-label={t('关闭提示', 'Dismiss')}><X size={12} /></button>}
     </div>}
-    {state.loading ? (!masked && <div className="map-workspace-empty">{t('正在载入图谱…', 'Loading map…')}</div>) : map ? <div className="map-workspace-content" inert={masked} style={masked ? { display: 'none' } : undefined}>
-      {!masked && <MapCanvas ref={canvas} map={map} selection={selection} editing={editing} openNoteNodeId={openNodeId} translate={t} bindingTitles={bindingTitles}
+    {state.loading && !map ? (!masked && <div className="map-workspace-empty">{t('正在载入图谱…', 'Loading map…')}</div>) : map ? <div className="map-workspace-content" inert={masked} style={masked ? { display: 'none' } : undefined}>
+      {state.loading ? (!masked && <div className="map-workspace-empty">{t('正在载入图谱…', 'Loading map…')}</div>) : !masked && <MapCanvas ref={canvas} map={map} selection={selection} editing={editing} openNoteNodeId={openNodeId} translate={t} bindingTitles={bindingTitles}
         onSelect={setSelection} onEdit={editSelection}
         onRenameNode={commitNodeTitle}
         onRenameEdge={(edgeId, label) => { setEditing(null); if (map.edges.find(edge => edge.id === edgeId)?.label !== label) run(updateEdge(edgeId, { label })); }}
@@ -419,7 +449,7 @@ function MapWorkspaceOwner({ selectedId, onSelect, onOpenNote, onActionNoteChang
           onEdgeChange={patch => { if (selectedEdge) run(updateEdge(selectedEdge.id, patch)); }}
           onReverse={() => { if (selectedEdge) run(updateEdge(selectedEdge.id, { sourceNodeId: selectedEdge.targetNodeId, targetNodeId: selectedEdge.sourceNodeId })); }} />
       </MapCanvas>}
-      {isMapActive && openNode && <ResizableSplit handleClass="map-split-handle" paneClass="map-note-container"
+      {isMapActive && paneNode && <ResizableSplit handleClass="map-split-handle" paneClass="map-note-container"
         label={t('调整笔记面板宽度', 'Resize note pane')} minimum={280} maximum={maximumSplit} savedWidth={splitWidth}
         onCommit={width => {
           setSplitWidth(width);
@@ -429,8 +459,8 @@ function MapWorkspaceOwner({ selectedId, onSelect, onOpenNote, onActionNoteChang
           splitWrite.current = write;
           run(write);
         }}>
-        <MapNotePane key={bindingId(openNode.noteBinding)} node={openNode} notes={notes} revision={revision} translate={t} masked={masked} onActionNoteChange={onActionNoteChange}
-          onClose={() => setOpenNodeId(null)} onOpenNote={openNote} onDetachedSaved={state.registerDetached}
+        <MapNotePane key={bindingId(paneNode.noteBinding)} node={paneNode} notes={notes} revision={revision} translate={t} masked={masked} onActionNoteChange={onActionNoteChange}
+          onClose={() => { lastOpenNodeRef.current = null; setOpenNodeId(null); }} onOpenNote={openNote} onDetachedSaved={state.registerDetached}
           onNoteSaved={saved => {
             if (visibility === mapVisibility()) setNotes(current => [...current.filter(note => note.id !== saved.id), projectNoteSummary(saved)]);
           }} />
@@ -483,10 +513,18 @@ function MapWorkspaceOwner({ selectedId, onSelect, onOpenNote, onActionNoteChang
       </>}
     </MapPopover>}
     {codeTarget && <MapCodeDialog key={codeVisibility} openedAt={codeVisibility} onReload={() => run(openCode())} masked={masked} map={codeTarget} notes={notes} translate={t} onApply={applyCode} onClose={() => setCodeTarget(null)} />}
-    {!masked && confirmUnbind && <MapConfirmDialog title={t('解除绑定并删除独立 Map 笔记？', 'Unbind & Delete Decoupled Map Note?')}
-      message={t('这篇笔记仅存于当前 Map。解除绑定后，系统会删除不再被引用的独立笔记。', 'This note belongs to Map only. Unbinding deletes the detached note when it is no longer referenced.')}
-      confirmLabel={t('解除绑定并删除', 'Unbind & Delete')} translate={t} busy={busy}
-      onConfirm={() => { void bind(confirmUnbind.id, { kind: 'none' }); }} onClose={() => setConfirmUnbind(null)} />}
+    {!masked && confirmUnbind && <MapConfirmDialog
+      title={confirmUnbind.choice.kind === 'none'
+        ? t('解除绑定并删除独立 Map 笔记？', 'Unbind & Delete Decoupled Map Note?')
+        : t('替换绑定并删除原独立 Map 笔记？', 'Replace Binding & Delete Decoupled Map Note?')}
+      message={confirmUnbind.choice.kind === 'none'
+        ? t('这篇笔记仅存于当前 Map。解除绑定后，系统会删除不再被引用的独立笔记。', 'This note belongs to Map only. Unbinding deletes the detached note when it is no longer referenced.')
+        : t('当前节点绑定了一篇仅存于 Map 的独立笔记。更改绑定后，系统会删除不再被引用的原独立笔记。', 'This node is bound to a Map-only detached note. Replacing its binding deletes the previous detached note when it is no longer referenced.')}
+      confirmLabel={confirmUnbind.choice.kind === 'none'
+        ? t('解除绑定并删除', 'Unbind & Delete')
+        : t('替换绑定', 'Replace Binding')}
+      translate={t} busy={busy}
+      onConfirm={() => { void bind(confirmUnbind.node.id, confirmUnbind.choice, true); }} onClose={() => setConfirmUnbind(null)} />}
   </section>;
 }
 export default MapWorkspace;

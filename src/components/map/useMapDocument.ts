@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { errorText, mapApi } from './mapApi';
 import type { MapPatch } from './mapApi';
+import { isEnglishDocument } from '../common/useLanguage';
 import { readEntityConflict } from './conflicts';
 import type { EntityConflict } from './conflicts';
 import { snapshotMap } from './mapRecovery';
@@ -112,6 +113,25 @@ export function useMapDocument(id: string | null, revision: number) {
       dirtyRef.current = false;
       setVerified({ id, visibility });
       if (requestedVersion !== version.current || (!changedMap && failure.current)) return;
+      const priorAck = acknowledged.current.get(nextMap.id);
+      if (priorAck && priorAck.updatedAt !== nextMap.updatedAt) {
+        const stack = history.current.get(nextMap.id);
+        if (stack) {
+          const sameGraph = JSON.stringify(priorAck.nodes) === JSON.stringify(nextMap.nodes)
+            && JSON.stringify(priorAck.edges) === JSON.stringify(nextMap.edges);
+          if (sameGraph) {
+            const rebase = (entry: MapSnapshot): MapSnapshot => ({
+              ...entry,
+              map: { ...entry.map, title: nextMap.title, folderId: nextMap.folderId, sortOrder: nextMap.sortOrder },
+            });
+            stack.undo = stack.undo.map(rebase);
+            stack.redo = stack.redo.map(rebase);
+          } else {
+            history.current.delete(nextMap.id);
+            setHistoryVersion(value => value + 1);
+          }
+        }
+      }
       acknowledged.current.set(nextMap.id, nextMap);
       mapRef.current = nextMap; notesRef.current = nextNotes;
       setMap(nextMap); setNotes(nextNotes); setError(null);
@@ -138,7 +158,7 @@ export function useMapDocument(id: string | null, revision: number) {
       if (retrying) failure.current = null;
       if (failure.current) throw failure.current;
       const latest = acknowledged.current.get(next.id);
-      if (!latest) throw new Error('Reload the map before editing.');
+      if (!latest) throw new Error(isEnglishDocument() ? 'Reload the map before editing.' : '请先重新载入图谱后再编辑。');
       if (restore.length > 0) {
         const beforeIds = detachedIds(before), needed = detachedIds(next);
         for (const note of restore) {
@@ -158,9 +178,9 @@ export function useMapDocument(id: string | null, revision: number) {
       newIds.forEach(noteId => retired.delete(noteId));
       retiredByMap.current.set(next.id, retired);
       if (retired.size > 0) {
-        const existing = new Map((await mapApi.detachedNotes()).map(note => [note.id, note]));
+        const existing = new Map((await mapApi.detachedNotes(next.id)).map(note => [note.id, note]));
         for (const noteId of retired) {
-          const note = existing.get(noteId);
+          const note = existing.get(noteId) ?? await mapApi.detachedNote(noteId).catch(() => null);
           if (note) await mapApi.retainDetached(noteId, note.updatedAt);
           retired.delete(noteId);
         }
@@ -189,7 +209,7 @@ export function useMapDocument(id: string | null, revision: number) {
   const replace = useCallback((next: MapDocument, recordHistory = true, baselineToken?: number): Promise<void> => {
     store.assert();
     const before = mapRef.current;
-    if (!before || before.id !== next.id) return Promise.reject(new Error('Map changed while editing.'));
+    if (!before || before.id !== next.id) return Promise.reject(new Error(isEnglishDocument() ? 'Map changed while editing.' : '编辑期间图谱已切换。'));
     if (recordHistory) {
       const stack = history.current.get(next.id) ?? { undo: [], redo: [] };
       stack.undo = [...stack.undo, snapshotMap(before, notesRef.current)].slice(-40); stack.redo = [];
@@ -199,7 +219,7 @@ export function useMapDocument(id: string | null, revision: number) {
     return persist(next, before, [], false, baselineToken);
   }, [persist]);
   const mutate = useCallback((transform: (current: MapDocument) => MapDocument): Promise<void> => {
-    if (!mapRef.current) return Promise.reject(new Error('No map selected.'));
+    if (!mapRef.current) return Promise.reject(new Error(isEnglishDocument() ? 'No map selected.' : '未选中图谱。'));
     return replace(transform(mapRef.current));
   }, [replace]);
   const travel = useCallback((direction: 'undo' | 'redo'): Promise<void> => {

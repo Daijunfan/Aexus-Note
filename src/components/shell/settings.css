@@ -6,6 +6,10 @@
   --form-divider: #e7e6e3;
   --form-knob: #fff;
   position: relative;
+  width: min(620px, calc(100vw - 32px));
+  height: auto;
+  min-height: 440px;
+  max-height: min(600px, calc(100vh - 40px));
   background: var(--aexus-backdrop);
   border: 0;
 }
@@ -15,6 +19,15 @@
   --form-selected: #4b4b4d;
   --form-divider: #2a2a2c;
   --form-knob: #e0e0e1;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-resolved-theme]) .ax-dialog.ax-settings-dialog {
+    --form-group: #202022;
+    --form-control: #313133;
+    --form-selected: #4b4b4d;
+    --form-divider: #2a2a2c;
+    --form-knob: #e0e0e1;
+  }
 }
 .ax-dialog.ax-settings-window {
   width: 100%;
@@ -26,6 +39,7 @@
 }
 .ax-settings-window-notice {
   position: fixed;
+  z-index: 1700;
   inset: auto 24px 24px;
   width: fit-content;
   max-width: calc(100% - 48px);
@@ -43,7 +57,7 @@
 .ax-settings-dialog > .ax-dialog-header {
   position: absolute;
   inset-block-start: 14px;
-  inset-inline-end: 4px;
+  inset-inline-end: 10px;
   padding: 0;
   background: transparent;
   border: 0;
@@ -56,17 +70,20 @@
   white-space: nowrap;
 }
 .ax-settings-dialog > .ax-dialog-header button {
-  width: 22px; height: 24px; padding: 0;
+  width: 26px; height: 26px; padding: 0;
   color: var(--ax-text-secondary);
 }
-.ax-settings-dialog > .ax-dialog-header button svg { width: 12px; height: 12px; }
+.ax-settings-dialog > .ax-dialog-header button svg { width: 14px; height: 14px; }
 .ax-settings-dialog > .ax-dialog-header button:focus-visible { outline-offset: -2px; }
-.ax-settings-dialog .ax-dialog-content { min-height: 0; overflow: hidden; }
+.ax-settings-dialog .ax-dialog-content { display: flex; flex-direction: column; flex: 1; padding: 0; min-height: 0; overflow: hidden; }
 .ax-settings-dialog .ax-settings-tabbar {
   flex-shrink: 0;
   padding: 12px 20px 12.5px;
   background: var(--ax-sidebar-bg);
   box-shadow: inset 0 -.5px var(--aexus-hairline);
+}
+.ax-settings-dialog:not(.ax-settings-window) .ax-settings-tabbar {
+  padding-inline-end: 44px;
 }
 .ax-settings-dialog .ax-settings-tabs {
   position: relative;
@@ -92,6 +109,11 @@
 }
 .ax-settings-dialog .ax-settings-tabs button {
   position: relative;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  flex: 1;
+  min-width: 0;
   gap: 4.5px;
   height: 23px;
   padding: 4.5px 9px;
@@ -103,6 +125,7 @@
   font-weight: 500;
   line-height: 14px;
   white-space: nowrap;
+  cursor: pointer;
   transition: background var(--duration-hover, 120ms), color var(--duration-hover, 120ms);
 }
 .ax-settings-dialog .ax-settings-tabs button:hover {
@@ -120,6 +143,7 @@
   flex: 1;
   min-height: 0;
   padding: 20px 20px 28px;
+  overflow: auto;
   background: var(--aexus-backdrop);
   overscroll-behavior: contain;
 }
@@ -144,13 +168,17 @@
 }
 .ax-settings-dialog .ax-setting-row {
   position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   min-height: 37.5px;
   padding: 8px 10px;
   gap: 18px;
   font-size: 13px;
   line-height: 16px;
 }
-.ax-settings-dialog .ax-setting-row > div:first-child { min-width: 0; }
+.ax-settings-dialog .ax-setting-row > div:first-child { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.ax-settings-dialog .ax-setting-row small { color: var(--ax-text-secondary, var(--text-secondary, #777)); font-size: 10.5px; max-width: 230px; line-height: 1.4; }
 .ax-settings-dialog .ax-setting-row + .ax-setting-row { border-top: 0; }
 .ax-settings-dialog .ax-setting-row + .ax-setting-row::before,
 .ax-settings-dialog .ax-font-preview::before {
@@ -159,7 +187,7 @@
   height: .5px;
   background: var(--form-divider);
 }
-.ax-settings-dialog .ax-setting-control { max-width: 65%; }
+.ax-settings-dialog .ax-setting-control { display: flex; align-items: center; justify-content: flex-end; gap: 7px; flex-shrink: 0; max-width: 65%; }
 .ax-settings-dialog .ax-setting-control:only-child { padding-block: 2px; }
 .ax-settings-dialog .ax-setting-control .ax-button {
   min-height: 24px;
@@ -340,8 +368,7 @@
 .ax-settings-dialog .ax-settings-tabs button:focus-visible,
 .ax-settings-dialog .ax-settings-segmented button:focus-visible,
 .ax-settings-dialog .ax-settings-accents button:focus-visible,
-.ax-settings-dialog .ax-setting-control input:focus-visible,
-.ax-settings-dialog .ax-setting-control select:focus-visible {
+.ax-settings-dialog .ax-setting-control input:focus-visible {
   outline: 2px solid var(--ax-accent);
   outline-offset: 2px;
 }
@@ -360,10 +387,11 @@
 }
 @media (forced-colors: active) {
   .ax-settings-dialog .ax-setting-control input[type="range"],
-  .ax-settings-dialog .ax-setting-control input[type="checkbox"][role="switch"],
-  .ax-settings-dialog .ax-settings-picker select.ax-field { -webkit-appearance: auto; appearance: auto; }
+  .ax-settings-dialog .ax-setting-control input[type="checkbox"][role="switch"] { -webkit-appearance: auto; appearance: auto; }
+  .ax-settings-dialog .ax-settings-picker-trigger { border: 1px solid ButtonBorder; color: ButtonText; background: ButtonFace; }
   .ax-settings-slider input::-webkit-slider-thumb { all: revert; }
   .ax-settings-slider input::-webkit-slider-runnable-track { all: revert; }
-  .ax-settings-slider > span, .ax-settings-picker > span, .ax-settings-dialog input[role="switch"]::after { display: none; }
+  .ax-settings-slider > span, .ax-settings-dialog input[role="switch"]::after { display: none; }
+  .ax-settings-dialog button, .ax-settings-dialog .ax-settings-group { border: 1px solid ButtonBorder; }
   .ax-settings-dialog button:is([aria-selected="true"], [aria-checked="true"]) { outline: 2px solid Highlight; outline-offset: -2px; }
 }

@@ -1,5 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { isTauri } from "@tauri-apps/api/core";
 import { Check, Copy, Database, ExternalLink, File, Link2, Maximize2, Minimize2, Sigma, SlidersHorizontal, Trash2, Workflow } from "lucide-react";
+import { revealAttachment } from "../../api/attachment-output";
 import { AudioBlock } from "./AudioBlock";
 import { MathPreview } from "./MathView";
 import { noteDestination, readSegment, record, safeURL, text } from "./model";
@@ -18,7 +20,7 @@ export interface BlockSegmentProps {
   onAutoTranscribe: (segmentId: string, attachmentId: string, file: File) => void;
   onAutoConsumed: (segmentId: string, requestId: string) => void;
   readOnly: boolean;
-  onChange: (patch: JsonRecord) => void;
+  onChange: (patch: JsonRecord, streaming?: boolean) => void;
   onReplace: (segment: unknown) => void;
   onError: (message: string) => void;
   onCreateAttachment?: NoteEditorProps["onCreateAttachment"];
@@ -66,11 +68,35 @@ function MediaBlock(props: BlockSegmentProps) {
   const small = data.displaySize === "small";
   const isImage = source?.mimeType?.startsWith("image/") || /\.(png|jpe?g|gif|webp|svg|avif|heic)$/i.test(source?.name ?? "");
   const isVideo = source?.mimeType?.startsWith("video/");
+  const openAttachment = async () => {
+    if (!source) return;
+    if (id && isTauri()) {
+      try { await revealAttachment(id); return; }
+      catch (err) { props.onError(err instanceof Error ? err.message : String(err)); return; }
+    }
+    if (source.url.startsWith("data:")) {
+      try {
+        const comma = source.url.indexOf(",");
+        if (comma < 0) throw new Error("Invalid data URL");
+        const meta = source.url.slice(5, comma);
+        const body = source.url.slice(comma + 1);
+        const mime = meta.split(";")[0] || source.mimeType || "application/octet-stream";
+        const bytes = meta.split(";").includes("base64")
+          ? Uint8Array.from(atob(body.replace(/\s+/g, "")), ch => ch.charCodeAt(0))
+          : new TextEncoder().encode(decodeURIComponent(body));
+        const blobUrl = URL.createObjectURL(new Blob([bytes], { type: mime }));
+        window.open(blobUrl, "_blank", "noopener,noreferrer");
+        window.setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000);
+      } catch (err) { props.onError(err instanceof Error ? err.message : String(err)); }
+      return;
+    }
+    window.open(source.url, "_blank", "noopener,noreferrer");
+  };
   return <div className={"ax-editor-attachment" + (small ? " is-small" : "")}>
-    {source && isImage && <a href={source.url} target="_blank" rel="noopener noreferrer" tabIndex={-1}><img src={source.url} alt={source.name || t("图片附件", "Image Attachment")} loading="lazy" /></a>}
+    {source && isImage && <button type="button" className="ax-editor-attachment-preview-trigger" tabIndex={-1} onClick={() => void openAttachment()}><img src={source.url} alt={source.name || t("图片附件", "Image Attachment")} loading="lazy" /></button>}
     {source && isVideo && <video src={source.url} controls preload="metadata" />}
     <div className="ax-editor-media-heading"><File size={17} /><strong>{source?.name || t("附件", "Attachment")}</strong>
-      {source && <a className="ax-editor-icon-button" href={source.url} target="_blank" rel="noopener noreferrer" aria-label={t("打开附件", "Open Attachment")}><ExternalLink size={14} /></a>}
+      {source && <button type="button" className="ax-editor-icon-button" onClick={() => void openAttachment()} aria-label={t("打开附件", "Open Attachment")} title={t("打开附件", "Open Attachment")}><ExternalLink size={14} /></button>}
       {!props.readOnly && <button type="button" title={small ? t("以大图显示", "View as Large") : t("以小图显示", "View as Small")} aria-label={small ? t("以大图显示", "View as Large") : t("以小图显示", "View as Small")}
         onClick={() => props.onChange({ displaySize: small ? "large" : "small" })}>{small ? <Maximize2 size={13} /> : <Minimize2 size={13} />}</button>}
     </div>
@@ -79,7 +105,7 @@ function MediaBlock(props: BlockSegmentProps) {
 }
 
 function LatexBlock({ data, readOnly, onChange, onDelete, onError }: {
-  data: JsonRecord; readOnly: boolean; onChange: (patch: JsonRecord) => void; onDelete: () => void; onError: (message: string) => void;
+  data: JsonRecord; readOnly: boolean; onChange: (patch: JsonRecord, streaming?: boolean) => void; onDelete: () => void; onError: (message: string) => void;
 }) {
   const t = useLanguage();
   const expression = text(data.expression);
@@ -128,8 +154,8 @@ function LatexBlock({ data, readOnly, onChange, onDelete, onError }: {
           <span aria-hidden="true">$$</span>
           <textarea ref={input} className="ax-editor-equation-source" value={expression} aria-label={t("LaTeX 公式源代码", "LaTeX Equation Source")}
             rows={Math.min(6, expression.split("\n").length)} placeholder={String.raw`E = mc^2, \frac{-b \pm \sqrt{b^2-4ac}}{2a}, \sum_{i=1}^n i`}
-            spellCheck={false} onChange={event => onChange({ expression: event.target.value })} onKeyDown={event => {
-              if (event.key === "Escape" && !event.nativeEvent.isComposing) { event.preventDefault(); event.stopPropagation(); toggle(); }
+            spellCheck={false} onChange={event => onChange({ expression: event.target.value }, true)} onKeyDown={event => {
+              if (event.key === "Escape" && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) { event.preventDefault(); event.stopPropagation(); toggle(); }
             }} />
           <span aria-hidden="true">$$</span><kbd aria-hidden="true">esc</kbd>
         </div>
@@ -142,7 +168,7 @@ export function BlockSegment(props: BlockSegmentProps) {
   const t = useLanguage();
   const { kind, data } = readSegment(props.segment);
   switch (kind) {
-    case "table": return <TableBlock data={tableData(data)} readOnly={props.readOnly} onChange={value => props.onChange({ data: value })} />;
+    case "table": return <TableBlock data={tableData(data)} readOnly={props.readOnly} onChange={(value, streaming) => props.onChange({ data: value }, streaming)} />;
     case "sketch": return <SketchBlock data={record(data.sketchData)} readOnly={props.readOnly} onChange={value => props.onChange({ sketchData: value })} />;
     case "attachment": case "audio": return <MediaBlock {...props} />;
     case "divider": return <hr className="ax-editor-divider" />;
@@ -152,15 +178,15 @@ export function BlockSegment(props: BlockSegmentProps) {
       return <div className="ax-editor-bookmark-block">
         <div className="ax-editor-media-heading"><Link2 size={16} />
           {props.readOnly ? <strong>{text(data.title, text(data.url))}</strong>
-            : <input aria-label={t("书签标题", "Bookmark Title")} value={text(data.title)} placeholder={t("书签标题", "Bookmark Title")} onChange={event => props.onChange({ title: event.target.value })} />}
+            : <input aria-label={t("书签标题", "Bookmark Title")} value={text(data.title)} placeholder={t("书签标题", "Bookmark Title")} onChange={event => props.onChange({ title: event.target.value }, true)} />}
           {note ? <button type="button" disabled={!props.onOpenNote} title={url} aria-label={t("打开笔记", "Open Note")}
             onClick={() => props.onOpenNote?.(note.id, note.subId)}><ExternalLink size={14} /></button>
             : url && <a href={url} target="_blank" rel="noopener noreferrer" aria-label={t("打开网页", "Open Webpage")}><ExternalLink size={14} /></a>}
         </div>
         {props.readOnly ? <p>{text(data.descriptionText)}</p> : <textarea aria-label={t("书签描述", "Bookmark Description")} rows={2}
-          value={text(data.descriptionText)} placeholder={t("描述…", "Description…")} onChange={event => props.onChange({ descriptionText: event.target.value })} />}
+          value={text(data.descriptionText)} placeholder={t("描述…", "Description…")} onChange={event => props.onChange({ descriptionText: event.target.value }, true)} />}
         <input readOnly={props.readOnly} aria-label={t("书签网址", "Bookmark URL")} value={text(data.url)} placeholder="https://example.com"
-          onChange={event => props.onChange({ url: event.target.value })} />
+          onChange={event => props.onChange({ url: event.target.value }, true)} />
       </div>;
     }
     case "database": case "drawioDiagram": {
@@ -173,7 +199,7 @@ export function BlockSegment(props: BlockSegmentProps) {
           {props.onOpenEmbed && <button type="button" onClick={() => props.onOpenEmbed?.(kind, id)}><ExternalLink size={13} />{t("打开", "Open")}</button>}
         </div>
         {kind === "drawioDiagram" && !props.readOnly && <input aria-label={t("节点流图说明", "Node Flow Caption")} placeholder={t("添加说明…", "Add a caption…")} value={text(data.caption)}
-          onChange={event => props.onChange({ caption: event.target.value })} />}
+          onChange={event => props.onChange({ caption: event.target.value }, true)} />}
         {kind === "database" && <div className="ax-editor-view-options" aria-label={t("数据库视图", "Database Views")}>
           {([["table", t("表格", "Table")], ["board", t("看板", "Board")], ["list", t("列表", "List")], ["calendar", t("日历", "Calendar")], ["gallery", t("画廊", "Gallery")]] as const).map(([view, label]) =>
             <button type="button" key={view} disabled={props.readOnly} aria-pressed={text(data.preferredViewType, "table") === view}

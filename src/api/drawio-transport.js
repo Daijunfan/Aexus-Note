@@ -132,16 +132,25 @@
     });
   }, true);
 
+  function padText(zh, en) {
+    var lang = String((document.documentElement && document.documentElement.lang) || '').toLowerCase();
+    if (!lang) {
+      try { lang = String(new URLSearchParams(window.location.search).get('lang') || '').toLowerCase(); }
+      catch (_e) { lang = ''; }
+    }
+    return lang.indexOf('zh') === 0 ? zh : en;
+  }
+
   function checkedSnapshot(bridge, expectedId, onlyWhenChanged) {
     if (!bridge || !bridge.ui || !bridge.ui.editor || !bridge.ui.editor.graph) {
-      throw new Error('The Pad canvas is not ready.');
+      throw new Error(padText('画板尚未就绪。', 'The Pad canvas is not ready.'));
     }
     if (bridge.isComposing()) {
-      throw new Error('Finish the current text composition before saving the Pad.');
+      throw new Error(padText('请先完成当前输入法组合，再保存画板。', 'Finish the current text composition before saving the Pad.'));
     }
     var diagramId = bridge.diagramId;
     if (!diagramId || (expectedId && diagramId !== expectedId)) {
-      throw new Error('The Pad changed before its snapshot could be captured.');
+      throw new Error(padText('画板已切换，未能捕获之前的快照。', 'The Pad changed before its snapshot could be captured.'));
     }
     var skipClean = Boolean(onlyWhenChanged);
     var before = generation;
@@ -155,7 +164,7 @@
     if (!snapshot || snapshot.diagramId !== diagramId || bridge.diagramId !== diagramId ||
         before !== generation || typeof snapshot.xmlContent !== 'string' ||
         !Array.isArray(snapshot.bindings)) {
-      throw new Error('The Pad snapshot could not be confirmed.');
+      throw new Error(padText('未能确认画板快照。', 'The Pad snapshot could not be confirmed.'));
     }
     if (canMarkClean) touched = false;
     return snapshot;
@@ -191,19 +200,21 @@
         var flushArgs = Array.isArray(message.args) ? message.args : [];
         value = checkedSnapshot(bridge, flushArgs[0], flushArgs[1]);
       } else {
-        if (!bridge || !bridge.ui) throw new Error('The Pad engine is still loading.');
+        if (!bridge || !bridge.ui) throw new Error(padText('画板引擎仍在加载中。', 'The Pad engine is still loading.'));
         if (!methods.has(message.method) || typeof bridge[message.method] !== 'function') {
-          throw new Error('Unsupported Pad command: ' + message.method);
+          throw new Error(padText('不支持的画板命令：' + message.method, 'Unsupported Pad command: ' + message.method));
         }
+        var callArgs = Array.isArray(message.args) ? message.args : [];
         var compositionSafe = message.method === 'isComposing' ||
           message.method === 'restoreSnapshotDirty' ||
           message.method === 'redactLockedNotesAcrossAllPages' ||
           message.method === 'unbindNotesFromAllPages' ||
-          message.method === 'syncNoteMetadataOverlays';
+          message.method === 'syncNoteMetadataOverlays' ||
+          (message.method === 'flushSnapshotNow' && callArgs[0] === true);
         if (bridge.isComposing() && !compositionSafe) {
-          throw new Error('Finish the current text composition before this Pad command.');
+          throw new Error(padText('请先完成当前输入法组合，再执行此画板命令。', 'Finish the current text composition before this Pad command.'));
         }
-        value = bridge[message.method].apply(bridge, Array.isArray(message.args) ? message.args : []);
+        value = bridge[message.method].apply(bridge, callArgs);
         if (message.method === 'loadDiagram' && value !== false) {
           generation += 1;
           touched = true;
@@ -226,22 +237,56 @@
   });
 
   var lastActivity = 0;
+  var lastWheelInteract = 0;
   ['pointerdown', 'keydown', 'input', 'wheel'].forEach(function (type) {
     document.addEventListener(type, function (event) {
       if (!event.isTrusted) return;
       var now = Date.now();
+      if (type === 'pointerdown') {
+        emit({ type: 'canvasInteract', payload: {} });
+      } else if (type === 'wheel' && now - lastWheelInteract >= 200) {
+        lastWheelInteract = now;
+        emit({ type: 'canvasInteract', payload: {} });
+      }
       if (now - lastActivity < 1000) return;
       lastActivity = now;
       emit({ type: 'userActivity', payload: {} });
     }, { capture: true, passive: true });
   });
 
+  var compositionEndTimer = null;
+  var isComposing = false;
   document.addEventListener('compositionstart', function () {
+    isComposing = true;
+    if (compositionEndTimer !== null) {
+      clearTimeout(compositionEndTimer);
+      compositionEndTimer = null;
+    }
     emit({ type: 'htmlInputCompositionChanged', payload: { composing: true } });
   }, true);
-  document.addEventListener('compositionend', function () {
-    emit({ type: 'htmlInputCompositionChanged', payload: { composing: false } });
-  }, true);
+  function endComposition(delay) {
+    if (compositionEndTimer !== null) {
+      clearTimeout(compositionEndTimer);
+      compositionEndTimer = null;
+    }
+    if (!isComposing) return;
+    if (delay > 0) {
+      compositionEndTimer = setTimeout(function () {
+        compositionEndTimer = null;
+        if (!isComposing) return;
+        isComposing = false;
+        emit({ type: 'htmlInputCompositionChanged', payload: { composing: false } });
+      }, delay);
+    } else {
+      isComposing = false;
+      emit({ type: 'htmlInputCompositionChanged', payload: { composing: false } });
+    }
+  }
+  document.addEventListener('compositionend', function () { endComposition(45); }, true);
+  window.addEventListener('blur', function (event) {
+    if (event && event.target !== window) return;
+    endComposition(0);
+  }, false);
 
   emit({ type: 'transportReady', payload: {} });
 })();

@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import type { WorkspaceSection } from '../types';
+import { isWorkspaceInert } from './inert';
 import { DEFAULT_WORKSPACE_LAYOUT, normalizeLayoutPreferences } from './layout';
 import type { WorkspaceLayoutPreferences } from './layout';
 import {
@@ -17,7 +18,6 @@ export interface WorkspaceState extends WorkspaceLayoutPreferences, WorkspaceHis
   activeTarget: WorkspaceNavigationTarget;
   focusContext: WorkspaceFocusContext;
   isComposing: boolean;
-  searchQuery: string;
   isGlobalSearchOpen: boolean;
 
   /** Compatibility setters are synchronous; save owners must flush before calling. */
@@ -33,21 +33,16 @@ export interface WorkspaceState extends WorkspaceLayoutPreferences, WorkspaceHis
   navigateForward: () => void;
   /** Call after permanent removal or when a selected entity no longer exists. */
   forgetEntity: (id: string, section?: WorkspaceSection) => void;
-  clearNavigationHistory: () => void;
   resetSession: () => void;
   setFocusContext: (context: WorkspaceFocusContext) => void;
   setComposing: (composing: boolean) => void;
-  setSearchQuery: (query: string) => void;
   setGlobalSearchOpen: (open: boolean) => void;
-  toggleGlobalSearch: () => void;
   setSidebarVisible: (visible: boolean) => void;
   toggleSidebar: () => void;
   setSidebarWidth: (width: number) => void;
   setInspectorVisible: (visible: boolean) => void;
   toggleInspector: () => void;
-  setInspectorWidth: (width: number) => void;
   setFocusMode: (enabled: boolean) => void;
-  applyLayoutPreferences: (preferences: Partial<WorkspaceLayoutPreferences>) => void;
 }
 
 function initialNavigation() {
@@ -60,7 +55,6 @@ function initialNavigation() {
     ...historyState([], -1),
     focusContext: 'none' as WorkspaceFocusContext,
     isComposing: false,
-    searchQuery: '',
     isGlobalSearchOpen: false,
   };
 }
@@ -89,7 +83,7 @@ function sharesSidebarTree(left: WorkspaceSection, right: WorkspaceSection): boo
 function selectionPatch(state: WorkspaceState, target: WorkspaceNavigationTarget) {
   const focusReset = !FOCUS_SECTIONS.has(target.section) ? exitFocusPatch(state) : {};
   const preservedFocus = sharesSidebarTree(target.section, state.section)
-    ? (typeof document !== 'undefined' && document.body?.inert ? state.focusContext : liveFocusContext())
+    ? (isWorkspaceInert() ? state.focusContext : liveFocusContext())
     : 'none';
   return {
     section: target.section,
@@ -216,8 +210,6 @@ export const useWorkspaceStore = create<WorkspaceState>((set) => ({
     };
     });
   },
-  clearNavigationHistory: () => set((state) => state.navigationHistory.length === 1
-    ? state : historyState([{ ...state.activeTarget }], 0)),
   resetSession: () => set((state) => ({
     ...initialNavigation(),
     revision: state.revision + 1,
@@ -226,9 +218,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set) => ({
   setFocusContext: (focusContext) => set((state) => state.focusContext === focusContext
     ? state : { focusContext, isComposing: false }),
   setComposing: (isComposing) => set((state) => state.isComposing === isComposing ? state : { isComposing }),
-  setSearchQuery: (searchQuery) => set((state) => state.searchQuery === searchQuery ? state : { searchQuery }),
   setGlobalSearchOpen: (isGlobalSearchOpen) => set((state) => state.isGlobalSearchOpen === isGlobalSearchOpen ? state : { isGlobalSearchOpen }),
-  toggleGlobalSearch: () => set((state) => ({ isGlobalSearchOpen: !state.isGlobalSearchOpen })),
   setSidebarVisible: (sidebarVisible) => set((state) => state.sidebarVisible === sidebarVisible ? state : { sidebarVisible }),
   toggleSidebar: () => set((state) => state.focusMode
     ? { ...exitFocusPatch(state), sidebarVisible: true }
@@ -236,7 +226,6 @@ export const useWorkspaceStore = create<WorkspaceState>((set) => ({
   setSidebarWidth: (sidebarWidth) => set((state) => layoutPatch(state, { sidebarWidth })),
   setInspectorVisible: (inspectorVisible) => set((state) => state.inspectorVisible === inspectorVisible ? state : { inspectorVisible }),
   toggleInspector: () => set((state) => ({ inspectorVisible: !state.inspectorVisible })),
-  setInspectorWidth: (inspectorWidth) => set((state) => layoutPatch(state, { inspectorWidth })),
   setFocusMode: (focusMode) => set((state) => {
     if (state.focusMode === focusMode) return state;
     if (focusMode) {
@@ -245,7 +234,6 @@ export const useWorkspaceStore = create<WorkspaceState>((set) => ({
     }
     return exitFocusPatch(state);
   }),
-  applyLayoutPreferences: (preferences) => set((state) => layoutPatch(state, preferences)),
 }));
 
 export interface NoteEditorDraftProbe {

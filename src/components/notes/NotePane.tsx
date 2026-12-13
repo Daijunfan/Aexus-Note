@@ -5,7 +5,7 @@ import { FilePlus2, Link2, SquarePen, Trash2 } from 'lucide-react';
 import { ConfirmDialog } from '../common/Dialog';
 import { NoteTextSymbol, PadFlowchartSymbol } from '../sidebar/ui';
 import { isMac, modifierLabel } from '../common/models';
-import { dispatchWorkspaceCommand, nodeFlowReturnIndex, useWorkspaceStore } from '../../store';
+import { dispatchWorkspaceCommand, nodeFlowReturnIndex, useWorkspaceStore, withWorkspaceWriteBarrier } from '../../store';
 import { NodeFlowReturnBanner, NoteTimestamp, NoteStatsStrip } from './NoteChrome';
 import { LockedNoteGate } from './LockedNoteGate';
 import type { NoteUnlockActions } from './LockedNoteGate';
@@ -139,9 +139,11 @@ export function NotePane({ mainScene = false, library, active = true, note, sele
       destructive
       onClose={() => setConfirmPermanentDelete(false)}
       onConfirm={async () => {
-        await request('trash.purge', { id: note.id, kind: 'note', expectedUpdatedAt: note.updatedAt });
-        useWorkspaceStore.getState().forgetEntity(note.id, 'notes');
-        onChanged();
+        await withWorkspaceWriteBarrier(async () => {
+          await request('trash.purge', { id: note.id, kind: 'note', expectedUpdatedAt: note.updatedAt });
+          useWorkspaceStore.getState().forgetEntity(note.id, 'notes');
+          onChanged();
+        });
       }}
     />}
     {mainScene && <NoteTimestamp note={note} folder={folders.get(note.folderId)} zoomScale={preferences.zoomScale} onError={onError} />}

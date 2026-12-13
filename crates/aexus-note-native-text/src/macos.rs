@@ -7,7 +7,7 @@ use objc2::{
 use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep, NSImage};
 use objc2_core_foundation::{CFBoolean, CFDictionary, CFNumber, CFRetained, CFType, CFURL};
 use objc2_core_graphics::CGImage;
-use objc2_foundation::{NSArray, NSDictionary, NSSize, NSURL};
+use objc2_foundation::{NSArray, NSDictionary, NSSize, NSString, NSURL};
 use objc2_image_io::{
     kCGImageSourceCreateThumbnailFromImageAlways, kCGImageSourceCreateThumbnailWithTransform,
     kCGImageSourceShouldCache, kCGImageSourceShouldCacheImmediately,
@@ -76,6 +76,12 @@ fn image_text(path: &Path) -> Result<Option<String>, String> {
     let request = VNRecognizeTextRequest::new();
     request.setRecognitionLevel(VNRequestTextRecognitionLevel::Accurate);
     request.setUsesLanguageCorrection(true);
+    let languages = NSArray::from_retained_slice(&[
+        NSString::from_str("zh-Hans"),
+        NSString::from_str("zh-Hant"),
+        NSString::from_str("en-US"),
+    ]);
+    request.setRecognitionLanguages(&languages);
     let options = NSDictionary::new();
     // SAFETY: An empty options dictionary has no incorrectly typed auxiliary
     // values. The immutable CGImage remains retained throughout performRequests.

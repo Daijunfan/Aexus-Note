@@ -78,6 +78,10 @@ impl SessionState {
         self.unlocked.keys().cloned().collect()
     }
 
+    pub(crate) fn has_active_sessions(&self) -> bool {
+        !self.unlocked.is_empty() || self.master_password.is_some()
+    }
+
     pub(super) fn revoke(&mut self, id: &str) {
         if self.unlocked.remove(id).is_some() {
             self.revoked.insert(canonical_id(id));

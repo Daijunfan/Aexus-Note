@@ -1,5 +1,6 @@
 import { ChevronsUpDown, Copy, Maximize, Minus, Pencil, Plus, Scan, Search, SquarePlus, Trash2, createLucideIcon } from 'lucide-react';
 import { PadMenu, PadMenuDivider, PadMenuItem } from './PadMenu';
+import { isMac as detectIsMac } from '../common/models';
 import type { DrawioMethod, PadPage, Translate } from './types';
 import './pad-view-controls.css';
 
@@ -41,9 +42,8 @@ function pageLabel(raw: string, t: Translate): string {
 export function PadViewControls({ zoom, pages, pageId, disabled, t, run, onRenamePage, onDeletePage }: PadViewControlsProps) {
   const current = pages.find((page) => page.id === pageId);
   const label = pageLabel(current?.name ?? '', t);
-  const isMac = /Mac|iPhone|iPad/.test(navigator.platform);
+  const isMac = detectIsMac();
   const primary = isMac ? '⌘' : 'Ctrl+';
-  const fitShortcut = isMac ? '⇧⌘H' : 'Ctrl+Shift+H';
   const fit = () => run('performCommand', ['fitWindow']);
 
   return <div className="pad-view-controls" role="group" aria-label={t('画布页面与缩放', 'Canvas pages and zoom')} data-multiple={pages.length > 1}>
@@ -74,13 +74,13 @@ export function PadViewControls({ zoom, pages, pageId, disabled, t, run, onRenam
         {zoomLevels.map((value) => <PadMenuItem key={value} checked={value === zoom}
           onClick={() => { close(); run('setZoomScale', [value / 100]); }}>{value}%</PadMenuItem>)}
         <PadMenuDivider/>
-        <PadMenuItem icon={<Maximize size={14}/>} shortcut={fitShortcut} onClick={() => { close(); fit(); }}>{t('适应窗口大小', 'Fit to Window')}</PadMenuItem>
+        <PadMenuItem icon={<Maximize size={14}/>} onClick={() => { close(); fit(); }}>{t('适应窗口大小', 'Fit to Window')}</PadMenuItem>
         <PadMenuItem icon={<Search size={14}/>} shortcut={`${primary}0`} onClick={() => { close(); run('performCommand', ['resetZoom']); }}>{t('重置为 100%', 'Reset to 100%')}</PadMenuItem>
       </>}
     </PadMenu>
     <button type="button" className="pad-zoom-step" disabled={disabled} title={`${t('放大画布', 'Zoom In')} (${primary}+)`}
       aria-label={t('放大画布', 'Zoom In')} onClick={() => run('performCommand', ['zoomIn'])}><Plus size={13} strokeWidth={2.7}/></button>
-    <button type="button" className="pad-zoom-fit" disabled={disabled} title={`${t('适应窗口全览', 'Fit Canvas to Window')} (${fitShortcut})`}
+    <button type="button" className="pad-zoom-fit" disabled={disabled} title={t('适应窗口全览', 'Fit Canvas to Window')}
       aria-label={t('适应窗口全览', 'Fit Canvas to Window')} onClick={fit}><Scan size={14}/></button>
   </div>;
 }

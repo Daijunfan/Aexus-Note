@@ -44,7 +44,6 @@
 }
 .map-library-row:focus, .map-library-row:focus-visible { outline: none; }
 .map-library-row:focus-visible:not(.is-selected) { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--map-text-secondary) 42%, transparent); }
-.map-library-disclosure svg { transition: transform 140ms ease-out; }
 .map-library-title { min-width: 0; flex: 1; padding-right: 4px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .map-library-row:not(.is-selected, .is-active) .map-library-title { opacity: .92; }
 .map-library-row .map-inline-field {

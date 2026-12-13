@@ -477,7 +477,7 @@ fn prepare_purge(conn: &Connection, reference: &Reference) -> Result<Vec<String>
         paths = attachments.query_map([&reference.id], |row| row.get::<_, String>(0))?
             .collect::<rusqlite::Result<_>>()?;
         crate::studios::remove_note_references(conn, &reference.id)?;
-        conn.execute("DELETE FROM notes_fts WHERE note_id=?1", [&reference.id])?;
+        crate::notes::delete_note_fts(conn, &reference.id)?;
     }
     let kind = if reference.kind == Kind::Note { "note" } else { "blockPage" };
     conn.execute(
@@ -489,7 +489,15 @@ fn prepare_purge(conn: &Connection, reference: &Reference) -> Result<Vec<String>
 }
 
 fn purge(conn: &Connection, reference: &Reference) -> Result<Value> {
-    entity(conn, reference)?;
+    let exists: bool = conn.query_row(
+        &format!("SELECT EXISTS(SELECT 1 FROM {} WHERE id=?1)", reference.kind.table()),
+        [&reference.id],
+        |row| row.get(0),
+    )?;
+    if !exists {
+        let label = if reference.kind == Kind::Note { "Note" } else { "Block page" };
+        return Err(Error::Message(format!("{label} not found: {}", reference.id)));
+    }
     let paths = prepare_purge(conn, reference)?;
     let notes = if reference.kind == Kind::Note { vec![&reference.id] } else { Vec::new() };
     // Swift permanently deletes only the requested entity. Foreign keys detach children.

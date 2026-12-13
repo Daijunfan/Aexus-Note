@@ -1,8 +1,10 @@
 import { useEffect, useRef } from 'react';
-import { isTauri } from '@tauri-apps/api/core';
+import { invoke, isTauri } from '@tauri-apps/api/core';
+import { getCurrentWindow } from '@tauri-apps/api/window';
 import { initializeDesktopIntegration } from '../../api/native';
-import { dispatchWorkspaceCommand, registerWorkspaceCommand, useWorkspaceStore } from '../../store';
+import { dispatchWorkspaceCommand, isWorkspaceInert, registerWorkspaceCommand, useWorkspaceStore } from '../../store';
 import { isMac, isTextInput, primaryKey } from '../common/models';
+import { isEnglishDocument } from '../common/useLanguage';
 
 export type ShellCommand = () => void | boolean | Promise<void | boolean>;
 const overlayCommands = new Set(['edit.link', 'edit.searchEverything', 'file.quickOpen', 'help.shortcuts', 'help.welcome', 'view.inspector']);
@@ -27,24 +29,43 @@ export function useShellCommands(handlers: Record<string, ShellCommand>, onError
   }, [names]);
   useEffect(() => {
     let live = true, release: (() => void) | undefined;
-    void initializeDesktopIntegration({ onError: (error) => report.current(error.message), onUnhandledCommand: (id) => report.current('此操作在当前视图不可用：' + id) }).then((dispose) => { if (live) release = dispose; else dispose(); }).catch((error: unknown) => report.current(String(error)));
+    void initializeDesktopIntegration({
+      onError: (error) => report.current(error.message),
+      onUnhandledCommand: (id) => {
+        if (id === 'edit.undo' || id === 'edit.redo') return;
+        const english = isEnglishDocument();
+        report.current(english ? 'This action is unavailable in the current view.' : '此操作在当前视图暂不可用。');
+      },
+    }).then((dispose) => { if (live) release = dispose; else dispose(); }).catch((error: unknown) => report.current(String(error)));
     return () => { live = false; release?.(); };
   }, []);
   useEffect(() => {
-    const run = (id: string) => { void dispatchWorkspaceCommand(id).catch((error: unknown) => report.current(String(error))); };
+    const run = (id: string) => {
+      if (id === 'app.quit' && isTauri()) {
+        void invoke('dispatch_menu_command', { id }).catch((error: unknown) => report.current(String(error)));
+        return;
+      }
+      void dispatchWorkspaceCommand(id).catch((error: unknown) => report.current(String(error)));
+    };
+    const desktop = isTauri();
+    const hasNativeMenu = desktop && (isMac() || (() => {
+      try { return getCurrentWindow().label === 'main'; } catch { return true; }
+    })());
     const keydown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || isWorkspaceInert()) return;
       const state = useWorkspaceStore.getState(), key = event.key.toLowerCase();
-      const desktop = isTauri();
       const primaryOnly = primaryKey(event) && !event.altKey && (isMac() ? !event.ctrlKey : !event.metaKey);
       const zoom = key === '=' || key === '+' || event.code === 'Equal' || event.code === 'NumpadAdd' ? 'view.zoomIn'
         : key === '-' || key === '_' || event.code === 'Minus' || event.code === 'NumpadSubtract' ? 'view.zoomOut'
         : key === '0' && (!event.shiftKey || event.code === 'Numpad0') ? 'view.actualSize' : undefined;
       // The unshifted main keys use the existing native View menu accelerators.
-      if (primaryOnly && zoom && (!desktop || event.shiftKey || event.code.startsWith('Numpad'))) {
+      if (primaryOnly && zoom && (!hasNativeMenu || event.shiftKey || event.code.startsWith('Numpad'))) {
         event.preventDefault(); run(zoom); return;
       }
-      if (desktop || event.repeat) return;
+      if (!isMac() && primaryOnly && !event.shiftKey && key === 'y' && !isTextInput(event.target)) {
+        event.preventDefault(); run('edit.redo'); return;
+      }
+      if (hasNativeMenu || event.repeat) return;
       const dialog = document.querySelector('[aria-modal="true"]');
       if (dialog) {
         if (!isWorkspaceOverlay(dialog) || !primaryKey(event) || event.altKey || (isMac() && event.ctrlKey)) return;
@@ -56,7 +77,7 @@ export function useShellCommands(handlers: Record<string, ShellCommand>, onError
       const textTarget = isTextInput(event.target);
       const auxiliary = isMac() ? event.ctrlKey && !event.metaKey && !event.altKey : event.ctrlKey && event.altKey;
       if (auxiliary && ['1', '3', '4', '6'].includes(key)) {
-        event.preventDefault(); run(({ '1': 'view.notes', '3': 'view.tags', '4': 'view.attachments', '6': 'view.trash' } as Record<string, string>)[key]); return;
+        event.preventDefault(); run(({ '1': 'view.notes', '3': 'view.tags', '4': 'view.sidebarAttachments', '6': 'view.trash' } as Record<string, string>)[key]); return;
       }
       if (!primaryKey(event)) return;
       if (['backspace', 'delete'].includes(key)) {
@@ -65,18 +86,18 @@ export function useShellCommands(handlers: Record<string, ShellCommand>, onError
       }
       if ((key === '[' || key === ']') && textTarget && event.target instanceof HTMLElement && event.target.closest('.ax-note-editor')) return;
       if (key === 'k' && !event.altKey && !event.shiftKey && textTarget && window.getSelection()?.isCollapsed === false && event.target instanceof HTMLElement && event.target.closest('.ax-note-editor')) return;
-      if (['b', 'i', 'u', 'z', 'y', 'f'].includes(key) && !event.altKey && !event.shiftKey && textTarget) return;
+      if (['b', 'i', 'u', 'z', 'y'].includes(key) && !event.altKey && !event.shiftKey && textTarget) return;
       let combo = (event.altKey ? 'alt+' : '') + (event.shiftKey ? 'shift+' : '') + key;
       if (isMac() && event.ctrlKey) combo = 'ctrl+' + combo;
       const map: Record<string, string> = {
-        n: 'file.newNote', 'alt+n': 'file.newPage', 'shift+n': 'file.newFolder',
+        n: 'file.newNote', 'alt+n': 'file.newPage', 'shift+n': 'file.newFolder', w: 'file.close', q: 'app.quit',
         'ctrl+alt+n': 'file.newQuickNote', 'alt+shift+n': 'file.newQuickNote',
         o: 'file.quickOpen', k: 'edit.link', 'shift+f': 'edit.searchEverything', 'alt+f': 'edit.searchNotes',
         f: 'edit.find', p: 'file.print', l: 'file.closeLocked', ',': 'app.settings', '/': 'help.shortcuts',
         '1': 'view.list', '2': 'view.gallery', '3': 'view.attachments', '4': 'view.map', '5': 'view.pad', '7': 'view.pages',
         '[': 'view.back', ']': 'view.forward', 'alt+arrowleft': 'view.back', 'alt+arrowright': 'view.forward',
         'alt+s': 'view.sidebar', 'alt+i': 'view.inspector', 'alt+d': 'view.focus',
-        'shift+t': 'format.title', 'shift+h': 'format.heading', 'shift+j': 'format.subheading', 'shift+b': 'format.body', 'shift+m': 'format.monostyled',
+        'shift+t': 'format.title', 'shift+h': 'format.heading', 'shift+j': 'format.subheading', 'shift+b': 'format.body', 'shift+m': 'format.monostyled', 'shift+x': 'format.strikethrough',
         "'": 'format.quote', 'shift+l': 'format.checklist', 'alt+k': 'format.insertLink', 'alt+t': 'format.table',
         b: 'format.bold', i: 'format.italic', u: 'format.underline', z: 'edit.undo', 'shift+z': 'edit.redo', y: 'edit.redo',
       };

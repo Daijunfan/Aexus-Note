@@ -1,11 +1,18 @@
 import { useSyncExternalStore } from 'react';
 import { flushSync } from 'react-dom';
 import type { NoteVisibilityInvalidation } from '../../api';
+import { isEnglishDocument } from '../common/useLanguage';
 import type { MapDocument, NoteSummary } from './types';
+
+function redactedNoteLabel(deleted: boolean): string {
+  const en = isEnglishDocument();
+  return deleted ? (en ? 'Deleted Note' : '已删除笔记') : (en ? 'Locked Note' : '已锁定笔记');
+}
 
 // Every visible note may occur in a binding picker, a link suggestion or an open DSL draft.
 // Only the host's authoritative revocation event advances this generation, never a normal save.
 let visibility = 0;
+const invalidations: Array<{ generation: number; noteIds: ReadonlySet<string> | null }> = [];
 const listeners = new Set<() => void>();
 const subscribe = (listener: () => void) => {
   listeners.add(listener);
@@ -13,13 +20,27 @@ const subscribe = (listener: () => void) => {
 };
 export const mapVisibility = (): number => visibility;
 export const useMapVisibility = (): number => useSyncExternalStore(subscribe, mapVisibility, mapVisibility);
+export function mapVisibilityAffects(noteId: string | null | undefined, sinceGeneration: number): boolean {
+  if (sinceGeneration >= visibility) return false;
+  const target = noteId?.trim().toUpperCase();
+  if (!invalidations.length || sinceGeneration < invalidations[0].generation - 1) return true;
+  for (const entry of invalidations) {
+    if (entry.generation <= sinceGeneration) continue;
+    if (entry.noteIds === null) return true;
+    if (target && entry.noteIds.has(target)) return true;
+  }
+  return false;
+}
 
 if (typeof window !== 'undefined') window.addEventListener('aexus:note-visibility-invalidated', event => {
   const detail = (event as CustomEvent<NoteVisibilityInvalidation>).detail;
   if (!detail?.operation || (detail.operation === 'session.refresh' && !detail.noteIds?.length)) return;
+  const noteIds = detail.noteIds?.length ? new Set(detail.noteIds.map(id => id.toUpperCase())) : null;
   // Commit the mask before returning to the host, including portalled menus and code dialogs.
   flushSync(() => {
     visibility += 1;
+    invalidations.push({ generation: visibility, noteIds });
+    if (invalidations.length > 32) invalidations.shift();
     for (const listener of [...listeners]) listener();
   });
 });
@@ -28,7 +49,7 @@ if (typeof window !== 'undefined') window.addEventListener('aexus:note-visibilit
 export function projectNoteSummary(note: NoteSummary): NoteSummary {
   if (!note.isLocked && !note.isDeleted && !note.isRedacted) return note;
   return { id: note.id, isLocked: note.isLocked, isDeleted: note.isDeleted, isRedacted: true,
-    title: note.isDeleted ? 'Deleted Note' : 'Locked Note' };
+    title: redactedNoteLabel(Boolean(note.isDeleted)) };
 }
 
 /** Never display a pre-lock title from an optimistic edit, undo stack or recovery copy.
@@ -48,7 +69,7 @@ export function projectMap(map: MapDocument, notes: readonly NoteSummary[]): Map
     }
     changed = true;
     return {
-      id: node.id, code: node.code, title: !note || note.isDeleted ? 'Deleted Note' : 'Locked Note',
+      id: node.id, code: node.code, title: redactedNoteLabel(!note || Boolean(note.isDeleted)),
       x: node.x, y: node.y, colorHex: node.colorHex, noteBinding: node.noteBinding, isRedacted: true,
     };
   });

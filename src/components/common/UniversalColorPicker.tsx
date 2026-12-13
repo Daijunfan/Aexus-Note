@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import type { PointerEvent as ReactPointerEvent } from 'react';
+import type { PointerEvent as ReactPointerEvent, RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 import { useLanguage } from './useLanguage';
@@ -49,6 +49,7 @@ const QUICK_PALETTE = [
 
 export interface UniversalColorPickerProps {
   anchor: { x: number; y: number };
+  triggerRef?: RefObject<HTMLElement | null>;
   initialHex?: string | null;
   title?: string;
   kind?: SmartColorPaletteKind;
@@ -60,6 +61,7 @@ export interface UniversalColorPickerProps {
 
 export function UniversalColorPicker({
   anchor,
+  triggerRef,
   initialHex,
   title,
   kind,
@@ -89,15 +91,19 @@ export function UniversalColorPicker({
     el.style.top = `${top}px`;
   }, [anchor.x, anchor.y]);
 
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
   useEffect(() => {
     const onPointerDown = (event: PointerEvent) => {
-      if (event.target instanceof Node && !panelRef.current?.contains(event.target)) onClose();
+      if (event.target instanceof Node && !panelRef.current?.contains(event.target) && !triggerRef?.current?.contains(event.target)) onCloseRef.current();
     };
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.isComposing || event.keyCode === 229) return;
       if (event.key === 'Escape') {
         event.preventDefault();
         event.stopPropagation();
-        onClose();
+        onCloseRef.current();
       }
     };
     document.addEventListener('pointerdown', onPointerDown, true);
@@ -106,51 +112,96 @@ export function UniversalColorPicker({
       document.removeEventListener('pointerdown', onPointerDown, true);
       document.removeEventListener('keydown', onKeyDown, true);
     };
-  }, [onClose]);
+  }, [triggerRef]);
 
-  const applyHsv = (next: [number, number, number]) => {
+  const dragFrameRef = useRef<number | null>(null);
+  const pendingDragHexRef = useRef<string | null>(null);
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
+
+  useEffect(() => () => {
+    if (dragFrameRef.current !== null) {
+      cancelAnimationFrame(dragFrameRef.current);
+      dragFrameRef.current = null;
+    }
+  }, []);
+
+  const flushPendingDragChange = () => {
+    if (dragFrameRef.current !== null) {
+      cancelAnimationFrame(dragFrameRef.current);
+      dragFrameRef.current = null;
+    }
+    const pending = pendingDragHexRef.current;
+    if (pending !== null) {
+      pendingDragHexRef.current = null;
+      onChangeRef.current(pending);
+    }
+  };
+
+  const applyHsv = (next: [number, number, number], throttle = false) => {
     setHsv(next);
     const hex = hsvToHex(next[0], next[1], next[2]);
     setHexDraft(hex);
-    onChange(hex);
+    if (!throttle) {
+      if (dragFrameRef.current !== null) {
+        cancelAnimationFrame(dragFrameRef.current);
+        dragFrameRef.current = null;
+      }
+      pendingDragHexRef.current = null;
+      onChangeRef.current(hex);
+      return;
+    }
+    pendingDragHexRef.current = hex;
+    if (dragFrameRef.current === null) {
+      dragFrameRef.current = requestAnimationFrame(() => {
+        dragFrameRef.current = null;
+        const latest = pendingDragHexRef.current;
+        if (latest !== null) {
+          pendingDragHexRef.current = null;
+          onChangeRef.current(latest);
+        }
+      });
+    }
   };
 
-  const updateField = (clientX: number, clientY: number) => {
+  const updateField = (clientX: number, clientY: number, throttle = false) => {
     const rect = fieldRef.current?.getBoundingClientRect();
     if (!rect || rect.width <= 0 || rect.height <= 0) return;
     const s = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
     const v = Math.max(0, Math.min(1, 1 - (clientY - rect.top) / rect.height));
-    applyHsv([hsv[0], s, v]);
+    applyHsv([hsv[0], s, v], throttle);
   };
 
-  const updateHue = (clientX: number) => {
+  const updateHue = (clientX: number, throttle = false) => {
     const rect = hueRef.current?.getBoundingClientRect();
     if (!rect || rect.width <= 0) return;
     const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
-    applyHsv([ratio * 359.9, hsv[1], hsv[2]]);
+    applyHsv([ratio * 359.9, hsv[1], hsv[2]], throttle);
   };
 
   const startFieldDrag = (event: ReactPointerEvent<HTMLDivElement>) => {
     event.preventDefault();
     event.currentTarget.setPointerCapture(event.pointerId);
-    updateField(event.clientX, event.clientY);
+    updateField(event.clientX, event.clientY, false);
   };
 
   const moveFieldDrag = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (!event.currentTarget.hasPointerCapture(event.pointerId)) return;
-    updateField(event.clientX, event.clientY);
+    updateField(event.clientX, event.clientY, true);
   };
 
   const startHueDrag = (event: ReactPointerEvent<HTMLDivElement>) => {
     event.preventDefault();
     event.currentTarget.setPointerCapture(event.pointerId);
-    updateHue(event.clientX);
+    updateHue(event.clientX, false);
   };
 
   const moveHueDrag = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (!event.currentTarget.hasPointerCapture(event.pointerId)) return;
-    updateHue(event.clientX);
+    updateHue(event.clientX, true);
   };
+
+  const endDrag = () => { flushPendingDragChange(); };
 
   const customRecent = kind ? getCustomSwatches(kind).slice(0, 6) : [];
   const hueHex = hsvToHex(hsv[0], 1, 1);
@@ -178,6 +229,8 @@ export function UniversalColorPicker({
         style={{ backgroundColor: hueHex }}
         onPointerDown={startFieldDrag}
         onPointerMove={moveFieldDrag}
+        onPointerUp={endDrag}
+        onPointerCancel={endDrag}
       >
         <div className="ax-color-picker-field-white" />
         <div className="ax-color-picker-field-black" />
@@ -191,6 +244,8 @@ export function UniversalColorPicker({
         className="ax-color-picker-hue"
         onPointerDown={startHueDrag}
         onPointerMove={moveHueDrag}
+        onPointerUp={endDrag}
+        onPointerCancel={endDrag}
       >
         <span
           className="ax-color-picker-hue-thumb"
@@ -243,7 +298,7 @@ export function UniversalColorPicker({
           value={hexDraft}
           spellCheck={false}
           maxLength={7}
-          aria-label="Hex color"
+          aria-label={t('十六进制色值', 'Hex color')}
           onChange={event => {
             const raw = event.currentTarget.value;
             setHexDraft(raw);
@@ -254,6 +309,7 @@ export function UniversalColorPicker({
             }
           }}
           onKeyDown={event => {
+            if (event.nativeEvent.isComposing || event.keyCode === 229) return;
             if (event.key === 'Enter') {
               event.preventDefault();
               const parsed = normalizeHexColor(hexDraft) ?? latestHex.current;
@@ -316,6 +372,7 @@ export function UniversalColorSwatchButton({
     {anchor && (
       <UniversalColorPicker
         anchor={anchor}
+        triggerRef={buttonRef}
         initialHex={value}
         title={ariaLabel}
         onChange={onChange}

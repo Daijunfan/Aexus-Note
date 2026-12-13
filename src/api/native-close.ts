@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
-import { acquireWorkspaceInert, useWorkspaceStore, withWorkspaceWriteBarrier } from '../store';
+import { isEnglishDocument } from '../components/common/useLanguage';
+import { acquireWorkspaceInert, isWorkspaceInert, useWorkspaceStore, withWorkspaceWriteBarrier } from '../store';
 
 export interface NativeCloseRequest {
   requestId: string;
@@ -36,8 +37,9 @@ export function createNativeCloseCoordinator(
     if (entry.restored) return;
     entry.restored = true;
     entry.releaseInert();
-    if (focus && !document.body.inert && entry.previousFocus instanceof HTMLElement
-      && entry.previousFocus.isConnected) {
+    if (focus && !isWorkspaceInert() && (!document.activeElement || document.activeElement === document.body)
+      && entry.previousFocus instanceof HTMLElement && entry.previousFocus.isConnected
+      && !entry.previousFocus.closest('[hidden], [inert]')) {
       entry.previousFocus.focus({ preventScroll: true });
     }
   };
@@ -60,7 +62,7 @@ export function createNativeCloseCoordinator(
         let approved = false;
         try {
           if (wasComposing) {
-            throw new Error('Finish the current text composition before continuing.');
+            throw new Error(isEnglishDocument() ? 'Finish the current text composition before continuing.' : '输入法正在组合文字，请完成输入后重试。');
           }
           await Promise.allSettled([...menuTasks]);
           if (!entry.cancelled && !disposed) {

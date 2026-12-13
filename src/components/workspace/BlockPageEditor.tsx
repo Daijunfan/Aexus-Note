@@ -4,6 +4,7 @@ import { convertFileSrc, invoke } from '@tauri-apps/api/core';
 import { save } from '@tauri-apps/plugin-dialog';
 import { writeTextFile } from '@tauri-apps/plugin-fs';
 import { AlignCenter, AlignLeft, Copy, FilePlus2, FileText, ImagePlus, List, Lock, LockOpen, MoreHorizontal, Pin, Plus, RefreshCw, Smile, Sparkles, Star, Table2, Trash2, Type, X } from 'lucide-react';
+import { flushWorkspaceChanges, registerWorkspaceFlush } from '../../store';
 import { writeClipboardText } from '../common/clipboard';
 import { useBlockHistory } from './useBlockHistory';
 import { workspaceRequest as request } from './api';
@@ -18,7 +19,7 @@ import { DeferredHeadingsContext } from './BlockEmbeds';
 import type { BlockContext } from './BlockEmbeds';
 import { IconButton, MenuRow, Modal, Popover, t } from './ui';
 import { useDurableDraft } from './useDurableDraft';
-import { retryEntityWrites } from './persistence';
+import { acknowledged, discardEntityWrite, hasPendingOrFailedWrite, renderSnapshot, retryEntityWrites } from './persistence';
 import { consumePageLocation, useNavigationHandoff } from './navigation';
 import { assertWorkspaceGeneration, workspaceGeneration } from './lifecycle';
 
@@ -33,7 +34,12 @@ function readUiScale() {
   return Number.isFinite(value) ? value : 1;
 }
 
-const covers = ['paper', 'ocean', 'sage', 'dusk', 'sunset', 'sand', 'rose', 'aurora', 'midnight', 'graphite'];
+const covers: [string, string, string][] = [
+  ['paper', '纸张', 'Paper'], ['ocean', '海洋', 'Ocean'], ['sage', '鼠尾草', 'Sage'],
+  ['dusk', '暮色', 'Dusk'], ['sunset', '日落', 'Sunset'], ['sand', '暖沙', 'Sand'],
+  ['rose', '玫瑰', 'Rose'], ['aurora', '极光', 'Aurora'], ['midnight', '午夜', 'Midnight'],
+  ['graphite', '石墨', 'Graphite'],
+];
 function coverImage(value: string | null | undefined, attachmentsRoot: string | null): CSSProperties | undefined {
   if (!value) return undefined;
   const managedPrefix = 'Attachments/Covers/';
@@ -51,17 +57,53 @@ function coverImage(value: string | null | undefined, attachmentsRoot: string | 
 export function BlockPageEditor({ page, pages, databases, navigation, onOpenPage, onOpenNote, onOpenMap, onSaved, onCatalogChange, onDelete, onDuplicate, onConvert, onApplyTemplate, onEmbedDatabase, onNotice, onError }: {
   page: BlockPage; navigation: PageNavigationProps; pages: BlockPage[]; databases: WorkspaceDatabase[]; onOpenPage: (id: string) => void; onOpenNote?: (id: string) => void;
   onOpenMap: (id: string) => void; onSaved: (page: BlockPage) => void; onCatalogChange: () => void;
-  onDelete: () => void; onDuplicate: () => void; onConvert: () => void; onError: (error: unknown) => void;
+  onDelete: (discardCurrentDraft?: boolean) => Promise<void>; onDuplicate: () => void; onConvert: () => void; onError: (error: unknown) => void;
   onApplyTemplate: () => void; onEmbedDatabase: () => void; onNotice: (message: string) => void;
 }) {
+  const beforeFlushRef = useRef(new Set<() => void>());
+  const titleComposingRef = useRef(false);
+  const titleComposingValueRef = useRef<string | null>(null);
+  const latestTitleRef = useRef<{ readOnly: boolean; title: string; change: (update: BlockPage | ((value: BlockPage) => BlockPage)) => void }>({
+    readOnly: page.properties.isLocked === '1', title: page.title, change: () => undefined,
+  });
+  const flushTitleComposing = () => {
+    if (!titleComposingRef.current) return;
+    titleComposingRef.current = false;
+    const raw = titleComposingValueRef.current;
+    titleComposingValueRef.current = null;
+    if (raw !== null && !latestTitleRef.current.readOnly) {
+      const next = raw.replace(/\n/g, '');
+      if (next !== latestTitleRef.current.title) latestTitleRef.current.change(value => ({ ...value, title: next }));
+    }
+  };
+  const runBeforeFlush = () => {
+    flushTitleComposing();
+    for (const callback of beforeFlushRef.current) callback();
+  };
   const saver = async (value: BlockPage) => { const saved = await workspaceApi.savePage(value); onSaved(saved); return saved; };
-  const { draft, change, status, flush } = useDurableDraft(page, saver, onError);
+  const { draft, change, status, flush, cancelTimer, setSuppressUnmountFlush, discard, reset, draftVersion, reconcileRetried, syncExternal } = useDurableDraft(page, saver, onError, 400, undefined, 'page', runBeforeFlush);
   const articleRef = useRef<HTMLElement>(null);
   const readOnly = draft.properties.isLocked === '1';
-  const { tree, onKeyDownCapture } = useBlockHistory(draft, change, articleRef, readOnly);
+  latestTitleRef.current = { readOnly, title: draft.title, change };
+  const { tree, onKeyDownCapture, clearHistory } = useBlockHistory(draft, change, articleRef, readOnly);
+  const clearHistoryRef = useRef(clearHistory); clearHistoryRef.current = clearHistory;
+  const lastServerUpdatedAtRef = useRef(page.updatedAt);
+  useEffect(() => {
+    if (page.updatedAt <= lastServerUpdatedAtRef.current) return;
+    lastServerUpdatedAtRef.current = page.updatedAt;
+    let replaced = false;
+    syncExternal((current, clean) => {
+      if (current.id !== page.id || page.updatedAt <= current.updatedAt) return current;
+      if (!clean || hasPendingOrFailedWrite('page', page.id)) return current;
+      replaced = true;
+      return renderSnapshot(page);
+    });
+    if (replaced) clearHistoryRef.current();
+  }, [page, syncExternal]);
   const { onFocus: focusBlock, onChange: setBlocks } = tree;
   const [outlinePinned, setOutlinePinned] = useState(false);
   const [descriptionVisible, setDescriptionVisible] = useState(!!page.properties._description);
+  useEffect(() => { if (draft.properties._description) setDescriptionVisible(true); }, [draft.properties._description]);
   const [propertyOpen, setPropertyOpen] = useState(false), [propertyName, setPropertyName] = useState('');
   const [deleteOpen, setDeleteOpen] = useState(false);
   const uiScale = useSyncExternalStore(subscribeToUiScale, readUiScale, () => 1);
@@ -69,8 +111,41 @@ export function BlockPageEditor({ page, pages, databases, navigation, onOpenPage
   // A manual page adjustment lasts until the shell scale changes or the page closes.
   useLayoutEffect(() => { setPageScale(null); }, [uiScale]);
   const zoom = Math.min(1.4, Math.max(.8, pageScale ?? uiScale));
-  const titleRef = useRef<HTMLTextAreaElement>(null), owner = useRef(workspaceGeneration());
-  const retry = async () => { assertWorkspaceGeneration(owner.current); await retryEntityWrites(); assertWorkspaceGeneration(owner.current); await flush(); };
+  const titleRef = useRef<HTMLTextAreaElement>(null), descriptionRef = useRef<HTMLTextAreaElement>(null), owner = useRef(workspaceGeneration());
+  const [titleComposingText, setTitleComposingText] = useState<string | null>(null);
+  useEffect(() => registerWorkspaceFlush(() => {
+    if (titleComposingRef.current) {
+      flushTitleComposing();
+      setTitleComposingText(null);
+    }
+  }, { priority: -5 }), []);
+  const retry = async () => {
+    assertWorkspaceGeneration(owner.current);
+    const beforeVersion = draftVersion();
+    const beforeDraft = draft;
+    await retryEntityWrites(['page:' + draft.id]);
+    assertWorkspaceGeneration(owner.current);
+    const ack = acknowledged<BlockPage>('page', draft.id);
+    if (ack) {
+      if (reconcileRetried(ack, beforeVersion, beforeDraft)) {
+        clearHistoryRef.current();
+        onSaved(ack);
+      }
+    }
+    await flush();
+  };
+  const discardChanges = async () => {
+    cancelTimer();
+    titleComposingRef.current = false;
+    titleComposingValueRef.current = null;
+    setTitleComposingText(null);
+    assertWorkspaceGeneration(owner.current);
+    const fresh = (await discardEntityWrite('page', draft.id)) as BlockPage | undefined ?? await workspaceApi.page(draft.id);
+    assertWorkspaceGeneration(owner.current);
+    clearHistoryRef.current();
+    reset(fresh);
+    onSaved(fresh);
+  };
   const [revealBlockId, setRevealBlockId] = useState<string | undefined>(undefined);
   const location = useNavigationHandoff().page;
   useEffect(() => {
@@ -157,18 +232,47 @@ export function BlockPageEditor({ page, pages, databases, navigation, onOpenPage
     setActiveHeading(id);
     document.getElementById('ax-block-' + id)?.scrollIntoView({ block: 'center', behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
   };
+  const displayTitle = titleComposingText ?? draft.title;
   useLayoutEffect(() => {
     const title = titleRef.current;
     if (!title) return;
-    const fit = () => { title.style.height = 'auto'; title.style.height = title.scrollHeight + 'px'; };
-    fit();
+    title.style.height = 'auto';
+    title.style.height = title.scrollHeight + 'px';
+  }, [displayTitle, zoom, draft.properties._smallText, draft.properties._fontStyle]);
+  useLayoutEffect(() => {
+    const title = titleRef.current;
+    if (!title) return;
     let width = title.clientWidth;
     const observer = new ResizeObserver(() => {
-      if (title.clientWidth && width !== title.clientWidth) { width = title.clientWidth; fit(); }
+      if (title.clientWidth && width !== title.clientWidth) {
+        width = title.clientWidth;
+        title.style.height = 'auto';
+        title.style.height = title.scrollHeight + 'px';
+      }
     });
     observer.observe(title);
     return () => observer.disconnect();
-  }, [draft.title, zoom, draft.properties._smallText, draft.properties._fontStyle]);
+  }, []);
+  useLayoutEffect(() => {
+    const description = descriptionRef.current;
+    if (!description) return;
+    description.style.height = 'auto';
+    description.style.height = description.scrollHeight + 'px';
+  }, [draft.properties._description, descriptionVisible, zoom]);
+  useLayoutEffect(() => {
+    const description = descriptionRef.current;
+    if (!description || !descriptionVisible) return;
+    let width = description.clientWidth;
+    const observer = new ResizeObserver(() => {
+      if (description.clientWidth && width !== description.clientWidth) {
+        width = description.clientWidth;
+        description.style.height = 'auto';
+        description.style.height = description.scrollHeight + 'px';
+      }
+    });
+    observer.observe(description);
+    return () => observer.disconnect();
+  }, [descriptionVisible]);
   const centered = draft.properties.layoutAlign === 'centered' && !draft.isFullWidth;
   const small = draft.properties._smallText === 'true', font = draft.properties._fontStyle ?? 'default';
   const updateProperties = (patch: Record<string, string | undefined>) => change(value => {
@@ -177,14 +281,14 @@ export function BlockPageEditor({ page, pages, databases, navigation, onOpenPage
     return { ...value, properties };
   });
   const sources = useMemo<BlockContext['sources']>(() => new Map(), [draft.id]);
-  const context: BlockContext = { sources, pageId: draft.id, pages, databases, allBlocks: draft.blocks, revealBlockId, onOpenPage, onOpenNote, onOpenMap, onError, onCatalogChange };
+  const context: BlockContext = { sources, beforeFlush: beforeFlushRef.current, pageId: draft.id, pages, databases, allBlocks: draft.blocks, revealBlockId, onOpenPage, onOpenNote, onOpenMap, onError, onCatalogChange };
   const imageStyle = coverImage(effectiveCover, attachmentsRoot);
   const coverKey = draft.coverStyle?.replace(/^blue$/, 'ocean').replace(/^green$/, 'sage').replace(/^purple$/, 'dusk').replace(/^orange$/, 'sunset')
     .replace(/^(amber|yellow)$/, 'sand').replace(/^pink$/, 'rose').replace(/^teal$/, 'aurora').replace(/^gray$/, 'graphite') || 'paper';
   const hasIcon = !!draft.icon && !['doc', 'doc.text', 'doc.richtext', 'note.text'].includes(draft.icon);
   const propertyEntries = Object.entries(draft.properties).filter(([key]) => !key.startsWith('_') && key !== 'layoutAlign' && key !== 'isLocked');
   const markdown = async () => {
-    await flush(); assertWorkspaceGeneration(owner.current);
+    await flushWorkspaceChanges(); assertWorkspaceGeneration(owner.current);
     return (await request<{ content: string }>('pages.export', { id: draft.id })).content;
   };
   const exportMarkdown = async () => {
@@ -211,8 +315,8 @@ export function BlockPageEditor({ page, pages, databases, navigation, onOpenPage
     if (typeof managedRef === 'string' && managedRef && !readOnly) change(value => ({ ...value, coverStyle: managedRef }));
   };
   const coverPicker = <Popover label={<><ImagePlus size={13} />{draft.coverStyle ? t('更换封面', 'Change Cover') : t('添加封面', 'Add Cover')}</>} title={t('页面封面', 'Page Cover')} width={300}>
-    <div className="ax-cover-picker">{covers.map(key => <button key={key} className="ax-cover-preset" data-cover={key}
-      onClick={() => change(value => ({ ...value, coverStyle: key }))}>{key[0].toUpperCase() + key.slice(1)}</button>)}
+    <div className="ax-cover-picker">{covers.map(([key, zh, en]) => <button key={key} className="ax-cover-preset" data-cover={key}
+      onClick={() => change(value => ({ ...value, coverStyle: key }))}>{t(zh, en)}</button>)}
       <button className="ax-text-button" onClick={() => void chooseImage().catch(onError)}><ImagePlus size={13} />{t('选择图片…', 'Choose Image…')}</button>
       {draft.coverStyle && <button className="ax-text-button is-danger" onClick={() => change(value => ({ ...value, coverStyle: null }))}>{t('移除封面', 'Remove Cover')}</button>}</div>
   </Popover>;
@@ -229,23 +333,26 @@ export function BlockPageEditor({ page, pages, databases, navigation, onOpenPage
     <header className="ax-page-actionbar">
       <PageBreadcrumbs page={draft} ancestors={ancestors} onNavigate={navigation.onNavigate} onOpenNote={navigation.onOpenNote} onError={onError} />
       <div className="ax-page-actions">
-      {status === 'error' && <button className="ax-text-button is-danger" onClick={() => void retry().catch(onError)}>{t('保存失败，重试', 'Save failed. Retry')}</button>}
+      {status === 'error' && <>
+        <button className="ax-text-button is-danger" onClick={() => void retry().catch(onError)}>{t('保存失败，重试', 'Save failed. Retry')}</button>
+        <button className="ax-text-button" onClick={() => void discardChanges().catch(onError)}>{t('放弃更改', 'Discard Changes')}</button>
+      </>}
       {metrics.words > 0 && <span className="ax-page-count">{metrics.words} {t('词', metrics.words === 1 ? 'word' : 'words')}</span>}
       <IconButton icon={readOnly ? Lock : LockOpen} active={readOnly}
         label={readOnly ? t('解锁页面以编辑', 'Unlock page to edit') : t('锁定页面（防止误改）', 'Lock page (read-only)')}
         onClick={() => { focusBlock(null); updateProperties({ isLocked: readOnly ? '0' : '1' }); void flush().catch(onError); }} />
-      <IconButton icon={Star} active={draft.isFavorite} label={draft.isFavorite ? t('取消收藏', 'Remove from Favorites') : t('收藏此页面', 'Add to Favorites')}
-        onClick={() => change(value => ({ ...value, isFavorite: !value.isFavorite }))} />
+      <IconButton icon={Star} active={draft.isFavorite} disabled={readOnly} label={draft.isFavorite ? t('取消收藏', 'Remove from Favorites') : t('收藏此页面', 'Add to Favorites')}
+        onClick={() => { if (!readOnly) change(value => ({ ...value, isFavorite: !value.isFavorite })); }} />
       <Popover label={<MoreHorizontal size={16} />} title={t('页面选项', 'Page Options')} align="end" width={260}>{close => <>
         <div className="ax-control-popover"><div className="ax-font-options">{[['default', t('默认', 'Default')], ['serif', t('衬线', 'Serif')], ['mono', t('等宽', 'Mono')]].map(([value, label]) =>
-          <button key={value} className={font === value ? 'is-selected' : ''} onClick={() => updateProperties({ _fontStyle: value === 'default' ? undefined : value })}><Type size={18} />{label}</button>)}</div>
-          <label className="ax-check-line"><input type="checkbox" checked={small} onChange={event => updateProperties({ _smallText: event.target.checked ? 'true' : undefined })} />{t('小字号', 'Small text')}</label>
-          <label className="ax-check-line"><input type="checkbox" checked={draft.isFullWidth} onChange={event => change(value => ({ ...value, isFullWidth: event.target.checked }))} />{t('全宽页面', 'Full width')}</label>
+          <button key={value} disabled={readOnly} className={font === value ? 'is-selected' : ''} onClick={() => { if (!readOnly) updateProperties({ _fontStyle: value === 'default' ? undefined : value }); }}><Type size={18} />{label}</button>)}</div>
+          <label className="ax-check-line"><input type="checkbox" disabled={readOnly} checked={small} onChange={event => { if (!readOnly) updateProperties({ _smallText: event.target.checked ? 'true' : undefined }); }} />{t('小字号', 'Small text')}</label>
+          <label className="ax-check-line"><input type="checkbox" disabled={readOnly} checked={draft.isFullWidth} onChange={event => { if (!readOnly) change(value => ({ ...value, isFullWidth: event.target.checked })); }} />{t('全宽页面', 'Full width')}</label>
           <label className="ax-control-line">{t('缩放', 'Zoom')}<input type="range" min=".8" max="1.4" step=".05" value={zoom} onChange={event => setPageScale(Number(event.target.value))} /><span>{Math.round(zoom * 100)}%</span></label></div>
-        <MenuRow icon={centered ? AlignLeft : AlignCenter} onClick={() => { updateProperties({ layoutAlign: centered ? 'full' : 'centered' }); change(value => ({ ...value, isFullWidth: false })); close(); }}>{centered ? t('左对齐', 'Align Left') : t('居中排版', 'Center Layout')}</MenuRow>
+        <MenuRow icon={centered ? AlignLeft : AlignCenter} disabled={readOnly} onClick={() => { if (readOnly) return; updateProperties({ layoutAlign: centered ? 'full' : 'centered' }); change(value => ({ ...value, isFullWidth: false })); close(); }}>{centered ? t('左对齐', 'Align Left') : t('居中排版', 'Center Layout')}</MenuRow>
         <MenuRow icon={Pin} selected={outlinePinned} disabled={!headings.length} onClick={() => { setOutlinePinned(value => !value); close(); }}>{t('固定展开大纲', 'Pin Outline Open')}</MenuRow>
         {linkedNoteId && onOpenNote && <MenuRow icon={FileText} onClick={() => { void flush().then(() => onOpenNote(linkedNoteId)).catch(onError); close(); }}>{t('打开关联笔记', 'Open Linked Note')}</MenuRow>}
-        <MenuRow icon={RefreshCw} onClick={() => { void flush().then(onConvert).catch(onError); close(); }}>{linkedNoteId
+        <MenuRow icon={RefreshCw} disabled={readOnly} onClick={() => { if (!readOnly) void flush().then(onConvert).catch(onError); close(); }}>{linkedNoteId
           ? t('重新同步内容至关联笔记', 'Re-sync Content to Linked Note') : t('转为传统笔记', 'Convert to Note')}</MenuRow>
         <MenuRow icon={Sparkles} disabled={readOnly} onClick={() => { onApplyTemplate(); close(); }}>{t('从模板库套用…', 'Apply Template…')}</MenuRow>
         <div className="ax-menu-divider" />
@@ -255,7 +362,7 @@ export function BlockPageEditor({ page, pages, databases, navigation, onOpenPage
         <MenuRow icon={Table2} disabled={readOnly} onClick={() => { onEmbedDatabase(); close(); }}>{t('嵌入新建 6 视图数据库', 'Embed New 6-View Database')}</MenuRow>
         <MenuRow icon={FilePlus2} disabled={readOnly || navigation.creating} onClick={() => { navigation.onCreateChild(); close(); }}>{t('新建子页面', 'New Subpage')}</MenuRow>
         <MenuRow icon={Copy} onClick={() => { void flush().then(onDuplicate).catch(onError); close(); }}>{t('复制页面及子页', 'Duplicate with Subpages')}</MenuRow>
-        <MenuRow icon={Star} selected={draft.isTemplate} onClick={() => { change(value => ({ ...value, isTemplate: !value.isTemplate })); close(); }}>{t('保存为模板', 'Save as Template')}</MenuRow>
+        <MenuRow icon={Star} disabled={readOnly} selected={draft.isTemplate} onClick={() => { if (!readOnly) change(value => ({ ...value, isTemplate: !value.isTemplate })); close(); }}>{t('保存为模板', 'Save as Template')}</MenuRow>
         <div className="ax-menu-divider" /><MenuRow icon={Trash2} danger onClick={() => { setDeleteOpen(true); close(); }}>{t('删除页面', 'Delete Page')}</MenuRow>
       </>}</Popover>
       </div>
@@ -268,17 +375,48 @@ export function BlockPageEditor({ page, pages, databases, navigation, onOpenPage
           <Popover className="ax-add-page-property" title={t('页面属性', 'Page Properties')} label={<><Plus size={11} />{t('添加属性', 'Add Property')}</>} width={260}>
             {close => <form className="ax-control-popover" onSubmit={event => { event.preventDefault(); const name = propertyName.trim(); if (!name || name.startsWith('_') || name === 'isLocked' || name === 'layoutAlign') return;
               updateProperties({ [name]: draft.properties[name] ?? '' }); setPropertyName(''); setPropertyOpen(true); close(); }}>
-              <input value={propertyName} placeholder={t('属性名称', 'Property name')} aria-label={t('属性名称', 'Property name')} onChange={event => setPropertyName(event.target.value)} />
+              <input value={propertyName} placeholder={t('属性名称', 'Property name')} aria-label={t('属性名称', 'Property name')} onChange={event => setPropertyName(event.target.value)}
+                onKeyDown={event => { if (event.key === 'Enter' && (event.nativeEvent.isComposing || event.keyCode === 229)) event.preventDefault(); }} />
               <button className="ax-primary-button">{t('添加', 'Add')}</button></form>}
           </Popover>
             {!descriptionVisible && <button onClick={() => setDescriptionVisible(true)}><List size={13} />{t('添加说明', 'Add Description')}</button>}</div>}
           <textarea autoFocus={!readOnly && !draft.title && draft.blocks.length === 1 && !draft.blocks[0].text && draft.blocks[0].type === 'paragraph'}
-            readOnly={readOnly} ref={titleRef} className="ax-page-title" onFocus={() => focusBlock(null)} rows={1} value={draft.title} aria-label={t('页面标题', 'Page title')} placeholder={t('新页面', 'New Page')}
-            onChange={event => { const raw = event.target.value; const next = (event.nativeEvent as InputEvent)?.isComposing ? raw : raw.replace(/\n/g, ''); change(value => ({ ...value, title: next })); event.currentTarget.style.height = 'auto'; event.currentTarget.style.height = event.currentTarget.scrollHeight + 'px'; }}
-            onKeyDown={event => { if (readOnly || event.nativeEvent.isComposing || event.key !== 'Enter') return; event.preventDefault();
+            readOnly={readOnly} ref={titleRef} className="ax-page-title" onFocus={() => focusBlock(null)} rows={1} value={displayTitle} aria-label={t('页面标题', 'Page title')} placeholder={t('新页面', 'New Page')}
+            onCompositionStart={event => {
+              titleComposingRef.current = true;
+              titleComposingValueRef.current = event.currentTarget.value;
+              setTitleComposingText(event.currentTarget.value);
+            }}
+            onCompositionEnd={event => {
+              titleComposingRef.current = false;
+              titleComposingValueRef.current = null;
+              setTitleComposingText(null);
+              const next = event.currentTarget.value.replace(/\n/g, '');
+              if (!readOnly && next !== draft.title) change(value => ({ ...value, title: next }));
+            }}
+            onBlur={event => {
+              if (titleComposingRef.current) {
+                titleComposingRef.current = false;
+                titleComposingValueRef.current = null;
+                setTitleComposingText(null);
+                const next = event.currentTarget.value.replace(/\n/g, '');
+                if (!readOnly && next !== draft.title) change(value => ({ ...value, title: next }));
+              }
+            }}
+            onChange={event => {
+              const raw = event.target.value;
+              if (titleComposingRef.current || (event.nativeEvent as InputEvent)?.isComposing) {
+                titleComposingValueRef.current = raw;
+                setTitleComposingText(raw);
+                return;
+              }
+              const next = raw.replace(/\n/g, '');
+              change(value => ({ ...value, title: next }));
+            }}
+            onKeyDown={event => { if (readOnly || event.nativeEvent.isComposing || event.keyCode === 229 || event.key !== 'Enter') return; event.preventDefault();
               const first = draft.blocks[0] ?? makeBlock(); if (!draft.blocks.length) setBlocks([first]); focusBlock(first.id, 'start'); }} />
-          {descriptionVisible && <textarea className="ax-page-description" readOnly={readOnly} rows={1} value={draft.properties._description ?? ''} placeholder={t('添加页面说明…', 'Add a description…')}
-            aria-label={t('页面说明', 'Page description')} onChange={event => updateProperties({ _description: event.target.value })} />}
+          {descriptionVisible && <textarea ref={descriptionRef} className="ax-page-description" readOnly={readOnly} rows={1} value={draft.properties._description ?? ''} placeholder={t('添加页面说明…', 'Add a description…')}
+            aria-label={t('页面说明', 'Page description')} onChange={event => { updateProperties({ _description: event.target.value }); }} />}
           {(propertyEntries.length > 0 || propertyOpen) && <div className="ax-page-properties">{propertyEntries.map(([key, value]) => <div key={key}><span>{key}</span>
             <input readOnly={readOnly} value={value} placeholder={t('空', 'Empty')} aria-label={key} onChange={event => updateProperties({ [key]: event.target.value })} />
             {!readOnly && <IconButton icon={X} label={t('移除属性', 'Remove property')} onClick={() => updateProperties({ [key]: undefined })} />}</div>)}</div>}
@@ -308,7 +446,14 @@ export function BlockPageEditor({ page, pages, databases, navigation, onOpenPage
       pinned={outlinePinned} onPin={() => setOutlinePinned(value => !value)} onJump={jump} />
     {deleteOpen && <Modal title={t('删除页面？', 'Delete Page?')} onClose={() => setDeleteOpen(false)} footer={<>
       <button className="ax-secondary-button" onClick={() => setDeleteOpen(false)}>{t('取消', 'Cancel')}</button>
-      <button className="ax-danger-button" onClick={() => { void flush().then(() => { setDeleteOpen(false); onDelete(); }).catch(onError); }}>{t('移到废纸篓', 'Move to Trash')}</button></>}>
-      <p>{draft.title || t('无标题', 'Untitled')}</p></Modal>}
+      <button className="ax-danger-button" onClick={() => {
+        const run = status === 'error'
+          ? (cancelTimer(), setSuppressUnmountFlush(true), onDelete(true).then(() => { discard(); setDeleteOpen(false); }, err => { setSuppressUnmountFlush(false); throw err; }))
+          : flush().then(() => { setSuppressUnmountFlush(true); return onDelete(false).catch(err => { setSuppressUnmountFlush(false); throw err; }); }).then(() => { setDeleteOpen(false); });
+        void run.catch(onError);
+      }}>{status === 'error' ? t('丢弃更改并移到废纸篓', 'Discard & Move to Trash') : t('移到废纸篓', 'Move to Trash')}</button></>}>
+      <p>{draft.title || t('无标题', 'Untitled')}</p>
+      {status === 'error' && <p className="ax-workspace-error">{t('此页面有未保存的更改，移到废纸篓后将丢弃这些未保存的修改。', 'This page has unsaved changes that will be lost when moved to Trash.')}</p>}
+    </Modal>}
   </article>;
 }

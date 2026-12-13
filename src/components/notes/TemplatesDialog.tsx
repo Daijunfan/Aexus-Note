@@ -123,7 +123,7 @@ export function TemplatesDialog({ revision, sourceNoteId, onClose, onCreated, on
     finally { finish(); }
   };
   const onKeys = (event: KeyboardEvent) => {
-    if (event.isComposing || busy || event.altKey || event.ctrlKey || event.metaKey || creating) return;
+    if (event.isComposing || event.keyCode === 229 || busy || event.altKey || event.ctrlKey || event.metaKey || creating) return;
     const fromSearch = event.target === search.current;
     if (fromSearch && event.key === 'ArrowDown') { event.preventDefault(); event.stopPropagation(); gallery.current?.focus(); return; }
     if (event.key === 'Enter' && (fromSearch || gallery.current?.contains(event.target as Node))) {
@@ -144,10 +144,10 @@ export function TemplatesDialog({ revision, sourceNoteId, onClose, onCreated, on
   const emptyCustom = filter === 'custom' && !query.trim();
   const title = creating ? t('保存自定义模板', 'Save Custom Template') : t('从模板新建笔记', 'New Note from Template');
   return <Dialog title={title} onClose={onClose} busy={busy} className="ax-templates-dialog" footer={<>
-    <button type="button" className={`ax-button ax-template-footer-leading${creating ? ' is-ghost' : ''}`} disabled={busy}
+    {(creating || sourceNoteId) && <button type="button" className={`ax-button ax-template-footer-leading${creating ? ' is-ghost' : ''}`} disabled={busy}
       onClick={() => { if (creating) { setCreating(false); setError(''); } else beginCustom(); }}>
       {creating ? <ChevronLeft size={13} /> : <FolderPlus size={13} />}{creating ? t('返回模板库', 'Back to Gallery') : t('将当前笔记存为模板…', 'Save Note as Template…')}
-    </button><span className="ax-template-footer-spacer" />
+    </button>}<span className="ax-template-footer-spacer" />
     <button type="button" className="ax-button ax-template-ghost" disabled={busy} onClick={onClose}>{t('取消', 'Cancel')}<kbd>Esc</kbd></button>
     {creating ? <button type="submit" form="ax-new-template" className="ax-button ax-primary" disabled={busy || !name.trim()}>
       <Check size={13} />{busy ? t('保存中…', 'Saving…') : t('保存模板', 'Save Template')}<kbd>↩</kbd></button>
@@ -193,7 +193,7 @@ export function TemplatesDialog({ revision, sourceNoteId, onClose, onCreated, on
             {!templates.length && <div className="ax-template-empty"><span className="ax-template-hero">{emptyCustom ? <FolderPlus size={21} /> : <Search size={21} />}</span>
               <h3>{emptyCustom ? t('暂无自定义模板', 'No Custom Templates') : t('没有匹配的模板', 'No Matching Templates')}</h3>
               <p>{emptyCustom ? t('可将当前笔记保存为模板。', 'Save the current note as a reusable template.') : t('试试其他关键词。', 'Try a different search keyword.')}</p>
-              {emptyCustom ? <button className="ax-button ax-template-tinted" type="button" onClick={beginCustom}><Plus size={12} />{t('将当前笔记存为模板…', 'Save Current Note as Template…')}</button>
+              {emptyCustom ? (sourceNoteId && <button className="ax-button ax-template-tinted" type="button" onClick={beginCustom}><Plus size={12} />{t('将当前笔记存为模板…', 'Save Current Note as Template…')}</button>)
                 : query && <button className="ax-button" type="button" onClick={() => { changeQuery(''); search.current?.focus(); }}><X size={12} />{t('清除搜索', 'Clear Search')}</button>}
             </div>}
           </div><TemplatePreview template={preview} />

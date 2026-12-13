@@ -27,5 +27,5 @@ export function PadFrame({ controller, ready }: { controller: PadController; rea
       bridge.dispose();
     };
   }, [controller]);
-  return <iframe ref={frame} className="pad-drawio-frame" inert={!ready} data-workspace-focus="canvas" src={source} title={controller.options.language === 'zh' ? 'Pad 离线画布' : 'Pad offline canvas'} allow="clipboard-read; clipboard-write" onError={() => controller.report('The offline canvas frame failed to load.')} />;
+  return <iframe ref={frame} className="pad-drawio-frame" inert={!ready} data-workspace-focus="canvas" src={source} title={controller.options.language === 'zh' ? 'Pad 离线画布' : 'Pad offline canvas'} allow="clipboard-read; clipboard-write" onError={() => controller.report(controller.options.language === 'zh' ? '离线画布框架加载失败。' : 'The offline canvas frame failed to load.')} />;
 }

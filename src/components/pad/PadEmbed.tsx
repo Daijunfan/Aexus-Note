@@ -1,4 +1,4 @@
-import { useLayoutEffect, useState } from 'react';
+import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { ArrowUpRight, ChevronDown, LoaderCircle, Shapes, Trash2 } from 'lucide-react';
 import { assertPadStore, padRequest as request, padStoreVersion } from './padStore';
@@ -49,12 +49,15 @@ function PadEmbedContent({ diagramId, caption, revision: suppliedRevision, heigh
   const [preview, setPreview] = useState('');
   const [error, setError] = useState('');
   const [verified, setVerified] = useState({ id: '', revision: -1 });
+  const svgCacheRef = useRef<{ key: string; xml: string; svg: string } | null>(null);
+  const loadChoices = useCallback(() => {
+    void padApi.list().then((value) => {
+      if (storeVersion === padStoreVersion()) setChoices(value.map(({ id, title }) => ({ id, title })));
+    }).catch(() => { if (storeVersion === padStoreVersion()) setChoices([]); });
+  }, [storeVersion]);
   useLayoutEffect(() => {
     let cancelled = false;
     const current = () => !cancelled && storeVersion === padStoreVersion();
-    void padApi.list().then((value) => {
-      if (current()) setChoices(value.map(({ id, title }) => ({ id, title })));
-    }).catch(() => { if (current()) setChoices([]); });
     void padApi.get(diagramId).then(async (value) => {
       if (!current()) return;
       if (value.id.toUpperCase() !== diagramId.toUpperCase() || isPadUnavailable(value)) {
@@ -62,14 +65,22 @@ function PadEmbedContent({ diagramId, caption, revision: suppliedRevision, heigh
       }
       // The core removes stored SVG for private bindings. Render only from
       // this generation's protected XML when no approved preview is returned.
+      const cacheKey = `${value.id}:${value.updatedAt}:${value.svgPreview ? 'stored' : dark ? 'dark' : 'light'}`;
       let svg = value.svgPreview ?? '';
       if (!svg) {
-        const document = await request('canvas.xml.decode', { xml: value.xmlContent });
-        if (!current()) return;
-        const rendered = await request('canvas.dsl.svg', { document, isDark: dark });
-        if (!current()) return;
-        svg = stringValue(record(rendered).svg);
-        if (!svg.trim()) throw new Error(t('画布预览不可用。', 'Canvas preview unavailable.'));
+        if (svgCacheRef.current?.key === cacheKey && svgCacheRef.current.xml === value.xmlContent) {
+          svg = svgCacheRef.current.svg;
+        } else {
+          const document = await request('canvas.xml.decode', { xml: value.xmlContent });
+          if (!current()) return;
+          const rendered = await request('canvas.dsl.svg', { document, isDark: dark });
+          if (!current()) return;
+          svg = stringValue(record(rendered).svg);
+          if (!svg.trim()) throw new Error(t('画布预览不可用。', 'Canvas preview unavailable.'));
+          svgCacheRef.current = { key: cacheKey, xml: value.xmlContent, svg };
+        }
+      } else {
+        svgCacheRef.current = { key: cacheKey, xml: value.xmlContent, svg };
       }
       setDiagram(value); setPreview(svg); setVerified({ id: diagramId, revision }); setError('');
     }).catch((reason: unknown) => {
@@ -78,7 +89,7 @@ function PadEmbedContent({ diagramId, caption, revision: suppliedRevision, heigh
     });
     return () => { cancelled = true; };
   }, [diagramId, revision, dark, t, storeVersion]);
-  const loading = verified.id !== diagramId || verified.revision !== revision;
+  const initialLoading = verified.id !== diagramId;
   const open = () => {
     if (storeVersion !== padStoreVersion()) return;
     if (onOpen) { onOpen(diagramId); return; }
@@ -86,18 +97,18 @@ function PadEmbedContent({ diagramId, caption, revision: suppliedRevision, heigh
       assertPadStore(storeVersion); useWorkspaceStore.getState().navigateTo('pad', diagramId);
     }).catch((reason: unknown) => setError(errorMessage(reason)));
   };
-  const title = loading || error ? t('节点流图', 'Node Flow') : diagram?.title || caption || t('节点流图不可用', 'Node Flow unavailable');
+  const title = initialLoading || error ? t('节点流图', 'Node Flow') : diagram?.title || caption || t('节点流图不可用', 'Node Flow unavailable');
   return <section className="pad-embed" aria-label={title} contentEditable={false}>
     <header><Shapes size={13} style={{ color: diagram?.accentHex || 'var(--pad-accent)' }}/>
-      {!readOnly && onChange ? <PadMenu title={t('选择节点流图', 'Choose Node Flow')} label={<><strong>{title}</strong><ChevronDown size={10}/></>} width={280}>
+      {!readOnly && onChange ? <PadMenu allowOutsidePad onPresent={loadChoices} title={t('选择节点流图', 'Choose Node Flow')} label={<><strong>{title}</strong><ChevronDown size={10}/></>} width={280}>
         {(close) => <>{choices.map((choice) => <PadMenuItem key={choice.id} checked={choice.id === diagramId} onClick={() => { onChange(choice.id, choice.title); close(); }}>{choice.title || t('未命名节点流图', 'Untitled Node Flow')}</PadMenuItem>)}</>}
       </PadMenu> : <strong>{title}</strong>}
       <span className="pad-header-spacer"/>
       {diagram && <button type="button" className="pad-icon-button" aria-label={t('在节点流图中打开', 'Open in Node Flow')} onClick={open}><ArrowUpRight size={15}/></button>}
       {!readOnly && onDelete && <button type="button" className="pad-icon-button" aria-label={t('移除内嵌卡片', 'Remove embedded card')} onClick={onDelete}><Trash2 size={13}/></button>}
     </header>
-    <div className="pad-embed-preview" style={{ height: Math.min(600, Math.max(120, height)) }} onDoubleClick={() => { if (diagram && !loading) open(); }}>
-      {loading ? <LoaderCircle size={20} className="pad-spinner" aria-label={t('正在读取画布…', 'Loading canvas…')}/> : error ? <p role="alert">{error}</p> : preview ? <img src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(preview)}`} alt={title} draggable={false}/> : <Shapes size={30}/>}
+    <div className="pad-embed-preview" style={{ height: Math.min(600, Math.max(120, height)) }} onDoubleClick={() => { if (diagram && !initialLoading) open(); }}>
+      {initialLoading ? <LoaderCircle size={20} className="pad-spinner" aria-label={t('正在读取画布…', 'Loading canvas…')}/> : error ? <p role="alert">{error}</p> : preview ? <img src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(preview)}`} alt={title} draggable={false}/> : <Shapes size={30}/>}
     </div>
   </section>;
 }

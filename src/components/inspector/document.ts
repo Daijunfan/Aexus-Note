@@ -1,11 +1,11 @@
-import { documentMetrics } from '../common/documentMetrics';
+import { documentMetrics, readingMinutes } from '../common/documentMetrics';
 import { array, number, object, string } from './models';
 import type { DiffLine, DiffResult, Heading, NoteMetrics } from './models';
 
 /** Keep nested headings in document order so each level is navigable. */
 export function inspectDocument(document: unknown) {
   const { text: currentText, wordCount, characterCount } = documentMetrics(document);
-  const metrics: NoteMetrics = { wordCount, characterCount, readingMinutes: Math.floor(wordCount / 200),
+  const metrics: NoteMetrics = { wordCount, characterCount, readingMinutes: readingMinutes(wordCount),
     checklistTotal: 0, checklistCompleted: 0 };
   const headings: Heading[] = [];
   const levels: Record<string, number> = { title: 0, heading: 1, subheading: 2 };

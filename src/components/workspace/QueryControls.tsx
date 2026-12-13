@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react';
 import { withWorkspaceWriteBarrier } from '../../store';
 import { assertWorkspaceGeneration, workspaceGeneration } from './lifecycle';
-import { writeText } from '@tauri-apps/plugin-clipboard-manager';
+import { writeClipboardText } from '../common/clipboard';
 import { save as saveDialog } from '@tauri-apps/plugin-dialog';
 import { writeTextFile } from '@tauri-apps/plugin-fs';
 import { ArrowUpDown, Check, Copy, FolderTree, ListFilter, PanelsTopLeft, MoreHorizontal, Plus, Search, Settings2, Sigma, Sparkles, Trash2, X } from 'lucide-react';
@@ -103,8 +103,7 @@ export function QueryControls({ database, config, query: initialQuery, onQuery, 
       });
       assertWorkspaceGeneration(owner.current);
       if (copy) {
-        if ('__TAURI_INTERNALS__' in window) { await writeText(content); }
-        else await navigator.clipboard.writeText(content);
+        await writeClipboardText(content);
         return;
       }
       const extension = format === 'csv' ? 'csv' : 'md';
@@ -180,6 +179,6 @@ export function QueryControls({ database, config, query: initialQuery, onQuery, 
       }}>{t('重置', 'Reset')}</button>}
     </div>
     {schemaOpen && <SchemaDialog database={database} config={config} initialTab={schemaTab} onClose={() => setSchemaOpen(false)}
-      onDatabase={onDatabase} onConfig={onConfig} onError={onError} />}
+      onDatabase={onDatabase} onError={onError} />}
   </>;
 }

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { AlertTriangle, Check, Code2, Copy, Download, X } from 'lucide-react';
 import { MapDialog } from './MapDialog';
 import { mapVisibility, useMapVisibility } from './mapVisibility';
@@ -18,6 +18,14 @@ export function MapCodeDialog({ map, notes, translate: t, onClose, onApply, mask
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const wasBusyRef = useRef(true);
+  useEffect(() => {
+    if (wasBusyRef.current && !busy) {
+      textareaRef.current?.focus({ preventScroll: true });
+    }
+    wasBusyRef.current = busy;
+  }, [busy]);
   useEffect(() => {
     let active = true;
     if (openedAt !== mapVisibility()) return;
@@ -60,7 +68,7 @@ export function MapCodeDialog({ map, notes, translate: t, onClose, onApply, mask
       <button className="map-button" disabled={busy} onClick={() => { void exportMapText(map.title, code, () => openedAt === mapVisibility()).catch((cause: unknown) => setError(errorText(cause))); }}><Download size={13} /><span>{t('导出文件', 'Save File')}</span></button>
       <button className="map-icon-button" disabled={busy} onClick={onClose} aria-label={t('关闭', 'Close')}><X size={15} /></button>
     </header>
-    <textarea aria-label={t('拓扑代码', 'Topology code')} spellCheck={false} value={code} disabled={busy}
+    <textarea ref={textareaRef} aria-label={t('拓扑代码', 'Topology code')} spellCheck={false} value={code} disabled={busy}
       onChange={event => { setCode(event.target.value); setError(null); }} />
     {error && <div className="map-code-error" role="alert"><AlertTriangle size={14} /><pre>{error}</pre></div>}
     <footer><span className="map-code-syntax">{'A -> B : "label"  |  A <-> B  |  A -.-> B'}</span>

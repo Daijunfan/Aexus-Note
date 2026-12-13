@@ -53,7 +53,7 @@ export function token(value: number): number {
   if (!Number.isFinite(value)) throw new Error('The workspace entity has no finite save token. Reload it before saving.');
   return value;
 }
-interface PendingWrite { signature: string; send: (current: Persisted) => Promise<Persisted> }
+interface PendingWrite { signature: string; supersede?: boolean; delta?: EntityDelta; send: (current: Persisted) => Promise<Persisted> }
 interface RecordState {
   value: Persisted; history: Map<number, Persisted>; queue: Promise<void>; pending: PendingWrite[]; error: unknown;
   read: () => Promise<Persisted>; generation: number;
@@ -63,35 +63,221 @@ function rememberVersion(state: RecordState, value: Persisted) {
   if (state.history.size > 32) state.history.delete(state.history.keys().next().value!);
 }
 const records = new Map<string, RecordState>();
-onWorkspaceReplacement(() => { records.clear(); });
+const dirtyDrafts = new Map<string, Set<symbol>>();
+onWorkspaceReplacement(() => { records.clear(); dirtyDrafts.clear(); });
 const recordKey = (kind: string, id: string) => kind + ':' + id;
+export function beginDirtyDraft(kind: string, id: string, ownerToken: symbol): void {
+  const key = recordKey(kind, id);
+  let set = dirtyDrafts.get(key);
+  if (!set) { set = new Set(); dirtyDrafts.set(key, set); }
+  set.add(ownerToken);
+}
+export function endDirtyDraft(kind: string, id: string, ownerToken: symbol): void {
+  const key = recordKey(kind, id);
+  const set = dirtyDrafts.get(key);
+  if (!set) return;
+  set.delete(ownerToken);
+  if (!set.size) dirtyDrafts.delete(key);
+}
+export function hasActiveDraft(kind: string, id: string): boolean {
+  const set = dirtyDrafts.get(recordKey(kind, id));
+  return !!set && set.size > 0;
+}
+function serializeState<T>(state: RecordState, task: () => Promise<T>): Promise<T> {
+  const pending = state.queue.then(task);
+  state.queue = pending.then(() => undefined, () => undefined);
+  return pending;
+}
 export function remember<T extends Persisted>(kind: string, value: T, read: () => Promise<T>): T {
   token(value.updatedAt);
   const key = recordKey(kind, value.id), existing = records.get(key);
   if (!existing) records.set(key, { value, history: new Map([[value.updatedAt, value]]), queue: Promise.resolve(), pending: [], error: null, read, generation: workspaceGeneration() });
   else {
     existing.read = read; rememberVersion(existing, value);
-    if (!existing.error && !existing.pending.length && value.updatedAt >= existing.value.updatedAt) existing.value = value;
+    if (!existing.error && !existing.pending.length && !hasActiveDraft(kind, value.id) && value.updatedAt >= existing.value.updatedAt) {
+      existing.value = value;
+    }
   }
   return renderSnapshot(value);
+}
+export function hasPendingOrFailedWrite(kind: string, id: string): boolean {
+  if (hasActiveDraft(kind, id)) return true;
+  const state = records.get(recordKey(kind, id));
+  return !!state && (state.error != null || state.pending.length > 0);
+}
+export function hasQueuedOrFailedWrite(kind: string, id: string): boolean {
+  const state = records.get(recordKey(kind, id));
+  return !!state && (state.error != null || state.pending.length > 0);
+}
+export type SupersedeMask = { fields: Set<string>; dictionaries: Map<string, Set<string>> };
+export function mergeSupersedeMask(target: SupersedeMask | null, delta: EntityDelta): SupersedeMask {
+  const mask: SupersedeMask = target
+    ? { fields: new Set(target.fields), dictionaries: new Map([...target.dictionaries].map(([k, v]) => [k, new Set(v)])) }
+    : { fields: new Set(), dictionaries: new Map() };
+  for (const key of Object.keys(delta.fields)) mask.fields.add(key);
+  for (const [dictKey, change] of Object.entries(delta.dictionaries)) {
+    let set = mask.dictionaries.get(dictKey);
+    if (!set) { set = new Set(); mask.dictionaries.set(dictKey, set); }
+    for (const name of Object.keys(change.values)) set.add(name);
+    for (const name of change.deleted) set.add(name);
+  }
+  return mask;
+}
+export function combineSupersedeMasks(left: SupersedeMask | null, right: SupersedeMask | null): SupersedeMask | null {
+  if (!left) return right;
+  if (!right) return left;
+  const fields = new Set([...left.fields, ...right.fields]);
+  const dictionaries = new Map<string, Set<string>>();
+  for (const source of [left.dictionaries, right.dictionaries]) {
+    for (const [key, values] of source) {
+      let set = dictionaries.get(key);
+      if (!set) { set = new Set(); dictionaries.set(key, set); }
+      for (const name of values) set.add(name);
+    }
+  }
+  return fields.size || dictionaries.size ? { fields, dictionaries } : null;
+}
+export function inFlightSupersedeMask(kind: string, id: string): SupersedeMask | null {
+  const state = records.get(recordKey(kind, id));
+  if (!state || state.error != null || !state.pending.length) return null;
+  const fields = new Set<string>();
+  const dicts = new Map<string, Set<string>>();
+  for (const job of state.pending) {
+    if (!job.supersede || !job.delta) continue;
+    for (const key of Object.keys(job.delta.fields)) fields.add(key);
+    for (const [dictKey, change] of Object.entries(job.delta.dictionaries)) {
+      let set = dicts.get(dictKey);
+      if (!set) { set = new Set(); dicts.set(dictKey, set); }
+      for (const name of Object.keys(change.values)) set.add(name);
+      for (const name of change.deleted) set.add(name);
+    }
+  }
+  return fields.size || dicts.size ? { fields, dictionaries: dicts } : null;
+}
+export function restrictDelta(
+  delta: EntityDelta,
+  mask: SupersedeMask,
+): EntityDelta {
+  const fields: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(delta.fields)) {
+    if (mask.fields.has(key)) fields[key] = value;
+  }
+  const maps: EntityDelta['dictionaries'] = {};
+  for (const [dictKey, change] of Object.entries(delta.dictionaries)) {
+    const allowed = mask.dictionaries.get(dictKey);
+    if (!allowed) continue;
+    const values: Record<string, unknown> = {};
+    for (const [name, value] of Object.entries(change.values)) {
+      if (allowed.has(name)) values[name] = value;
+    }
+    const deleted = change.deleted.filter(name => allowed.has(name));
+    if (Object.keys(values).length || deleted.length) maps[dictKey] = { values, deleted };
+  }
+  return { fields, dictionaries: maps };
+}
+export function hasInFlightWrite(kind: string, id: string): boolean {
+  const state = records.get(recordKey(kind, id));
+  return !!state && state.error == null && state.pending.length > 0;
+}
+export function hasFailedWrite(kind: string, id: string): boolean {
+  const state = records.get(recordKey(kind, id));
+  return !!state && state.error != null;
+}
+export function failedWriteError(kind: string, id: string): unknown {
+  return records.get(recordKey(kind, id))?.error;
+}
+export function hasFailedWrites(predicate?: (key: string, value: Persisted) => boolean): boolean {
+  for (const [key, state] of records.entries()) {
+    if (state.error == null) continue;
+    if (predicate && !predicate(key, state.value)) continue;
+    return true;
+  }
+  return false;
+}
+export function reconcileClean<T extends Persisted>(kind: string, id: string, candidate: T): T | undefined {
+  const state = records.get(recordKey(kind, id));
+  if (!state) return undefined;
+  if (state.error != null) {
+    if (state.pending.every(job => job.supersede) && deltaEmpty(entityDelta(state.value, candidate))) {
+      state.pending = [];
+      state.error = null;
+      return renderSnapshot(state.value as T);
+    }
+    return undefined;
+  }
+  if (state.pending.length > 0) return undefined;
+  return deltaEmpty(entityDelta(state.value, candidate)) ? renderSnapshot(state.value as T) : undefined;
+}
+export async function deleteEntity(kind: string, id: string, remove: (expectedUpdatedAt: number) => Promise<void>): Promise<void> {
+  const key = recordKey(kind, id);
+  const state = records.get(key);
+  if (!state) throw new Error('Reload the workspace entity before deleting.');
+  await serializeState(state, async () => {
+    assertWorkspaceGeneration(state.generation);
+    let expectedUpdatedAt = token(state.value.updatedAt);
+    if (state.error != null) {
+      const fresh = await state.read();
+      assertWorkspaceGeneration(state.generation);
+      expectedUpdatedAt = token(fresh.updatedAt);
+      state.value = fresh;
+      rememberVersion(state, fresh);
+    }
+    await remove(expectedUpdatedAt);
+    assertWorkspaceGeneration(state.generation);
+    state.pending = [];
+    state.error = null;
+    records.delete(key);
+    dirtyDrafts.delete(key);
+  });
+}
+export function pruneEntities(predicate: (key: string, value: Persisted) => boolean): void {
+  for (const [key, state] of [...records.entries()]) {
+    if (!predicate(key, state.value)) continue;
+    state.pending = [];
+    state.error = null;
+    records.delete(key);
+    dirtyDrafts.delete(key);
+  }
 }
 export function acknowledged<T extends Persisted>(kind: string, id: string): T | undefined { return records.get(recordKey(kind, id))?.value as T | undefined; }
 export function acknowledgeSideEffect<T extends Persisted>(kind: string, value: T): void {
   const state = records.get(recordKey(kind, value.id));
   if (state) { token(value.updatedAt); state.value = value; rememberVersion(state, value); }
 }
+export function syncEntityMetadata<T extends Persisted>(
+  kind: string, id: string, patch: Partial<T> & { updatedAt: number }, expectedPreviousUpdatedAt?: number,
+): T | undefined {
+  const state = records.get(recordKey(kind, id));
+  if (!state) return undefined;
+  token(patch.updatedAt);
+  if (patch.updatedAt <= state.value.updatedAt) return state.value as T;
+  if (expectedPreviousUpdatedAt !== undefined && expectedPreviousUpdatedAt !== state.value.updatedAt) return undefined;
+  const next = { ...state.value, ...patch } as T;
+  rememberVersion(state, next);
+  if (!state.error) state.value = next;
+  return next;
+}
 export function versionedSource<T extends Persisted>(kind: string, value: T): T {
   const owner = (value as Snapshot)[ownerKey]; if (owner !== undefined) assertWorkspaceGeneration(owner);
   const source = sourceSnapshot(value); if (source !== value) return source;
   const state = records.get(recordKey(kind, value.id)); return (state?.history.get(value.updatedAt) ?? state?.value ?? value) as T;
 }
-export function queueWrite<T extends Persisted>(kind: string, id: string, signature: string, send: (current: T) => Promise<T>): Promise<T> {
+export function queueWrite<T extends Persisted>(
+  kind: string, id: string, signature: string, send: (current: T) => Promise<T>, options?: { supersede?: boolean; delta?: EntityDelta },
+): Promise<T> {
   const state = records.get(recordKey(kind, id));
   if (!state) return Promise.reject(new Error('Reload the workspace entity before saving.'));
-  if (state.error && state.pending.some(value => value.signature === signature)) return Promise.reject(state.error);
-  const job: PendingWrite = { signature, send: current => send(current as T) };
+  const supersede = options?.supersede === true;
+  if (state.error && state.pending.some(value => value.signature === signature)) {
+    if (supersede) state.pending = state.pending.filter(value => !value.supersede || value.signature === signature);
+    return Promise.reject(state.error);
+  }
+  const job: PendingWrite = { signature, supersede, delta: options?.delta, send: current => send(current as T) };
+  if (supersede && state.error) {
+    state.pending = state.pending.filter(value => !value.supersede);
+  }
   state.pending.push(job);
-  const pending = state.queue.then(async () => {
+  return serializeState(state, async () => {
     assertWorkspaceGeneration(state.generation);
     if (state.error) throw state.error;
     try {
@@ -100,8 +286,6 @@ export function queueWrite<T extends Persisted>(kind: string, id: string, signat
       return renderSnapshot(saved as T);
     } catch (error) { state.error = error; throw error; }
   });
-  state.queue = pending.then(() => undefined, () => undefined);
-  return pending;
 }
 export async function afterWrites<T>(kind: string, id: string, action: (current: Persisted) => Promise<T>): Promise<T> {
   const state = records.get(recordKey(kind, id));
@@ -109,31 +293,75 @@ export async function afterWrites<T>(kind: string, id: string, action: (current:
   await state.queue; assertWorkspaceGeneration(state.generation); if (state.error) throw state.error;
   const result = await action(state.value); assertWorkspaceGeneration(state.generation); return result;
 }
-export async function flushEntityWrites(): Promise<void> {
-  await Promise.all([...records.values()].map(value => value.queue));
-  const failed = [...records.values()].find(value => value.error);
-  if (failed) throw failed.error;
+export async function flushEntityWrites(predicate?: (key: string, value: Persisted) => boolean): Promise<void> {
+  const matching: [string, RecordState][] = [];
+  for (const [key, state] of records.entries()) {
+    if (!state.error && !state.pending.length) continue;
+    if (predicate && !predicate(key, state.value)) continue;
+    matching.push([key, state]);
+  }
+  if (!matching.length) return;
+  await Promise.all(matching.map(([, state]) => state.queue));
+  const failed = matching.find(([, state]) => state.error);
+  if (failed) throw failed[1].error;
 }
 /** Explicit user retry: read the new entity version, then replay only the retained field edits. */
-export async function retryEntityWrites(): Promise<void> {
-  const ordered = [...records.entries()].sort(([left], [right]) => Number(left.startsWith('database:')) - Number(right.startsWith('database:')));
+export async function retryEntityWrites(targetKeys?: string[]): Promise<void> {
+  const filter = targetKeys ? new Set(targetKeys) : null;
+  return retryEntityWritesFor(filter ? (key => filter.has(key)) : undefined);
+}
+export async function retryEntityWritesFor(predicate?: (key: string, value: Persisted) => boolean): Promise<void> {
+  const ordered = [...records.entries()]
+    .filter(([key, state]) => state.error != null && (!predicate || predicate(key, state.value)))
+    .sort(([left], [right]) => Number(left.startsWith('database:')) - Number(right.startsWith('database:')));
   for (const [, state] of ordered) {
-    await state.queue;
-    if (!state.error) continue;
-    assertWorkspaceGeneration(state.generation);
-    const fresh = await state.read(); assertWorkspaceGeneration(state.generation); token(fresh.updatedAt); state.value = fresh; state.error = null;
-    while (state.pending.length) {
-      const next = state.pending[0];
-      try { assertWorkspaceGeneration(state.generation); const saved = await next.send(state.value); assertWorkspaceGeneration(state.generation); token(saved.updatedAt); state.value = saved; rememberVersion(state, saved); state.pending.shift(); }
-      catch (error) { state.error = error; throw error; }
-    }
+    await serializeState(state, async () => {
+      if (!state.error) return;
+      assertWorkspaceGeneration(state.generation);
+      const fresh = await state.read(); assertWorkspaceGeneration(state.generation); token(fresh.updatedAt); state.value = fresh; rememberVersion(state, fresh); state.error = null;
+      let lastSupersede = -1;
+      for (let i = state.pending.length - 1; i >= 0; i -= 1) {
+        if (state.pending[i].supersede) { lastSupersede = i; break; }
+      }
+      if (lastSupersede > 0) {
+        state.pending = state.pending.filter((job, index) => !job.supersede || index === lastSupersede);
+      }
+      while (state.pending.length) {
+        const next = state.pending[0];
+        try { assertWorkspaceGeneration(state.generation); const saved = await next.send(state.value); assertWorkspaceGeneration(state.generation); token(saved.updatedAt); state.value = saved; rememberVersion(state, saved); state.pending.shift(); }
+        catch (error) { state.error = error; throw error; }
+      }
+    });
   }
 }
-export async function discardEntityWrites(): Promise<void> {
-  for (const state of records.values()) {
-    await state.queue;
-    if (!state.error) continue;
+export async function discardEntityWrite(kind: string, id: string): Promise<Persisted | undefined> {
+  const state = records.get(recordKey(kind, id));
+  if (!state) return undefined;
+  return serializeState(state, async () => {
     assertWorkspaceGeneration(state.generation);
-    const fresh = await state.read(); assertWorkspaceGeneration(state.generation); token(fresh.updatedAt); state.value = fresh; state.pending = []; state.error = null;
+    if (!state.error && !state.pending.length) return state.value;
+    const fresh = await state.read();
+    assertWorkspaceGeneration(state.generation);
+    token(fresh.updatedAt);
+    state.value = fresh;
+    rememberVersion(state, fresh);
+    state.pending = [];
+    state.error = null;
+    return fresh;
+  });
+}
+export async function discardEntityWrites(targetKeys?: string[]): Promise<void> {
+  const filter = targetKeys ? new Set(targetKeys) : null;
+  return discardEntityWritesFor(filter ? (key => filter.has(key)) : undefined);
+}
+export async function discardEntityWritesFor(predicate?: (key: string, value: Persisted) => boolean): Promise<void> {
+  for (const [key, state] of records.entries()) {
+    if (!state.error && !state.pending.length) continue;
+    if (predicate && !predicate(key, state.value)) continue;
+    await serializeState(state, async () => {
+      if (!state.error && !state.pending.length) return;
+      assertWorkspaceGeneration(state.generation);
+      const fresh = await state.read(); assertWorkspaceGeneration(state.generation); token(fresh.updatedAt); state.value = fresh; rememberVersion(state, fresh); state.pending = []; state.error = null;
+    });
   }
 }

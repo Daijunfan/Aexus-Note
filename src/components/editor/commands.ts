@@ -7,6 +7,20 @@ import { headingLevel, isList, makeParagraph, newId, number, record, text } from
 import { BREAK_HISTORY_META } from "./smartInput";
 import type { EditorCommandName, JsonRecord } from "./types";
 
+/** Shared menu-ID -> NoteEditor command mapping used by NoteEditor and shell windows. */
+export const NATIVE_EDITOR_MENU_COMMANDS: Readonly<Record<string, EditorCommandName>> = {
+  "edit.undo": "undo", "edit.redo": "redo", "edit.find": "find", "format.insertLink": "link", "file.attach": "attachment",
+  "format.indent": "indent", "format.outdent": "outdent",
+  "format.title": "title", "format.heading": "heading", "format.subheading": "subheading", "format.body": "body",
+  "format.monostyled": "monostyled", "format.quote": "quote", "format.bold": "bold", "format.italic": "italic", "format.underline": "underline",
+  "format.strikethrough": "strike", "format.inlineCode": "inlineCode", "format.checklist": "checklist", "format.bulletList": "bullet",
+  "format.dashedList": "dashed", "format.numberedList": "numbered", "format.table": "table", "format.sketch": "sketch",
+  "format.audio": "audio", "format.latex": "latex", "format.divider": "divider", "format.clearFormatting": "clearFormatting",
+  "format.increaseFontSize": "fontIncrease", "format.decreaseFontSize": "fontDecrease", "format.resetFontSize": "fontReset",
+  "format.checkAll": "checkAll", "format.uncheckAll": "uncheckAll", "format.deleteChecked": "deleteChecked",
+  "format.collapseAll": "collapseAll", "format.expandAll": "expandAll", "format.moveLineUp": "moveLineUp", "format.moveLineDown": "moveLineDown",
+};
+
 /** Only H2 (`heading`) and H3 (`subheading`) fold in Swift `91b9caf`; H1 (`title`) never folds. */
 export function headingFoldLevel(style: unknown): number {
   return style === "heading" ? 2 : style === "subheading" ? 3 : 0;
@@ -153,9 +167,27 @@ export function moveParagraphs(editor: Editor, direction: -1 | 1): boolean {
   return true;
 }
 
-export function setRunStyle(editor: Editor, patch: JsonRecord, shouldFocus = true): boolean {
+export const COLOR_PREVIEW_META = "aexusColorPreview";
+
+export function setRunStyle(
+  editor: Editor,
+  patch: JsonRecord,
+  shouldFocus = true,
+  preview = false,
+  range?: { from: number; to: number },
+): boolean {
   if (!editor.isEditable) return false;
   const chain = editor.chain();
+  if (range) {
+    const max = editor.state.doc.content.size;
+    const from = Math.min(range.from, max);
+    const to = Math.min(range.to, max);
+    chain.command(({ tr }) => {
+      tr.setSelection(TextSelection.between(tr.doc.resolve(from), tr.doc.resolve(to)));
+      return true;
+    });
+  }
+  if (preview) chain.command(({ tr }) => { tr.setMeta(COLOR_PREVIEW_META, true); return true; });
   return (shouldFocus ? chain.focus() : chain).setMark("aexusStyle", patch).run();
 }
 
@@ -243,6 +275,7 @@ export function runEditorCommand(editor: Editor, command: EditorCommandName, val
       return updateParagraphs(editor, () => ({ alignment: command === "alignLeft" ? "leading" : command === "alignCenter" ? "center" : "trailing" }));
     case "highlight": return setRunStyle(editor, resolveNoteHighlightPatch(typeof value === "string" ? value : null));
     case "textColor": return setRunStyle(editor, { textColorHex: typeof value === "string" ? value : null });
+    case "textColorPreview": return setRunStyle(editor, { textColorHex: typeof value === "string" ? value : null }, false, true);
     case "fontIncrease": case "fontDecrease": case "fontReset":
       return adjustEditorFontSize(editor, command === "fontIncrease" ? 1 : command === "fontDecrease" ? -1 : 0, defaultFontSize);
     case "clearFormatting": {

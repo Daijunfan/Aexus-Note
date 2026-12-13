@@ -53,7 +53,7 @@ export function ConfirmDialog({ title, description, confirmLabel, destructive = 
     setBusy(true); setError('');
     try { await onConfirm(); onClose(); } catch (failure) { busyAction.current = false; setError(message(failure)); setBusy(false); }
   };
-  return <Dialog title={title} onClose={onClose} busy={busy} footer={<><button type="button" className="ax-button" data-autofocus={destructive ? undefined : 'true'} disabled={busy} onClick={onClose}>{t('取消', 'Cancel')}</button><button type="button" data-autofocus={destructive ? 'true' : undefined} className={`ax-button ${destructive ? 'ax-danger' : 'ax-primary'}`} disabled={busy} onClick={() => void confirm()}>{busy ? t('处理中…', 'Working…') : confirmLabel ?? t('确定', 'Confirm')}</button></>}>
+  return <Dialog title={title} onClose={onClose} busy={busy} footer={<><button type="button" className="ax-button" data-autofocus={destructive ? 'true' : undefined} disabled={busy} onClick={onClose}>{t('取消', 'Cancel')}</button><button type="button" data-autofocus={destructive ? undefined : 'true'} className={`ax-button ${destructive ? 'ax-danger' : 'ax-primary'}`} disabled={busy} onClick={() => void confirm()}>{busy ? t('处理中…', 'Working…') : confirmLabel ?? t('确定', 'Confirm')}</button></>}>
     <p className="ax-dialog-description">{description}</p>{error && <p className="ax-inline-error" role="alert">{error}</p>}
   </Dialog>;
 }

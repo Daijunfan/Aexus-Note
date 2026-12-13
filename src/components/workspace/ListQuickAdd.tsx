@@ -71,7 +71,10 @@ export function ListQuickAdd({ props, onCreated, onFocusFirst }: {
       <input ref={input} value={title} onChange={event => setTitle(event.target.value)} readOnly={busy}
         placeholder={t('在「' + database.title + '」中新建项目…', 'New Item in ' + database.title + '…')}
         aria-label={t('新建项目', 'New item')} onKeyDown={event => {
-          if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+          if (event.nativeEvent.isComposing || event.keyCode === 229) {
+            if (event.key === 'Enter') event.preventDefault();
+            return;
+          }
           if (event.key === 'Escape') {
             event.preventDefault(); event.stopPropagation(); if (title) setTitle(''); else input.current?.blur();
           } else if (!compact && !title && event.key === 'ArrowDown') { event.preventDefault(); onFocusFirst(); }

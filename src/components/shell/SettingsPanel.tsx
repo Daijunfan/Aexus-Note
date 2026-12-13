@@ -97,10 +97,11 @@ export function SettingsPanel({ standalone = false, authentication, value, error
       if (standalone ? dialogs.length > 0 : !dialogs.at(-1)?.classList.contains('ax-settings-dialog')) return false;
       if (!Number.isInteger(index) || index < 0 || index > 3) return false;
       setTab(index);
+      requestAnimationFrame(() => document.getElementById(panelId + '-tab-' + index)?.focus({ preventScroll: true }));
       return true;
     };
     const key = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.isComposing || event.altKey || event.shiftKey || !primaryKey(event)) return;
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.altKey || event.shiftKey || !primaryKey(event)) return;
       if (select(Number(event.key) - 1)) event.preventDefault();
     };
     window.addEventListener('keydown', key);
@@ -110,7 +111,7 @@ export function SettingsPanel({ standalone = false, authentication, value, error
       window.removeEventListener('keydown', key);
       void unlisten?.then(release => release(), () => undefined);
     };
-  }, [standalone]);
+  }, [standalone, panelId]);
   const change = (patch: Record<string, unknown>) => {
     setActionError('');
     void onChange(patch).catch((failure: unknown) => setActionError(message(failure)));

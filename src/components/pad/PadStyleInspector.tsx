@@ -172,10 +172,10 @@ export function PadStyleInspector({
           <FileText size={12} aria-hidden="true"/><strong title={noteTitle}>{noteTitle}</strong>
           <button type="button" disabled={disabled} onClick={() => dismissAfter(onOpenNote)}>{t('打开笔记', 'Open')}</button>
         </div>
-        {!detached && <div className="pad-style-note-actions">
+        <div className="pad-style-note-actions">
           <button type="button" className="pad-style-action" disabled={disabled} onClick={() => dismissAfter(onProjectNote)}><Sigma size={11} aria-hidden="true"/><span>{t('投射公式/摘要', 'Project Spec')}</span></button>
-          {selection.cellId && <button type="button" className="pad-style-action" disabled={disabled} onClick={() => dismissAfter(onExpandOutline)}><GitBranch size={11} aria-hidden="true"/><span>{t('展开大纲子节点', 'Expand Outline')}</span></button>}
-        </div>}
+          {!detached && selection.cellId && <button type="button" className="pad-style-action" disabled={disabled} onClick={() => dismissAfter(onExpandOutline)}><GitBranch size={11} aria-hidden="true"/><span>{t('展开大纲子节点', 'Expand Outline')}</span></button>}
+        </div>
       </> : <div className="pad-style-note-actions is-unbound">
         <button type="button" className="pad-style-action" disabled={disabled} onClick={() => dismissAfter(onNewNote)}><CopyPlus size={11} aria-hidden="true"/><span>{t('新建到 Notes', 'New in Notes')}</span></button>
         <button type="button" className="pad-style-action" disabled={disabled} onClick={() => dismissAfter(onBindNote)}><Link2 size={11} aria-hidden="true"/><span>{t('绑定已有笔记…', 'Bind Note…')}</span></button>

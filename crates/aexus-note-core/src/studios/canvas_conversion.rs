@@ -78,13 +78,15 @@ fn delete(conn:&Connection,p:&Value)->Result<Value>{
             .collect::<std::result::Result<Vec<_>,_>>()?;
         let mut owners=HashMap::new();
         for(diagram_id,xml)in other{
-            let inspection=super::canvas_bindings::inspect(&xml)?;
+            let Ok(inspection)=super::canvas_bindings::inspect(&xml) else { continue; };
             for binding in inspection["bindings"].as_array().into_iter().flatten(){
-                if let Some(note_id)=binding["noteId"].as_str(){owners.entry(note_id.to_owned()).or_insert_with(||diagram_id.clone());}
+                if let Some(note_id)=binding["noteId"].as_str(){
+                    owners.entry(note_id.to_ascii_uppercase()).or_insert_with(||diagram_id.clone());
+                }
             }
         }
         for note_id in owned{
-            if let Some(owner)=owners.get(&note_id){
+            if let Some(owner)=owners.get(&note_id.to_ascii_uppercase()){
                 let old=super::detached::get(conn,false,&note_id)?;
                 let updated=util::next_timestamp(old["updatedAt"].as_f64().unwrap_or(0.0))?;
                 conn.execute("UPDATE drawio_detached_notes SET diagram_id=?1,updated_at=?2 WHERE id=?3",params![owner,updated,note_id])?;

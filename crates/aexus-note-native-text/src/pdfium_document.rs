@@ -119,24 +119,34 @@ impl TextPage<'_> {
         let mut output = String::new();
         let mut index = 0;
         while index < count {
-            let first = self.unicode(index)?;
+            let Some(first) = self.unicode(index)? else {
+                index += 1;
+                continue;
+            };
             let scalar = if (0xd800..=0xdbff).contains(&first) {
                 // Windows PDFium uses 16-bit wchar_t internally. A supplementary
                 // mapping may occupy two adjacent indexes despite the u32 API.
                 if index + 1 >= count {
-                    return Err("The PDF ends with an unpaired Unicode high surrogate.".into());
+                    index += 1;
+                    continue;
                 }
-                let second = self.unicode(index + 1)?;
+                let Some(second) = self.unicode(index + 1)? else {
+                    index += 2;
+                    continue;
+                };
                 if !(0xdc00..=0xdfff).contains(&second) {
-                    return Err("The PDF contains an unpaired Unicode high surrogate.".into());
+                    index += 1;
+                    continue;
                 }
                 index += 1;
                 0x10000 + ((first - 0xd800) << 10) + (second - 0xdc00)
             } else {
                 first
             };
-            let character = char::from_u32(scalar)
-                .ok_or_else(|| "The PDF contains an invalid Unicode scalar or lone low surrogate.".to_owned())?;
+            let Some(character) = char::from_u32(scalar) else {
+                index += 1;
+                continue;
+            };
             output.try_reserve(character.len_utf8())
                 .map_err(|_| "Cannot allocate the PDF's decoded text.".to_owned())?;
             output.push(character);
@@ -145,20 +155,20 @@ impl TextPage<'_> {
         Ok(output)
     }
 
-    fn unicode(&self, index: i32) -> Result<u32, String> {
+    fn unicode(&self, index: i32) -> Result<Option<u32>, String> {
         let api = self.page.document.api;
         // SAFETY: text() checks every index against FPDFText_CountChars. Both
         // calls are serialized with every other PDFium operation in the process.
         match unsafe { (api.has_unicode_map_error)(self.raw.as_ptr(), index) } {
             0 => {}
-            1 => return Err(format!("Character {} has an invalid Unicode mapping; partial text was not indexed.", index + 1)),
+            1 => return Ok(None),
             _ => return Err(format!("The native engine could not inspect Unicode mapping at character {}.", index + 1)),
         }
         let value = unsafe { (api.get_unicode)(self.raw.as_ptr(), index) };
         if value == 0 {
-            return Err(format!("Character {} has no usable Unicode mapping; partial text was not indexed.", index + 1));
+            return Ok(None);
         }
-        Ok(value)
+        Ok(Some(value))
     }
 }
 

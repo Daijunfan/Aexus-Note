@@ -4,7 +4,7 @@ import { UniversalColorSwatchButton } from '../common/UniversalColorPicker';
 import type { DatabaseConfig, FormulaSpec, PropertySchema, PropertyType, RowTemplate, WorkspaceDatabase } from './domain';
 import { newId, swatches } from './domain';
 import { workspaceApi } from './api';
-import { fieldOptions, priorityName } from './query';
+import { fieldOptions, priorityName, stageName } from './query';
 import { IconButton, Modal, Select, t } from './ui';
 import { summaryName, summaryOptions } from './summaries';
 import { PropertyEditor } from './ItemDetail';
@@ -12,7 +12,7 @@ import { PropertyEditor } from './ItemDetail';
 type SchemaTab = 'properties' | 'formulas' | 'relations' | 'rollups' | 'templates';
 export function SchemaDialog({ database, config, initialTab, onClose, onDatabase, onError }: {
   database: WorkspaceDatabase; config: DatabaseConfig; initialTab: SchemaTab; onClose: () => void;
-  onDatabase: (database: WorkspaceDatabase) => Promise<void>; onConfig: (config: DatabaseConfig) => Promise<void>;
+  onDatabase: (database: WorkspaceDatabase) => Promise<void>;
   onError: (error: unknown) => void;
 }) {
   const [tab, setTab] = useState(initialTab);
@@ -124,16 +124,38 @@ function TemplateEditor({ template, database, isDefault, onDefault, onChange, on
   template: RowTemplate; database: WorkspaceDatabase; isDefault: boolean; onDefault: () => void;
   onChange: (template: RowTemplate) => void; onDelete: () => void;
 }) {
+  const [tagsDraft, setTagsDraft] = useState(() => template.defaultTags.join(', '));
+  const [tagsFocused, setTagsFocused] = useState(false);
+  const serializedTags = template.defaultTags.join(', ');
+  useEffect(() => { if (!tagsFocused) setTagsDraft(serializedTags); }, [serializedTags, tagsFocused]);
+  const [subtasksDraft, setSubtasksDraft] = useState(() => template.defaultSubtasks.join('\n'));
+  const [subtasksFocused, setSubtasksFocused] = useState(false);
+  const serializedSubtasks = template.defaultSubtasks.join('\n');
+  useEffect(() => { if (!subtasksFocused) setSubtasksDraft(serializedSubtasks); }, [serializedSubtasks, subtasksFocused]);
   return <section className="ax-schema-card"><div className="ax-control-line"><input value={template.name} aria-label={t('模板名称', 'Template name')}
     onChange={event => onChange({ ...template, name: event.target.value })} /><IconButton icon={Trash2} label={t('删除模板', 'Delete template')} onClick={onDelete} /></div>
     <label className="ax-field">{t('记录标题', 'Record title')}<input value={template.defaultTitle} onChange={event => onChange({ ...template, defaultTitle: event.target.value })} /></label>
     <label className="ax-field">{t('备注', 'Notes')}<textarea value={template.defaultNotes} onChange={event => onChange({ ...template, defaultNotes: event.target.value })} /></label>
-    <div className="ax-control-line"><Select value={template.defaultColumnId ?? ''} options={[{ value: '', label: t('默认阶段', 'Default Stage') }, ...database.columns.map(column => ({ value: column.id, label: column.name }))]}
+    <div className="ax-control-line"><Select value={template.defaultColumnId ?? ''} options={[{ value: '', label: t('默认阶段', 'Default Stage') }, ...database.columns.map(column => ({ value: column.id, label: stageName(column.name) }))]}
       onChange={value => onChange({ ...template, defaultColumnId: value || null })} />
       <Select value={String(template.defaultPriority)} options={[0, 1, 2, 3].map(value => ({ value: String(value), label: priorityName(value) }))}
         onChange={value => onChange({ ...template, defaultPriority: Number(value) })} /></div>
-    <label className="ax-field">{t('标签（逗号分隔）', 'Tags (comma separated)')}<input value={template.defaultTags.join(', ')} onChange={event => onChange({ ...template, defaultTags: event.target.value.split(',').map(value => value.trim()).filter(Boolean) })} /></label>
-    <label className="ax-field">{t('子任务（每行一项）', 'Subtasks (one per line)')}<textarea value={template.defaultSubtasks.join('\n')} onChange={event => onChange({ ...template, defaultSubtasks: event.target.value.split('\n') })} /></label>
+    <label className="ax-field">{t('标签（逗号分隔）', 'Tags (comma separated)')}<input value={tagsDraft}
+      onFocus={() => setTagsFocused(true)}
+      onBlur={() => { setTagsFocused(false); setTagsDraft(template.defaultTags.join(', ')); }}
+      onChange={event => {
+        const raw = event.target.value;
+        setTagsDraft(raw);
+        onChange({ ...template, defaultTags: raw.split(/[,，]/).map(value => value.trim()).filter(Boolean) });
+      }} /></label>
+    <label className="ax-field">{t('子任务（每行一项）', 'Subtasks (one per line)')}<textarea value={subtasksDraft}
+      onFocus={() => setSubtasksFocused(true)}
+      onBlur={() => { setSubtasksFocused(false); setSubtasksDraft(template.defaultSubtasks.join('\n')); }}
+      onChange={event => {
+        const raw = event.target.value;
+        setSubtasksDraft(raw);
+        onChange({ ...template, defaultSubtasks: raw.split('\n').map(value => value.trim()).filter(Boolean) });
+      }} /></label>
     <div className="ax-control-line"><label className="ax-field">{t('截止日期偏移天数', 'Due after days')}<input type="number" value={template.dueDateOffsetDays ?? ''}
       onChange={event => onChange({ ...template, dueDateOffsetDays: event.target.value === '' ? null : Number(event.target.value) })} /></label>
       <label className="ax-field">{t('计划天数', 'Duration days')}<input type="number" min={1} value={template.defaultDurationDays ?? ''}

@@ -102,7 +102,7 @@
   gap: 5.5px;
   flex-wrap: nowrap;
 }
-.ax-color-dot {
+.ax-color-strip .ax-color-dot {
   position: relative;
   width: 17px;
   height: 17px;
@@ -113,26 +113,26 @@
   cursor: pointer;
   transition: transform 110ms ease;
 }
-:root[data-resolved-theme="dark"] .ax-color-dot {
+:root[data-resolved-theme="dark"] .ax-color-strip .ax-color-dot {
   border-color: rgb(255 255 255 / 26%);
 }
-.ax-color-dot:hover {
+.ax-color-strip .ax-color-dot:hover {
   transform: scale(1.16);
   z-index: 2;
 }
-.ax-color-dot.is-active {
+.ax-color-strip .ax-color-dot.is-active {
   border: 2px solid var(--workspace-accent, #007aff);
   box-shadow: inset 0 0 0 1.4px rgb(255 255 255 / 92%);
 }
-.ax-color-dot.is-reset {
+.ax-color-strip .ax-color-dot.is-reset {
   background: rgb(0 0 0 / 5%);
   border-color: rgb(0 0 0 / 22%);
 }
-:root[data-resolved-theme="dark"] .ax-color-dot.is-reset {
+:root[data-resolved-theme="dark"] .ax-color-strip .ax-color-dot.is-reset {
   background: rgb(255 255 255 / 10%);
   border-color: rgb(255 255 255 / 28%);
 }
-.ax-color-dot.is-reset::after {
+.ax-color-strip .ax-color-dot.is-reset::after {
   content: "";
   position: absolute;
   left: 50%;
@@ -143,10 +143,10 @@
   background: rgb(239 68 68 / 88%);
   transform: translate(-50%, -50%) rotate(-45deg);
 }
-.ax-color-dot.is-reset.is-active {
+.ax-color-strip .ax-color-dot.is-reset.is-active {
   box-shadow: none;
 }
-.ax-color-dot.is-pinned::before {
+.ax-color-strip .ax-color-dot.is-pinned::before {
   content: "";
   position: absolute;
   top: -2px;
@@ -157,14 +157,14 @@
   background: #ff9500;
   border: 1.1px solid var(--workspace-card, #ffffff);
 }
-:root[data-resolved-theme="dark"] .ax-color-dot.is-pinned::before {
+:root[data-resolved-theme="dark"] .ax-color-strip .ax-color-dot.is-pinned::before {
   border-color: #1c1c1e;
 }
-.ax-color-dot.is-dragging {
+.ax-color-strip .ax-color-dot.is-dragging {
   opacity: 0.3;
   transform: scale(0.86);
 }
-.ax-color-dot.has-drop-before::after {
+.ax-color-strip .ax-color-dot.has-drop-before::after {
   content: "";
   position: absolute;
   left: -4px;
@@ -174,14 +174,14 @@
   border-radius: 1px;
   background: var(--workspace-accent, #007aff);
 }
-.ax-color-dot.is-rainbow {
+.ax-color-strip .ax-color-dot.is-rainbow {
   background: conic-gradient(from 0deg, #ff3b30, #ffcc00, #34c759, #00c7be, #007aff, #af52de, #ff2d55, #ff3b30);
   border-color: rgb(0 0 0 / 18%);
 }
-:root[data-resolved-theme="dark"] .ax-color-dot.is-rainbow {
+:root[data-resolved-theme="dark"] .ax-color-strip .ax-color-dot.is-rainbow {
   border-color: rgb(255 255 255 / 35%);
 }
-.ax-color-dot.is-rainbow::after {
+.ax-color-strip .ax-color-dot.is-rainbow::after {
   content: "";
   position: absolute;
   inset: 5px;
@@ -261,7 +261,7 @@
 /* 4. Custom Universal Color Picker Popover */
 .ax-color-picker-popover {
   position: fixed;
-  z-index: 1280;
+  z-index: 1600;
   width: 232px;
   padding: 10px;
   border-radius: 11px;
@@ -504,7 +504,7 @@
 .ax-date-popover,
 .ax-time-popover {
   position: fixed;
-  z-index: 1290;
+  z-index: 1600;
   padding: 10px;
   border-radius: 10px;
   border: 0.85px solid var(--workspace-border, var(--divider, rgb(0 0 0 / 12%)));
@@ -656,12 +656,6 @@
 .ax-time-stepper button:hover {
   background: var(--hover-bg, rgb(0 0 0 / 8%));
   color: var(--text, #1d1d1f);
-}
-.ax-time-stepper strong {
-  min-width: 22px;
-  text-align: center;
-  font-size: 12.5px;
-  font-variant-numeric: tabular-nums;
 }
 .ax-time-colon {
   font-weight: 700;

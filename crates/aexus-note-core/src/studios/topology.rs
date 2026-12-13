@@ -114,6 +114,28 @@ fn delete(conn:&Connection,p:&Value)->Result<Value>{
 pub(super) fn execute(conn:&Connection,operation:&str,p:&Value)->Result<Value>{
     match operation{
         "topology.get"=>get(conn,util::required_str(p,"id")?),
+        "topology.findByNote"=>{
+            let note_id = util::required_str(p, "noteId")?;
+            let mut statement = conn.prepare_cached(
+                &format!("SELECT {COLUMNS} FROM topology_maps WHERE instr(upper(nodes_json), upper(?1))>0 ORDER BY sort_order ASC, updated_at DESC")
+            )?;
+            let maps = statement.query_map([note_id], row)?.collect::<std::result::Result<Vec<_>, _>>()?;
+            drop(statement);
+            for mut map in maps {
+                let matched = map["nodes"].as_array().into_iter().flatten().any(|node| {
+                    let binding = &node["noteBinding"];
+                    (binding["kind"].as_str() == Some("linkedNote")
+                        && binding["noteId"].as_str().is_some_and(|v| v.eq_ignore_ascii_case(note_id)))
+                    || (binding["kind"].as_str() == Some("detachedMapNote")
+                        && binding["mapNoteId"].as_str().is_some_and(|v| v.eq_ignore_ascii_case(note_id)))
+                });
+                if matched {
+                    super::privacy::protect_topology_nodes(conn, &mut map["nodes"])?;
+                    return Ok(map);
+                }
+            }
+            Ok(Value::Null)
+        }
         "topology.list"=>{
             let mut statement=conn.prepare_cached("SELECT id,title,folder_id,sort_order,created_at,updated_at,
                 json_array_length(nodes_json),json_array_length(edges_json) FROM topology_maps

@@ -1,5 +1,6 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
+import { registerWorkspaceFlush } from '../../store';
 import { Extension } from '@tiptap/core';
 import { Plugin, TextSelection } from '@tiptap/pm/state';
 import { Fragment, Slice } from '@tiptap/pm/model';
@@ -11,6 +12,7 @@ import { Color, FontSize, TextStyle } from '@tiptap/extension-text-style';
 import Highlight from '@tiptap/extension-highlight';
 import Placeholder from '@tiptap/extension-placeholder';
 import { Bold, Clipboard, Code, Copy, Highlighter, Italic, Link2, Scissors, Strikethrough, Underline } from 'lucide-react';
+import { canonicalEditorTextColor, EDITOR_TEXT_COLORS } from '../../styles/colors';
 import { InlineFormatColorMenu, SmartColorStrip } from '../common/InlineFormatColorMenu';
 import type { ContextMenuEntry, InlineFormatAction } from '../common/InlineFormatColorMenu';
 import { isMac, modifierLabel } from '../common/models';
@@ -20,9 +22,44 @@ import { UniversalColorPicker } from '../common/UniversalColorPicker';
 import type { BlockType, PageBlock, TextRun } from './domain';
 import { newId, object } from './domain';
 import { blockRuns } from './blockTreeModel';
+import { readClipboardText, writeClipboardText } from '../common/clipboard';
 import { IconButton, Popover, t } from './ui';
 
 const highlightColors: Record<string, string> = { purple: '#EBD9FA', pink: '#FFD6E0', orange: '#FFE5C2', mint: '#CCF5F2', blue: '#D1E7FF' };
+const PRESET_COLOR_VARS = new Map<string, string>(
+  EDITOR_TEXT_COLORS.filter(preset => preset.lightHex).flatMap(preset => [
+    [preset.lightHex!.toUpperCase(), `var(--ax-editor-color-${preset.id}, ${preset.lightHex})`] as [string, string],
+    ...(preset.darkHex ? [[preset.darkHex.toUpperCase(), `var(--ax-editor-color-${preset.id}, ${preset.lightHex})`] as [string, string]] : []),
+  ]),
+);
+const AdaptiveColor = Color.extend({
+  addGlobalAttributes() {
+    return [{
+      types: this.options.types,
+      attributes: {
+        color: {
+          default: null,
+          parseHTML: element => element.getAttribute('data-color') || element.style.color?.replace(/['"]+/g, '') || null,
+          renderHTML: attributes => {
+            if (!attributes.color) return {};
+            const raw = String(attributes.color);
+            const canonical = canonicalEditorTextColor(raw) ?? raw;
+            const cssColor = PRESET_COLOR_VARS.get(canonical.toUpperCase()) ?? raw;
+            return { 'data-color': canonical, style: `color: ${cssColor}` };
+          },
+        },
+      },
+    }];
+  },
+});
+const AdaptiveHighlight = Highlight.extend({
+  renderHTML({ HTMLAttributes }) {
+    const color = typeof HTMLAttributes['data-color'] === 'string' ? HTMLAttributes['data-color'] : undefined;
+    const attrs = { ...this.options.HTMLAttributes, ...HTMLAttributes };
+    if (color) attrs.style = `--mark-bg:${color}`;
+    return ['mark', attrs, 0];
+  },
+});
 const RunMetadata = Mark.create({
   name: 'aexusRun',
   inclusive: true,
@@ -168,8 +205,9 @@ function placeholderForBlockType(type: BlockType): string {
   }
 }
 
-export function RichBlockInput({ block, focused, focusTarget, readOnly = false, onChange, onSelectionChange, onEnter, onBoundary, onIndent, onFocus, onOpenNote, onSlashKey, onMarkdownConvert }: {
+export function RichBlockInput({ block, focused, focusTarget, readOnly = false, beforeFlush, onChange, onSelectionChange, onEnter, onBoundary, onIndent, onFocus, onOpenNote, onSlashKey, onMarkdownConvert }: {
   block: PageBlock; focused?: boolean; focusTarget?: BlockFocusTarget; readOnly?: boolean;
+  beforeFlush?: Set<() => void>;
   onChange: (text: string, runs: TextRun[], beforeSelection: BlockTextSelection, textGroup: symbol) => void;
   onSelectionChange?: (selection: BlockTextSelection) => void;
   onEnter: (selection: BlockTextSelection) => void;
@@ -185,6 +223,44 @@ export function RichBlockInput({ block, focused, focusTarget, readOnly = false, 
   const typing = useRef<{ group: symbol; kind: string; caret: number } | null>(null);
   const appliedFocusSeq = useRef(-1);
   const convertingRef = useRef(false);
+  const composingRef = useRef(false);
+  const compositionTimer = useRef<number | null>(null);
+  const pendingCompositionView = useRef<import('@tiptap/pm/view').EditorView | null>(null);
+  const commitComposedView = (view: import('@tiptap/pm/view').EditorView) => {
+    if (view.isDestroyed || convertingRef.current || latest.current.readOnly) return;
+    const runs = documentRuns(view.state.doc.toJSON());
+    const plain = runs.map(run => run.text).join('');
+    const sig = JSON.stringify([plain, runs]);
+    if (sig === lastExternalSig.current) return;
+    lastExternalSig.current = sig;
+    const before = preDocSelection.current;
+    const after = {
+      from: docOffset(view.state.doc, view.state.selection.from),
+      to: docOffset(view.state.doc, view.state.selection.to),
+    };
+    latest.current.onChange(plain, runs, before, Symbol());
+    latest.current.onSelectionChange?.(after);
+  };
+  const flushComposing = useCallback(() => {
+    if (compositionTimer.current === null && !composingRef.current) return;
+    if (compositionTimer.current !== null) {
+      window.clearTimeout(compositionTimer.current);
+      compositionTimer.current = null;
+    }
+    const view = pendingCompositionView.current;
+    pendingCompositionView.current = null;
+    composingRef.current = false;
+    if (view) commitComposedView(view);
+  }, []);
+  useEffect(() => {
+    const unregister = registerWorkspaceFlush(flushComposing, { priority: -5 });
+    beforeFlush?.add(flushComposing);
+    return () => {
+      unregister();
+      beforeFlush?.delete(flushComposing);
+      flushComposing();
+    };
+  }, [beforeFlush, flushComposing]);
   const [selection, setSelection] = useState(false), [linkOpen, setLinkOpen] = useState(false), [linkDraft, setLinkDraft] = useState(''), [formatOpen, setFormatOpen] = useState(false), [textColorOpen, setTextColorOpen] = useState(false);
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number } | null>(null);
   const [, bumpToolbar] = useState(0);
@@ -223,7 +299,7 @@ export function RichBlockInput({ block, focused, focusTarget, readOnly = false, 
       StarterKit.configure({ heading: false, bulletList: false, orderedList: false, listItem: false, listKeymap: false,
         undoRedo: false, blockquote: false, codeBlock: false, horizontalRule: false, trailingNode: false,
         link: { openOnClick: false, protocols: ['aexus-note'] } }),
-      RunMetadata, TextStyle, Color, FontSize, Highlight.configure({ multicolor: true }),
+      RunMetadata, TextStyle, AdaptiveColor, FontSize, AdaptiveHighlight.configure({ multicolor: true }),
       Placeholder.configure({ placeholder: () => latest.current.readOnly ? '' : placeholderForBlockType(latest.current.block.type) }),
       Extension.create({
         name: 'aexusBlockPreSelection',
@@ -235,7 +311,7 @@ export function RichBlockInput({ block, focused, focusTarget, readOnly = false, 
                 return null;
               },
               apply: (tr, _prev, oldState) => {
-                if (tr.docChanged && !tr.getMeta('appendedTransaction')) {
+                if (tr.docChanged && !tr.getMeta('appendedTransaction') && !composingRef.current) {
                   preDocSelection.current = { from: docOffset(oldState.doc, oldState.selection.from), to: docOffset(oldState.doc, oldState.selection.to) };
                 }
                 return null;
@@ -290,15 +366,37 @@ export function RichBlockInput({ block, focused, focusTarget, readOnly = false, 
         return false;
       },
       handleDOMEvents: {
-        compositionend: () => {
-          queueMicrotask(() => {
-            if (!editor || editor.isDestroyed || latest.current.readOnly) return;
-            const runs = documentRuns(editor.getJSON());
-            const plain = runs.map(run => run.text).join('');
-            lastExternalSig.current = JSON.stringify([plain, runs]);
-            typing.current = null;
-            latest.current.onChange(plain, runs, preDocSelection.current, Symbol());
-          });
+        compositionstart: view => {
+          composingRef.current = true;
+          pendingCompositionView.current = view;
+          if (compositionTimer.current !== null) { window.clearTimeout(compositionTimer.current); compositionTimer.current = null; }
+          preDocSelection.current = {
+            from: docOffset(view.state.doc, view.state.selection.from),
+            to: docOffset(view.state.doc, view.state.selection.to),
+          };
+          return false;
+        },
+        compositionend: view => {
+          typing.current = null;
+          pendingCompositionView.current = view;
+          if (compositionTimer.current !== null) { window.clearTimeout(compositionTimer.current); compositionTimer.current = null; }
+          const flushComposed = () => {
+            compositionTimer.current = null;
+            if (view.isDestroyed || convertingRef.current || latest.current.readOnly) {
+              composingRef.current = false;
+              pendingCompositionView.current = null;
+              return;
+            }
+            // ProseMirror keeps view.composing true briefly across Safari/WKWebView's grace period.
+            if (view.composing) {
+              compositionTimer.current = window.setTimeout(flushComposed, 25);
+              return;
+            }
+            composingRef.current = false;
+            pendingCompositionView.current = null;
+            commitComposedView(view);
+          };
+          queueMicrotask(flushComposed);
           return false;
         },
       },
@@ -327,7 +425,9 @@ export function RichBlockInput({ block, focused, focusTarget, readOnly = false, 
         latest.current.onMarkdownConvert({ type: 'divider' }, '', [], beforeSelection);
         return;
       }
-      lastExternalSig.current = JSON.stringify([plain, runs]);
+      const sig = JSON.stringify([plain, runs]);
+      if (sig === lastExternalSig.current) return;
+      lastExternalSig.current = sig;
       // Only adjacent typing or consecutive deletions share one page undo step.
       // A replacement starts a new typing group. Pastes and formatting stand alone.
       const before = preDocSelection.current;
@@ -447,8 +547,8 @@ export function RichBlockInput({ block, focused, focusTarget, readOnly = false, 
   const mod = modifierLabel();
   const hasSelection = !!editor && !editor.state.selection.empty;
   const pastePlain = () => {
-    if (!editor || editor.isDestroyed || readOnly || !navigator.clipboard?.readText) return;
-    void navigator.clipboard.readText().then(raw => {
+    if (!editor || editor.isDestroyed || readOnly) return;
+    void readClipboardText().then(raw => {
       if (!raw || editor.isDestroyed || readOnly) return;
       const lines = raw.replace(/\r\n?/g, '\n').split('\n');
       const { schema } = editor.state;
@@ -468,16 +568,15 @@ export function RichBlockInput({ block, focused, focusTarget, readOnly = false, 
     const { from, to } = editor.state.selection;
     const plain = editor.state.doc.textBetween(from, to, '\n', '\n');
     if (document.execCommand?.('cut')) return;
-    if (!navigator.clipboard?.writeText) return;
     const docAtCopy = editor.state.doc;
-    void navigator.clipboard.writeText(plain).then(() => {
+    void writeClipboardText(plain).then(() => {
       if (editor.isDestroyed || readOnly || editor.state.doc !== docAtCopy) return;
       editor.view.dispatch(editor.state.tr.delete(from, to).setMeta('uiEvent', 'cut').scrollIntoView());
     }).catch(() => undefined);
   };
   const ctxItems: ContextMenuEntry[] = editor ? [
     { id: 'cut', label: t('剪切', 'Cut'), icon: <Scissors size={13} />, shortcut: `${mod}X`, disabled: !hasSelection, onSelect: cutSelection },
-    { id: 'copy', label: t('拷贝', 'Copy'), icon: <Copy size={13} />, shortcut: `${mod}C`, disabled: !hasSelection, onSelect: () => { if (!document.execCommand?.('copy') && navigator.clipboard?.writeText) void navigator.clipboard.writeText(editor.state.doc.textBetween(editor.state.selection.from, editor.state.selection.to, '\n')).catch(() => undefined); } },
+    { id: 'copy', label: t('拷贝', 'Copy'), icon: <Copy size={13} />, shortcut: `${mod}C`, disabled: !hasSelection, onSelect: () => { if (!document.execCommand?.('copy')) void writeClipboardText(editor.state.doc.textBetween(editor.state.selection.from, editor.state.selection.to, '\n')).catch(() => undefined); } },
     { id: 'paste', label: t('粘贴', 'Paste'), icon: <Clipboard size={13} />, shortcut: `${mod}V`, onSelect: () => { if (!document.execCommand?.('paste')) pastePlain(); } },
     { id: 'paste-plain', label: t('粘贴并匹配样式', 'Paste and Match Style'), shortcut: isMac() ? '⇧⌥⌘V' : 'Ctrl+Shift+V', onSelect: pastePlain },
     { type: 'separator' },

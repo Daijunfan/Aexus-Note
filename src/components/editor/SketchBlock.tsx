@@ -29,7 +29,7 @@ function strokeIntersects(stroke: unknown, point: { x: number; y: number }, eras
   }
   return false;
 }
-export function SketchBlock({ data, readOnly, onChange }: { data: JsonRecord; readOnly: boolean; onChange: (data: JsonRecord) => void }) {
+export function SketchBlock({ data, readOnly, onChange }: { data: JsonRecord; readOnly: boolean; onChange: (data: JsonRecord, streaming?: boolean) => void }) {
   const t = useLanguage();
   const [tool, setTool] = useState("pen");
   const [color, setColor] = useState("#1C1C1E");
@@ -67,7 +67,7 @@ export function SketchBlock({ data, readOnly, onChange }: { data: JsonRecord; re
       {([["pen", PenLine, t("钢笔", "Pen")], ["marker", Paintbrush, t("马克笔", "Marker")], ["highlighter", Highlighter, t("荧光笔", "Highlighter")], ["eraser", Eraser, t("橡皮擦", "Eraser")]] as const).map(([value, Icon, label]) =>
         <button type="button" key={value} title={label} aria-label={label} aria-pressed={tool === value} onClick={() => setTool(value)}><Icon size={15} /></button>)}
       <span className="ax-editor-tool-divider" />
-      {COLORS.map(([value, chinese, english]) => <button type="button" key={value} className="ax-editor-color-dot" style={{ background: value }} title={t(chinese, english)}
+      {COLORS.map(([value, chinese, english]) => <button type="button" key={value} className="ax-editor-color-dot" style={{ background: value === "#1C1C1E" ? "var(--ax-text, #1C1C1E)" : value }} title={t(chinese, english)}
         aria-label={t("画笔颜色：" + chinese, "Stroke Color: " + english)} aria-pressed={color === value} onClick={() => setColor(value)} />)}
       <input type="range" min={1} max={18} step={0.5} value={width} aria-label={t("笔触粗细", "Stroke Width")} onChange={event => setWidth(Number(event.target.value))} />
       <button type="button" title={t("撤销最后一笔", "Undo Last Stroke")} aria-label={t("撤销最后一笔", "Undo Last Stroke")} disabled={!strokes.length}
@@ -102,9 +102,11 @@ export function SketchBlock({ data, readOnly, onChange }: { data: JsonRecord; re
       <rect width="100%" height="100%" fill={"url(#" + patternId + ")"} className="ax-editor-sketch-paper" />
       {[...strokes.filter((_stroke, index) => !erased?.has(index)), ...(draft ? [draft] : [])].map((stroke, index) => {
         const value = record(stroke);
+        const rawStroke = safeColor(value.colorHex) ?? "#1C1C1E";
+        const displayStroke = rawStroke.toUpperCase() === "#1C1C1E" ? "var(--ax-text, #1C1C1E)" : rawStroke;
         return <polyline key={text(value.id, String(index))} points={array(value.points).map(point => {
           const p = record(point); return number(p.x) + "," + number(p.y);
-        }).join(" ")} fill="none" stroke={safeColor(value.colorHex) ?? "#1C1C1E"} strokeWidth={number(value.lineWidth, 2.5)}
+        }).join(" ")} fill="none" stroke={displayStroke} strokeWidth={number(value.lineWidth, 2.5)}
           opacity={Math.max(0, Math.min(1, number(value.opacity, 1)))} strokeLinecap="round" strokeLinejoin="round" />;
       })}
     </svg>
@@ -112,7 +114,7 @@ export function SketchBlock({ data, readOnly, onChange }: { data: JsonRecord; re
       {([["blank", t("空白", "Blank")], ["lined", t("横线", "Lined")], ["grid", t("网格", "Grid")], ["dotted", t("点阵", "Dotted")]] as const).map(([value, label]) =>
         <button type="button" key={value} aria-pressed={text(data.paperStyle, "blank") === value} onClick={() => onChange({ ...data, paperStyle: value })}>{label}</button>)}
       <label>{t("高度", "Height")}<input type="range" min={160} max={800} step={20} value={height}
-        onChange={event => onChange({ ...data, canvasHeight: Number(event.target.value) })} /></label>
+        onChange={event => onChange({ ...data, canvasHeight: Number(event.target.value) }, true)} /></label>
     </div>}
   </div>;
 }

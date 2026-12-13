@@ -87,8 +87,16 @@ export function TreeSidebar({ library: data, onLibraryChange: setData, section, 
       && !!panelRef.current && !panelRef.current.closest('[hidden], [inert]');
   }, [isCurrent]);
   const libraryDirty = useRef(true);
+  const skipRevisionFetchRef = useRef<number | null>(null);
   useEffect(() => { if (!isTreeActive) setMenu(null); }, [isTreeActive]);
-  useEffect(() => { libraryDirty.current = true; }, [revision, epoch, defaultSort, sortDirection]);
+  useEffect(() => {
+    if (skipRevisionFetchRef.current !== null && revision === skipRevisionFetchRef.current) {
+      skipRevisionFetchRef.current = null;
+      return;
+    }
+    skipRevisionFetchRef.current = null;
+    libraryDirty.current = true;
+  }, [revision, epoch, defaultSort, sortDirection]);
   useEffect(() => {
     if (!isTreeActive || !libraryDirty.current) return;
     let active = true;
@@ -143,14 +151,20 @@ export function TreeSidebar({ library: data, onLibraryChange: setData, section, 
   }, [focusedRowId]);
   useEffect(() => () => { if (expandTimer.current !== null) window.clearTimeout(expandTimer.current); }, []);
 
-  const run = async (action: () => Promise<void>) => {
+  const run = async (action: () => Promise<void>, options?: { alreadyLoaded?: boolean }) => {
     if (busyRef.current || !isCurrent()) return;
     busyRef.current = true; setBusy(true); setError(null);
     try {
       await onBeforeMutation?.();
       if (!isCurrent()) return;
       await action();
-      reload();
+      if (options?.alreadyLoaded) {
+        libraryDirty.current = false;
+        skipRevisionFetchRef.current = useWorkspaceStore.getState().revision + 1;
+        onChanged?.();
+      } else {
+        reload();
+      }
     } catch (reason) {
       if (isCurrent()) { report(reason); setEpoch(value => value + 1); }
     }
@@ -306,7 +320,7 @@ export function TreeSidebar({ library: data, onLibraryChange: setData, section, 
         onSelect(nextNote?.id ?? '', nextNote ? 'notes' : 'none');
         emitDeletedToast();
         retainTreeFocus(nextSelectedId, nextNote?.id);
-      });
+      }, { alreadyLoaded: true });
       return;
     }
     const index = rows.findIndex(item => item.key === row.key);
@@ -331,7 +345,7 @@ export function TreeSidebar({ library: data, onLibraryChange: setData, section, 
       }
       emitDeletedToast();
       retainTreeFocus(nextSelectedId);
-    });
+    }, { alreadyLoaded: true });
   };
   const commitRename = () => {
     if (!renaming || renameSession.saving || renameSession.failed) return;
@@ -347,7 +361,8 @@ export function TreeSidebar({ library: data, onLibraryChange: setData, section, 
       else setShowTreeSearch(true);
       return;
     }
-    if (primaryModifier(event) && (event.key === 'Backspace' || event.key === 'Delete')) {
+    if ((primaryModifier(event) && (event.key === 'Backspace' || event.key === 'Delete'))
+      || (!isMacPlatform() && event.key === 'Delete' && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey)) {
       event.preventDefault(); event.stopPropagation();
       const targetRow = row ?? rows.find(item => item.kind === (section === 'pages' ? 'notion' : 'notes') && item.id === selectedId);
       if (targetRow && !busyRef.current) deleteRow(targetRow);
@@ -468,7 +483,7 @@ export function TreeSidebar({ library: data, onLibraryChange: setData, section, 
     return items;
   };
   const scopeNotes = useMemo(() => data.notes.filter(note => !note.isDeleted && (noteScope !== 'quick' || note.isQuickNote) && (noteScope !== 'locked' || note.isLocked)), [data.notes, noteScope]);
-  const visibleNotes = useMemo(() => noteSearchIds ? data.notes.filter(note => !note.isDeleted && noteSearchIds.has(note.id)) : scopeNotes, [data.notes, noteSearchIds, scopeNotes]);
+  const visibleNotes = useMemo(() => noteSearchIds ? scopeNotes.filter(note => noteSearchIds.has(note.id)) : scopeNotes, [noteSearchIds, scopeNotes]);
   const destination = noteScope === 'quick' ? l('快速笔记', 'Quick Notes') : noteScope === 'locked' ? l('已锁定', 'Locked') : l('全部笔记', 'All Notes');
   useEffect(() => { if (section === 'notes') onNoteDestinationChange(destination); }, [destination, onNoteDestinationChange, section]);
   useEffect(() => {
@@ -539,7 +554,8 @@ export function TreeSidebar({ library: data, onLibraryChange: setData, section, 
           button?.focus({ preventScroll: true });
           button?.scrollIntoView({ block: 'nearest' });
         }
-      } else if (primaryModifier(event) && (event.key === 'Backspace' || event.key === 'Delete')) {
+      } else if ((primaryModifier(event) && (event.key === 'Backspace' || event.key === 'Delete'))
+        || (!isMacPlatform() && event.key === 'Delete' && !event.altKey && !event.shiftKey)) {
         event.preventDefault(); event.stopPropagation();
         const note = idx >= 0 ? visibleNotes[idx] : undefined;
         const entry = note ? data.entries.find(item => item.kind === 'notes' && item.id === note.id) : undefined;

@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { PointerEvent as ReactPointerEvent, ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { ChevronRight } from 'lucide-react';
+import { EDITOR_TEXT_COLORS } from '../../styles/colors';
 import { isMac, modifierLabel } from './models';
 import { useLanguage } from './useLanguage';
 import {
@@ -13,6 +14,14 @@ import {
 } from './smartColorPalette';
 import type { SmartColorPaletteKind } from './smartColorPalette';
 import './inline-context-menu.css';
+
+const PRESET_TEXT_COLOR_VARS = new Map<string, string>([
+  ...EDITOR_TEXT_COLORS.filter(preset => preset.lightHex).flatMap(preset => [
+    [preset.lightHex!.toUpperCase(), `var(--ax-editor-color-${preset.id}, ${preset.lightHex})`] as [string, string],
+    ...(preset.darkHex ? [[preset.darkHex.toUpperCase(), `var(--ax-editor-color-${preset.id}, ${preset.lightHex})`] as [string, string]] : []),
+  ]),
+  ['#EA580C', 'var(--ax-editor-color-coral, #C2410C)'],
+]);
 
 export type InlineFormatAction = 'bold' | 'italic' | 'underline' | 'strike' | 'inlineCode' | 'clearFormatting';
 
@@ -157,7 +166,7 @@ export function SmartColorStrip({
                 + (isDragged ? ' is-dragging' : '')
                 + (showInsert ? ' has-drop-before' : '')
               }
-              style={{ backgroundColor: swatch.hex }}
+              style={{ backgroundColor: kind === 'textColor' ? (PRESET_TEXT_COLOR_VARS.get(swatch.hex.toUpperCase()) ?? swatch.hex) : swatch.hex }}
               title={`${displayName} (${swatch.hex}) · ${pinHint}`}
               aria-label={displayName}
               aria-pressed={isActive}
@@ -166,6 +175,12 @@ export function SmartColorStrip({
               onPointerMove={onDotPointerMove}
               onPointerUp={event => onDotPointerUp(event, swatch.hex, swatch.name)}
               onPointerCancel={onDotPointerCancel}
+              onKeyDown={event => {
+                if (event.key !== 'Enter' && event.key !== ' ') return;
+                event.preventDefault();
+                recordColorUsage(kind, swatch.hex, swatch.name);
+                onPickColor(swatch.hex);
+              }}
               onContextMenu={event => {
                 event.preventDefault();
                 event.stopPropagation();
@@ -267,8 +282,9 @@ export function InlineFormatColorMenu({
   onClose,
 }: InlineFormatColorMenuProps) {
   const t = useLanguage();
+  const mac = isMac();
   const mod = modifierLabel();
-  const shift = isMac() ? '⇧' : 'Shift+';
+  const strikeKey = mac ? '⇧⌘X' : 'Ctrl+Shift+X';
   const menuRef = useRef<HTMLDivElement>(null);
   const [openSub, setOpenSub] = useState<{ id: string; el: HTMLElement; items: ContextMenuEntry[] } | null>(null);
   const closeTimer = useRef<number | null>(null);
@@ -293,18 +309,22 @@ export function InlineFormatColorMenu({
     return () => observer.disconnect();
   }, [point.x, point.y]);
 
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
   useEffect(() => {
     const outside = (event: PointerEvent) => {
-      if (event.target instanceof Node && !menuRef.current?.contains(event.target)) onClose();
+      if (event.target instanceof Node && !menuRef.current?.contains(event.target)) onCloseRef.current();
     };
     const onKey = (event: KeyboardEvent) => {
+      if (event.isComposing || event.keyCode === 229) return;
       if (event.key === 'Escape') {
         event.preventDefault();
         event.stopPropagation();
-        onClose();
+        onCloseRef.current();
       }
     };
-    const dismiss = () => onClose();
+    const dismiss = () => onCloseRef.current();
     document.addEventListener('pointerdown', outside, true);
     document.addEventListener('keydown', onKey, true);
     window.addEventListener('resize', dismiss);
@@ -316,7 +336,7 @@ export function InlineFormatColorMenu({
       window.removeEventListener('resize', dismiss);
       window.removeEventListener('blur', dismiss);
     };
-  }, [onClose]);
+  }, []);
 
   const cancelSubClose = () => {
     if (closeTimer.current !== null) {
@@ -334,7 +354,7 @@ export function InlineFormatColorMenu({
     { action: 'bold', glyph: 'B', title: `${t('粗体', 'Bold')} (${mod}B)`, className: 'is-bold' },
     { action: 'italic', glyph: 'I', title: `${t('斜体', 'Italic')} (${mod}I)`, className: 'is-italic' },
     { action: 'underline', glyph: 'U', title: `${t('下划线', 'Underline')} (${mod}U)`, className: 'is-underline' },
-    { action: 'strike', glyph: 'S', title: `${t('删除线', 'Strikethrough')} (${shift}${mod}X)`, className: 'is-strike' },
+    { action: 'strike', glyph: 'S', title: `${t('删除线', 'Strikethrough')} (${strikeKey})`, className: 'is-strike' },
     { action: 'inlineCode', glyph: '</>', title: `${t('行内代码', 'Inline Code')} (${mod}E)`, className: 'is-code' },
     { action: 'clearFormatting', glyph: 'Tx', title: t('清除格式', 'Clear Formatting'), className: 'is-clear' },
   ];

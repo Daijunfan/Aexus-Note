@@ -5,6 +5,7 @@ import { exportNotePdf } from '../../api/note-output';
 import { decodeRichTextFile, decodeRichTextFolder, exportNoteRtf } from '../../api/rich-text';
 import { request } from '../../api';
 import { record, text } from './models';
+import { isEnglishDocument } from './useLanguage';
 
 export type NoteExportFormat = 'markdown' | 'text' | 'html' | 'json' | 'rtf';
 const extensions: Record<NoteExportFormat, string> = { markdown: 'md', text: 'txt', html: 'html', json: 'json', rtf: 'rtf' };
@@ -52,7 +53,7 @@ function importFormat(filename: string): NoteExportFormat | null {
 async function importNote(payload: Record<string, unknown>, folderId?: string): Promise<string> {
   const note = record(await request('note.import', { ...payload, ...(folderId ? { folderId } : {}) }));
   const id = text(note.id);
-  if (!id) throw new Error(document.documentElement.lang.startsWith('en') ? 'The import did not return a valid note ID.' : '导入响应缺少有效 ID。');
+  if (!id) throw new Error(isEnglishDocument() ? 'The import did not return a valid note ID.' : '导入响应缺少有效 ID。');
   return id;
 }
 
@@ -62,7 +63,7 @@ export async function importNotePath(path: string, folderId?: string): Promise<s
 }
 
 export async function importNoteFiles(folderId?: string, onImported?: (lastId: string) => void | Promise<void>): Promise<string[]> {
-  const english = document.documentElement.lang.startsWith('en');
+  const english = isEnglishDocument();
   const imported: string[] = [], failures: string[] = [];
   const importOne = async (payload: Record<string, unknown>, filename: string) => {
     try {
@@ -101,27 +102,35 @@ export async function exportNote(id: string, title: string, format: NoteExportFo
     if (!path) return false;
     if (format === 'rtf') {
       const file = await exportNoteRtf(id);
-      if (file.isBase64 !== true || file.mimeType !== 'application/rtf' || typeof file.data !== 'string') throw new Error('RTF 导出响应无效。');
+      if (file.isBase64 !== true || file.mimeType !== 'application/rtf' || typeof file.data !== 'string') throw new Error(loc('RTF 导出响应无效。', 'Invalid RTF export response.'));
       await writeFile(path, Uint8Array.from(atob(file.data), (character) => character.charCodeAt(0)));
     } else await request('note.export', { id, format, path });
   } else {
-    if (format === 'rtf') throw new Error('RTF 导出需要桌面应用。');
+    if (format === 'rtf') throw new Error(loc('RTF 导出需要桌面应用。', 'RTF export requires the desktop app.'));
     const result = record(await request('note.export', { id, format }));
-    if (typeof result.content !== 'string') throw new Error('导出响应缺少文件内容。');
+    if (typeof result.content !== 'string') throw new Error(loc('导出响应缺少文件内容。', 'Export response is missing file content.'));
     downloadBlob(new Blob([result.content], { type: mimeTypes[format] }), filename);
   }
   return true;
 }
+function loc(zh: string, en: string): string {
+  return isEnglishDocument() ? en : zh;
+}
+
 export async function exportAllNotes(folderId?: string): Promise<boolean> {
-  if (!isTauri()) throw new Error('保留文件夹层级的批量导出需要桌面应用的目录选择器。');
-  const path = await open({ directory: true, multiple: false, title: '导出全部笔记为 Markdown' });
+  if (!isTauri()) throw new Error(loc('保留文件夹层级的批量导出需要桌面应用的目录选择器。', 'Exporting all notes with folders requires the desktop app.'));
+  const path = await open({ directory: true, multiple: false, title: loc('导出全部笔记为 Markdown', 'Export All Notes as Markdown') });
   if (typeof path !== 'string') return false;
   await request('note.exportAll', { path, format: 'markdown', ...(folderId ? { folderId } : {}) });
   return true;
 }
 export async function backupWorkspace(restore: boolean): Promise<boolean> {
-  if (!isTauri()) throw new Error('工作区备份包的目录读写需要桌面应用。');
-  const directory = await open({ directory: true, multiple: false, title: restore ? '选择工作区备份' : '创建工作区备份' });
+  if (!isTauri()) throw new Error(loc('工作区备份包的目录读写需要桌面应用。', 'Workspace backup and restore require the desktop app.'));
+  const directory = await open({
+    directory: true,
+    multiple: false,
+    title: restore ? loc('选择工作区备份', 'Choose Workspace Backup') : loc('创建工作区备份', 'Create Workspace Backup'),
+  });
   if (typeof directory !== 'string') return false;
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   const path = restore ? directory : `${directory.replace(/[\\/]$/, '')}/AexusNotes-${stamp}.aexusbackup`;
@@ -137,16 +146,16 @@ export function fileBase64(file: File): Promise<string> {
     reader.onload = () => {
       const data = typeof reader.result === 'string' ? reader.result : '';
       const comma = data.indexOf(',');
-      if (comma < 0) reject(new Error('无法读取附件内容。')); else resolve(data.slice(comma + 1));
+      if (comma < 0) reject(new Error(loc('无法读取附件内容。', 'Unable to read attachment data.'))); else resolve(data.slice(comma + 1));
     };
-    reader.onerror = () => reject(reader.error ?? new Error('无法读取附件。'));
+    reader.onerror = () => reject(reader.error ?? new Error(loc('无法读取附件。', 'Unable to read attachment.')));
     reader.readAsDataURL(file);
   });
 }
 export async function createAttachment(noteId: string, file: File) {
   const attachment = record(await request('attachment.import', { noteId, filename: file.name, mimeType: file.type || 'application/octet-stream', dataBase64: await fileBase64(file) }));
   const id = text(attachment.id);
-  if (!id) throw new Error('附件响应缺少有效 ID。');
+  if (!id) throw new Error(loc('附件响应缺少有效 ID。', 'Attachment response is missing a valid ID.'));
   return { id, name: text(attachment.filename, file.name), mimeType: text(attachment.mimeType, file.type) };
 }
 export async function resolveAttachment(id: string) {
@@ -154,7 +163,7 @@ export async function resolveAttachment(id: string) {
   const name = text(attachment.filename), mimeType = text(attachment.mimeType, 'application/octet-stream');
   if (typeof attachment.dataBase64 === 'string') return { url: `data:${mimeType};base64,${attachment.dataBase64}`, name, mimeType };
   const path = text(attachment.path);
-  if (!path || !isTauri()) throw new Error('附件文件不可用。');
+  if (!path || !isTauri()) throw new Error(loc('附件文件不可用。', 'Attachment file is unavailable.'));
   return { url: convertFileSrc(path), name, mimeType };
 }
 export async function exportAttachment(id: string, filename: string, current: () => boolean = () => true): Promise<boolean> {
@@ -166,7 +175,7 @@ export async function exportAttachment(id: string, filename: string, current: ()
   } else {
     const attachment = record(await request('attachment.get', { id, includeData: true }));
     if (!current()) return false;
-    if (typeof attachment.dataBase64 !== 'string') throw new Error('附件响应缺少文件内容。');
+    if (typeof attachment.dataBase64 !== 'string') throw new Error(loc('附件响应缺少文件内容。', 'Attachment response is missing file data.'));
     const bytes = Uint8Array.from(atob(attachment.dataBase64), (character) => character.charCodeAt(0));
     downloadBlob(new Blob([bytes], { type: text(attachment.mimeType, 'application/octet-stream') }), filename);
   }
@@ -174,19 +183,19 @@ export async function exportAttachment(id: string, filename: string, current: ()
 }
 
 export async function saveNotePdf(id: string, title: string): Promise<boolean> {
-  if (!isTauri()) throw new Error('PDF 导出需要桌面应用。');
+  if (!isTauri()) throw new Error(loc('PDF 导出需要桌面应用。', 'PDF export requires the desktop app.'));
   const path = await save({ defaultPath: safeFilename(title) + '.pdf', filters: [{ name: 'PDF', extensions: ['pdf'] }] });
   if (!path) return false;
   const file = await exportNotePdf(id);
-  if (file.isBase64 !== true || file.mimeType !== 'application/pdf' || typeof file.data !== 'string') throw new Error('PDF 导出响应无效。');
+  if (file.isBase64 !== true || file.mimeType !== 'application/pdf' || typeof file.data !== 'string') throw new Error(loc('PDF 导出响应无效。', 'Invalid PDF export response.'));
   const bytes = Uint8Array.from(atob(file.data), (character) => character.charCodeAt(0));
   await writeFile(path, bytes);
   return true;
 }
 
 export async function importNoteFolder(parentFolderId?: string): Promise<Record<string, unknown> | null> {
-  if (!isTauri()) throw new Error('保留文件夹层级的导入需要桌面应用的目录选择器。');
-  const path = await open({ directory: true, multiple: false, title: '导入笔记文件夹' });
+  if (!isTauri()) throw new Error(loc('保留文件夹层级的导入需要桌面应用的目录选择器。', 'Importing folders requires the desktop app.'));
+  const path = await open({ directory: true, multiple: false, title: loc('导入笔记文件夹', 'Import Notes Folder') });
   if (typeof path !== 'string') return null;
   const convertedDocuments = await decodeRichTextFolder(path);
   return record(await request('note.importFolder', { path, convertedDocuments, ...(parentFolderId ? { parentFolderId } : {}) }));
@@ -196,8 +205,8 @@ export async function importNoteFolderSummary(): Promise<string | null> {
   const result = await importNoteFolder();
   if (!result) return null;
   const notes = result.notesImported, folders = result.foldersCreated;
-  if (typeof notes !== 'number' || typeof folders !== 'number') throw new Error('导入响应缺少文件夹和笔记计数。');
-  return document.documentElement.lang.startsWith('en')
+  if (typeof notes !== 'number' || typeof folders !== 'number') throw new Error(loc('导入响应缺少文件夹和笔记计数。', 'Import response is missing folder and note counts.'));
+  return isEnglishDocument()
     ? `Imported ${notes} note${notes === 1 ? '' : 's'} in ${folders} folder${folders === 1 ? '' : 's'}`
     : `已导入 ${notes} 篇笔记与 ${folders} 个文件夹`;
 }

@@ -117,9 +117,8 @@
 }
 .ax-rail-entry { width: 100%; height: var(--rail-row-height, 52px); display: flex; align-items: center; justify-content: center; position: relative; }
 .ax-rail-entry-pill { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: calc(3px * var(--rail-scale, 1)); width: var(--rail-item-width, 50px); height: var(--rail-item-height, 48px); border-radius: 10px; color: var(--sb-secondary); border: .85px solid transparent; }
-.ax-rail-entry-pill, .ax-rail-utility > span { transition: background-color var(--duration-hover) ease-out, border-color var(--duration-hover) ease-out, color var(--duration-hover) ease-out; }
-.ax-activity-rail .ax-rail-entry, .ax-activity-rail .ax-rail-utility { transition: transform var(--duration-press) var(--ease-press); }
-.ax-rail-entry:active, .ax-rail-utility:active { transform: scale(.96); }
+.ax-rail-entry-pill, .ax-rail-utility > span { transition: background-color var(--duration-hover) ease-out, border-color var(--duration-hover) ease-out, color var(--duration-hover) ease-out, transform var(--duration-press) var(--ease-press); }
+.ax-rail-entry:active .ax-rail-entry-pill, .ax-rail-utility:active > span { transform: scale(.96); }
 .ax-rail-entry-pill > svg { width: calc(20px * var(--rail-scale, 1)); height: calc(20px * var(--rail-scale, 1)); overflow: visible; flex-shrink: 0; }
 .ax-rail-entry-pill > span { font-size: var(--rail-label-size, 10.5px); font-weight: 500; line-height: 1.2; opacity: .92; }
 .ax-rail-entry:not(.is-active):hover .ax-rail-entry-pill { background: var(--aexus-hover, var(--sb-hover)); border-color: var(--aexus-hairline, var(--sb-divider)); color: var(--sb-text); }
@@ -146,7 +145,7 @@
 .ax-rail-utility:hover > span { background: var(--aexus-hover, var(--sb-hover)); border-color: var(--aexus-hairline, var(--sb-divider)); color: var(--sb-text); }
 .ax-rail-utility.is-active > span { background: color-mix(in srgb, var(--sb-accent) 15%, transparent); border-color: color-mix(in srgb, var(--sb-accent) 36%, transparent); color: var(--sb-accent-ink); }
 .ax-sidebar-rail-error { position: absolute; left: 4px; right: 4px; bottom: 1px; color: var(--danger, #d3352c); text-align: center; font-size: 9px; }
-.ax-sidebar-menu { position: fixed; z-index: var(--z-menu, 90); overflow: auto; overscroll-behavior: contain; padding: 5px; border-radius: 10px; border: .85px solid var(--workspace-border, var(--sb-divider)); background: var(--workspace-card, var(--editor-bg, #fff)); box-shadow: 0 6px 14px rgb(0 0 0 / 14%), 0 1px 2.5px rgb(0 0 0 / 5%); }
+.ax-sidebar-menu { position: fixed; z-index: 1100; overflow: auto; overscroll-behavior: contain; padding: 5px; border-radius: 10px; border: .85px solid var(--workspace-border, var(--sb-divider)); background: var(--workspace-card, var(--editor-bg, #fff)); box-shadow: 0 6px 14px rgb(0 0 0 / 14%), 0 1px 2.5px rgb(0 0 0 / 5%); }
 .ax-sidebar-menu > button { transition: background-color var(--duration-hover) ease-out; display: flex; align-items: center; gap: 8px; width: 100%; min-height: 30px; padding: 5px 9px; margin-bottom: 2px; border-radius: 7px; font-size: 13px; font-weight: 500; }
 .ax-sidebar-menu > button:last-child { margin-bottom: 0; }
 .ax-sidebar-menu > button[aria-checked="true"] { font-weight: 600; }
@@ -218,7 +217,7 @@
 .ax-tag-result-list > button { display: flex; align-items: center; gap: 8px; padding: 5px 8px; min-height: 29px; font-size: calc(13px * var(--ui-scale, 1)); width: 100%; border-radius: 7px; margin-bottom: 2px; }
 .ax-tag-result-list > button > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ax-tag-result-list > button:hover { background: var(--sb-hover); }
-.ax-sidebar-dialog-backdrop { position: fixed; inset: 0; z-index: var(--z-overlay, 70); display: flex; align-items: center; justify-content: center; padding: 24px; background: rgb(0 0 0 / 24%); }
+.ax-sidebar-dialog-backdrop { position: fixed; inset: 0; z-index: 1000; display: flex; align-items: center; justify-content: center; padding: 24px; background: rgb(0 0 0 / 24%); }
 .ax-sidebar-dialog { display: flex; flex-direction: column; gap: 14px; width: 330px; max-width: 100%; max-height: calc(100vh - 48px); overflow: auto; background: var(--sb-bg); border: 1px solid var(--sb-divider); border-radius: 14px; padding: 18px; box-shadow: 0 12px 36px rgb(0 0 0 / 20%); }
 .ax-sidebar-dialog header { display: flex; align-items: center; gap: 8px; }
 .ax-sidebar-dialog h2 { margin: 0; font-size: 15px; font-weight: 600; flex: 1; }

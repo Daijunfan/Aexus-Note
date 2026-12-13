@@ -3,6 +3,7 @@ import { flushSync } from 'react-dom';
 import { request } from '../../api';
 import { useWorkspaceStore } from '../../store';
 import { message, record, text } from '../common/models';
+import { isEnglishDocument } from '../common/useLanguage';
 
 export type OmniCategory = 'all' | 'notes' | 'workspace' | 'canvas' | 'pad' | 'map' | 'attachments' | 'commands';
 export type OmniResult = { id: string; title: string } & (
@@ -14,7 +15,7 @@ export type OmniResult = { id: string; title: string } & (
 );
 
 function invalidResponse(): never {
-  throw new Error(document.documentElement.lang.startsWith('en')
+  throw new Error(isEnglishDocument()
     ? 'The workspace returned an invalid search result.' : '工作区返回的搜索结果无效。');
 }
 

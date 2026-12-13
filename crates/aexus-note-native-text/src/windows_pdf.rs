@@ -1,7 +1,7 @@
 //! Selectable text and explicit first-page previews share one pinned PDFium.
 //! Neither extraction nor preview runs scripts, actions or form callbacks.
 
-use std::{fs, path::{Path, PathBuf}, sync::{Mutex, OnceLock}};
+use std::{fs::{self, File}, io::Read, path::{Path, PathBuf}, sync::{Mutex, OnceLock}};
 use super::{pdfium_bindings::Pdfium, pdfium_document};
 
 static RESOURCE_DLL: OnceLock<Result<PathBuf, String>> = OnceLock::new();
@@ -33,6 +33,8 @@ pub(super) fn preview(path: &Path) -> Result<(Vec<u8>, u32), String> {
     with_document(path, pdfium_document::preview::render)?.into_png()
 }
 
+const MAX_PDF_BYTES: u64 = 128 * 1024 * 1024;
+
 fn with_document<T>(
     path: &Path,
     operation: impl FnOnce(&Pdfium, &[u8]) -> Result<T, String>,
@@ -40,6 +42,11 @@ fn with_document<T>(
     let library_path = RESOURCE_DLL.get()
         .ok_or_else(|| "The native PDF engine has not been configured with application resources.".to_owned())?
         .as_ref().map_err(Clone::clone)?;
+    let metadata = fs::metadata(path)
+        .map_err(|error| format!("Cannot inspect the PDF attachment: {error}"))?;
+    if metadata.len() > MAX_PDF_BYTES {
+        return Err(format!("The PDF attachment exceeds the {} MB native processing limit.", MAX_PDF_BYTES / (1024 * 1024)));
+    }
     let mut engine = ENGINE.lock()
         .map_err(|_| "The native PDF engine failed during an earlier operation; restart the application before retrying PDF extraction.".to_owned())?;
     if engine.is_none() {
@@ -47,10 +54,14 @@ fn with_document<T>(
     }
     let api = engine.as_ref()
         .ok_or_else(|| "The native PDF engine could not be initialized.".to_owned())?;
-    // Read only once this job owns the engine. Concurrent gallery previews
-    // must not queue entire PDFs in memory. The document borrows the bytes
-    // until its native close call; PNG encoding remains outside the lock.
-    let bytes = fs::read(path)
+    let file = File::open(path)
         .map_err(|error| format!("Cannot read the PDF attachment: {error}"))?;
+    let mut bytes = Vec::with_capacity((metadata.len() as usize).min(64 * 1024 * 1024));
+    file.take(MAX_PDF_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| format!("Cannot read the PDF attachment: {error}"))?;
+    if (bytes.len() as u64) > MAX_PDF_BYTES {
+        return Err(format!("The PDF attachment exceeds the {} MB native processing limit.", MAX_PDF_BYTES / (1024 * 1024)));
+    }
     operation(api, &bytes)
 }

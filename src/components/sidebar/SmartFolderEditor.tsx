@@ -55,15 +55,18 @@ export function SmartFolderEditor({ folder, initialTag, onClose, onSave }: Props
   }, []);
   const update = (index: number, rule: Rule) => setRules(previous => previous.map((value, current) => current === index ? rule : value));
   const keyboard = (event: KeyboardEvent<HTMLFormElement>) => {
-    if (event.nativeEvent.isComposing) return;
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     if (event.key === 'Escape' && !busy && !menu) { event.preventDefault(); onClose(); }
     if (event.key !== 'Tab') return;
     const controls = Array.from(formRef.current?.querySelectorAll<HTMLElement>('input:not(:disabled), button:not(:disabled)') ?? []);
+    if (!controls.length) return;
     const first = controls[0], last = controls[controls.length - 1];
-    if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
+    const inside = document.activeElement instanceof HTMLElement && controls.includes(document.activeElement);
+    if (!inside) { event.preventDefault(); (event.shiftKey ? last : first)?.focus(); }
+    else if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
     else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
   };
-  const invalid = !name.trim() || rules.some(rule => {
+  const invalid = !name.trim() || rules.length === 0 || rules.some(rule => {
     const kind = Object.keys(rule)[0];
     const value = ruleValue(rule);
     if (kind === 'createdWithinDays' || kind === 'editedWithinDays') return typeof value !== 'number' || !Number.isFinite(value) || value < 1 || !Number.isInteger(value);
@@ -88,9 +91,22 @@ export function SmartFolderEditor({ folder, initialTag, onClose, onSave }: Props
         else if (kind === 'inFolder') options = folders.map(item => ({ label: item.name, value: item.id }));
         return <div className="ax-smart-rule" key={index}>
           <button type="button" className="ax-smart-select" disabled={busy} onClick={event => setMenu({ anchor: anchorAt(event.currentTarget), items: ruleNames.map(key => ({ label: labels[key], selected: kind === key, onSelect: () => update(index, makeRule(key, initialValue(key))) })) })}>{labels[kind as RuleName] ?? kind}<ChevronDown size={12} /></button>
-          {options ? <button type="button" className="ax-smart-select ax-smart-value" disabled={busy} onClick={event => setMenu({ anchor: anchorAt(event.currentTarget), items: options!.map(option => ({ label: option.label, selected: value === option.value, onSelect: () => setValue(option.value) })) })}>{options.find(option => option.value === value)?.label ?? l('选择…', 'Choose…')}<ChevronDown size={12} /></button>
+          {options ? <button type="button" className="ax-smart-select ax-smart-value" disabled={busy || options.length === 0} onClick={event => setMenu({ anchor: anchorAt(event.currentTarget), items: options!.map(option => ({ label: option.label, selected: value === option.value, onSelect: () => setValue(option.value) })) })}>{options.length === 0 ? l('暂无文件夹', 'No folders') : (options.find(option => option.value === value)?.label ?? l('选择…', 'Choose…'))}<ChevronDown size={12} /></button>
             : <input type={kind === 'createdWithinDays' || kind === 'editedWithinDays' ? 'number' : 'text'} min={1} step={1} aria-label={labels[kind as RuleName] ?? kind} value={typeof value === 'string' || typeof value === 'number' ? value : ''} disabled={busy}
-              onChange={event => setValue(kind === 'createdWithinDays' || kind === 'editedWithinDays' ? Math.max(1, Number(event.currentTarget.value)) : event.currentTarget.value)} />}
+              onChange={event => {
+                const raw = event.currentTarget.value;
+                if (kind === 'createdWithinDays' || kind === 'editedWithinDays') {
+                  if (raw === '') setValue('');
+                  else if (Number.isFinite(Number(raw))) setValue(Math.max(1, Math.trunc(Number(raw))));
+                } else {
+                  setValue(raw);
+                }
+              }}
+              onBlur={() => {
+                if ((kind === 'createdWithinDays' || kind === 'editedWithinDays') && (value === '' || !Number.isFinite(Number(value)) || Number(value) < 1)) {
+                  setValue(7);
+                }
+              }} />}
           <button type="button" className="ax-sidebar-icon-button" disabled={busy} aria-label={l('删除条件', 'Delete Rule')} onClick={() => setRules(previous => previous.filter((_, current) => current !== index))}><Trash2 size={14} /></button>
         </div>;
       })}</div>

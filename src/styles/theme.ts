@@ -1,3 +1,4 @@
+import { invoke } from '@tauri-apps/api/core';
 import { accessibleAccentColor, contrastingAccentColor, normalizeHexColor, parseHexColor, rgbaCss } from './colors';
 
 export type ThemePreference = 'light' | 'dark' | 'system';
@@ -31,6 +32,8 @@ export function resolveTheme(preference: ThemePreference, systemDark?: boolean):
   return (systemDark ?? darkMediaQuery()?.matches ?? false) ? 'dark' : 'light';
 }
 
+let lastNativeTheme: string | null = null;
+
 /** No persistence here: settings remain owned by the shared Rust store. */
 export function applyTheme(preference: ThemePreference, root?: HTMLElement): ResolvedTheme {
   const target = documentRoot(root);
@@ -39,6 +42,11 @@ export function applyTheme(preference: ThemePreference, root?: HTMLElement): Res
   if (target) {
     target.dataset.theme = normalized;
     target.dataset.resolvedTheme = resolved;
+  }
+  const nativeKey = `${normalized}:${resolved}`;
+  if (!root && typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window && lastNativeTheme !== nativeKey) {
+    lastNativeTheme = nativeKey;
+    void invoke('set_window_theme', { appearance: normalized }).catch(() => { lastNativeTheme = null; });
   }
   return resolved;
 }
@@ -53,7 +61,7 @@ export function watchSystemTheme(
   if (!query) return () => undefined;
   const update = (): void => {
     if (normalizeThemePreference(target?.dataset.theme) !== 'system') return;
-    const resolved = applyTheme('system', target);
+    const resolved = applyTheme('system', root);
     onChange?.(resolved);
   };
   update();
@@ -62,6 +70,10 @@ export function watchSystemTheme(
 }
 
 export function detectHostPlatform(): HostPlatform {
+  if (typeof document !== 'undefined') {
+    const declared = document.documentElement.dataset.platform;
+    if (declared === 'macos' || declared === 'windows' || declared === 'linux' || declared === 'web') return declared;
+  }
   if (typeof navigator === 'undefined') return 'web';
   const nav = navigator as Navigator & { userAgentData?: { platform?: string } };
   const platform = nav.userAgentData?.platform || nav.platform || nav.userAgent;
@@ -95,8 +107,8 @@ export function applyAccent(value: string, root?: HTMLElement): string {
     '--notes-sidebar-selection': rgbaCss(color, 0.14),
     '--notes-sidebar-selection-border': rgbaCss(color, 0.32),
     '--notes-rail-selection': rgbaCss(color, 0.15),
-    '--editor-accent-light': hex === '#E5A900' ? 'rgb(212.925, 150.96, 0)' : hex,
-    '--editor-accent-dark': hex === '#E5A900' ? 'rgb(255, 213.945, 9.945)' : hex,
+    '--editor-accent-light': accessibleAccentColor(hex, 'light'),
+    '--editor-accent-dark': accessibleAccentColor(hex, 'dark'),
   };
   for (const [name, colorValue] of Object.entries(variables)) target.style.setProperty(name, colorValue);
   return hex;

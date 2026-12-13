@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { isMac as detectIsMac } from '../common/models';
 
 function readEnvironment() {
   const root = document.documentElement;
@@ -22,6 +23,6 @@ export function usePadEnvironment() {
     return () => { observer.disconnect(); media.removeEventListener('change', update); };
   }, []);
   const t = useCallback((chinese: string, english: string) => environment.language === 'zh' ? chinese : english, [environment.language]);
-  const isMac = /Mac|iPhone|iPad/.test(navigator.platform);
+  const isMac = detectIsMac();
   return { ...environment, t, isMac, shortcut: isMac ? '⌘' : 'Ctrl+' };
 }

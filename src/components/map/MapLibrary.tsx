@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUpToLine, ChevronRight, Copy, Pencil, Plus, Trash2 } from 'lucide-react';
+import { isMac } from '../common/models';
 import { FolderBadgePlusSymbol, FolderSymbol } from '../sidebar/ui';
 import type { DragEvent as ReactDragEvent, ReactNode } from 'react';
 import { afterWorkspaceInert, isTextEditingTarget, registerWorkspaceCommand, useWorkspaceStore } from '../../store';
@@ -140,22 +141,33 @@ function MapLibraryOwner({ selectedId, onSelect }: MapWorkspaceProps) {
     const created = await mapApi.duplicate(id, title ? title + t(' 副本', ' Copy') : undefined);
     select(created.id);
   };
-  const flatItems = (() => {
+  const { foldersByParent, mapsByParent, flatItems } = useMemo(() => {
     const sm = [...maps].sort((a, b) => a.sortOrder - b.sortOrder || b.updatedAt - a.updatedAt);
     const sf = [...folders].sort((a, b) => a.sortOrder - b.sortOrder || a.name.localeCompare(b.name));
     const fIds = new Set(folders.map(folder => folder.id));
+    const foldersMap = new Map<string | null, MapFolder[]>();
+    const mapsMap = new Map<string | null, MapSummary[]>();
+    for (const folder of sf) {
+      const parent = folder.parentId && fIds.has(folder.parentId) ? folder.parentId : null;
+      const bucket = foldersMap.get(parent);
+      if (bucket) bucket.push(folder); else foldersMap.set(parent, [folder]);
+    }
+    for (const map of sm) {
+      const parent = map.folderId && fIds.has(map.folderId) ? map.folderId : null;
+      const bucket = mapsMap.get(parent);
+      if (bucket) bucket.push(map); else mapsMap.set(parent, [map]);
+    }
     const list: LibraryItem[] = [];
     const visit = (parentId: string | null) => {
-      const belongs = (id: string | null) => (id && fIds.has(id) ? id : null) === parentId;
-      for (const folder of sf.filter(item => belongs(item.parentId))) {
+      for (const folder of foldersMap.get(parentId) ?? []) {
         list.push(asFolder(folder));
         if (expanded.has(folder.id)) visit(folder.id);
       }
-      for (const map of sm.filter(item => belongs(item.folderId))) list.push(asMap(map));
+      for (const map of mapsMap.get(parentId) ?? []) list.push(asMap(map));
     };
     visit(null);
-    return list;
-  })();
+    return { foldersByParent: foldersMap, mapsByParent: mapsMap, flatItems: list };
+  }, [maps, folders, expanded]);
   const flatItemsRef = useRef<LibraryItem[]>(flatItems);
   flatItemsRef.current = flatItems;
   useEffect(() => registerWorkspaceCommand('file.delete', () => {
@@ -270,7 +282,7 @@ function MapLibraryOwner({ selectedId, onSelect }: MapWorkspaceProps) {
         choose();
       }} onDoubleClick={() => { if (!edit) setRenaming(item); }}
       onKeyDown={event => {
-        if (event.nativeEvent.isComposing || edit) return;
+        if (event.nativeEvent.isComposing || event.keyCode === 229 || edit) return;
         if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
           event.preventDefault();
           const els = Array.from(treeRef.current?.querySelectorAll<HTMLElement>('[role="treeitem"]') ?? []);
@@ -285,7 +297,8 @@ function MapLibraryOwner({ selectedId, onSelect }: MapWorkspaceProps) {
         }
         if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); choose(); }
         if (event.key === 'F2') { event.preventDefault(); setRenaming(item); }
-        if (event.key === 'Delete' || (event.key === 'Backspace' && (event.metaKey || event.ctrlKey))) {
+        if (((isMac() ? event.metaKey : event.ctrlKey) && (event.key === 'Backspace' || event.key === 'Delete'))
+          || (!isMac() && event.key === 'Delete' && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey)) {
           event.preventDefault(); event.stopPropagation(); setDeleting(item);
         }
       }}
@@ -305,19 +318,13 @@ function MapLibraryOwner({ selectedId, onSelect }: MapWorkspaceProps) {
         onCommit={name => saveName(edit, name)} onCancel={() => setRenaming(null)} /> : <span className="map-library-title">{item.name}</span>}
     </div>;
   };
-  const sortedMaps = [...maps].sort((a, b) => a.sortOrder - b.sortOrder || b.updatedAt - a.updatedAt);
-  const sortedFolders = [...folders].sort((a, b) => a.sortOrder - b.sortOrder || a.name.localeCompare(b.name));
-  const folderIds = new Set(folders.map(folder => folder.id));
-  const tree = (parentId: string | null, depth: number): ReactNode => {
-    const belongs = (id: string | null) => (id && folderIds.has(id) ? id : null) === parentId;
-    return <>
-      {sortedFolders.filter(folder => belongs(folder.parentId)).map(folder => <div className="map-library-branch" key={folder.id}>
-        {row(asFolder(folder), depth)}
-        {expanded.has(folder.id) && <div className="map-library-group" role="group">{tree(folder.id, depth + 1)}</div>}
-      </div>)}
-      {sortedMaps.filter(map => belongs(map.folderId)).map(map => row(asMap(map), depth))}
-    </>;
-  };
+  const tree = (parentId: string | null, depth: number): ReactNode => <>
+    {(foldersByParent.get(parentId) ?? []).map(folder => <div className="map-library-branch" key={folder.id}>
+      {row(asFolder(folder), depth)}
+      {expanded.has(folder.id) && <div className="map-library-group" role="group">{tree(folder.id, depth + 1)}</div>}
+    </div>)}
+    {(mapsByParent.get(parentId) ?? []).map(map => row(asMap(map), depth))}
+  </>;
   const target = menu?.item;
   return <nav className="aexus-map-theme map-library" data-workspace-focus="tree" aria-label={t('图谱资料库', 'Map Library')}>
     <header onDragOver={event => dragOver(event, null)} onDrop={event => drop(event, null)}>

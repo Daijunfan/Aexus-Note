@@ -59,10 +59,18 @@ pub(super) fn execute(conn: &Connection, p: &Value) -> Result<Value> {
         let note = if extension=="rtf" || extension=="rtfd" {
             native_document(conn,p,&root,&path,&folder_id)?
         } else {
-            super::import_export::execute(conn,"note.import",&json!({"path":path.to_string_lossy(),"folderId":folder_id}))?
+            super::import_export::import_with_options(conn,&json!({"path":path.to_string_lossy(),"folderId":folder_id}),true)?
         };
         notes.push(json!({"id":note["id"],"title":note["title"],"folderId":folder_id,"sourcePath":path.to_string_lossy()}));
     }
+    let imported_refs: Vec<(&str, Option<&str>, Option<&str>)> = notes
+        .iter()
+        .filter_map(|note| {
+            let id = note["id"].as_str()?;
+            Some((id, None, note["title"].as_str()))
+        })
+        .collect();
+    super::indexes::refresh_links_batch(conn, &imported_refs, true)?;
     Ok(json!({"folderId":root_id,"foldersCreated":folders.len(),"notesImported":notes.len(),
         "folders":folders,"notes":notes,"skipped":skipped}))
 }
@@ -71,13 +79,13 @@ fn native_document(conn: &Connection, p: &Value, root: &Path, path: &Path, folde
     let relative = path.strip_prefix(root).map_err(|_|Error::Message("Import path leaves its selected directory.".into()))?
         .to_string_lossy().replace('\\',"/");
     let Some(converted) = p.get("convertedDocuments").and_then(|values|values.get(&relative)) else {
-        return super::import_export::execute(conn,"note.import",
-            &json!({"path":path.to_string_lossy(),"folderId":folder_id}));
+        return super::import_export::import_with_options(conn,
+            &json!({"path":path.to_string_lossy(),"folderId":folder_id}), true);
     };
     let mut document = converted.get("document").unwrap_or(converted).clone();
     document::validate(&document)?;
     if document::analyze(&document)?["title"].as_str()==Some("New Note") {
         if let Some(name)=path.file_stem().and_then(|name|name.to_str()) { document::set_title(&mut document,name)?; }
     }
-    super::execute(conn,"note.create",&json!({"folderId":folder_id,"document":document}))
+    super::create_with_options(conn,&json!({"folderId":folder_id,"document":document}), true)
 }

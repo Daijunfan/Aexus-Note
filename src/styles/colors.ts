@@ -128,8 +128,11 @@ export function accessibleAccentColor(hex: string, scheme: ColorScheme): string 
   const color = parseHexColor(hex);
   if (!color) return scheme === 'dark' ? '#F5C211' : '#8F6000';
   const luminance = (0.2126 * color.red + 0.7152 * color.green + 0.0722 * color.blue) / 255;
+  if (scheme === 'dark') {
+    if (luminance >= 0.45) return rgbaCss({ ...color, alpha: 1 });
+    const lift = (channel: number) => Math.min(255, Math.round(channel + (255 - channel) * 0.42));
+    return rgbaCss({ red: lift(color.red), green: lift(color.green), blue: lift(color.blue), alpha: 1 });
+  }
   if (luminance <= 0.45) return rgbaCss(color);
-  return scheme === 'dark'
-    ? rgbaCss({ ...color, alpha: 1 })
-    : rgbaCss({ red: color.red * 0.58, green: color.green * 0.54, blue: color.blue * 0.45, alpha: 1 });
+  return rgbaCss({ red: color.red * 0.58, green: color.green * 0.54, blue: color.blue * 0.45, alpha: 1 });
 }

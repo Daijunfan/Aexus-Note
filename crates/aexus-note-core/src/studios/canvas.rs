@@ -181,7 +181,7 @@ pub(super) fn backlinks(conn:&Connection,p:&Value)->Result<Value>{
         b.page_id,b.page_name,b.cell_id,
         CASE WHEN n.is_locked=1 THEN 'Locked Note' WHEN n.is_deleted=1 THEN 'Deleted Note' ELSE b.cell_label END,
         b.note_id,b.updated_at FROM drawio_node_bindings b JOIN drawio_diagrams d ON d.id=b.diagram_id
-        JOIN notes n ON n.id=b.note_id WHERE upper(b.note_id)=upper(?1)
+        JOIN notes n ON n.id=b.note_id WHERE UPPER(b.note_id)=UPPER(?1)
         ORDER BY d.is_pinned DESC,d.updated_at DESC,b.page_name")?;
     let rows=statement.query_map([id],|r|Ok(json!({
         "diagramId":r.get::<_,String>(0)?,"diagramTitle":r.get::<_,String>(1)?,"diagramIcon":r.get::<_,String>(2)?,

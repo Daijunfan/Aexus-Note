@@ -29,6 +29,8 @@ export interface PadState {
   saving: boolean;
   error: string;
   failure: unknown;
+  writeError: string;
+  writeFailure: unknown;
   noteReveal: number;
   floatingNote: PadFloatingNoteTarget | null;
   noteId: string | null;
@@ -40,10 +42,16 @@ export interface PadState {
   frameRevision: number;
 }
 
+export function isFatalPadError(state: PadState): boolean {
+  return Boolean(state.error || state.writeError)
+    && (state.privacyPending || !state.engineReady || !state.visualReady || isPadUnavailable(state.diagram));
+}
+
 export interface PadControllerOptions {
   language: 'en' | 'zh';
   dark: boolean;
   isActive: boolean;
+  splitVisible?: boolean;
   onOpenNote: (id: string, shape?: PadFloatingNoteTarget) => void;
   onChanged: () => void;
   onExport: (payload: Record<string, unknown>) => Promise<void>;
@@ -60,20 +68,23 @@ const READ_ONLY_DRAWIO_METHODS = new Set<string>([
   'isComposing',
   'setDiagramPreferences',
   'setLanguage',
+  'setZoomScale',
+  'exportRasterPng',
 ]);
 const READ_ONLY_PAD_COMMANDS = new Set<string>([
   'refitCanvas',
-  'fitCanvas',
+  'fitWindow',
   'zoomIn',
   'zoomOut',
   'resetZoom',
-  'actualSize',
-  'toggleGrid',
-  'setZoomScale',
+  'find',
+  'toggleShapesDrawer',
+  'selectTool',
+  'panTool',
   'exportPng',
-  'exportRasterPng',
   'exportSvg',
   'exportPdf',
+  'exportDrawio',
 ]);
 
 function isReadOnlyBridgeCall(method: DrawioMethod, args: unknown[]): boolean {
@@ -119,10 +130,11 @@ export class PadController {
     this.activeRetry = null; this.inFlightOpenId = undefined; this.inFlightOpen = null; this.inFlightFlush = null; this.activeNoteRefreshCount = 0; this.activeNoteRefreshPromises.clear();
     this.revokedIds.clear(); this.privacyFrame = null;
     this.acceptingSnapshots = false; this.unconfirmedSnapshot = null; this.pendingReplacement = null; this.focusTarget = null;
+    this.composing = false; this.pendingPreferences = false;
     this.writes.invalidate(new Error('The note store was replaced.'));
     this.notes.invalidate(); this.detachFrameListeners?.(); this.detachFrameListeners = null; this.bridge?.dispose(); this.bridge = null; this.frame = null; this.frameTouched = true;
     this.state = { ...this.state, catalog: [], diagram: null, floatingNote: null, noteId: null, noteDetached: false, bindingTarget: null,
-      selection: emptySelection, pages: [], pageId: '', advancedShapesOpen: false, engineReady: false, visualReady: false, saving: false, loading: false, error: '', failure: null };
+      selection: emptySelection, pages: [], pageId: '', advancedShapesOpen: false, engineReady: false, visualReady: false, saving: false, loading: false, error: '', failure: null, writeError: '', writeFailure: null };
     for (const listener of this.listeners) listener();
   }
   private visibilityEpoch = 0;
@@ -152,6 +164,8 @@ export class PadController {
   private inFlightOpen: { id: string | null; generation: number; promise: Promise<boolean> } | null = null;
   private inFlightFlush: { diagramId: string | null; promise: Promise<void> } | null = null;
   private activeRetry: { id: string | null; generation: number; promise: Promise<'completed' | 'missing' | 'stale'> } | null = null;
+  private composing = false;
+  private pendingPreferences = false;
 
   private markCanvasActivity(bridgeMutated = false): void {
     this.editMutationSeq += 1;
@@ -161,7 +175,11 @@ export class PadController {
     this.frameTouched = true;
   }
 
-  private runNotesRefresh(diagramId: string, bridge: PadBridge | null, xmlContent?: string): Promise<boolean> {
+  private t(zh: string, en: string): string {
+    return this.options.language === 'zh' ? zh : en;
+  }
+
+  private runNotesRefresh(diagramId: string, bridge: PadBridge | null, xmlContent?: string, reuseProjection = false, skipOverlays = false): Promise<boolean> {
     if (!bridge) {
       return this.notes.refresh(diagramId, null, xmlContent);
     }
@@ -169,8 +187,10 @@ export class PadController {
     this.markCanvasActivity(false);
     let bucket = this.activeNoteRefreshPromises.get(diagramId);
     if (!bucket) { bucket = new Set(); this.activeNoteRefreshPromises.set(diagramId, bucket); }
-    const tracked: Promise<boolean> = this.notes
-      .refresh(diagramId, bridge, xmlContent, () => this.markCanvasActivity(true))
+    const task = reuseProjection
+      ? this.notes.syncProjectedBridge(diagramId, bridge, xmlContent, () => this.markCanvasActivity(true), skipOverlays)
+      : this.notes.refresh(diagramId, bridge, xmlContent, () => this.markCanvasActivity(true));
+    const tracked: Promise<boolean> = task
       .finally(() => {
         bucket.delete(tracked);
         if (bucket.size === 0) this.activeNoteRefreshPromises.delete(diagramId);
@@ -208,12 +228,17 @@ export class PadController {
     catalog: [], diagram: null, selection: emptySelection, pages: [], pageId: '', zoom: 100,
     privacyPending: false, visibilityRevision: 0, frameRevision: 0,
     tool: 'select', advancedShapesOpen: false, showGrid: true, engineReady: false, visualReady: false, liveCanvasHasNodes: false, loading: false,
-    saving: false, error: '', failure: null, noteReveal: 0, floatingNote: null, noteId: null, noteDetached: false, bindingTarget: null, metadataRevision: 0,
+    saving: false, error: '', failure: null, writeError: '', writeFailure: null, noteReveal: 0, floatingNote: null, noteId: null, noteDetached: false, bindingTarget: null, metadataRevision: 0,
   };
 
   constructor(options: PadControllerOptions) {
     this.options = options;
-    this.writes = new PadWriteQueue((saving, error) => this.patch({ saving, ...(error ? {error: errorMessage(error), failure: error} : {}) }));
+    this.writes = new PadWriteQueue((saving, error) => this.patch({
+      saving,
+      writeError: error ? errorMessage(error) : '',
+      writeFailure: error ?? null,
+      ...(error ? { error: errorMessage(error), failure: error } : {}),
+    }));
   }
 
   subscribe = (listener: () => void): (() => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
@@ -465,6 +490,8 @@ export class PadController {
     const bridge = this.bridge;
     if (!this.isCurrent || !diagram || isPadUnavailable(diagram) || !bridge || !this.state.engineReady) return;
     this.acceptingSnapshots = false;
+    this.composing = false;
+    this.pendingPreferences = false;
     this.justFlushedClean = false;
     this.cleanWhileHidden = false;
     this.patch({ visualReady: false, liveCanvasHasNodes: diagram.nodeCount > 0 || diagram.edgeCount > 0 });
@@ -473,7 +500,7 @@ export class PadController {
     const mountGen = ++this.mountGeneration;
     const projected = await this.runNotesRefresh(diagram.id, null, diagram.xmlContent);
     if (!this.isCurrent || this.bridge !== bridge || this.state.diagram?.id !== diagram.id || epoch !== this.visibilityEpoch || loadGen !== this.loadGeneration || mountGen !== this.mountGeneration) return;
-    if (!projected && this.state.privacyPending) throw new Error('The protected canvas metadata changed. Retry loading.');
+    if (!projected && this.state.privacyPending) throw new Error(this.t('受保护的画布元数据已变更，请重试加载。', 'The protected canvas metadata changed. Retry loading.'));
     const priorFocus = document.activeElement instanceof HTMLElement && document.activeElement !== this.frame ? document.activeElement : null;
     const preserveSidebarFocus = !this.focusTarget && document.activeElement !== this.frame;
     this.restoreSidebarFocusOnReady = preserveSidebarFocus;
@@ -496,13 +523,14 @@ export class PadController {
       if (!bridge || bridge !== this.privacyFrame) return;
       const verified = await this.runNotesRefresh(diagram.id, bridge, diagram.xmlContent);
       if (!this.isCurrent || epoch !== this.visibilityEpoch || bridge !== this.privacyFrame) return;
-      if (!verified) throw new Error('The protected canvas metadata changed. Retry loading.');
+      if (!verified) throw new Error(this.t('受保护的画布元数据已变更，请重试加载。', 'The protected canvas metadata changed. Retry loading.'));
       this.revokedIds.clear(); this.privacyFrame = null;
       this.patch({ privacyPending: false, visibilityRevision: this.state.visibilityRevision + 1,
         metadataRevision: this.state.metadataRevision + 1 });
-    } else {
-      await this.refreshNotes();
+    } else if (openingBridge) {
+      await this.runNotesRefresh(openingOwner, openingBridge, this.state.diagram.xmlContent, true, true);
       if (this.state.privacyPending || this.bridge !== openingBridge || this.state.diagram?.id !== openingOwner || openingEpoch !== this.visibilityEpoch) return;
+      this.patch({ metadataRevision: this.state.metadataRevision + 1 });
     }
     this.acceptingSnapshots = true;
     this.patch({ visualReady: true });
@@ -514,15 +542,29 @@ export class PadController {
     await this.consumeFocusTarget();
   }
 
+  setComposing(active: boolean): void {
+    this.composing = active;
+  }
+
+  async flushPendingPreferences(): Promise<void> {
+    if (!this.pendingPreferences || this.composing) return;
+    this.pendingPreferences = false;
+    await this.applyPreferences();
+  }
+
   async applyPreferences(): Promise<void> {
     if (!this.isCurrent || isPadUnavailable(this.state.diagram) || !this.bridge || !this.state.engineReady) return;
-    await this.bridge.call('setLanguage', this.options.language);
+    if (this.composing) {
+      this.pendingPreferences = true;
+      return;
+    }
+    this.pendingPreferences = false;
     await this.bridge.call('setDiagramPreferences', { darkMode: this.options.dark, language: this.options.language, autoBindNewNodes: this.state.diagram?.autoBindNewNodes ?? false, heatmapMode: this.notes.heatmap, chromeStyle: 'freeformClean', showGrid: this.state.showGrid, gridSize: 10 });
   }
 
   run = async (method: DrawioMethod, args: unknown[] = []): Promise<unknown> => {
     this.assertEditable();
-    if (this.state.privacyPending || !this.bridge || !this.state.engineReady) throw new Error('The canvas engine is not ready.');
+    if (this.state.privacyPending || !this.bridge || !this.state.engineReady) throw new Error(this.t('画布引擎尚未就绪。', 'The canvas engine is not ready.'));
     if (!isReadOnlyBridgeCall(method, args)) this.markCanvasActivity(true);
     return this.bridge.call(method, ...args);
   };
@@ -713,21 +755,22 @@ export class PadController {
   async saveConflictCopy(): Promise<PadDiagram> {
     this.assertEditable();
     const epoch = this.visibilityEpoch;
-    if (this.state.privacyPending) throw new Error('Wait for the canvas access check.');
+    const msg = (zh: string, en: string) => this.options.language === 'zh' ? zh : en;
+    if (this.state.privacyPending) throw new Error(msg('请等待画布访问权限校验完成。', 'Wait for the canvas access check.'));
     const original = this.state.diagram;
-    if (!original) throw new Error('There is no canvas draft to preserve.');
+    if (!original) throw new Error(msg('当前没有可保留的画布草稿。', 'There is no canvas draft to preserve.'));
     const replacement = this.pendingReplacement?.diagramId === original.id ? this.pendingReplacement.patch : null;
     let snapshot = this.unconfirmedSnapshot;
     if (!replacement && this.bridge && this.state.engineReady) snapshot = this.capture(await this.bridge.call('__flushChecked', original.id), original.id) ?? snapshot;
     this.assertEditable(original.id);
-    if (epoch !== this.visibilityEpoch) throw new Error('The visibility of linked notes changed. Retry the recovery.');
+    if (epoch !== this.visibilityEpoch) throw new Error(msg('绑定笔记的访问权限已变化，请重试恢复。', 'The visibility of linked notes changed. Retry the recovery.'));
     const copy = await request<PadDiagram>('canvas.copyDraft', {
-      title: (replacement?.title ?? original.title) + (this.options.language === 'zh' ? ' — 草稿副本' : ' — Draft Copy'),
+      title: (replacement?.title ?? original.title) + msg(' — 草稿副本', ' — Draft Copy'),
       diagram: { ...original, xmlContent: replacement?.xmlContent ?? snapshot?.xmlContent ?? original.xmlContent,
         svgPreview: replacement?.svgPreview ?? snapshot?.svgPreview ?? original.svgPreview ?? null },
     });
     this.assertActive();
-    this.writes.discard(new Error('The draft has been preserved as a separate Pad.'));
+    this.writes.discard(new Error(msg('草稿已另存为独立画板。', 'The draft has been preserved as a separate Pad.')));
     this.unconfirmedSnapshot = null;
     this.pendingReplacement = null;
     if (epoch !== this.visibilityEpoch || this.state.diagram?.id !== original.id) {
@@ -746,7 +789,7 @@ export class PadController {
 
   async applySource(source: string): Promise<void> {
     this.assertEditable();
-    if (this.state.loading || this.state.privacyPending) throw new Error('Wait for the current canvas operation to finish.');
+    if (this.state.loading || this.state.privacyPending) throw new Error(this.t('请等待当前画布操作完成。', 'Wait for the current canvas operation to finish.'));
     const visibility = this.visibilityEpoch;
     const frame = this.frame;
     const previouslyInert = frame?.inert ?? false;
@@ -755,13 +798,13 @@ export class PadController {
     try {
       await flushWorkspaceChanges();
       this.assertEditable();
-      if (visibility !== this.visibilityEpoch) throw new Error('The visibility of linked notes changed. Recheck the source.');
+      if (visibility !== this.visibilityEpoch) throw new Error(this.t('关联笔记的访问权限已变化，请重新检查代码。', 'The visibility of linked notes changed. Recheck the source.'));
       const diagram = this.state.diagram;
       if (!diagram) return;
       const generation = this.loadGeneration;
       const replacement = await compilePadSource(source, diagram.xmlContent, await padApi.notes(), this.options.dark);
       await this.writes.wait();
-      if (generation !== this.loadGeneration || this.state.diagram?.id !== diagram.id) throw new Error('The active canvas changed while applying the source.');
+      if (generation !== this.loadGeneration || this.state.diagram?.id !== diagram.id) throw new Error(this.t('应用代码期间当前画布已切换。', 'The active canvas changed while applying the source.'));
       this.acceptingSnapshots = false;
       const pending = { diagramId: diagram.id, patch: replacement };
       this.pendingReplacement = pending;

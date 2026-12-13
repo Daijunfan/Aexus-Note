@@ -13,6 +13,7 @@ use serde_json::{json, Value};
 use unicode_segmentation::UnicodeSegmentation;
 
 const COLUMNS: &str = "id,parent_page_id,parent_note_id,folder_id,title,icon,cover_style,is_favorite,is_template,is_full_width,is_deleted,blocks_json,properties_json,linked_note_id,sort_order,created_at,updated_at,page_trash_root_id";
+const SUMMARY_COLUMNS: &str = "id,parent_page_id,parent_note_id,folder_id,title,icon,cover_style,is_favorite,is_template,is_full_width,is_deleted,properties_json,linked_note_id,sort_order,created_at,updated_at,page_trash_root_id";
 
 pub(crate) fn execute(conn: &Connection, operation: &str, payload: &Value) -> Result<Value> {
     let normalized=crate::workspace::input::unwrap_entity(payload,"page")?;
@@ -20,6 +21,7 @@ pub(crate) fn execute(conn: &Connection, operation: &str, payload: &Value) -> Re
     let payload=&normalized;
     match operation {
         "pages.list" => Ok(Value::Array(list(conn,payload)?)),
+        "pages.todos" => Ok(Value::Array(todos(conn,payload)?)),
         "pages.template.list" => templates::catalog(conn,payload),
         "pages.get" => get(conn,required(payload,"id")?),
         "pages.create" => create(conn,payload),
@@ -30,9 +32,12 @@ pub(crate) fn execute(conn: &Connection, operation: &str, payload: &Value) -> Re
             if let Some(object)=patch.as_object_mut() {
                 for key in ["isDeleted","pageTrashRootId","createdAt","parentNoteId","parentPageId","folderId"] { object.remove(key); }
             }
-            let value = save(conn,&input::prepare(existing,&patch)?)?;
+            let mut value = save(conn,&input::prepare(existing,&patch)?)?;
             if value["properties"]["_syncedSource"].as_str()==Some("true") {
-                synced::propagate(conn,id,&array(&value,"blocks"))?;
+                let affected = synced::propagate(conn,id,&array(&value,"blocks"))?;
+                value["propagatedMirrors"] = json!(affected.iter().map(|(page_id, previous_updated_at, updated_at)| json!({
+                    "id": page_id, "previousUpdatedAt": previous_updated_at, "updatedAt": updated_at
+                })).collect::<Vec<_>>());
             }
             Ok(value)
         }
@@ -81,29 +86,85 @@ fn map_page(row:&Row<'_>)->rusqlite::Result<Value>{
     }))
 }
 
+fn map_page_summary(row:&Row<'_>)->rusqlite::Result<Value>{
+    Ok(json!({
+        "id":row.get::<_,String>(0)?,"parentPageId":row.get::<_,Option<String>>(1)?,
+        "parentNoteId":row.get::<_,Option<String>>(2)?,"folderId":row.get::<_,Option<String>>(3)?,
+        "title":row.get::<_,String>(4)?,"icon":row.get::<_,String>(5)?,
+        "coverStyle":row.get::<_,Option<String>>(6)?,"isFavorite":row.get::<_,bool>(7)?,
+        "isTemplate":row.get::<_,bool>(8)?,"isFullWidth":row.get::<_,bool>(9)?,
+        "isDeleted":row.get::<_,bool>(10)?,"properties":decode_json(row.get(11)?,11)?,
+        "linkedNoteId":row.get::<_,Option<String>>(12)?,
+        "sortOrder":row.get::<_,i64>(13)?,"createdAt":row.get::<_,f64>(14)?,
+        "updatedAt":row.get::<_,f64>(15)?,"pageTrashRootId":row.get::<_,Option<String>>(16)?
+    }))
+}
+
 pub(crate) fn get(conn:&Connection,id:&str)->Result<Value>{
     let value=conn.query_row(&format!("SELECT {COLUMNS} FROM block_pages WHERE id=?1"),[id],map_page)
         .optional()?.ok_or_else(||Error::Message(format!("Block page not found: {id}")))?;
     Ok(input::decorate(value))
 }
 
-pub(crate) fn all(conn:&Connection)->Result<Vec<Value>>{
-    let mut statement=conn.prepare(&format!("SELECT {COLUMNS} FROM block_pages ORDER BY sort_order,created_at,id"))?;
-    let rows=statement.query_map([],map_page)?;
+pub(super) fn containing_text(conn:&Connection,needle:&str,exclude_id:Option<&str>,active_only:bool)->Result<Vec<Value>>{
+    let mut clauses=vec!["instr(blocks_json, ?1) > 0"];
+    if active_only { clauses.push("is_deleted=0"); }
+    if exclude_id.is_some() { clauses.push("id<>?2"); }
+    let sql=format!("SELECT {COLUMNS} FROM block_pages WHERE {} ORDER BY sort_order,created_at,id",clauses.join(" AND "));
+    let mut statement=conn.prepare(&sql)?;
+    let rows=if let Some(exclude)=exclude_id {
+        statement.query_map(params![needle,exclude],map_page)?
+    } else {
+        statement.query_map([needle],map_page)?
+    };
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
 pub(crate) fn list(conn:&Connection,options:&Value)->Result<Vec<Value>>{
-    let mut pages=all(conn)?;
-    pages.retain(|page|{
-        (boolean(options,"includeDeleted",false)||!boolean(page,"isDeleted",false))
-        && (!boolean(options,"deletedOnly",false)||boolean(page,"isDeleted",false))
-        && (boolean(options,"includeTemplates",false)||!boolean(page,"isTemplate",false))
-        && (!boolean(options,"templatesOnly",false)||boolean(page,"isTemplate",false))
-        && (boolean(options,"includeSyncedSources",false)||page["properties"]["_syncedSource"].as_str()!=Some("true"))
-        && string(options,"folderId").is_none_or(|id|string(page,"folderId")==Some(id))
-    });
+    let include_deleted=boolean(options,"includeDeleted",false);
+    let deleted_only=boolean(options,"deletedOnly",false);
+    let include_templates=boolean(options,"includeTemplates",false);
+    let templates_only=boolean(options,"templatesOnly",false);
+    let include_synced=boolean(options,"includeSyncedSources",false);
+    let folder_id=string(options,"folderId");
     let query=string(options,"query").unwrap_or("").trim().to_lowercase();
+    let summary_only=boolean(options,"summaryOnly",false) && query.is_empty();
+
+    let mut clauses:Vec<&str>=Vec::new();
+    let mut binds:Vec<rusqlite::types::Value>=Vec::new();
+    if deleted_only {
+        clauses.push("is_deleted=1");
+    } else if !include_deleted {
+        clauses.push("is_deleted=0");
+    }
+    if templates_only {
+        clauses.push("is_template=1");
+    } else if !include_templates {
+        clauses.push("is_template=0");
+    }
+    if let Some(folder)=folder_id {
+        clauses.push("folder_id=?");
+        binds.push(rusqlite::types::Value::Text(folder.to_owned()));
+    }
+    let where_clause=if clauses.is_empty(){String::new()}else{format!(" WHERE {}",clauses.join(" AND "))};
+    if summary_only {
+        let sql=format!("SELECT {SUMMARY_COLUMNS} FROM block_pages{where_clause} ORDER BY sort_order,created_at,id");
+        let mut statement=conn.prepare(&sql)?;
+        let rows=statement.query_map(rusqlite::params_from_iter(binds),map_page_summary)?;
+        let mut pages=rows.collect::<rusqlite::Result<Vec<_>>>()?;
+        if !include_synced {
+            pages.retain(|page| page["properties"]["_syncedSource"].as_str()!=Some("true"));
+        }
+        return Ok(pages);
+    }
+
+    let sql=format!("SELECT {COLUMNS} FROM block_pages{where_clause} ORDER BY sort_order,created_at,id");
+    let mut statement=conn.prepare(&sql)?;
+    let rows=statement.query_map(rusqlite::params_from_iter(binds),map_page)?;
+    let mut pages=rows.collect::<rusqlite::Result<Vec<_>>>()?;
+    if !include_synced {
+        pages.retain(|page| page["properties"]["_syncedSource"].as_str()!=Some("true"));
+    }
     let mut result=Vec::new();
     for mut page in pages {
         let block_list=page["blocks"].as_array().map(Vec::as_slice).unwrap_or_default();
@@ -122,6 +183,115 @@ pub(crate) fn list(conn:&Connection,options:&Value)->Result<Vec<Value>>{
         result.push(page);
     }
     Ok(result)
+}
+
+struct PageTodoRow {
+    id: String,
+    page_id: String,
+    target_page_id: String,
+    text: String,
+    checked: bool,
+    locked: bool,
+    updated_at: f64,
+}
+
+fn collect_page_todos(
+    page_id: &str,
+    locked: bool,
+    updated_at: f64,
+    list: &[Value],
+    source_page_id: &str,
+    collected: &mut std::collections::HashMap<(String, String), PageTodoRow>,
+) {
+    for block in list {
+        let owner_id = if string(block, "type") == Some("syncedBlock") {
+            string(block, "syncedSourceId").unwrap_or(source_page_id)
+        } else {
+            source_page_id
+        };
+        if string(block, "type") == Some("todo") {
+            let block_id = string(block, "id").unwrap_or("");
+            let raw_text = string(block, "text").filter(|s| !s.is_empty()).map(str::to_owned).unwrap_or_else(|| {
+                block.get("richRuns").and_then(Value::as_array)
+                    .map(|runs| runs.iter().filter_map(|run| run["text"].as_str()).collect::<String>())
+                    .unwrap_or_default()
+            });
+            let collapsed = raw_text.split_whitespace().collect::<Vec<_>>().join(" ");
+            if !block_id.is_empty() && !collapsed.is_empty() {
+                let key = (owner_id.to_owned(), block_id.to_owned());
+                let replace = match collected.get(&key) {
+                    None => true,
+                    Some(existing) => (existing.locked && !locked)
+                        || (existing.locked == locked && updated_at > existing.updated_at),
+                };
+                if replace {
+                    collected.insert(key, PageTodoRow {
+                        id: block_id.to_owned(),
+                        page_id: page_id.to_owned(),
+                        target_page_id: owner_id.to_owned(),
+                        text: collapsed,
+                        checked: boolean(block, "isChecked", false),
+                        locked,
+                        updated_at,
+                    });
+                }
+            }
+        }
+        if let Some(children) = block.get("children").and_then(Value::as_array) {
+            if !children.is_empty() {
+                collect_page_todos(page_id, locked, updated_at, children, owner_id, collected);
+            }
+        }
+        if let Some(columns) = block.get("columns").and_then(Value::as_array) {
+            for column in columns {
+                if let Some(col_blocks) = column.get("blocks").and_then(Value::as_array) {
+                    if !col_blocks.is_empty() {
+                        collect_page_todos(page_id, locked, updated_at, col_blocks, owner_id, collected);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn todos(conn: &Connection, payload: &Value) -> Result<Vec<Value>> {
+    let limit = payload.get("limit").and_then(Value::as_u64).map(|v| (v as usize).min(200)).unwrap_or(12);
+    let mut statement = conn.prepare(
+        "SELECT id, blocks_json, properties_json, updated_at FROM block_pages \
+         WHERE is_deleted=0 AND is_template=0 AND instr(blocks_json, '\"todo\"') > 0 \
+         ORDER BY updated_at DESC, id ASC"
+    )?;
+    let mut rows = statement.query([])?;
+    let mut collected = std::collections::HashMap::new();
+    while let Some(row) = rows.next()? {
+        let id: String = row.get(0)?;
+        let properties = decode_json(row.get(2)?, 2)?;
+        if properties["_syncedSource"].as_str() == Some("true") {
+            continue;
+        }
+        let locked = properties["isLocked"].as_str() == Some("1");
+        let updated_at: f64 = row.get(3)?;
+        let blocks = decode_json(row.get(1)?, 1)?;
+        if let Some(list) = blocks.as_array() {
+            collect_page_todos(&id, locked, updated_at, list, &id, &mut collected);
+        }
+    }
+    let mut items: Vec<PageTodoRow> = collected.into_values().collect();
+    items.sort_by(|a, b| {
+        a.checked.cmp(&b.checked)
+            .then_with(|| b.updated_at.total_cmp(&a.updated_at))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    items.truncate(limit);
+    Ok(items.into_iter().map(|item| json!({
+        "id": item.id,
+        "pageId": item.page_id,
+        "targetPageId": item.target_page_id,
+        "text": item.text,
+        "checked": item.checked,
+        "locked": item.locked,
+        "updatedAt": item.updated_at,
+    })).collect())
 }
 
 pub(crate) fn create(conn:&Connection,input:&Value)->Result<Value>{
@@ -156,6 +326,9 @@ pub(crate) fn save(conn:&Connection,input:&Value)->Result<Value>{
     if properties.as_object().is_some_and(|map|map.values().any(|v|!v.is_string())){
         return Err(Error::Message("Page property values must be strings".into()));
     }
+    if properties["_syncedSource"].as_str()!=Some("true") {
+        hydrate_synced_mirrors(conn,id,&mut blocks,&mut std::collections::HashMap::new())?;
+    }
     let now=crate::util::now();
     conn.execute(
         "INSERT INTO block_pages (id,parent_page_id,parent_note_id,folder_id,title,icon,cover_style,is_favorite,is_template,is_full_width,is_deleted,blocks_json,properties_json,linked_note_id,sort_order,created_at,updated_at,page_trash_root_id)
@@ -172,6 +345,54 @@ pub(crate) fn save(conn:&Connection,input:&Value)->Result<Value>{
             number(input,"sortOrder",0.0) as i64,number(input,"createdAt",now),now,string(input,"pageTrashRootId")]
     )?;
     get(conn,id)
+}
+
+fn hydrate_synced_mirrors(
+    conn: &Connection,
+    page_id: &str,
+    blocks: &mut [Value],
+    cache: &mut std::collections::HashMap<String, Option<Vec<Value>>>,
+) -> Result<()> {
+    for block in blocks {
+        if string(block, "type") == Some("syncedBlock") {
+            if let Some(source_id) = string(block, "syncedSourceId")
+                .map(str::trim)
+                .filter(|sid| !sid.is_empty() && *sid != page_id)
+                .map(str::to_owned)
+            {
+                if !cache.contains_key(&source_id) {
+                    let resolved = conn.query_row(
+                        "SELECT blocks_json, properties_json FROM block_pages WHERE id=?1",
+                        [&source_id],
+                        |row| Ok((decode_json(row.get(0)?, 0)?, decode_json(row.get(1)?, 1)?)),
+                    ).optional()?;
+                    let canonical = resolved.and_then(|(src_blocks, props)| {
+                        if props["_syncedSource"].as_str() == Some("true") {
+                            src_blocks.as_array().cloned()
+                        } else {
+                            None
+                        }
+                    });
+                    cache.insert(source_id.clone(), canonical);
+                }
+                if let Some(Some(canonical)) = cache.get(&source_id) {
+                    block["children"] = Value::Array(canonical.clone());
+                }
+                continue;
+            }
+        }
+        if let Some(children) = block.get_mut("children").and_then(Value::as_array_mut) {
+            hydrate_synced_mirrors(conn, page_id, children, cache)?;
+        }
+        if let Some(columns) = block.get_mut("columns").and_then(Value::as_array_mut) {
+            for column in columns {
+                if let Some(col_blocks) = column.get_mut("blocks").and_then(Value::as_array_mut) {
+                    hydrate_synced_mirrors(conn, page_id, col_blocks, cache)?;
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn embed_database(conn:&Connection,payload:&Value)->Result<Value>{

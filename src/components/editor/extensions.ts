@@ -229,6 +229,7 @@ export const AexusInteractions = Extension.create<InteractionOptions>({
       },
       "Mod-z": () => { if (isImeActive(this.editor)) return false; this.options.onBlock("undo"); return true; },
       "Mod-Shift-z": () => { if (isImeActive(this.editor)) return false; this.options.onBlock("redo"); return true; },
+      "Mod-Shift-x": () => { if (isImeActive(this.editor)) return false; return this.editor.commands.toggleStrike(); },
       "Mod-y": () => { if (isImeActive(this.editor)) return false; this.options.onBlock("redo"); return true; },
       "Mod-Shift-t": () => setParagraphStyle(this.editor, "title"),
       "Mod-Shift-h": () => setParagraphStyle(this.editor, "heading"),

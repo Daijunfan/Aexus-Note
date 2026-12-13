@@ -1,5 +1,8 @@
 import { request } from '../../api';
+import { isEnglishDocument } from '../common/useLanguage';
 import type { LibraryData, PageReference, SidebarFolder, SidebarNote, SidebarSmartFolder, SidebarTag, TreeDestination, TreeEntry, TreeKind, TreeRow } from './model';
+
+const errMsg = (zh: string, en: string) => isEnglishDocument() ? en : zh;
 
 type RecordValue = Record<string, unknown>;
 function record(value: unknown): RecordValue {
@@ -13,7 +16,7 @@ function list(value: unknown, keys: string[] = []): unknown[] {
   if (Array.isArray(value)) return value;
   const object = record(value);
   for (const key of keys) if (Array.isArray(object[key])) return object[key] as unknown[];
-  throw new Error('The sidebar received an invalid list response.');
+  throw new Error(errMsg('侧边栏收到了无效的列表响应。', 'The sidebar received an invalid list response.'));
 }
 function reference(value: unknown): PageReference | null {
   const object = record(value);
@@ -23,7 +26,7 @@ function reference(value: unknown): PageReference | null {
 export function normalizeNote(value: unknown): SidebarNote {
   const object = record(value);
   const id = nullableText(object.id);
-  if (!id) throw new Error('A note summary is missing its identifier.');
+  if (!id) throw new Error(errMsg('笔记摘要缺少标识符。', 'A note summary is missing its identifier.'));
   return {
     id, title: text(object.title), snippet: flag(object.isLocked) ? '' : text(object.snippet, text(object.preview)),
     folderId: nullableText(object.folderId), isPinned: flag(object.isPinned), isLocked: flag(object.isLocked),
@@ -34,13 +37,13 @@ export function normalizeNote(value: unknown): SidebarNote {
 function normalizeFolder(value: unknown): SidebarFolder {
   const object = record(value);
   const id = nullableText(object.id);
-  if (!id) throw new Error('A folder is missing its identifier.');
+  if (!id) throw new Error(errMsg('文件夹缺少标识符。', 'A folder is missing its identifier.'));
   return { id, name: text(object.name), parentId: nullableText(object.parentId), icon: text(object.icon, 'folder'), colorHex: nullableText(object.colorHex), sortOrder: number(object.sortOrder) };
 }
 function normalizeEntry(value: unknown): TreeEntry {
   const object = record(value);
   const ref = reference(object.reference) ?? reference(object);
-  if (!ref) throw new Error('A tree entry is missing a supported page reference.');
+  if (!ref) throw new Error(errMsg('目录条目缺少有效的页面引用。', 'A tree entry is missing a supported page reference.'));
   const parent = reference(object.parent)
     ?? (nullableText(object.parentNoteId) ? { kind: 'notes' as const, id: text(object.parentNoteId) } : null)
     ?? (nullableText(object.parentPageId) ? { kind: 'notion' as const, id: text(object.parentPageId) } : null);
@@ -74,7 +77,7 @@ export async function loadSmartFolders(): Promise<SidebarSmartFolder[]> {
   return list(await request<unknown>('smart-folder.list'), ['smartFolders', 'items']).map(value => {
     const object = record(value);
     const id = nullableText(object.id);
-    if (!id) throw new Error('A smart folder is missing its identifier.');
+    if (!id) throw new Error(errMsg('智能文件夹缺少标识符。', 'A smart folder is missing its identifier.'));
     return { id, name: text(object.name), icon: text(object.icon), matchCount: typeof object.matchCount === 'number' ? object.matchCount : null,
       matchMode: object.matchMode === 'any' ? 'any' : 'all', rules: Array.isArray(object.rules) ? object.rules.map(record) : [] };
   });
@@ -85,7 +88,7 @@ export async function evaluateSmartFolder(id: string): Promise<SidebarNote[]> {
 export async function createPage(kind: TreeKind, destination: TreeDestination, title = '', document?: unknown): Promise<PageReference> {
   const result = record(await request<unknown>('tree.create', { kind, title, ...destination, ...(document === undefined ? {} : { document }) }));
   const ref = reference(result.reference) ?? reference(result) ?? (nullableText(result.id) ? { kind, id: text(result.id) } : null);
-  if (!ref) throw new Error('The created page did not include an identifier.');
+  if (!ref) throw new Error(errMsg('新建页面未返回有效标识符。', 'The created page did not include an identifier.'));
   return ref;
 }
 export async function createFolder(name: string, parentId: string | null): Promise<SidebarFolder> {
@@ -94,7 +97,7 @@ export async function createFolder(name: string, parentId: string | null): Promi
 export async function loadRenameRevision(row: TreeRow): Promise<number> {
   const current = record(await request(row.kind === 'notes' ? 'note.get' : 'pages.get', { id: row.id }));
   const revision = current.updatedAt;
-  if (typeof revision !== 'number' || !Number.isFinite(revision)) throw new Error('The current page revision is unavailable. Reload and try again.');
+  if (typeof revision !== 'number' || !Number.isFinite(revision)) throw new Error(errMsg('当前页面版本不可用，请重新加载后重试。', 'The current page revision is unavailable. Reload and try again.'));
   return revision;
 }
 export async function renameItem(row: TreeRow, title: string, expectedUpdatedAt?: number): Promise<number | undefined> {
@@ -102,7 +105,16 @@ export async function renameItem(row: TreeRow, title: string, expectedUpdatedAt?
   const revision = expectedUpdatedAt ?? await loadRenameRevision(row);
   const saved = record(await request(row.kind === 'notes' ? 'note.update' : 'pages.update', { id: row.id, title, expectedUpdatedAt: revision }));
   const nextRevision = saved.updatedAt;
-  if (typeof nextRevision !== 'number' || !Number.isFinite(nextRevision)) throw new Error('The saved page did not include its revision. Reload before continuing.');
+  if (typeof nextRevision !== 'number' || !Number.isFinite(nextRevision)) throw new Error(errMsg('已保存的页面未返回版本号，请重新加载后再试。', 'The saved page did not include its revision. Reload before continuing.'));
+  if (row.kind === 'notion') {
+    const [{ normalizePage }, { acknowledgeSideEffect, hasPendingOrFailedWrite }] = await Promise.all([
+      import('../workspace/domain'),
+      import('../workspace/persistence'),
+    ]);
+    if (!hasPendingOrFailedWrite('page', row.id)) {
+      acknowledgeSideEffect('page', normalizePage(saved));
+    }
+  }
   return nextRevision;
 }
 export async function deleteItem(row: TreeRow): Promise<void> {
@@ -112,19 +124,19 @@ export async function duplicateItem(row: TreeRow): Promise<PageReference> {
   const result = record(await request<unknown>('tree.duplicate', { id: row.id, kind: row.kind }));
   const ref = reference(result.reference) ?? reference(result)
     ?? (nullableText(result.id) && row.kind !== 'folder' ? { kind: row.kind, id: text(result.id) } : null);
-  if (!ref) throw new Error('The duplicated page did not include an identifier.');
+  if (!ref) throw new Error(errMsg('复制的页面未返回有效标识符。', 'The duplicated page did not include an identifier.'));
   return ref;
 }
 export async function moveItem(source: TreeRow, destination: TreeDestination): Promise<void> {
   if (source.kind === 'folder') {
-    if (!('folderId' in destination)) throw new Error('Folders can only be moved into folders.');
+    if (!('folderId' in destination)) throw new Error(errMsg('文件夹只能移动到其他文件夹中。', 'Folders can only be moved into folders.'));
     await request('folder.move', { id: source.id, parentId: destination.folderId });
   } else await request('tree.move', { id: source.id, kind: source.kind, ...('folderId' in destination ? { parent: null } : {}), ...destination });
 }
 export async function reorderItem(data: LibraryData, source: TreeRow, sibling: TreeRow, position: 'before' | 'after'): Promise<void> {
   const origin = data.entries.find(entry => entry.id === source.id && entry.kind === source.kind);
   const target = data.entries.find(entry => entry.id === sibling.id && entry.kind === sibling.kind);
-  if (!origin || !target) throw new Error('Only pages can be reordered beside another page.');
+  if (!origin || !target) throw new Error(errMsg('只能将页面排序到另一页面旁边。', 'Only pages can be reordered beside another page.'));
   const placement = ({ kind, id, parent, folderId, sortOrder }: TreeEntry) => ({ kind, id, parent, folderId, sortOrder });
   // Resolve the sibling list inside the write transaction, after pending edits have flushed.
   await request('tree.reorder', { source: placement(origin), sibling: placement(target), position });

@@ -190,7 +190,7 @@
   background: linear-gradient(to bottom right, color-mix(in srgb, var(--card-tint) 34%, transparent), color-mix(in srgb, var(--card-tint) 14%, transparent));
 }
 .ax-workspace .ax-gallery .ax-card-cover > span {
-  display: flex; align-items: center; gap: 3px; margin: 6px; padding: 2px 6px;
+  display: flex; align-items: center; gap: 3px; margin: 6px 26px 6px 6px; padding: 2px 6px;
   background: #ff9500; color: white; font-size: 9.5px; border-radius: 999px;
 }
 .ax-workspace .ax-gallery .ax-item-card .ax-card-content { padding: 12px; gap: 8px; flex: 1; }

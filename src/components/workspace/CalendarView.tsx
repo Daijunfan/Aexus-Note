@@ -115,7 +115,7 @@ function CalendarTask({ item, database, today, disabled, onOpen, onToggle, onCon
     style={{ '--ax-task-color': color } as CSSProperties} onContextMenu={openMenu} onKeyDown={keyboardMenu}>
     <span className="ax-calendar-task-bar" />
     <DateCompletionButton item={item} disabled={disabled} onToggle={onToggle} />
-    <button type="button" className="ax-calendar-task-title" onClick={onOpen} title={item.title}>{item.title}</button>
+    <button type="button" className="ax-calendar-task-title" disabled={disabled} onClick={onOpen} title={item.title}>{item.title}</button>
     {item.priority > 0 && <span className="ax-date-priority" style={{ color: priorityColors[Math.min(3, item.priority)] }}>
       {'!'.repeat(Math.max(1, Math.min(3, item.priority)))}
     </span>}
@@ -137,7 +137,10 @@ function DayComposer({ day, busy, close, add }: {
       onCompositionStart={() => { composing.current = true; }}
       onCompositionEnd={() => { composing.current = false; }}
       onKeyDown={event => {
-        if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+        if (event.nativeEvent.isComposing || event.keyCode === 229) {
+          if (event.key === 'Enter') event.preventDefault();
+          return;
+        }
         if (event.key === 'Escape') { event.stopPropagation(); close(); }
       }} />
     <div className="ax-date-form-actions">
@@ -148,7 +151,7 @@ function DayComposer({ day, busy, close, add }: {
 }
 
 export function CalendarView(props: DatabaseViewProps) {
-  const { database, items, compact = false, onOpen, onSave, onCreate, onDelete, onError } = props;
+  const { database, items, compact = false, readOnly = false, onOpen, onSave, onCreate, onDelete, onError } = props;
   const today = useLocalToday();
   const [displayedMonth, setDisplayedMonth] = useState(() => startOfMonth(today));
   const [unscheduledExpanded, setUnscheduledExpanded] = useState(!compact);
@@ -197,9 +200,9 @@ export function CalendarView(props: DatabaseViewProps) {
     void mutate(() => onSave({ ...item, isCompleted: !item.isCompleted, completedAt: item.isCompleted ? null : item.completedAt ?? nowSeconds() }));
   }
   function task(item: WorkspaceItem) {
-    return <CalendarTask key={item.id} item={item} database={database} today={today} disabled={busy}
-      onOpen={() => onOpen(item)} onToggle={() => toggle(item)}
-      onContext={position => setContext({ itemId: item.id, position })} />;
+    return <CalendarTask key={item.id} item={item} database={database} today={today} disabled={busy || readOnly}
+      onOpen={() => { if (!readOnly) onOpen(item); }} onToggle={() => { if (!readOnly) toggle(item); }}
+      onContext={position => { if (!readOnly) setContext({ itemId: item.id, position }); }} />;
   }
   function shiftMonth(delta: number) {
     scroll.current?.scrollTo({ top: 0 });
@@ -229,14 +232,14 @@ export function CalendarView(props: DatabaseViewProps) {
           const isToday = sameDay(day, today);
           return <div key={day} role="group" aria-label={formatCardDate(day)} aria-current={isToday ? 'date' : undefined}
             onDragOver={event => {
-              if (busy || !event.dataTransfer.types.includes(calendarMime)) return;
+              if (busy || readOnly || !event.dataTransfer.types.includes(calendarMime)) return;
               event.preventDefault(); event.currentTarget.classList.add('is-drop-target');
             }}
             onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) event.currentTarget.classList.remove('is-drop-target'); }}
             onDrop={event => {
               event.currentTarget.classList.remove('is-drop-target');
               const id = event.dataTransfer.getData(calendarMime), item = items.find(value => value.id === id);
-              if (!item || busy) return;
+              if (!item || busy || readOnly) return;
               event.preventDefault();
               if (item.dueDate != null && sameDay(item.dueDate, day)) return;
               const dueDate = item.dueDate == null ? day : addDays(item.dueDate, dayDistance(item.dueDate, day));
@@ -245,7 +248,7 @@ export function CalendarView(props: DatabaseViewProps) {
             className={`ax-calendar-day${inMonth ? '' : ' is-adjacent'}${isToday ? ' is-today' : ''}`}>
             <div className="ax-calendar-day-heading">
               <span className="ax-calendar-day-number">{asDate(day).getDate()}</span>
-              <Popover label={<Plus aria-hidden="true" />} title={t('添加此日到期的任务', 'Add task due on this day')}
+              {!readOnly && <Popover label={<Plus aria-hidden="true" />} title={t('添加此日到期的任务', 'Add task due on this day')}
                 className="ax-calendar-add" width={236} align="end" disabled={busy && addDay !== day}
                 open={addDay === day} onOpenChange={open => setAddDay(open ? day : null)}>
                 {close => <DayComposer day={day} busy={busy} close={close} add={title => {
@@ -254,7 +257,7 @@ export function CalendarView(props: DatabaseViewProps) {
                     if (created && activeAdd.current === day) close();
                   });
                 }} />}
-              </Popover>
+              </Popover>}
             </div>
             {records.slice(0, visibleCount).map(task)}
             {records.length > visibleCount && <Popover
@@ -278,18 +281,18 @@ export function CalendarView(props: DatabaseViewProps) {
         {unscheduledExpanded && (unscheduled.length ? <div className="ax-calendar-unscheduled-list">
           {unscheduled.map(item => {
             const column = database.columns.find(value => value.id === item.columnId);
-            return <div key={item.id} draggable={!busy}
-              onDragStart={event => { event.dataTransfer.setData(calendarMime, item.id); event.dataTransfer.effectAllowed = 'move'; }}
+            return <div key={item.id} draggable={!busy && !readOnly}
+              onDragStart={event => { if (readOnly) return; event.dataTransfer.setData(calendarMime, item.id); event.dataTransfer.effectAllowed = 'move'; }}
               className={`ax-calendar-unscheduled-row${item.isCompleted ? ' is-complete' : ''}`}>
-              <DateCompletionButton item={item} disabled={busy} onToggle={() => toggle(item)} />
-              <button type="button" className="ax-calendar-unscheduled-title" onClick={() => onOpen(item)} aria-label={item.title}>
+              <DateCompletionButton item={item} disabled={busy || readOnly} onToggle={() => { if (!readOnly) toggle(item); }} />
+              <button type="button" disabled={readOnly} className="ax-calendar-unscheduled-title" onClick={() => { if (!readOnly) onOpen(item); }} aria-label={item.title}>
                 <span>{item.title}</span>
                 {column && <span className="ax-date-stage" style={{ '--ax-task-color': column.colorHex } as CSSProperties}>{stageName(column.name)}</span>}
               </button>
-              <button type="button" className="ax-calendar-schedule" disabled={busy}
+              {!readOnly && <button type="button" className="ax-calendar-schedule" disabled={busy}
                 onClick={() => { void mutate(() => onSave({ ...item, dueDate: today, hasTime: false })); }}>
                 <CalendarPlus /><span>{t('排到今天', 'Schedule Today')}</span>
-              </button>
+              </button>}
             </div>;
           })}
         </div> : <p className="ax-calendar-empty-unscheduled">{items.length
@@ -297,7 +300,7 @@ export function CalendarView(props: DatabaseViewProps) {
           : t('暂无记录，点击上方「+ 新建」或任意日期格添加任务。', 'No items yet. Click "+ New" above or any date cell to add one.')}</p>)}
       </section>
     </div>
-    {context && contextItem && <WorkspaceContextMenu position={context.position} onClose={closeContext} label={contextItem.title}>
+    {!readOnly && context && contextItem && <WorkspaceContextMenu position={context.position} onClose={closeContext} label={contextItem.title}>
       <button type="button" role="menuitem" onClick={() => { onOpen(contextItem); closeContext(); }}>{t('打开详情', 'Open Details')}</button>
       <button type="button" role="menuitem" disabled={busy} onClick={() => { toggle(contextItem); closeContext(); }}>
         {contextItem.isCompleted ? t('标记为未完成', 'Mark Incomplete') : t('标记为已完成', 'Mark Completed')}

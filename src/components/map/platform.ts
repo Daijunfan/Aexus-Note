@@ -1,26 +1,18 @@
-import { useCallback, useEffect, useState } from 'react';
 import { isTauri } from '@tauri-apps/api/core';
 import { save } from '@tauri-apps/plugin-dialog';
 import { writeTextFile } from '@tauri-apps/plugin-fs';
-import { writeText } from '@tauri-apps/plugin-clipboard-manager';
+import { writeClipboardText } from '../common/clipboard';
+import { useLanguage } from '../common/useLanguage';
 import type { Translate } from './types';
 
 export function isTextInput(target: EventTarget | null): boolean {
   return target instanceof Element && Boolean(target.closest('input, textarea, select, [contenteditable="true"], [role="textbox"]'));
 }
 export function useMapLanguage(): Translate {
-  const current = () => (document.documentElement.lang || navigator.language || 'zh').toLowerCase().startsWith('en');
-  const [english, setEnglish] = useState(current);
-  useEffect(() => {
-    const observer = new MutationObserver(() => setEnglish(current()));
-    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['lang'] });
-    return () => observer.disconnect();
-  }, []);
-  return useCallback((zh: string, en: string) => english ? en : zh, [english]);
+  return useLanguage();
 }
-export async function copyMapText(text: string): Promise<void> {
-  if (isTauri()) await writeText(text);
-  else await navigator.clipboard.writeText(text);
+export function copyMapText(text: string): Promise<void> {
+  return writeClipboardText(text);
 }
 export async function exportMapText(title: string, content: string, isCurrent: () => boolean): Promise<void> {
   if (!isCurrent()) return;

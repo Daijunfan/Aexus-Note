@@ -42,6 +42,7 @@ mod workspace_query;
 mod error;
 pub use backups::{inspect_backup_manifest, PendingImport};
 pub use error::{Error, Result};
+pub use localization::system_prefers_english;
 pub use managed_store::ImportFileId;
 
 enum RequestKind { Read, Export, Write, Purge, Retention }
@@ -58,6 +59,7 @@ pub struct AexusStore {
     revision: u64,
     data_version: i64,
     host_managed_session_expiry: bool,
+    search_cache_warm: bool,
     maintenance_warnings: Vec<String>,
 }
 
@@ -96,6 +98,7 @@ impl AexusStore {
             path, conn, sessions: crypto::SessionState::default(), revision: 0, data_version,
             ownership: None, client,
             host_managed_session_expiry: false,
+            search_cache_warm: false,
             maintenance_warnings: Vec::new(),
         })
     }
@@ -115,6 +118,11 @@ impl AexusStore {
         self.sessions.take_revoked_note_ids()
     }
 
+    /// True while any protected note is unlocked or a master password session is cached.
+    pub fn has_active_sessions(&self) -> bool {
+        self.sessions.has_active_sessions()
+    }
+
     /// The native host owns trusted activity and flushes every editor before closing.
     pub fn set_host_managed_session_expiry(&mut self, enabled: bool) {
         self.host_managed_session_expiry = enabled;
@@ -122,14 +130,23 @@ impl AexusStore {
 
     /// Native hosts may call this on an idle timer and notify views when true.
     pub fn refresh_session_visibility(&mut self) -> Result<bool> {
-        let preferences = settings::load(&self.conn)?;
-        let timeout = if self.host_managed_session_expiry { 0.0 } else { util::number_or(&preferences,"autoLockMinutes",5.0) };
+        let timeout = if self.host_managed_session_expiry {
+            0.0
+        } else {
+            let preferences = settings::load(&self.conn)?;
+            util::number_or(&preferences,"autoLockMinutes",5.0)
+        };
         let mut changed = self.sessions.begin(timeout);
         let version: i64 = self.conn.query_row("PRAGMA data_version",[],|row|row.get(0))?;
         if version != self.data_version {
             self.data_version = version;
             changed = true;
-            if let Err(error) = catalog::invalidate_search(&self.conn) { self.maintenance_warnings.push(error.to_string()); }
+            if self.search_cache_warm {
+                match catalog::invalidate_search(&self.conn) {
+                    Ok(()) => self.search_cache_warm = false,
+                    Err(error) => self.maintenance_warnings.push(error.to_string()),
+                }
+            }
             if let Err(error) = crypto::revalidate_external_change(&self.conn,&mut self.sessions) {
                 self.maintenance_warnings.push(error.to_string());
                 self.sessions.reset();
@@ -164,7 +181,13 @@ impl AexusStore {
             if operation != "backup.create" && operation != "backup.inspect" {
                 self.sessions.reset();
                 self.revision = self.revision.saturating_add(1);
-                if let Err(error) = catalog::invalidate_search(&self.conn) {
+                if self.search_cache_warm {
+                    match catalog::invalidate_search(&self.conn) {
+                        Ok(()) => self.search_cache_warm = false,
+                        Err(error) => self.maintenance_warnings.push(error.to_string()),
+                    }
+                }
+                if let Err(error) = notes::invalidate_fts_cache(&self.conn) {
                     self.maintenance_warnings.push(error.to_string());
                 }
             }
@@ -225,9 +248,12 @@ impl AexusStore {
                 self.maintenance_warnings.extend(files.commit());
                 if changed || visibility_changed {
                     self.revision = self.revision.saturating_add(1);
-                    // Cache invalidation occurs after durability; its failure is diagnostic.
-                    if let Err(error) = catalog::invalidate_search(&self.conn) {
-                        self.maintenance_warnings.push(error.to_string());
+                    if self.search_cache_warm {
+                        // Cache invalidation occurs after durability; its failure is diagnostic.
+                        match catalog::invalidate_search(&self.conn) {
+                            Ok(()) => self.search_cache_warm = false,
+                            Err(error) => self.maintenance_warnings.push(error.to_string()),
+                        }
                     }
                 }
                 Ok(value)
@@ -311,6 +337,7 @@ impl AexusStore {
             "search" => {
                 let mut result = notes::execute(&self.conn,operation,payload)?;
                 catalog::complete_search(&self.conn, payload, &mut result, self.client)?;
+                self.search_cache_warm = true;
                 Ok(result)
             }
             _ if operation.starts_with("security.") =>
@@ -361,7 +388,7 @@ fn is_read_only(operation: &str) -> bool {
         "note.exportAll" | "note.unlock" | "note.close" | "security.verifyPassword" | "security.status" |
         "workspace.query" | "workspace.summary" | "workspace.formula.evaluate" |
         "workspace.export" | "workspace.export.csv" | "workspace.export.markdown" |
-        "blocks.synced.references" | "settings.resolvedLanguage" |
+        "pages.todos" | "blocks.synced.references" | "settings.resolvedLanguage" | "topology.findByNote" |
         "smart-folder.evaluate" | "tag.notes" | "attachment.source" | "attachment.export" | "template.preview"
     ) || operation.ends_with(".list") || operation.ends_with(".get") ||
         operation.ends_with(".export") || operation.ends_with(".backlinks")

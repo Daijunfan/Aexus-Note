@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent } from 'react';
 import { createPortal, flushSync } from 'react-dom';
 import { ArrowUpRight, CheckCircle2, Circle, CircleX, Copy, Folder, Grid2X2, ListChecks, LockKeyhole, Paperclip, Pin, Search, Sigma, Spline, Table2, Trash2, UnlockKeyhole } from 'lucide-react';
@@ -8,7 +8,7 @@ import { ConfirmDialog } from '../common/Dialog';
 import type { MenuItem } from '../common/Dropdown';
 import { resolveAttachment } from '../common/files';
 import { formatForDisplay } from '../common/formulaDisplay';
-import { dateValue, isTextInput, items, message, modifierLabel, primaryKey, record, text } from '../common/models';
+import { dateValue, isMac, isTextInput, items, message, modifierLabel, primaryKey, record, text } from '../common/models';
 import { EmptyState, ErrorState, LoadingState } from '../common/ResourceState';
 import { useLanguage } from '../common/useLanguage';
 import { deletionRoots, useGalleryProjection } from './useGalleryProjection';
@@ -87,9 +87,11 @@ function cardDate(note: GalleryNote, t: (zh: string, en: string) => string): str
   return new Intl.DateTimeFormat(document.documentElement.lang || undefined, { dateStyle: 'short' }).format(date);
 }
 
-function GalleryCard({ note, folder, selected, current, revision, onSelect, onOpen, onContext }: {
-  note: GalleryNote; folder?: GalleryFolder; selected: boolean; current: boolean; revision: number;
-  onSelect: (event: ReactMouseEvent<HTMLButtonElement>) => void; onOpen: () => void; onContext: (event: ReactMouseEvent<HTMLButtonElement>) => void;
+const GalleryCard = memo(function GalleryCard({ note, folder, selected, current, visibilityEpoch, onSelectNote, onOpenNote, onContextNote }: {
+  note: GalleryNote; folder?: GalleryFolder; selected: boolean; current: boolean; visibilityEpoch: number;
+  onSelectNote: (note: GalleryNote, event: ReactMouseEvent<HTMLButtonElement>) => void;
+  onOpenNote: (note: GalleryNote) => void;
+  onContextNote: (note: GalleryNote, event: ReactMouseEvent<HTMLButtonElement>) => void;
 }) {
   const t = useLanguage(), host = useRef<HTMLButtonElement>(null);
   const [visible, setVisible] = useState(false), [preview, setPreview] = useState<{ key: string; lines: PreviewLine[]; image?: string; error?: string; redacted?: boolean } | null>(null);
@@ -123,14 +125,14 @@ function GalleryCard({ note, folder, selected, current, revision, onSelect, onOp
       });
     });
     return () => { live = false; };
-  }, [visible, key, revision, note.id, note.isLocked, note.isDeleted, note.title, note.thumbnailId]);
+  }, [visible, key, visibilityEpoch, note.id, note.isLocked, note.isDeleted, note.title, note.thumbnailId]);
   const currentPreview = !note.isLocked && preview?.key === key ? preview : null;
   const cardLocked = note.isLocked || currentPreview?.redacted === true;
   const title = currentPreview?.redacted ? t('已锁定笔记', 'Locked Note')
     : formatForDisplay(note.title.trim()) || t('新建笔记', 'New Note');
   return <button ref={host} type="button" role="option" aria-selected={selected} data-gallery-id={note.id}
     className={`ax-gallery-card${selected ? ' is-selected' : ''}`} tabIndex={current ? 0 : -1}
-    onClick={onSelect} onDoubleClick={onOpen} onContextMenu={onContext} title={title}>
+    onClick={event => onSelectNote(note, event)} onDoubleClick={() => onOpenNote(note)} onContextMenu={event => onContextNote(note, event)} title={title}>
     <span className={`ax-gallery-paper${currentPreview?.image ? ' has-image' : ''}`}>
       {cardLocked ? <span className="ax-gallery-locked"><span><LockKeyhole size={22} /></span><span>{t('已锁定笔记', 'Locked Note')}</span></span>
         : currentPreview?.image ? <><img src={currentPreview.image} alt="" draggable={false} /><span className="ax-gallery-image-shade" /></>
@@ -153,7 +155,7 @@ function GalleryCard({ note, folder, selected, current, revision, onSelect, onOp
       </span>
     </span>
   </button>;
-}
+});
 
 function ContextMenu({ point, entries, onClose }: { point: { x: number; y: number }; entries: MenuItem[]; onClose: () => void }) {
   const host = useRef<HTMLDivElement>(null), [position, setPosition] = useState({ left: point.x, top: point.y });
@@ -174,7 +176,7 @@ function ContextMenu({ point, entries, onClose }: { point: { x: number; y: numbe
     // Portal events bubble through the gallery in React. Let Enter/Space
     // activate the menu button without also opening the selected note.
     event.stopPropagation();
-    if (event.nativeEvent.isComposing) return;
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     if (event.key === 'Escape' || event.key === 'Tab') { event.preventDefault(); onClose(); return; }
     if (!['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
     event.preventDefault();
@@ -208,8 +210,10 @@ function GallerySession({ revision, selectedId, onSelect, onOpen, onChanged, onE
   const [context, setContext] = useState<{ note: GalleryTarget; x: number; y: number } | null>(null);
   const [deleting, setDeleting] = useState<GalleryTarget[]>([]);
   const [actionError, setActionError] = useState<string | null>(null), [busy, setBusy] = useState(false);
+  const [visibilityEpoch, setVisibilityEpoch] = useState(0);
   const pending = useRef<Set<GalleryTarget> | null>(null);
   const projection = useGalleryProjection(revision, matches => {
+    setVisibilityEpoch(value => value + 1);
     setSelection(current => new Set([...current].filter(id => !matches(id))));
     setContext(current => current && matches(current.note.id) ? null : current);
     setDeleting(current => current.some(target => matches(target.id)) ? [] : current);
@@ -229,8 +233,18 @@ function GallerySession({ revision, selectedId, onSelect, onOpen, onChanged, onE
       : mode === 'manual' ? a.sortOrder - b.sortOrder
       : multiplier * ((mode === 'dateCreated' ? a.createdAt : a.updatedAt) - (mode === 'dateCreated' ? b.createdAt : b.updatedAt)));
   }, [data, projection.error, noteIds, folderId, sort, direction]);
-  const sections = sectionsFor(notes, groupByDate ?? data?.settings.groupByDate ?? true, t);
-  const ordered = sections.flatMap(section => section.notes), ids = ordered.map(note => note.id);
+  const { sections, ordered, ids, idIndex, posById } = useMemo(() => {
+    const nextSections = sectionsFor(notes, groupByDate ?? data?.settings.groupByDate ?? true, t);
+    const nextOrdered = nextSections.flatMap(section => section.notes);
+    const nextIds = nextOrdered.map(note => note.id);
+    const nextIdIndex = new Map<string, number>();
+    nextIds.forEach((id, idx) => nextIdIndex.set(id, idx));
+    const nextPosById = new Map<string, { sectionIdx: number; pos: number }>();
+    nextSections.forEach((section, sectionIdx) => {
+      section.notes.forEach((note, pos) => nextPosById.set(note.id, { sectionIdx, pos }));
+    });
+    return { sections: nextSections, ordered: nextOrdered, ids: nextIds, idIndex: nextIdIndex, posById: nextPosById };
+  }, [notes, groupByDate, data?.settings.groupByDate, t]);
   const idSignature = ids.join('\u0000');
   const targets = useRef(new Set<GalleryTarget>());
   const valid = (note: GalleryTarget) => targets.current.has(note);
@@ -313,35 +327,88 @@ function GallerySession({ revision, selectedId, onSelect, onOpen, onChanged, onE
       }
     }
   };
+  const rangeAnchor = useRef<string | null>(null);
   const select = (id: string, modifiers: { shiftKey: boolean; metaKey: boolean; ctrlKey: boolean }) => {
     let next: Set<string>;
-    const from = selectedId ? ids.indexOf(selectedId) : -1, to = ids.indexOf(id);
-    if (modifiers.shiftKey && from >= 0 && to >= 0) next = new Set(ids.slice(Math.min(from, to), Math.max(from, to) + 1));
-    else if (primaryKey(modifiers)) { next = new Set(selection); if (next.has(id)) next.delete(id); else next.add(id); }
-    else next = new Set([id]);
+    const anchor = modifiers.shiftKey ? (rangeAnchor.current && idIndex.has(rangeAnchor.current) ? rangeAnchor.current : selectedId) : null;
+    const from = anchor ? (idIndex.get(anchor) ?? -1) : -1, to = idIndex.get(id) ?? -1;
+    if (modifiers.shiftKey && from >= 0 && to >= 0) {
+      rangeAnchor.current = anchor;
+      next = new Set(ids.slice(Math.min(from, to), Math.max(from, to) + 1));
+    } else if (primaryKey(modifiers)) {
+      rangeAnchor.current = id;
+      next = new Set(selection); if (next.has(id)) next.delete(id); else next.add(id);
+    } else {
+      rangeAnchor.current = id;
+      next = new Set([id]);
+    }
     setSelection(next); onSelect(next.has(id) ? id : [...next].at(-1) ?? null);
   };
+  const selectRef = useRef(select); selectRef.current = select;
+  const selectionRef = useRef(selection); selectionRef.current = selection;
+  const onSelectPropRef = useRef(onSelect); onSelectPropRef.current = onSelect;
+  const onOpenPropRef = useRef(onOpen); onOpenPropRef.current = onOpen;
+  const handleSelectNote = useCallback((note: GalleryNote, event: ReactMouseEvent<HTMLButtonElement>) => {
+    if (valid(note.target)) selectRef.current(note.id, event);
+  }, []);
+  const handleOpenNote = useCallback((note: GalleryNote) => {
+    if (valid(note.target)) {
+      rangeAnchor.current = note.id;
+      setSelection(new Set([note.id]));
+      onSelectPropRef.current(note.id);
+      onOpenPropRef.current(note.id);
+    }
+  }, []);
+  const handleContextNote = useCallback((note: GalleryNote, event: ReactMouseEvent<HTMLButtonElement>) => {
+    event.preventDefault(); event.stopPropagation();
+    if (!valid(note.target) || pending.current) return;
+    if (!selectionRef.current.has(note.id)) {
+      rangeAnchor.current = note.id;
+      setSelection(new Set([note.id]));
+      onSelectPropRef.current(note.id);
+    }
+    setContext({ note: note.target, x: event.clientX, y: event.clientY });
+  }, []);
   const keydown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (event.nativeEvent.isComposing || isTextInput(event.target) || document.querySelector('[aria-modal="true"]')) return;
+    if (event.nativeEvent.isComposing || event.keyCode === 229 || isTextInput(event.target) || document.querySelector('[aria-modal="true"]')) return;
     if (primaryKey(event) && event.key.toLowerCase() === 'a') { event.preventDefault(); event.stopPropagation(); setSelection(new Set(ids)); return; }
-    if ((event.key === 'Delete' || event.key === 'Backspace') && primaryKey(event)) { event.preventDefault(); event.stopPropagation(); deleteRef.current(); return; }
-    const active = selectedId && ids.includes(selectedId) ? selectedId : ids[0];
+    if ((event.key === 'Delete' || event.key === 'Backspace') && (primaryKey(event) || (!isMac() && event.key === 'Delete' && !event.altKey && !event.shiftKey))) { event.preventDefault(); event.stopPropagation(); deleteRef.current(); return; }
+    const active = selectedId && idIndex.has(selectedId) ? selectedId : ids[0];
     if (!active) return;
     if (event.key === 'Enter') { event.preventDefault(); event.stopPropagation(); onOpen(active); return; }
     if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
     event.preventDefault(); event.stopPropagation();
-    const cards = Array.from(host.current?.querySelectorAll<HTMLButtonElement>('[data-gallery-id]') ?? []);
-    const current = cards.find((card) => card.dataset.galleryId === active), index = ids.indexOf(active);
-    let next = event.key === 'Home' ? ids[0] : event.key === 'End' ? ids.at(-1) : ids[Math.max(0, Math.min(ids.length - 1, index + (event.key === 'ArrowLeft' ? -1 : 1)))];
-    if ((event.key === 'ArrowUp' || event.key === 'ArrowDown') && current) {
-      const origin = current.getBoundingClientRect(), down = event.key === 'ArrowDown';
-      next = cards.filter((card) => down ? card.getBoundingClientRect().top > origin.top + 1 : card.getBoundingClientRect().top < origin.top - 1)
-        .sort((a, b) => {
-          const left = a.getBoundingClientRect(), right = b.getBoundingClientRect();
-          return Math.abs(left.top - origin.top) - Math.abs(right.top - origin.top) || Math.abs(left.left - origin.left) - Math.abs(right.left - origin.left);
-        })[0]?.dataset.galleryId ?? active;
+    const index = idIndex.get(active) ?? 0;
+    let next: string | undefined = event.key === 'Home' ? ids[0]
+      : event.key === 'End' ? ids.at(-1)
+      : ids[Math.max(0, Math.min(ids.length - 1, index + (event.key === 'ArrowLeft' ? -1 : 1)))];
+    if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+      const loc = posById.get(active);
+      if (loc) {
+        const { sectionIdx, pos } = loc;
+        const list = sections[sectionIdx].notes;
+        const row = Math.floor(pos / columns), col = pos % columns;
+        if (event.key === 'ArrowDown') {
+          if ((row + 1) * columns < list.length) next = list[Math.min(list.length - 1, (row + 1) * columns + col)].id;
+          else if (sectionIdx + 1 < sections.length) {
+            const below = sections[sectionIdx + 1].notes;
+            next = below[Math.min(below.length - 1, col)]?.id ?? active;
+          } else next = active;
+        } else {
+          if (row > 0) next = list[(row - 1) * columns + col].id;
+          else if (sectionIdx > 0) {
+            const above = sections[sectionIdx - 1].notes;
+            const lastRowStart = Math.floor((above.length - 1) / columns) * columns;
+            next = above[Math.min(above.length - 1, lastRowStart + col)]?.id ?? active;
+          } else next = active;
+        }
+      }
     }
-    if (next) { select(next, { shiftKey: event.shiftKey, metaKey: false, ctrlKey: false }); const node = cards.find((card) => card.dataset.galleryId === next); node?.focus(); node?.scrollIntoView({ block: 'nearest' }); }
+    if (next) {
+      select(next, { shiftKey: event.shiftKey, metaKey: false, ctrlKey: false });
+      const node = host.current?.querySelector<HTMLButtonElement>(`[data-gallery-id="${CSS.escape(next)}"]`);
+      node?.focus(); node?.scrollIntoView({ block: 'nearest' });
+    }
   };
   const menu: MenuItem[] = context ? [
     { id: 'window', label: t('在新窗口中打开', 'Open in New Window'), icon: <ArrowUpRight size={15} />, disabled: !onOpenInNewWindow || busy, onSelect: () => { if (valid(context.note)) onOpenInNewWindow?.(context.note.id); } },
@@ -354,14 +421,14 @@ function GallerySession({ revision, selectedId, onSelect, onOpen, onChanged, onE
   ] : [];
   const searchLabel = t('搜索画廊', 'Search Gallery');
   const editLabel = t('在编辑器中打开', 'Open in Editor');
-  const selectionVisible = selectedId !== null && ids.includes(selectedId);
+  const selectionVisible = selectedId !== null && idIndex.has(selectedId);
   return <>
     <header className="ax-gallery-header">
       <strong>{destination}</strong>
       <span>{t(`${notes.length} 篇笔记`, `${notes.length} ${notes.length === 1 ? 'Note' : 'Notes'}`)}</span>
       <label className="ax-gallery-search"><Search size={12} aria-hidden="true" />
         <input ref={searchField} value={query} aria-label={searchLabel} placeholder={searchLabel} onChange={event => onQueryChange(event.currentTarget.value)}
-          onKeyDown={event => { if (event.key === 'Escape' && !event.nativeEvent.isComposing) onQueryChange(''); }} />
+          onKeyDown={event => { if (event.key === 'Escape' && !event.nativeEvent.isComposing && event.keyCode !== 229) onQueryChange(''); }} />
         {query.trim() && <button type="button" aria-label={t('清除搜索', 'Clear Search')} onClick={() => { onQueryChange(''); searchField.current?.focus(); }}><CircleX size={12} /></button>}
       </label>
       {selectionVisible && <button type="button" className="ax-gallery-open" aria-label={editLabel} onClick={() => onOpen(selectedId)}>
@@ -375,18 +442,11 @@ function GallerySession({ revision, selectedId, onSelect, onOpen, onChanged, onE
     {actionError && <div className="ax-gallery-action-error" role="alert">{actionError}</div>}
     {sections.map((section) => <section className="ax-gallery-section" key={section.id} aria-label={section.title || t('笔记', 'Notes')}>
       {section.title && <h2>{section.pinned && <Pin size={11} />}<span>{section.title}</span><small>{section.notes.length}</small></h2>}
-      <div className="ax-gallery-grid" style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 235px))` }}>{section.notes.map((note) => <GalleryCard key={note.id} note={note} folder={data.folders.get(note.folderId)} selected={selection.has(note.id) || selectedId === note.id} current={selectedId === note.id || (!ids.includes(selectedId ?? '') && ids[0] === note.id)} revision={revision}
-        onSelect={(event) => { if (valid(note.target)) select(note.id, event); }}
-        onOpen={() => { if (valid(note.target)) { setSelection(new Set([note.id])); onSelect(note.id); onOpen(note.id); } }}
-        onContext={(event) => {
-          event.preventDefault(); event.stopPropagation();
-          if (!valid(note.target) || pending.current) return;
-          if (!selection.has(note.id)) { setSelection(new Set([note.id])); onSelect(note.id); }
-          setContext({ note: note.target, x: event.clientX, y: event.clientY });
-        }} />)}</div>
+      <div className="ax-gallery-grid" style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 235px))` }}>{section.notes.map((note) => <GalleryCard key={note.id} note={note} folder={data.folders.get(note.folderId)} selected={selection.has(note.id) || selectedId === note.id} current={selectedId === note.id || (!selectionVisible && ids[0] === note.id)} visibilityEpoch={visibilityEpoch}
+        onSelectNote={handleSelectNote} onOpenNote={handleOpenNote} onContextNote={handleContextNote} />)}</div>
     </section>)}
     {context && <ContextMenu point={{ x: context.x, y: context.y }} entries={menu} onClose={() => setContext(null)} />}
-    {deleting.length > 0 && <ConfirmDialog title={t('移到最近删除？', 'Move to Recently Deleted?')} description={t(`将 ${deleting.length} 篇笔记及其子页面移到最近删除。`, `Move ${deleting.length} notes and their subpages to Recently Deleted.`)} confirmLabel={t('移到最近删除', 'Move to Recently Deleted')} destructive onClose={() => setDeleting([])}
+    {deleting.length > 0 && <ConfirmDialog title={t('移到最近删除？', 'Move to Recently Deleted?')} description={t(`将 ${deleting.length} 篇笔记及其子页面移到最近删除。`, deleting.length === 1 ? 'Move 1 note and its subpages to Recently Deleted.' : `Move ${deleting.length} notes and their subpages to Recently Deleted.`)} confirmLabel={t('移到最近删除', 'Move to Recently Deleted')} destructive onClose={() => setDeleting([])}
       onConfirm={() => mutate('tree.delete', deleting)} />}
   </div>}</>;
 }

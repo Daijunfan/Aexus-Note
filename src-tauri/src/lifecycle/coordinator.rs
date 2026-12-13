@@ -136,6 +136,11 @@ impl Coordinator {
         })
     }
 
+    #[cfg(not(target_os = "macos"))]
+    pub fn exit_approved(&self) -> bool {
+        self.exit_approved
+    }
+
     fn make_pending(&mut self, label: &str, action: Action, cohort: Option<u64>) -> Notice {
         let request = CloseRequest {
             request_id: format!("close-{}", self.next_id()),

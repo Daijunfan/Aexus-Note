@@ -65,20 +65,34 @@ export function graphemeCount(text: string): number {
   return count;
 }
 
-/** Swift splits at whitespace Characters; it does not perform language segmentation. */
+/** Count Latin words by whitespace and each CJK character individually, consistently across all text. */
 export function textCounts(text: string): DocumentCounts {
-  // Plain ASCII, Han and punctuation have one grapheme per code unit.
-  // Keep combining marks, emoji, CRLF and other scripts on the Unicode path.
-  if (!/[^\x00-\x7f\u3000-\u3029\u3400-\u9fff\uff01-\uff60]|\r\n/u.test(text)) {
-    return { wordCount: text.match(/\S+/gu)?.length ?? 0, characterCount: text.length };
+  // Pure ASCII without CRLF has one grapheme per code unit and no CJK characters.
+  if (!/[^\x00-\x7f]|\r\n/.test(text)) {
+    const tokens = text.match(/\S+/g);
+    const wordCount = tokens ? tokens.filter(token => /[^\x00-\x20\x7f!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~]/.test(token)).length : 0;
+    return { wordCount, characterCount: text.length };
   }
   let wordCount = 0, characterCount = 0, inWord = false;
   for (const { segment } of characters(text)) {
     characterCount += 1;
-    if (/^\p{White_Space}/u.test(segment)) inWord = false;
-    else if (!inWord) { wordCount += 1; inWord = true; }
+    if (/^\p{White_Space}/u.test(segment)) {
+      inWord = false;
+    } else if (/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(segment)) {
+      wordCount += 1;
+      inWord = false;
+    } else if (/^[\p{P}\p{S}]/u.test(segment)) {
+      if (/[^\x00-\x7f]/.test(segment)) inWord = false;
+    } else if (!inWord) {
+      wordCount += 1;
+      inWord = true;
+    }
   }
   return { wordCount, characterCount };
+}
+
+export function readingMinutes(wordCount: number): number {
+  return wordCount > 0 ? Math.max(1, Math.ceil(wordCount / 220)) : 0;
 }
 
 // The footer, inspector and history share the same immutable editor snapshot.

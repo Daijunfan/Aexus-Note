@@ -6,8 +6,71 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 
+fn ensure_fts_cache(conn: &Connection) -> Result<()> {
+    let stored: Option<i64> = conn
+        .prepare_cached("SELECT data_version FROM temp.aexus_notes_fts_state WHERE singleton=1")
+        .and_then(|mut stmt| stmt.query_row([], |row| row.get(0)))
+        .ok();
+    let stored = match stored {
+        Some(value) => value,
+        None => {
+            conn.execute_batch(
+                "CREATE TEMP TABLE IF NOT EXISTS aexus_notes_fts_state(
+                    singleton INTEGER PRIMARY KEY CHECK(singleton=1), data_version INTEGER NOT NULL
+                 );
+                 CREATE TEMP TABLE IF NOT EXISTS aexus_notes_fts_rowids(
+                    note_id TEXT PRIMARY KEY, fts_rowid INTEGER NOT NULL
+                 );
+                 INSERT OR IGNORE INTO aexus_notes_fts_state VALUES(1, -1);",
+            )?;
+            conn.prepare_cached("SELECT data_version FROM temp.aexus_notes_fts_state WHERE singleton=1")?
+                .query_row([], |row| row.get(0))?
+        }
+    };
+    let current: i64 = conn.prepare_cached("PRAGMA data_version")?.query_row([], |row| row.get(0))?;
+    if stored != current {
+        conn.prepare_cached("DELETE FROM temp.aexus_notes_fts_rowids")?.execute([])?;
+        conn.prepare_cached("UPDATE temp.aexus_notes_fts_state SET data_version=?1 WHERE singleton=1")?
+            .execute([current])?;
+    }
+    Ok(())
+}
+
+pub(crate) fn invalidate_fts_cache(conn: &Connection) -> Result<()> {
+    let exists: bool = conn
+        .prepare_cached("SELECT EXISTS(SELECT 1 FROM sqlite_temp_master WHERE type='table' AND name='aexus_notes_fts_rowids')")?
+        .query_row([], |row| row.get(0))?;
+    if exists {
+        conn.prepare_cached("DELETE FROM temp.aexus_notes_fts_rowids")?.execute([])?;
+    }
+    Ok(())
+}
+
+pub(crate) fn delete_fts(conn: &Connection, id: &str) -> Result<()> {
+    ensure_fts_cache(conn)?;
+    let cached: Option<i64> = conn
+        .prepare_cached("SELECT fts_rowid FROM temp.aexus_notes_fts_rowids WHERE note_id=?1")?
+        .query_row([id], |row| row.get(0))
+        .optional()?;
+    if let Some(rowid) = cached {
+        let deleted = conn
+            .prepare_cached("DELETE FROM notes_fts WHERE rowid=?1 AND note_id=?2")?
+            .execute(params![rowid, id])?;
+        conn.prepare_cached("DELETE FROM temp.aexus_notes_fts_rowids WHERE note_id=?1")?
+            .execute([id])?;
+        if deleted == 0 {
+            conn.prepare_cached("DELETE FROM notes_fts WHERE note_id=?1")?
+                .execute([id])?;
+        }
+    } else {
+        conn.prepare_cached("DELETE FROM notes_fts WHERE note_id=?1")?
+            .execute([id])?;
+    }
+    Ok(())
+}
+
 fn clear(conn: &Connection, id: &str) -> Result<()> {
-    conn.execute("DELETE FROM notes_fts WHERE note_id=?", [id])?;
+    delete_fts(conn, id)?;
     conn.execute("DELETE FROM note_tasks_index WHERE note_id=?", [id])?;
     conn.execute("DELETE FROM note_links WHERE source_note_id=?", [id])?;
     Ok(())
@@ -22,36 +85,57 @@ pub(super) fn refresh(conn: &Connection, id: &str) -> Result<()> {
     // A repair or attachment update can involve legacy flags. Derive the
     // task and link entries from the document even when those flags are stale.
     let note = super::load(conn, id)?;
-    insert(conn, id, &note["document"], &note, false)
+    insert(conn, id, &note["document"], &note, InsertOptions { fresh: false, is_new: false, cache_ready: true, defer_links: false })
 }
 
-/// Called only by write_content after its unlocked UPDATE, in the same transaction.
+/// Called only by write_content / create after unlocked writes, in the same transaction.
+struct InsertOptions {
+    fresh: bool,
+    is_new: bool,
+    cache_ready: bool,
+    defer_links: bool,
+}
+
 pub(super) fn refresh_content(
-    conn: &Connection, id: &str, doc: &Value, metrics: &Value, deleted: bool,
+    conn: &Connection, id: &str, doc: &Value, metrics: &Value, deleted: bool, is_new: bool, defer_links: bool,
 ) -> Result<()> {
-    clear(conn, id)?;
+    if !is_new {
+        clear(conn, id)?;
+    }
     if deleted { return Ok(()); }
-    insert(conn, id, doc, metrics, true)
+    insert(conn, id, doc, metrics, InsertOptions { fresh: true, is_new, cache_ready: !is_new, defer_links })
 }
 
-fn insert(conn: &Connection, id: &str, doc: &Value, note: &Value, fresh: bool) -> Result<()> {
-    let ocr = {
-        let mut statement = conn.prepare("SELECT ocr_text FROM attachments WHERE note_id=? AND ocr_text IS NOT NULL ORDER BY created_at")?;
+fn insert(conn: &Connection, id: &str, doc: &Value, note: &Value, options: InsertOptions) -> Result<()> {
+    let ocr = if options.is_new {
+        String::new()
+    } else {
+        let mut statement = conn.prepare_cached("SELECT ocr_text FROM attachments WHERE note_id=? AND ocr_text IS NOT NULL ORDER BY created_at")?;
         let rows = statement.query_map([id], |row| row.get::<_,String>(0))?;
         rows.collect::<rusqlite::Result<Vec<_>>>()?.join("\n")
     };
     let tags = note["tags"].as_array().map(|tags| tags.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" ")).unwrap_or_default();
-    conn.execute(
+    conn.prepare_cached(
         "INSERT INTO notes_fts(note_id,title,plain_text,tags,ocr_text) VALUES(?,?,?,?,?)",
-        params![id,note["title"].as_str().unwrap_or(""),note["plainText"].as_str().unwrap_or(""),tags,ocr],
-    )?;
-    if !fresh || note["hasChecklist"].as_bool() == Some(true) {
+    )?.execute(params![id,note["title"].as_str().unwrap_or(""),note["plainText"].as_str().unwrap_or(""),tags,ocr])?;
+    let fts_rowid = conn.last_insert_rowid();
+    if !options.cache_ready {
+        ensure_fts_cache(conn)?;
+    }
+    conn.prepare_cached(
+        "INSERT OR REPLACE INTO temp.aexus_notes_fts_rowids(note_id, fts_rowid) VALUES(?1, ?2)",
+    )?.execute(params![id, fts_rowid])?;
+    if !options.fresh || note["hasChecklist"].as_bool() == Some(true) {
         write_tasks(conn, id, doc)?;
     }
-    if !fresh || note["hasLinks"].as_bool() == Some(true) {
+    if !options.defer_links && (!options.fresh || note["hasLinks"].as_bool() == Some(true)) {
         let references = document::references(doc);
         if !references.is_empty() {
-            insert_links(conn, id, references, &targets(conn)?)?;
+            if references.iter().any(|reference| reference.target_id.is_none()) {
+                insert_links(conn, id, references, &targets(conn)?)?;
+            } else {
+                insert_id_links(conn, id, references)?;
+            }
         }
     }
     Ok(())
@@ -109,6 +193,33 @@ fn targets(conn: &Connection) -> Result<Targets> {
     Ok(Targets { by_id, by_title })
 }
 
+fn insert_id_links(conn: &Connection, id: &str, references: Vec<document::Reference>) -> Result<()> {
+    let mut seen = HashSet::new();
+    let mut exact = conn.prepare_cached("SELECT id,title FROM notes WHERE id=?1")?;
+    let mut nocase = conn.prepare_cached("SELECT id,title FROM notes WHERE UPPER(id)=UPPER(?1)")?;
+    for reference in references {
+        let Some(target) = reference.target_id else { continue; };
+        let resolved = exact
+            .query_row([&target], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
+            .optional()?
+            .or_else(|| {
+                nocase.query_row([&target], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
+                    .optional()
+                    .ok()
+                    .flatten()
+            });
+        if let Some((target_id, title)) = resolved {
+            if target_id.eq_ignore_ascii_case(id) || !seen.insert(target_id.to_ascii_uppercase()) {
+                continue;
+            }
+            conn.prepare_cached(
+                "INSERT INTO note_links(source_note_id,target_note_id,target_title,context_snippet) VALUES(?,?,?,?) ON CONFLICT(source_note_id,target_note_id) DO UPDATE SET target_title=excluded.target_title,context_snippet=excluded.context_snippet",
+            )?.execute(params![id, target_id, title, reference.context])?;
+        }
+    }
+    Ok(())
+}
+
 fn insert_links(conn: &Connection, id: &str, references: Vec<document::Reference>, targets: &Targets) -> Result<()> {
     let mut seen = HashSet::new();
     for reference in references {
@@ -134,17 +245,80 @@ fn insert_links(conn: &Connection, id: &str, references: Vec<document::Reference
     Ok(())
 }
 
-pub(super) fn refresh_incoming(conn: &Connection, changed_id: &str) -> Result<()> {
-    let ids = {
-        let mut statement = conn.prepare("SELECT id FROM notes WHERE is_deleted=0 AND is_locked=0 AND has_links=1 AND id<>? ORDER BY id")?;
-        let rows = statement.query_map([changed_id], |row| row.get::<_,String>(0))?;
-        rows.collect::<rusqlite::Result<Vec<_>>>()?
-    };
-    if ids.is_empty() { return Ok(()); }
+pub(super) fn refresh_incoming(
+    conn: &Connection,
+    changed_id: &str,
+    old_title: Option<&str>,
+    new_title: Option<&str>,
+) -> Result<()> {
+    refresh_links_batch(conn, &[(changed_id, old_title, new_title)], false)
+}
+
+pub(super) fn refresh_links_batch(
+    conn: &Connection,
+    changed: &[(&str, Option<&str>, Option<&str>)],
+    include_outgoing: bool,
+) -> Result<()> {
+    if changed.is_empty() { return Ok(()); }
+    let single_id = (!include_outgoing && changed.len() == 1).then_some(changed[0].0);
+    let mut candidate_titles: Vec<String> = Vec::new();
+    let mut seen_titles = HashSet::new();
+    for &(_, old_title, new_title) in changed {
+        for title in [old_title, new_title].into_iter().flatten() {
+            let folded = crate::search::fold(title.trim());
+            if !folded.is_empty() && seen_titles.insert(folded.clone()) {
+                candidate_titles.push(folded);
+            }
+        }
+    }
+    let mut candidate_ids = HashSet::new();
+    if include_outgoing {
+        let mut stmt = conn.prepare_cached("SELECT has_links FROM notes WHERE id=?1 AND is_deleted=0 AND is_locked=0")?;
+        for &(changed_id, _, _) in changed {
+            if stmt.query_row([changed_id], |row| row.get::<_, bool>(0)).optional()? == Some(true) {
+                candidate_ids.insert(changed_id.to_owned());
+            }
+        }
+    }
+    {
+        let mut statement = conn.prepare_cached(
+            "SELECT DISTINCT n.id FROM note_links l
+             JOIN notes n ON n.id = l.source_note_id
+             WHERE l.target_note_id=?1 AND n.is_deleted=0 AND n.is_locked=0 AND n.has_links=1",
+        )?;
+        for &(changed_id, _, _) in changed {
+            let rows = statement.query_map([changed_id], |row| row.get::<_, String>(0))?;
+            for row in rows {
+                let id = row?;
+                if single_id != Some(id.as_str()) {
+                    candidate_ids.insert(id);
+                }
+            }
+        }
+    }
+    if !candidate_titles.is_empty() {
+        let mut statement = conn.prepare_cached(
+            "SELECT id, plain_text FROM notes
+             WHERE is_deleted=0 AND is_locked=0 AND has_links=1
+               AND (instr(plain_text, '[[') > 0 OR instr(plain_text, '>>') > 0)",
+        )?;
+        let rows = statement.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?;
+        for row in rows {
+            let (id, plain_text) = row?;
+            if single_id == Some(id.as_str()) || candidate_ids.contains(&id) { continue; }
+            let folded = crate::search::fold(&plain_text);
+            if candidate_titles.iter().any(|needle| folded.contains(needle.as_str())) {
+                candidate_ids.insert(id);
+            }
+        }
+    }
+    if candidate_ids.is_empty() { return Ok(()); }
+    let mut ids: Vec<String> = candidate_ids.into_iter().collect();
+    ids.sort();
     let catalogue = targets(conn)?;
     for id in ids {
         let note = super::load(conn, &id)?;
-        conn.execute("DELETE FROM note_links WHERE source_note_id=?", [&id])?;
+        conn.prepare_cached("DELETE FROM note_links WHERE source_note_id=?")?.execute([&id])?;
         insert_links(conn, &id, document::references(&note["document"]), &catalogue)?;
     }
     Ok(())

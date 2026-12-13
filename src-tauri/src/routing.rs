@@ -18,7 +18,8 @@ pub(crate) struct Projection {
 pub(crate) struct Execution {
     pub(crate) result: Result<Value, String>,
     pub(crate) projection_changed: bool,
-    pub(crate) note_update: Option<Projection>,
+    pub(crate) published: Option<(u64, Projection)>,
+    pub(crate) revoked_note_ids: Vec<String>,
 }
 
 impl Store {
@@ -53,7 +54,8 @@ impl Store {
             return Execution {
                 result: aexus_note_canvas::execute(operation, payload),
                 projection_changed: false,
-                note_update: None,
+                published: None,
+                revoked_note_ids: Vec::new(),
             };
         }
         if matches!(operation, "attachment.reindex" | "attachment.ocr.index") {
@@ -68,35 +70,38 @@ impl Store {
                     None => Err("An attachment identifier is required for OCR.".to_owned()),
                 }
             };
-            let after = self.projection_revision();
+            let (after, revoked_note_ids) = self.0.lock().ok()
+                .map(|mut store| (Some(store.projection_revision()), store.take_revoked_note_ids()))
+                .unwrap_or_else(|| (None, Vec::new()));
             let projection_changed = before.zip(after).is_some_and(|(before, after)| before != after)
                 || (result.is_ok() && aexus_note_core::operation_changes_projection(operation));
-            return Execution { result, projection_changed, note_update: None };
+            return Execution { result, projection_changed, published: None, revoked_note_ids };
         }
-        self.execute_core_observed(operation, payload)
+        self.execute_core_observed(operation, payload, true)
     }
 
     pub(crate) fn execute_core(&self, operation: &str, payload: Value) -> Result<Value, String> {
-        self.execute_core_observed(operation, payload).result
+        self.execute_core_observed(operation, payload, false).result
     }
 
     pub(crate) fn projection_revision(&self) -> Option<u64> {
         self.0.lock().ok().map(|store| store.projection_revision())
     }
 
-    fn execute_core_observed(&self, operation: &str, payload: Value) -> Execution {
+    fn execute_core_observed(&self, operation: &str, payload: Value, drain_revocations: bool) -> Execution {
         let mut store = match self.0.lock() {
             Ok(store) => store,
             Err(_) => return Execution {
                 result: Err("The workspace session is unavailable after a failed operation.".to_owned()),
                 projection_changed: false,
-                note_update: None,
+                published: None,
+                revoked_note_ids: Vec::new(),
             },
         };
         // Checking after taking the same mutex as activation closes the race
         // between queueing a worker and its eventual write to a reused ID.
         if let Err(error) = self.require_current() {
-            return Execution { result: Err(error), projection_changed: false, note_update: None };
+            return Execution { result: Err(error), projection_changed: false, published: None, revoked_note_ids: Vec::new() };
         }
         let before = store.projection_revision();
         let result = store.execute(operation, payload).map_err(|error| {
@@ -112,13 +117,14 @@ impl Store {
             self.advance_generation();
         }
         let revision = store.projection_revision();
+        let revoked_note_ids = if drain_revocations { store.take_revoked_note_ids() } else { Vec::new() };
         let projection_changed = revision != before
             || (result.is_ok() && aexus_note_core::operation_changes_projection(operation));
         // Capture both numbers under the core lock. A separate session or external
         // change observed by execute advances the revision an additional time.
-        let note_update = (operation == "note.update" && result.is_ok()
+        let published = (result.is_ok()
             && before.checked_add(1) == Some(revision))
-            .then(|| Projection { generation: self.generation(), revision });
-        Execution { result, projection_changed, note_update }
+            .then(|| (before, Projection { generation: self.generation(), revision }));
+        Execution { result, projection_changed, published, revoked_note_ids }
     }
 }

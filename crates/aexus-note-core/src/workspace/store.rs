@@ -34,13 +34,18 @@ pub(crate) fn databases(conn: &Connection) -> Result<Vec<Value>> {
     Ok(result)
 }
 
-pub(crate) fn database(conn: &Connection, id: &str) -> Result<Value> {
-    let mut value = conn.query_row(
+pub(crate) fn database_optional(conn: &Connection, id: &str) -> Result<Option<Value>> {
+    let Some(mut value) = conn.query_row(
         &format!("SELECT {DATABASE_COLUMNS} FROM workspace_databases WHERE id=?1"),
         [id], map_database
-    ).optional()?.ok_or_else(|| Error::Message(format!("Workspace database not found: {id}")))?;
+    ).optional()? else { return Ok(None); };
     value["advancedConfig"] = config(conn, id)?;
-    Ok(value)
+    Ok(Some(value))
+}
+
+pub(crate) fn database(conn: &Connection, id: &str) -> Result<Value> {
+    database_optional(conn, id)?
+        .ok_or_else(|| Error::Message(format!("Workspace database not found: {id}")))
 }
 
 fn default_columns() -> Vec<Value> {

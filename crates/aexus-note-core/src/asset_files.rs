@@ -241,7 +241,12 @@ pub(crate) fn resolved(conn: &Connection, relative: &str) -> Result<PathBuf> {
     let root = root(conn)?;
     let absolute_root = if root.is_absolute() { root } else { std::env::current_dir()?.join(root) };
     let canonical_root = canonical_existing_prefix(&absolute_root)?;
-    let candidate = canonical_root.join(relative);
+    let mut candidate = canonical_root.clone();
+    for part in relative.components() {
+        if let Component::Normal(segment) = part {
+            candidate.push(segment);
+        }
+    }
     if !canonical_existing_prefix(&candidate)?.starts_with(&canonical_root) {
         return Err(Error::Message("Attachment symlink leaves its root".into()));
     }
@@ -417,9 +422,19 @@ fn export_with(
         Err(error) => return Err(error.into()),
     }
     // Creating a hard link is atomic and refuses an existing filename, unlike
-    // Unix rename. The private staging link is cleaned with the transaction.
-    let publication = if replace { fs::rename(&staging, &destination) }
-        else { fs::hard_link(&staging, &destination) };
+    // Unix rename. Fall back to an exclusive O_CREAT|O_EXCL copy on volumes
+    // that do not support hard links (e.g., FAT32/exFAT/SMB).
+    let publication = if replace {
+        fs::rename(&staging, &destination)
+    } else {
+        match fs::hard_link(&staging, &destination) {
+            Ok(()) => Ok(()),
+            Err(error) if is_hard_link_unsupported(&error) => {
+                publish_exclusive_copy(&staging, &destination, &effects, index)
+            }
+            Err(error) => Err(error),
+        }
+    };
     if let Err(error) = publication {
         let mut effects = effects.borrow_mut();
         if let Err(rollback) = effects.exports[index].rollback() {
@@ -431,5 +446,44 @@ fn export_with(
         return Err(error.into());
     }
     effects.borrow_mut().exports[index].published = true;
+    Ok(())
+}
+
+fn is_hard_link_unsupported(error: &std::io::Error) -> bool {
+    if matches!(error.kind(), std::io::ErrorKind::Unsupported | std::io::ErrorKind::PermissionDenied) {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        // ENOTSUP (45 macOS), EOPNOTSUPP (95 Linux / 102 macOS), EXDEV (18)
+        matches!(error.raw_os_error(), Some(18 | 45 | 95 | 102))
+    }
+    #[cfg(windows)]
+    {
+        // ERROR_INVALID_FUNCTION (1), ERROR_NOT_SAME_DEVICE (17), ERROR_NOT_SUPPORTED (50)
+        matches!(error.raw_os_error(), Some(1 | 17 | 50))
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        false
+    }
+}
+
+fn publish_exclusive_copy(
+    staging: &Path,
+    destination: &Path,
+    effects: &Rc<RefCell<Effects>>,
+    index: usize,
+) -> std::io::Result<()> {
+    let mut src = fs::File::open(staging)?;
+    let mut dst = fs::OpenOptions::new().write(true).create_new(true).open(destination)?;
+    if let Err(error) = std::io::copy(&mut src, &mut dst).and_then(|_| dst.sync_all()) {
+        drop(dst);
+        let _ = fs::remove_file(destination);
+        return Err(error);
+    }
+    let stamp = ExportFileStamp::new(&dst.metadata()?);
+    drop(dst);
+    effects.borrow_mut().exports[index].published_stamp = Some(stamp);
     Ok(())
 }

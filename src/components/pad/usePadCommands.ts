@@ -1,9 +1,9 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { isTauri } from '@tauri-apps/api/core';
 import { printNote } from '../../api/note-output';
 import { isTextEditingTarget, registerWorkspaceCommand, useWorkspaceStore, withWorkspaceWriteBarrier } from '../../store';
 import { flushWorkspaceChanges } from '../../store/transitions';
-import type { PadController } from './PadController';
+import { isFatalPadError, type PadController } from './PadController';
 import { isPrivateNote } from './types';
 
 const engineCommands: Readonly<Record<string, string>> = {
@@ -14,10 +14,14 @@ const engineCommands: Readonly<Record<string, string>> = {
 };
 
 export function usePadCommands(controller: PadController, active: boolean, onCreate: () => void, onToggleSplit: () => Promise<boolean>): void {
+  const callbacksRef = useRef({ onCreate, onToggleSplit });
+  callbacksRef.current = { onCreate, onToggleSplit };
+
   useEffect(() => {
     const ownsFrame = () => {
       const state = useWorkspaceStore.getState();
-      if (!active || !controller.options.isActive || state.section !== 'pad' || state.isComposing || !controller.getSnapshot().visualReady || controller.getSnapshot().loading || Boolean(controller.getSnapshot().error)) return false;
+      const snap = controller.getSnapshot();
+      if (!active || !controller.options.isActive || state.section !== 'pad' || state.isComposing || !snap.visualReady || snap.loading || isFatalPadError(snap)) return false;
       const focused = document.activeElement;
       return focused instanceof HTMLIFrameElement && focused.classList.contains('pad-drawio-frame')
         || state.focusContext === 'canvas' && !isTextEditingTarget(focused);
@@ -35,17 +39,21 @@ export function usePadCommands(controller: PadController, active: boolean, onCre
     releases.push(registerWorkspaceCommand('file.save', async () => { await flushWorkspaceChanges(); return true; }, {
       priority: 80, when: () => active && useWorkspaceStore.getState().section === 'pad' && !useWorkspaceStore.getState().isComposing,
     }));
-    releases.push(registerWorkspaceCommand('file.new', () => { onCreate(); return true; }, {
+    releases.push(registerWorkspaceCommand('file.new', () => { callbacksRef.current.onCreate(); return true; }, {
       priority: 70, when: () => active && useWorkspaceStore.getState().section === 'pad' && !useWorkspaceStore.getState().isComposing,
     }));
-    releases.push(registerWorkspaceCommand('view.inspector', onToggleSplit, {
+    releases.push(registerWorkspaceCommand('view.inspector', () => callbacksRef.current.onToggleSplit(), {
       priority: 70, when: () => active && useWorkspaceStore.getState().section === 'pad'
         && !document.querySelector('[role="dialog"][aria-modal="true"]:not(.ax-search-dialog, .ax-shortcut-dialog)'),
     }));
     releases.push(registerWorkspaceCommand('file.print', async () => {
       const snapshot = controller.getSnapshot();
-      const note = snapshot.noteId ? controller.notes.get(snapshot.noteId) : undefined;
-      if (document.activeElement?.closest('.pad-split-pane') && note && !snapshot.noteDetached
+      const inSplit = Boolean(document.activeElement?.closest('.pad-split-pane'));
+      const inFloating = Boolean(document.activeElement?.closest('.pad-floating-note'));
+      const targetId = inSplit ? snapshot.noteId : inFloating ? snapshot.floatingNote?.noteId ?? null : null;
+      const targetDetached = inSplit ? snapshot.noteDetached : targetId ? controller.notes.isDetached(targetId) : false;
+      const note = targetId ? controller.notes.get(targetId) : undefined;
+      if ((inSplit || inFloating) && note && !targetDetached
         && !note.isDeleted && !isPrivateNote(note)) {
         await withWorkspaceWriteBarrier(() => printNote(note.id));
         return true;
@@ -54,5 +62,5 @@ export function usePadCommands(controller: PadController, active: boolean, onCre
     }, { priority: 70, when: () => isTauri() && active && useWorkspaceStore.getState().section === 'pad'
       && controller.getSnapshot().visualReady && !document.querySelector('[role="dialog"][aria-modal="true"]') }));
     return () => releases.forEach((release) => release());
-  }, [controller, active, onCreate, onToggleSplit]);
+  }, [controller, active]);
 }

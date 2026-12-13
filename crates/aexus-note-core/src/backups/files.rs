@@ -113,7 +113,13 @@ pub(super) fn checked_file(root: &Path, relative: &Path) -> Result<PathBuf> {
         return Err(Error::Message("Backup entry must remain inside its bundle".into()));
     }
     let canonical_root = root.canonicalize()?;
-    let candidate = canonical_root.join(relative).canonicalize()?;
+    let mut joined = canonical_root.clone();
+    for part in relative.components() {
+        if let Component::Normal(segment) = part {
+            joined.push(segment);
+        }
+    }
+    let candidate = joined.canonicalize()?;
     if !candidate.starts_with(&canonical_root) || !candidate.is_file() {
         return Err(Error::Message("Backup entry is not a contained regular file".into()));
     }

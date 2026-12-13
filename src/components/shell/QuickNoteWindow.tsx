@@ -1,23 +1,26 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { emitTo } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { MoveDiagonal, Link, ListChecks, Pin, SquarePen, Table2, X, Zap } from 'lucide-react';
 import { request } from '../../api';
 import { completeQuickNoteOpen, openNoteWindow, openQuickNoteWindow, printNote } from '../../api/note-output';
-import { flushWorkspaceChanges, registerWorkspaceFlush, useWorkspaceStore, withWorkspaceWriteBarrier } from '../../store';
+import { flushWorkspaceChanges, isWorkspaceInert, registerWorkspaceFlush, useWorkspaceStore, withWorkspaceWriteBarrier } from '../../store';
 import { NotePane } from '../notes/NotePane';
 import { useNotePassword } from '../notes/useNotePassword';
 import { useNoteSession } from '../notes/useNoteSession';
 import { ConfirmDialog } from '../common/Dialog';
 import { IconButton } from '../common/IconButton';
-import { documentCounts } from '../common/documentMetrics';
+import { documentCounts, readingMinutes } from '../common/documentMetrics';
 import { exportNote, saveNotePdf } from '../common/files';
 import type { NoteExportFormat } from '../common/files';
-import { dateLabel, isTextInput, message, modifierLabel, primaryKey, record, text } from '../common/models';
-import { useLanguage } from '../common/useLanguage';
+import { formatForDisplay } from '../common/formulaDisplay';
+import { dateLabel, isMac, isTextInput, message, modifierLabel, primaryKey, record, text } from '../common/models';
+import { isEnglishDocument, useLanguage } from '../common/useLanguage';
 import { makeRichText, TEXT_COLORS } from '../editor/model';
-import type { EditorCommandName } from '../editor/types';
+import type { EditorCommandName, FormatAnchor } from '../editor/types';
+import { EDITOR_MENU_COMMANDS, SECONDARY_MAIN_COMMANDS } from './commandMaps';
 import { useIdleLock } from './useIdleLock';
 import { useNativeAuthentication } from './useNativeAuthentication';
 import { usePreferences } from './usePreferences';
@@ -32,22 +35,8 @@ import './quick-note.css';
 
 export interface QuickNoteWindowProps { noteId: string }
 interface MainWindowRequest { id?: string; kind?: string; subId?: string; tag?: string; command?: string }
-const editorCommands: Record<string, EditorCommandName> = {
-  'edit.undo': 'undo', 'edit.redo': 'redo', 'edit.find': 'find', 'file.attach': 'attachment',
-  'format.title': 'title', 'format.heading': 'heading', 'format.subheading': 'subheading', 'format.body': 'body', 'format.monostyled': 'monostyled', 'format.quote': 'quote',
-  'format.checklist': 'checklist', 'format.bulletList': 'bullet', 'format.dashedList': 'dashed', 'format.numberedList': 'numbered',
-  'format.bold': 'bold', 'format.italic': 'italic', 'format.underline': 'underline', 'format.strikethrough': 'strike', 'format.inlineCode': 'inlineCode',
-  'format.increaseFontSize': 'fontIncrease', 'format.decreaseFontSize': 'fontDecrease', 'format.resetFontSize': 'fontReset', 'format.clearFormatting': 'clearFormatting',
-  'format.insertLink': 'link', 'format.table': 'table', 'format.sketch': 'sketch', 'format.audio': 'audio', 'format.latex': 'latex', 'format.divider': 'divider',
-  'format.checkAll': 'checkAll', 'format.uncheckAll': 'uncheckAll', 'format.deleteChecked': 'deleteChecked', 'format.indent': 'indent', 'format.outdent': 'outdent',
-  'format.moveLineUp': 'moveLineUp', 'format.moveLineDown': 'moveLineDown', 'format.collapseAll': 'collapseAll', 'format.expandAll': 'expandAll',
-};
-const mainCommands = [
-  'file.newNote', 'file.newPage', 'file.newFolder', 'file.newSmartFolder', 'file.fromTemplate', 'file.quickOpen',
-  'file.import', 'file.importFolder', 'file.exportAll', 'file.backup', 'file.restore', 'app.settings', 'edit.searchNotes', 'edit.searchEverything',
-  'view.notes', 'view.pages', 'view.pad', 'view.map', 'view.tags', 'view.attachments', 'view.trash', 'view.sidebar', 'view.inspector', 'view.focus',
-  'view.list', 'view.gallery', 'help.shortcuts', 'help.welcome', 'help.loadShowcase',
-] as const;
+const editorCommands = EDITOR_MENU_COMMANDS;
+const mainCommands = SECONDARY_MAIN_COMMANDS.filter(id => id !== 'file.newQuickNote' && id !== 'window.quickNote');
 
 /** A single reusable native scene; its owner never follows the main workspace selection. */
 export function QuickNoteWindow({ noteId: initialId }: QuickNoteWindowProps) {
@@ -60,7 +49,8 @@ export function QuickNoteWindow({ noteId: initialId }: QuickNoteWindowProps) {
   const session = useNoteSession(noteId, revision, refresh);
   const { unlock } = useNotePassword({ recoverAccess: session.recoverAccess, auth: authentication.status,
     useBiometrics: preferences.value.useBiometricsForLockedNotes, refresh, onError });
-  const [discardDraft, setDiscardDraft] = useState(false), [deleting, setDeleting] = useState(false);
+  const [discardDraft, setDiscardDraft] = useState(false);
+  const [formatOpen, setFormatOpen] = useState(false);
   const [floating, setFloating] = useState<boolean | null>(null), [busy, setBusy] = useState(false);
   const actionPending = useRef(false), mounted = useRef(true), focusOwner = useRef<string | null>(null);
   const floatBootstrap = useRef<Promise<void> | null>(null);
@@ -68,15 +58,18 @@ export function QuickNoteWindow({ noteId: initialId }: QuickNoteWindowProps) {
   const counts = useMemo(() => documentCounts(note?.document), [note?.document]);
   const disabled = busy || opening.switching;
   const beforeMutation = useCallback(async () => { await flushWorkspaceChanges(); }, []);
-  const flush = session.flush;
-  useEffect(() => registerWorkspaceFlush(async () => {
-    if (!await flush()) throw new Error(document.documentElement.lang.startsWith('en')
-      ? 'The Quick Note has unsaved changes. Resolve its save error before switching or closing.'
-      : '快速笔记尚未保存。请先处理保存错误，再切换或关闭窗口。');
-  }, { priority: 50 }), [flush]);
+  const { flush, hasPending } = session;
+  useEffect(() => registerWorkspaceFlush(() => {
+    if (!hasPending()) return;
+    return flush().then((ok) => {
+      if (!ok) throw new Error(isEnglishDocument()
+        ? 'The Quick Note has unsaved changes. Resolve its save error before switching or closing.'
+        : '快速笔记尚未保存。请先处理保存错误，再切换或关闭窗口。');
+    });
+  }, { priority: 50 }), [flush, hasPending]);
   useIdleLock(preferences.value.autoLockMinutes, onError);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
-  useEffect(() => { setDiscardDraft(false); setDeleting(false); }, [noteId]);
+  useEffect(() => { setDiscardDraft(false); }, [noteId]);
   useEffect(() => {
     if (!notice || notice.error) return;
     const timer = window.setTimeout(() => setNotice(null), 4500);
@@ -162,17 +155,19 @@ export function QuickNoteWindow({ noteId: initialId }: QuickNoteWindowProps) {
       .catch((failure: unknown) => { if (mounted.current) onError(message(failure)); });
     const sync = () => { void floatBootstrap.current?.then(() => getCurrentWindow().isAlwaysOnTop()).then(value => { if (live) setFloating(value); }).catch((failure: unknown) => { if (live) onError(message(failure)); }); };
     sync(); window.addEventListener('focus', sync);
-    const timer = window.setInterval(() => { if (document.visibilityState === 'visible' && document.hasFocus()) sync(); }, 2000);
-    return () => { live = false; window.removeEventListener('focus', sync); window.clearInterval(timer); };
+    const timer = isMac() ? window.setInterval(() => { if (document.visibilityState === 'visible' && document.hasFocus()) sync(); }, 2000) : null;
+    return () => { live = false; window.removeEventListener('focus', sync); if (timer !== null) window.clearInterval(timer); };
   }, [onError]);
-  const title = note && readable && note.title ? t('快速笔记 — ', 'Quick Note — ') + note.title : t('快速笔记', 'Quick Note');
+  const visibleNote = session.revalidatingMask ? null : note;
+  const formattedTitle = visibleNote && readable ? formatForDisplay(visibleNote.title) : '';
+  const title = formattedTitle ? t('快速笔记 — ', 'Quick Note — ') + formattedTitle : t('快速笔记', 'Quick Note');
   useEffect(() => {
     document.title = title;
     if (!opening.switching && isTauri()) void getCurrentWindow().setTitle(title).catch((failure: unknown) => onError(message(failure)));
   }, [title, opening.switching, onError]);
   useEffect(() => {
     const keydown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.repeat || !primaryKey(event) || event.altKey || event.shiftKey
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.repeat || isWorkspaceInert() || !primaryKey(event) || event.altKey || event.shiftKey
         || document.querySelector('[role="dialog"][aria-modal="true"]')) return;
       if (event.key.toLowerCase() === 's') {
         event.preventDefault(); void withWorkspaceWriteBarrier(() => undefined).catch((failure: unknown) => onError(message(failure)));
@@ -212,16 +207,15 @@ export function QuickNoteWindow({ noteId: initialId }: QuickNoteWindowProps) {
     'file.newQuickNote': () => showQuickNote(false), 'window.quickNote': () => showQuickNote(false),
     'file.openInWindow': () => withWorkspaceWriteBarrier(async () => { await openNoteWindow(noteId); }),
     'file.print': printCurrent, 'file.exportPdf': exportPdf, 'file.export': () => exportCurrent('markdown'),
-    'file.exportText': () => exportCurrent('text'), 'file.exportHtml': () => exportCurrent('html'), 'file.duplicate': duplicate,
+    'file.exportText': () => exportCurrent('text'), 'file.exportHtml': () => exportCurrent('html'), 'file.exportRtf': () => exportCurrent('rtf'), 'file.duplicate': duplicate,
     'file.closeLocked': () => withWorkspaceWriteBarrier(async () => { await request('note.close'); refresh(); }),
-    'file.delete': () => { if (!canEdit || isTextInput(document.activeElement)) return false; setDeleting(true); return true; },
     'edit.link': () => { if (isTextInput(document.activeElement) && window.getSelection()?.isCollapsed === false && command('link')) return true; return sendToMain({ command: 'edit.link' }); },
     'view.back': () => { if (document.activeElement instanceof HTMLElement && document.activeElement.closest('.ProseMirror') && command('outdent')) return true; return sendToMain({ command: 'view.back' }); },
     'view.forward': () => { if (document.activeElement instanceof HTMLElement && document.activeElement.closest('.ProseMirror') && command('indent')) return true; return sendToMain({ command: 'view.forward' }); },
     'view.zoomIn': () => preferences.zoom(1), 'view.zoomOut': () => preferences.zoom(-1), 'view.actualSize': () => preferences.zoom(0),
     'view.language.system': () => preferences.update({ language: 'system' }), 'view.language.zhHans': () => preferences.update({ language: 'zhHans' }), 'view.language.en': () => preferences.update({ language: 'en' }),
   };
-  for (const id of mainCommands) handlers[id] = () => sendToMain({ command: id });
+  for (const id of mainCommands) if (!(id in handlers)) handlers[id] = () => sendToMain({ command: id });
   for (const [id, name] of Object.entries(editorCommands)) handlers[id] = () => {
     const active = document.activeElement;
     if ((name === 'undo' || name === 'redo') && active instanceof HTMLElement && /^(INPUT|TEXTAREA)$/.test(active.tagName)) return document.execCommand(name);
@@ -240,8 +234,9 @@ export function QuickNoteWindow({ noteId: initialId }: QuickNoteWindowProps) {
       <div className="ax-quick-heading" data-tauri-drag-region><span><Zap size={11} aria-hidden="true" /></span><strong>{t('快速笔记', 'Quick Note')}</strong></div>
       <span className="ax-quick-toolbar-spacer" data-tauri-drag-region />
       {canEdit && <><div className="ax-quick-formatting" role="toolbar" aria-label={t('文本格式', 'Text Formatting')}>
-        <IconButton label={t('文本格式', 'Format Text')} disabled={disabled} preserveSelection onClick={() => command('format')}><span className="ax-quick-aa">Aa</span></IconButton>
-        <IconButton label={t('待办清单', 'Checklist') + ' (⇧' + modifier + 'L)'} disabled={disabled} preserveSelection onClick={() => command('checklist')}><ListChecks size={13} /></IconButton>
+        <IconButton label={t('文本格式', 'Format Text')} disabled={disabled} active={formatOpen} aria-haspopup="dialog" aria-expanded={formatOpen} preserveSelection
+          onClick={event => command('format', { element: event.currentTarget, onOpenChange: setFormatOpen } satisfies FormatAnchor)}><span className="ax-quick-aa">Aa</span></IconButton>
+        <IconButton label={t('待办清单', 'Checklist') + ' (' + (modifier === '⌘' ? '⇧⌘L' : 'Ctrl+Shift+L') + ')'} disabled={disabled} preserveSelection onClick={() => command('checklist')}><ListChecks size={13} /></IconButton>
         <IconButton label={t('插入表格', 'Insert Table')} disabled={disabled} preserveSelection onClick={() => command('table')}><Table2 size={13} /></IconButton>
         <IconButton label={t('添加链接', 'Add Link')} disabled={disabled} preserveSelection onClick={() => command('link')}><Link size={13} /></IconButton>
       </div><span className="ax-quick-divider" aria-hidden="true" /></>}
@@ -262,13 +257,15 @@ export function QuickNoteWindow({ noteId: initialId }: QuickNoteWindowProps) {
     </main>
     {preferences.value.showWordCountBar && note && readable && !session.revalidatingMask && <footer className="ax-quick-footer">
       <span>{counts.wordCount} {t('词', counts.wordCount === 1 ? 'word' : 'words')}</span><span aria-hidden="true">·</span><span>{counts.characterCount} {t('字', 'chars')}</span>
-      {counts.wordCount >= 30 && <><span aria-hidden="true">·</span><span className="ax-quick-reading-time">{t('约 ', '~')}{Math.max(1, Math.ceil(counts.wordCount / 200))}{t(' 分钟阅读', ' min read')}</span></>}
+      {counts.wordCount >= 30 && <><span aria-hidden="true">·</span><span className="ax-quick-reading-time">{t('约 ', '~')}{readingMinutes(counts.wordCount)}{t(' 分钟阅读', ' min read')}</span></>}
       <span className="ax-quick-footer-spacer" />{floating && <span className="ax-quick-floating"><Pin size={9.5} />{t('已置顶', 'Floating')}</span>}
     </footer>}
     <span className="ax-visually-hidden" role="status">{session.saveState === 'saving' ? t('正在保存…', 'Saving…') : session.saveState === 'pending' ? t('待保存', 'Unsaved') : session.saveState === 'error' ? t('保存失败', 'Save failed') : ''}</span>
     {discardDraft && <ConfirmDialog title={t('重新载入已保存版本？', 'Reload the Saved Version?')} description={t('当前未保存的草稿会被后端最新版本替换。若要保留内容，请先保存为新笔记。', 'The unsaved draft will be replaced with the latest saved version. Save it as a new note first to keep your changes.')} confirmLabel={t('重新载入', 'Reload')} destructive onClose={() => setDiscardDraft(false)} onConfirm={session.discardDraft} />}
-    {deleting && <ConfirmDialog title={t('移到最近删除？', 'Move to Recently Deleted?')} description={t('这篇笔记及其子页面将移到最近删除。', 'This note and its subpages will move to Recently Deleted.')} confirmLabel={t('移到最近删除', 'Move to Recently Deleted')} destructive onClose={() => setDeleting(false)} onConfirm={() => mutate('note.delete')} />}
-    {(notice || preferences.error) && <div className={'ax-quick-notice' + (notice?.error || preferences.error ? ' is-error' : '')} role={notice?.error || preferences.error ? 'alert' : 'status'}><span>{notice?.text ?? preferences.error}</span>{!notice && preferences.error ? <button type="button" onClick={() => { void preferences.reload(); }}>{t('重试', 'Retry')}</button> : <button type="button" aria-label={t('关闭', 'Dismiss')} onClick={() => setNotice(null)}><X size={14} /></button>}</div>}
+    {(notice || preferences.error) && (() => {
+      const isError = notice ? notice.error : !!preferences.error;
+      return createPortal(<div className={'ax-quick-notice' + (isError ? ' is-error' : '')} role={isError ? 'alert' : 'status'}><span>{notice?.text ?? preferences.error}</span>{!notice && preferences.error ? <button type="button" onClick={() => { void preferences.reload(); }}>{t('重试', 'Retry')}</button> : <button type="button" aria-label={t('关闭', 'Dismiss')} onClick={() => setNotice(null)}><X size={14} /></button>}</div>, document.body);
+    })()}
   </div>;
 }
 export default QuickNoteWindow;

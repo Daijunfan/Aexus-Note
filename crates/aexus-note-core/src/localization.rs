@@ -21,6 +21,15 @@ fn preferred_language() -> Option<String> {
         .find(|value| !value.trim().is_empty())
 }
 
+fn locale_prefers_english(locale: Option<&str>) -> bool {
+    locale.is_none_or(|value| !value.trim().to_lowercase().starts_with("zh"))
+}
+
+pub fn system_prefers_english() -> bool {
+    let locale = preferred_language();
+    locale_prefers_english(locale.as_deref())
+}
+
 /// A host may have already resolved the system locale for a rendering request.
 /// The saved preference and an explicit language take priority over that locale.
 pub(crate) fn is_english(conn: &Connection, payload: &Value) -> Result<bool> {
@@ -41,8 +50,5 @@ pub(crate) fn is_english(conn: &Connection, payload: &Value) -> Result<bool> {
         .find(|raw| !raw.trim().is_empty())
         .map(str::to_owned)
         .or_else(preferred_language);
-    Ok(locale.is_some_and(|locale| {
-        let locale = locale.trim().to_lowercase();
-        !matches!(locale.as_str(), "" | "c" | "posix" | "c.utf-8") && !locale.starts_with("zh")
-    }))
+    Ok(locale_prefers_english(locale.as_deref()))
 }

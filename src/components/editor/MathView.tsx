@@ -40,7 +40,8 @@ export function InlineMathView({ node, updateAttributes, editor, selected }: Nod
         onMouseDown={event => event.stopPropagation()} onBlur={commit}
         onKeyDown={event => {
           event.stopPropagation();
-          if (event.key === "Enter" && !event.nativeEvent.isComposing) { event.preventDefault(); commit(); }
+          if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+          if (event.key === "Enter") { event.preventDefault(); commit(); }
           if (event.key === "Escape") { event.preventDefault(); setDraft(expression); setEditing(false); }
         }} />
     </span>}

@@ -1,6 +1,7 @@
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import type { CSSProperties } from 'react';
-import { CircleAlert, CircleCheck } from 'lucide-react';
+import { CircleAlert, CircleCheck, X } from 'lucide-react';
 import { resolveSidebarMetrics } from './styles/theme';
 import { dispatchWorkspaceCommand, nodeFlowDisplayLabel, nodeFlowReturnIndex, resolveInspectorMode, useWorkspaceStore, WORKSPACE_LAYOUT } from './store';
 import Sidebar, { ActivityRail } from './components/sidebar';
@@ -50,10 +51,9 @@ function WorkspaceApp() {
   const [library, setLibrary] = useState(emptyLibrary);
   const [searchQuery, setSearchQuery] = useState('');
   const [notesDestination, setNotesDestination] = useState('');
-  const [noteSearch, setNoteSearch] = useState<{ query: string; ids: Set<string> } | null>(null);
+  const [noteSearch, setNoteSearch] = useState<Set<string> | null>(null);
   const searchIsCurrent = useSidebarProjection(() => setNoteSearch(null));
   const activeQuery = searchQuery.trim();
-  const matchingNotes = noteSearch?.query === activeQuery ? noteSearch.ids : null;
   useEffect(() => {
     if (!activeQuery) { setNoteSearch(null); return; }
     let active = true;
@@ -61,13 +61,22 @@ function WorkspaceApp() {
       void request('search', { scope: 'notes', projection: 'ids', query: activeQuery }).then(value => {
         if (!active || !searchIsCurrent()) return;
         const ids = items(record(value).results).map(result => text(record(result).id)).filter(Boolean);
-        setNoteSearch({ query: activeQuery, ids: new Set(ids) });
-      }).catch(failure => { if (active && searchIsCurrent()) app.onError(message(failure)); });
+        setNoteSearch(new Set(ids));
+      }).catch(failure => { if (active && searchIsCurrent()) { setNoteSearch(new Set()); app.onError(message(failure)); } });
     }, 90);
     return () => { active = false; window.clearTimeout(timer); };
   }, [activeQuery, state.revision, searchIsCurrent, app.onError]);
-  const noteSearchIds = activeQuery ? matchingNotes ?? new Set<string>() : null;
-  const nodeFlowOrigin = state.navigationHistory[nodeFlowReturnIndex(state)]?.nodeFlowOrigin;
+  // Keep previous matching IDs visible while the debounced query is in flight to avoid empty-state flicker.
+  const noteSearchIds = activeQuery ? noteSearch : null;
+  const scopedNoteSearchIds = useMemo(() => {
+    if (!noteSearchIds) return null;
+    if (!app.visibleNoteIds) return noteSearchIds;
+    const scoped = new Set<string>();
+    for (const id of app.visibleNoteIds) if (noteSearchIds.has(id)) scoped.add(id);
+    return scoped;
+  }, [noteSearchIds, app.visibleNoteIds]);
+  const returnIndex = nodeFlowReturnIndex(state);
+  const nodeFlowOrigin = returnIndex === state.historyIndex - 1 ? state.navigationHistory[returnIndex]?.nodeFlowOrigin : undefined;
   const host = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(window.innerWidth);
   const sidebarHost = useRef<HTMLElement>(null);
@@ -153,10 +162,10 @@ function WorkspaceApp() {
       if (target?.closest('input, textarea, [contenteditable="true"]')) return;
       event.preventDefault();
     }}>
-    <Toolbar sidebarVisible={sidebarVisible} inspectorVisible={section === 'pad' ? padSplitVisible : inspectorVisible} canEdit={canEdit} showEditorTools={showEditor && (section !== 'tags' || !!session.note)} showInspectorToggle={section === 'pad' || inspectorApplicable} showNewNote={section !== 'pages' || !sidebarVisible} zoomScale={preferences.value.zoomScale} searchOpen={state.isGlobalSearchOpen} searchQuery={activeQuery} searchCount={matchingNotes?.size ?? 0} onClearSearch={() => setSearchQuery('')} canGoBack={state.canNavigateBack} nodeFlowLabel={nodeFlowOrigin ? nodeFlowDisplayLabel(nodeFlowOrigin) || t('节点流图', 'Node Flow') : undefined} onSidebar={app.toggleSidebar} onInspector={toggleInspector} onBack={app.goBack} onNew={() => app.run(() => app.create('notes'))} onSearch={app.toggleSearch} onEditorCommand={app.command} onConvertToPage={() => app.run(app.noteActions.convertToPage)} onCompileToPad={() => app.run(app.noteActions.compileToPad)} canConvertToPage={canEdit && !session.note?.isLocked && !session.revalidatingMask} moreItems={more} />
+    <Toolbar sidebarVisible={sidebarVisible} inspectorVisible={section === 'pad' ? padSplitVisible : inspectorVisible} canEdit={canEdit} showEditorTools={showEditor && (section !== 'tags' || !!session.note)} showInspectorToggle={section === 'pad' || inspectorApplicable} showNewNote={section !== 'pages' || !sidebarVisible} zoomScale={preferences.value.zoomScale} searchOpen={state.isGlobalSearchOpen} searchQuery={activeQuery} searchCount={scopedNoteSearchIds?.size ?? 0} onClearSearch={() => setSearchQuery('')} canGoBack={state.canNavigateBack} nodeFlowLabel={nodeFlowOrigin ? nodeFlowDisplayLabel(nodeFlowOrigin) || t('节点流图', 'Node Flow') : undefined} onSidebar={app.toggleSidebar} onInspector={toggleInspector} onBack={app.goBack} onNew={() => app.run(() => app.create('notes'))} onSearch={app.toggleSearch} onEditorCommand={app.command} onConvertToPage={() => app.run(app.noteActions.convertToPage)} onCompileToPad={() => app.run(app.noteActions.compileToPad)} canConvertToPage={canEdit && !session.note?.isLocked && !session.revalidatingMask} moreItems={more} />
     <div className="ax-workspace ax-shell-client">
-      {!state.focusMode && <div className="ax-rail-host" inert={drawerOpen} style={{ width: metrics.railWidth }} data-workspace-focus="sidebar"><ActivityRail language={preferences.value.language} onLanguageChange={language => preferences.update({ language })} section={section} sidebarExpanded={sidebarVisible} onSectionChange={app.selectRail} onToggleSidebar={app.toggleSidebar} onSearch={() => app.openSearch()} onSettings={app.openSettings} onError={app.onError} /></div>}
-      <aside ref={sidebarHost} className="ax-sidebar-host" hidden={!sidebarVisible} inert={!sidebarVisible || drawerOpen} aria-hidden={!sidebarVisible} style={{ '--ax-sidebar-width': `${metrics.width}px` } as CSSProperties} data-workspace-focus="tree"><Sidebar library={library} onLibraryChange={setLibrary} section={section} attachmentKind={app.filter.attachmentKind ?? null} selectedId={selectedId} revision={state.revision} onSelect={app.onOpen} onReserveSectionIntent={app.reserveSectionIntent} onSectionChange={app.changeSection} onChanged={state.refresh} onError={app.onError} onFilterChange={app.setFilter} onBeforeMutation={app.beforeMutation} onCreationDestinationChange={app.setCreationDestination} onVisibleNotesChange={app.setVisibleNoteIds} defaultSort={preferences.value.defaultSort} sortDirection={preferences.value.sortDirection} newNoteStartsWith={preferences.value.newNoteStartsWith} noteQuery={searchQuery} noteSearchIds={noteSearchIds} onNoteQueryChange={setSearchQuery} onNoteDestinationChange={setNotesDestination} /></aside>
+      {!state.focusMode && <div className="ax-rail-host" inert={drawerOpen} style={{ width: metrics.railWidth }} data-workspace-focus="sidebar"><ActivityRail language={preferences.value.language} onLanguageChange={language => preferences.update({ language })} section={section} sidebarExpanded={sidebarVisible} onSectionChange={app.selectRail} onSettings={app.openSettings} onError={app.onError} /></div>}
+      <aside ref={sidebarHost} className="ax-sidebar-host" hidden={!sidebarVisible} inert={!sidebarVisible || drawerOpen} aria-hidden={!sidebarVisible} style={{ '--ax-sidebar-width': `${metrics.width}px` } as CSSProperties} data-workspace-focus="sidebar"><Sidebar library={library} onLibraryChange={setLibrary} section={section} attachmentKind={app.filter.attachmentKind ?? null} selectedId={selectedId} revision={state.revision} onSelect={app.onOpen} onReserveSectionIntent={app.reserveSectionIntent} onSectionChange={app.changeSection} onChanged={state.refresh} onError={app.onError} onFilterChange={app.setFilter} onBeforeMutation={app.beforeMutation} onCreationDestinationChange={app.setCreationDestination} onVisibleNotesChange={app.setVisibleNoteIds} defaultSort={preferences.value.defaultSort} sortDirection={preferences.value.sortDirection} newNoteStartsWith={preferences.value.newNoteStartsWith} noteQuery={searchQuery} noteSearchIds={noteSearchIds} onNoteQueryChange={setSearchQuery} onNoteDestinationChange={setNotesDestination} /></aside>
       {sidebarVisible && <div className="ax-sidebar-resizer" inert={drawerOpen} role="separator" aria-label={t('调整侧边栏宽度', 'Resize Sidebar')} aria-orientation="vertical" aria-valuemin={minWidth} aria-valuemax={metrics.maxWidth} aria-valuenow={metrics.width} tabIndex={0}
         onPointerDown={(event) => {
           if (event.button !== 0 || !event.isPrimary || drag.current) return;
@@ -195,7 +204,7 @@ function WorkspaceApp() {
           query={app.attachmentQuery} onQueryChange={app.setAttachmentQuery} onKindChange={attachmentKind => app.setFilter({ attachmentKind })}
           onSelect={state.select} onOpenNote={app.openAttachmentNote} onChanged={state.refresh} />}
         {section === 'trash' && <TrashView revision={state.revision} kind={app.filter.trashKind} onOpen={app.onOpen} onChanged={state.refresh} onBeforeMutation={app.beforeMutation} />}
-        {app.notesActive && app.viewMode === 'gallery' && <GalleryView revision={state.revision} selectedId={selectedId} noteIds={noteSearchIds ?? app.visibleNoteIds} destination={activeQuery ? t('搜索结果', 'Search Results') : notesDestination || t('全部笔记', 'All Notes')} query={searchQuery} onQueryChange={setSearchQuery} groupByDate={preferences.value.groupByDate} sort={preferences.value.defaultSort} direction={preferences.value.sortDirection} onSelect={(id) => app.run(() => app.navigate(section, id))} onOpen={(id) => app.onOpen(id, 'notes')} onChanged={state.refresh} onBeforeMutation={app.beforeMutation} onError={app.onError} onLock={(id, mode = 'lock') => app.setPassword({ id, mode })} onOpenInNewWindow={(id) => app.run(() => app.openWindow(id))} />}
+        {app.notesActive && app.viewMode === 'gallery' && <GalleryView revision={state.revision} selectedId={selectedId} noteIds={scopedNoteSearchIds ?? app.visibleNoteIds} destination={activeQuery ? t('搜索结果', 'Search Results') : notesDestination || t('全部笔记', 'All Notes')} query={searchQuery} onQueryChange={setSearchQuery} groupByDate={preferences.value.groupByDate} sort={preferences.value.defaultSort} direction={preferences.value.sortDirection} onSelect={(id) => app.run(() => app.navigate(section, id))} onOpen={(id) => app.onOpen(id, 'notes')} onChanged={state.refresh} onBeforeMutation={app.beforeMutation} onError={app.onError} onLock={(id, mode = 'lock') => app.setPassword({ id, mode })} onOpenInNewWindow={(id) => app.run(() => app.openWindow(id))} />}
         {(notePaneMounted || showEditor) && <div className="ax-studio-pane" hidden={!showEditor} aria-hidden={!showEditor} inert={!showEditor}><NotePane mainScene library={section === 'notes' ? library : undefined} active={showEditor} note={session.note} selectedId={app.sessionNoteId} scrollTargetId={showEditor && state.activeTarget.id === app.sessionNoteId ? state.activeTarget.subId ?? undefined : undefined} loading={session.loading} revalidatingMask={session.revalidatingMask} error={session.error} saveState={session.saveState} saveError={session.saveError} saveConflict={session.saveConflict} revision={state.revision} preferences={preferences.value} onChange={session.updateDocument} onRetry={session.reload} onRetrySave={() => app.run(session.retrySave)} onDiscardDraft={() => setDiscardDraft(true)} onSaveDraftAsNew={() => app.run(async () => { const id = await session.saveDraftAsNew(); app.openNote(id); })} onNew={() => app.run(() => app.create('notes'))} onSelectTag={app.selectTag} unlock={app.unlock} onRestore={() => app.run(() => app.mutateNote('note.restore'))} onOpen={app.onOpen} onError={app.onError} onChanged={state.refresh} /></div>}
       </main>
       {showDrawer && <button type="button" className="ax-inspector-scrim" aria-label={t('关闭检查器', 'Close Inspector')} onClick={() => state.setInspectorVisible(false)} data-closing={panel.closing || undefined} inert={panel.closing} />}
@@ -211,20 +220,23 @@ function WorkspaceApp() {
     {app.restoreOpen && <ConfirmDialog title={t('恢复工作区备份', 'Restore Workspace Backup')} description={t('恢复会替换当前工作区的笔记、页面、画板和设置。', 'Restoring replaces the notes, pages, pads and settings in this workspace.')} confirmLabel={t('选择备份…', 'Choose Backup…')} destructive onClose={() => app.setRestoreOpen(false)} onConfirm={app.restoreBackup} />}
     {app.password && <PasswordDialog mode={app.password.mode} passwordHint={app.master.hint} onClose={() => app.setPassword(null)} onSubmit={app.submitPassword} />}
     {app.deleting && <NoteDeleteDialog note={app.deleting} onClose={() => app.setDeleting(null)} onDeleted={(id) => { state.forgetEntity(id); state.refresh(); }} />}
-    <WorkspaceToast notice={app.notice} />
+    <WorkspaceToast notice={app.notice} elevated={section === 'pad' || section === 'map'} onDismiss={app.dismissNotice} />
     {preferences.error && !app.settingsOpen && <button type="button" className="ax-settings-error" onClick={app.openSettings} title={message(preferences.error)}>{t('设置加载失败 · 点击重试', 'Settings unavailable · Open to retry')}</button>}
   </div>;
 }
 
-function WorkspaceToast({ notice }: { notice: { text: string; error: boolean } | null }) {
+function WorkspaceToast({ notice, elevated, onDismiss }: { notice: { text: string; error: boolean } | null; elevated?: boolean; onDismiss: () => void }) {
+  const t = useLanguage();
   const last = useRef(notice);
   useEffect(() => { if (notice) last.current = notice; }, [notice]);
   const presence = usePanelPresence(!!notice);
   const current = notice ?? last.current;
   if (!presence.present || !current) return null;
   const Icon = current.error ? CircleAlert : CircleCheck;
-  return <div className={`ax-toast${current.error ? ' ax-toast-error' : ''}`} role={current.error ? 'alert' : 'status'}
+  return createPortal(<div className={`ax-toast${current.error ? ' ax-toast-error' : ''}`} role={current.error ? 'alert' : 'status'}
+    data-elevated={elevated ? 'true' : undefined}
     data-closing={presence.closing || undefined} aria-hidden={presence.closing || undefined} onAnimationEnd={presence.finishExit}>
     <Icon size={13} fill="currentColor" aria-hidden="true" /><span>{current.text}</span>
-  </div>;
+    {current.error && <button type="button" className="ax-toast-dismiss" aria-label={t('关闭提示', 'Dismiss')} onClick={onDismiss}><X size={12} /></button>}
+  </div>, document.body);
 }

@@ -10,12 +10,68 @@ use tauri::{
 pub(crate) struct MenuState {
     contexts: Mutex<BTreeMap<String, EditorMenuContext>>,
     english: Mutex<bool>,
+    theme: Mutex<Option<tauri::Theme>>,
 }
 
 impl MenuState {
-    pub(crate) fn new(english: bool) -> Self {
-        Self { contexts: Mutex::default(), english: Mutex::new(english) }
+    pub(crate) fn new(english: bool, theme: Option<tauri::Theme>) -> Self {
+        Self { contexts: Mutex::default(), english: Mutex::new(english), theme: Mutex::new(theme) }
     }
+}
+
+pub(crate) fn is_english(app: &AppHandle) -> bool {
+    app.try_state::<MenuState>()
+        .and_then(|state| state.english.lock().ok().map(|value| *value))
+        .unwrap_or(true)
+}
+
+pub(crate) fn parse_theme(appearance: &str) -> Option<tauri::Theme> {
+    match appearance.trim().to_ascii_lowercase().as_str() {
+        "dark" => Some(tauri::Theme::Dark),
+        "light" => Some(tauri::Theme::Light),
+        _ => None,
+    }
+}
+
+pub(crate) fn current_theme(app: &AppHandle) -> Option<tauri::Theme> {
+    app.try_state::<MenuState>()
+        .and_then(|state| state.theme.lock().ok().map(|value| *value))
+        .flatten()
+}
+
+pub(crate) fn window_background_color_for(
+    window: Option<&WebviewWindow>,
+    theme: Option<tauri::Theme>,
+) -> tauri::window::Color {
+    let resolved = theme.or_else(|| window.and_then(|w| w.theme().ok()));
+    match resolved {
+        Some(tauri::Theme::Dark) => tauri::window::Color(30, 30, 31, 255),
+        _ => tauri::window::Color(250, 248, 245, 255),
+    }
+}
+
+pub(crate) fn window_background_color(app: &AppHandle) -> tauri::window::Color {
+    let main = app.get_webview_window("main");
+    window_background_color_for(main.as_ref(), current_theme(app))
+}
+
+#[tauri::command]
+pub(crate) fn set_window_theme(app: AppHandle, appearance: String) -> Result<(), String> {
+    let theme = parse_theme(&appearance);
+    if let Some(state) = app.try_state::<MenuState>() {
+        if let Ok(mut stored) = state.theme.lock() {
+            *stored = theme;
+        }
+    }
+    for window in app.webview_windows().into_values() {
+        if !crate::lifecycle::is_workspace_window(window.label()) {
+            continue;
+        }
+        let _ = window.set_theme(theme);
+        let background = window_background_color_for(Some(&window), theme);
+        let _ = window.set_background_color(Some(background));
+    }
+    Ok(())
 }
 
 #[derive(Clone, Copy, Default, Deserialize)]
@@ -63,10 +119,7 @@ fn label(english: bool, chinese: &'static str, english_text: &'static str) -> &'
 }
 
 fn system_prefers_english() -> bool {
-    ["LC_ALL", "LC_MESSAGES", "LANG"].iter()
-        .filter_map(|name| std::env::var(name).ok())
-        .find(|value| !value.trim().is_empty())
-        .is_some_and(|value| !value.to_lowercase().starts_with("zh"))
+    aexus_note_core::system_prefers_english()
 }
 
 fn focused_editor(app: &AppHandle) -> Option<WebviewWindow> {
@@ -197,6 +250,10 @@ fn file_menu(app: &AppHandle, english: bool) -> tauri::Result<Submenu<tauri::Wry
     } else {
         "Ctrl+Alt+Shift+N"
     };
+    #[cfg(target_os = "macos")]
+    let delete_key = Some("CmdOrCtrl+Backspace");
+    #[cfg(not(target_os = "macos"))]
+    let delete_key: Option<&str> = None;
     let menu = submenu(app, "menu.file", "文件", "File", english, &[
         ("file.quickOpen", "快速跳转…", "Quick Open…", Some("CmdOrCtrl+O")),
         ("", "", "", None),
@@ -209,7 +266,7 @@ fn file_menu(app: &AppHandle, english: bool) -> tauri::Result<Submenu<tauri::Wry
         ("file.newSmartFolder", "新建智能文件夹…", "New Smart Folder…", None),
         ("", "", "", None),
         ("file.duplicate", "复制笔记副本", "Duplicate Note", None),
-        ("file.delete", "移到废纸篓", "Move to Trash", Some("CmdOrCtrl+Backspace")),
+        ("file.delete", "移到废纸篓", "Move to Trash", delete_key),
         ("file.openInWindow", "在新窗口中打开笔记", "Open Note in New Window", None),
         ("", "", "", None),
     ])?;
@@ -302,15 +359,15 @@ fn format_menu(app: &AppHandle, english: bool) -> tauri::Result<Submenu<tauri::W
     ])?)?;
     menu.append(&submenu(app, "menu.textColor", "文字颜色", "Text Color", english, &[
         ("format.color.graphite", "灰色", "Gray", None),
-        ("format.color.red", "Crimson Red", "Crimson Red", None),
-        ("format.color.orange", "Coral Orange", "Coral Orange", None),
-        ("format.color.amber", "Amber Gold", "Amber Gold", None),
-        ("format.color.green", "Emerald Green", "Emerald Green", None),
+        ("format.color.red", "猩红", "Crimson Red", None),
+        ("format.color.orange", "珊瑚橙", "Coral Orange", None),
+        ("format.color.amber", "琥珀金", "Amber Gold", None),
+        ("format.color.green", "翡翠绿", "Emerald Green", None),
         ("format.color.teal", "青色", "Teal", None),
-        ("format.color.blue", "Cobalt Blue", "Cobalt Blue", None),
+        ("format.color.blue", "钴蓝", "Cobalt Blue", None),
         ("format.color.indigo", "靛蓝", "Indigo", None),
-        ("format.color.purple", "Royal Purple", "Royal Purple", None),
-        ("format.color.pink", "Rose Pink", "Rose Pink", None),
+        ("format.color.purple", "皇家紫", "Royal Purple", None),
+        ("format.color.pink", "玫瑰粉", "Rose Pink", None),
         ("", "", "", None),
         ("format.color.custom", "自定颜色…", "Custom Color…", None),
         ("format.color.default", "恢复默认颜色", "Reset to Default", None),
@@ -398,7 +455,11 @@ pub(crate) fn build(app: &AppHandle, english: bool) -> tauri::Result<Menu<tauri:
     #[cfg(target_os = "macos")]
     {
         let application = Submenu::new(app, "Aexus-Note", true)?;
-        application.append(&PredefinedMenuItem::about(app, None, Some(about))?)?;
+        application.append(&PredefinedMenuItem::about(
+            app,
+            Some(label(english, "关于 Aexus-Note", "About Aexus-Note")),
+            Some(about),
+        )?)?;
         append(app, &application, english, &[
             ("", "", "", None),
             ("app.settings", "设置…", "Settings…", Some("CmdOrCtrl+,")),
@@ -421,7 +482,10 @@ pub(crate) fn build(app: &AppHandle, english: bool) -> tauri::Result<Menu<tauri:
     menu.append(&view_menu(app, english)?)?;
     let window = submenu(app, WINDOW_SUBMENU_ID, "窗口", "Window", english, &[])?;
     window.append(&PredefinedMenuItem::minimize(app, Some(label(english, "最小化", "Minimize")))?)?;
+    #[cfg(target_os = "macos")]
     window.append(&PredefinedMenuItem::maximize(app, Some(label(english, "缩放", "Zoom")))?)?;
+    #[cfg(not(target_os = "macos"))]
+    window.append(&PredefinedMenuItem::maximize(app, Some(label(english, "最大化", "Maximize")))?)?;
     window.append(&PredefinedMenuItem::separator(app)?)?;
     window.append(&CheckMenuItem::with_id(app, "window.floatOnTop",
         label(english, "窗口置顶", "Float on Top"), false, false, None::<&str>)?)?;
@@ -436,7 +500,11 @@ pub(crate) fn build(app: &AppHandle, english: bool) -> tauri::Result<Menu<tauri:
     #[cfg(not(target_os = "macos"))]
     {
         help.append(&PredefinedMenuItem::separator(app)?)?;
-        help.append(&PredefinedMenuItem::about(app, None, Some(about))?)?;
+        help.append(&PredefinedMenuItem::about(
+            app,
+            Some(label(english, "关于 Aexus-Note", "About Aexus-Note")),
+            Some(about),
+        )?)?;
     }
     menu.append(&help)?;
     Ok(menu)
@@ -464,6 +532,12 @@ pub(crate) fn set_menu_language(app: AppHandle, language: String) -> Result<(), 
     }
     let menu = build(&app, english).map_err(|error| error.to_string())?;
     app.set_menu(menu).map_err(|error| error.to_string())?;
+    #[cfg(not(target_os = "macos"))]
+    for (label, window) in app.webview_windows() {
+        if label != "main" {
+            let _ = window.remove_menu();
+        }
+    }
     *state.english.lock().map_err(|error| error.to_string())? = english;
     update_focused_menu(&app).map_err(|error| error.to_string())
 }
@@ -506,7 +580,35 @@ pub(crate) fn set_window_floating(app: AppHandle, window: WebviewWindow, floatin
     Ok(next)
 }
 
+fn is_global_command(id: &str) -> bool {
+    matches!(
+        id,
+        "file.quickOpen" | "file.newNote" | "file.newPage" | "file.newQuickNote" | "file.fromTemplate"
+            | "file.newFolder" | "file.newSmartFolder" | "file.import" | "file.importFolder"
+            | "file.exportAll" | "file.backup" | "file.restore" | "file.closeLocked"
+            | "app.settings" | "window.quickNote"
+            | "help.welcome" | "help.shortcuts" | "help.loadShowcase"
+            | "edit.link" | "edit.searchNotes" | "edit.searchEverything"
+            | "view.list" | "view.gallery" | "view.attachments" | "view.sidebarAttachments"
+            | "view.pages" | "view.pad" | "view.map" | "view.notes" | "view.tags" | "view.trash"
+            | "view.language.system" | "view.language.zhHans" | "view.language.en"
+    )
+}
+
+#[tauri::command]
+pub(crate) fn dispatch_menu_command(app: AppHandle, window: WebviewWindow, id: String) -> Result<(), String> {
+    if !crate::lifecycle::is_workspace_window(window.label()) && window.label() != crate::settings_window::LABEL {
+        return Err("Only workspace windows can dispatch menu commands.".to_owned());
+    }
+    handle_menu_command(&app, id.trim());
+    Ok(())
+}
+
 pub(crate) fn on_menu_event(app: &AppHandle, event: MenuEvent) {
+    handle_menu_command(app, event.id().as_ref());
+}
+
+fn handle_menu_command(app: &AppHandle, id: &str) {
     #[cfg(debug_assertions)]
     if crate::audit::is_active(app) {
         return;
@@ -514,7 +616,6 @@ pub(crate) fn on_menu_event(app: &AppHandle, event: MenuEvent) {
     if let Err(error) = crate::session_monitor::record_activity(app) {
         crate::events::native_error(app, "session.activity", None, &error);
     }
-    let id = event.id().as_ref();
     if id == "app.quit" {
         if !crate::lifecycle::is_quit_pending(app) {
             app.exit(0);
@@ -524,25 +625,68 @@ pub(crate) fn on_menu_event(app: &AppHandle, event: MenuEvent) {
     if crate::lifecycle::is_global_barrier_pending(app) {
         return;
     }
+    let global_command = is_global_command(id);
     if let Some(settings) = app.get_webview_window(crate::settings_window::LABEL)
         .filter(|window| window.is_focused().unwrap_or(false))
     {
-        let result = match id {
-            "file.close" => settings.close(),
-            "view.list" => settings.emit("aexus://settings-tab", 0),
-            "view.gallery" => settings.emit("aexus://settings-tab", 1),
-            "view.attachments" => settings.emit("aexus://settings-tab", 2),
-            "view.map" => settings.emit("aexus://settings-tab", 3),
-            _ => Ok(()),
-        };
-        if let Err(error) = result {
-            eprintln!("Unable to deliver Settings command {id}: {error}");
+        match id {
+            "app.settings" => return,
+            "file.close" => {
+                if let Err(error) = settings.close() {
+                    eprintln!("Unable to deliver Settings command {id}: {error}");
+                }
+                return;
+            }
+            "view.list" | "view.gallery" | "view.attachments" | "view.map" => {
+                let tab = match id {
+                    "view.list" => 0,
+                    "view.gallery" => 1,
+                    "view.attachments" => 2,
+                    _ => 3,
+                };
+                if let Err(error) = settings.emit("aexus://settings-tab", tab) {
+                    eprintln!("Unable to deliver Settings command {id}: {error}");
+                }
+                return;
+            }
+            "view.language.system" | "view.language.zhHans" | "view.language.en" => {
+                if let Err(error) = app.emit_to("main", "aexus://menu", MenuAction { id: id.to_owned() }) {
+                    eprintln!("Unable to deliver menu command {id}: {error}");
+                }
+                return;
+            }
+            _ if global_command => {
+                if let Some(main) = app.get_webview_window("main") {
+                    if id != "window.quickNote" {
+                        let _ = main.unminimize().and_then(|()| main.show()).and_then(|()| main.set_focus());
+                    }
+                    let forwarded = if id == "view.sidebarAttachments" { "view.attachments" } else { id };
+                    if let Err(error) = app.emit_to("main", "aexus://menu", MenuAction { id: forwarded.to_owned() }) {
+                        eprintln!("Unable to deliver menu command {forwarded}: {error}");
+                    }
+                }
+                return;
+            }
+            _ => return,
         }
-        return;
     }
     // The sidebar shortcut shares the browser command, but only Cmd/Ctrl+3 selects a Settings tab.
     let id = if id == "view.sidebarAttachments" { "view.attachments" } else { id };
-    let Some(window) = focused_editor(app) else { return; };
+    let window = match focused_editor(app) {
+        Some(window) => window,
+        None if global_command => {
+            let Some(main) = app.get_webview_window("main") else { return; };
+            let keeps_main_hidden = matches!(
+                id,
+                "app.settings" | "window.quickNote" | "view.language.system" | "view.language.zhHans" | "view.language.en"
+            );
+            if !keeps_main_hidden {
+                let _ = main.unminimize().and_then(|()| main.show()).and_then(|()| main.set_focus());
+            }
+            main
+        }
+        None => return,
+    };
     if editor_context(app, window.label()).enabled(id) == Some(false) { return; }
     match id {
         "file.close" => {
@@ -566,7 +710,7 @@ pub(crate) fn on_menu_event(app: &AppHandle, event: MenuEvent) {
 
 #[cfg(test)]
 mod tests {
-    use super::EditorMenuContext;
+    use super::{is_global_command, EditorMenuContext};
 
     #[test]
     fn menu_distinguishes_editable_notes_and_the_pad_canvas() {
@@ -586,5 +730,28 @@ mod tests {
         assert_eq!(pad.enabled("format.table"), Some(false));
         assert_eq!(pad.enabled("edit.find"), Some(true));
         assert_eq!(pad.enabled("view.forward"), Some(false));
+    }
+
+    #[test]
+    fn global_commands_match_actual_menu_ids() {
+        for id in [
+            "file.quickOpen", "file.newNote", "file.newPage", "file.newQuickNote",
+            "file.fromTemplate", "file.newFolder", "file.newSmartFolder", "file.import",
+            "file.importFolder", "file.exportAll", "file.backup", "file.restore",
+            "file.closeLocked", "app.settings", "window.quickNote", "help.welcome",
+            "help.shortcuts", "help.loadShowcase", "edit.link", "edit.searchNotes",
+            "edit.searchEverything", "view.list", "view.gallery", "view.attachments",
+            "view.sidebarAttachments", "view.pages", "view.pad", "view.map",
+            "view.notes", "view.tags", "view.trash", "view.language.system",
+            "view.language.zhHans", "view.language.en",
+        ] {
+            assert!(is_global_command(id), "expected {id} to be global");
+        }
+        for editor_only in [
+            "format.bold", "file.delete", "edit.find", "file.close",
+            "file.quickNote", "view.canvas", "view.workspace", "app.shortcuts",
+        ] {
+            assert!(!is_global_command(editor_only), "expected {editor_only} NOT to be global");
+        }
     }
 }

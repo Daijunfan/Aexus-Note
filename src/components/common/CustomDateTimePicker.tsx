@@ -110,18 +110,24 @@ export function DatePickerButton({
   ariaLabel,
   placeholder = '—',
   className = 'ax-date-trigger',
+  disabled = false,
   onChange,
 }: {
   value: string;
   ariaLabel: string;
   placeholder?: string;
   className?: string;
+  disabled?: boolean;
   onChange: (nextIso: string) => void;
 }) {
   const t = useLanguage();
   const [open, setOpen] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const popRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (disabled && open) setOpen(false);
+  }, [disabled, open]);
 
   useLayoutEffect(() => {
     if (!open || !triggerRef.current || !popRef.current) return;
@@ -141,19 +147,35 @@ export function DatePickerButton({
       if (target && !popRef.current?.contains(target) && !triggerRef.current?.contains(target)) setOpen(false);
     };
     const key = (event: KeyboardEvent) => {
+      if (event.isComposing || event.keyCode === 229) return;
       if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setOpen(false); }
+    };
+    const close = () => setOpen(false);
+    const onScroll = (event: Event) => {
+      if (event.target instanceof Node && popRef.current?.contains(event.target)) return;
+      setOpen(false);
     };
     document.addEventListener('pointerdown', outside, true);
     document.addEventListener('keydown', key, true);
+    window.addEventListener('scroll', onScroll, true);
+    window.addEventListener('resize', close);
     return () => {
       document.removeEventListener('pointerdown', outside, true);
       document.removeEventListener('keydown', key, true);
+      window.removeEventListener('scroll', onScroll, true);
+      window.removeEventListener('resize', close);
     };
   }, [open]);
 
   const parsed = parseIsoDate(value);
+  const sameYear = parsed ? parsed.getFullYear() === new Date().getFullYear() : true;
   const display = parsed
-    ? t(`${parsed.getMonth() + 1}月${parsed.getDate()}日`, parsed.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: parsed.getFullYear() === new Date().getFullYear() ? undefined : 'numeric' }))
+    ? t(
+      sameYear
+        ? `${parsed.getMonth() + 1}月${parsed.getDate()}日`
+        : `${parsed.getFullYear()}年${parsed.getMonth() + 1}月${parsed.getDate()}日`,
+      parsed.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: sameYear ? undefined : 'numeric' }),
+    )
     : placeholder;
 
   return <>
@@ -164,7 +186,8 @@ export function DatePickerButton({
       aria-label={ariaLabel}
       aria-haspopup="dialog"
       aria-expanded={open}
-      onClick={() => setOpen(v => !v)}
+      disabled={disabled}
+      onClick={() => { if (!disabled) setOpen(v => !v); }}
     >
       {parsed && <Calendar size={11.5} className="ax-date-trigger-icon" aria-hidden="true" />}
       <span>{display}</span>
@@ -203,28 +226,59 @@ export function TimePickerButton({
   const formatted = `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
   const [hourDraft, setHourDraft] = useState<string | null>(null);
   const [minuteDraft, setMinuteDraft] = useState<string | null>(null);
+  const draftRef = useRef({ hourDraft, minuteDraft, hour, minute, onChange });
+  draftRef.current = { hourDraft, minuteDraft, hour, minute, onChange };
+
+  const parseDraftUnit = (raw: string | null, max: number, fallback: number): number => {
+    if (raw === null) return fallback;
+    const digits = raw.replace(/\D/g, '');
+    if (!digits) return fallback;
+    const parsed = Number.parseInt(digits, 10);
+    return Number.isFinite(parsed) ? Math.min(max, Math.max(0, parsed)) : fallback;
+  };
   const emit = (h: number, m: number) => {
     const nh = ((h % 24) + 24) % 24;
     const nm = ((m % 60) + 60) % 60;
     setHourDraft(null);
     setMinuteDraft(null);
-    onChange(`${String(nh).padStart(2, '0')}:${String(nm).padStart(2, '0')}`);
+    draftRef.current.onChange(`${String(nh).padStart(2, '0')}:${String(nm).padStart(2, '0')}`);
+  };
+  const stepTime = (deltaHour: number, deltaMinute: number) => {
+    const cur = draftRef.current;
+    const baseH = parseDraftUnit(cur.hourDraft, 23, cur.hour);
+    const baseM = parseDraftUnit(cur.minuteDraft, 59, cur.minute);
+    emit(baseH + deltaHour, baseM + deltaMinute);
+  };
+  const commitDrafts = () => {
+    const cur = draftRef.current;
+    if (cur.hourDraft === null && cur.minuteDraft === null) return;
+    const nextH = parseDraftUnit(cur.hourDraft, 23, cur.hour);
+    const nextM = parseDraftUnit(cur.minuteDraft, 59, cur.minute);
+    cur.hourDraft = null;
+    cur.minuteDraft = null;
+    setHourDraft(null);
+    setMinuteDraft(null);
+    if (nextH !== cur.hour || nextM !== cur.minute) {
+      cur.onChange(`${String(nextH).padStart(2, '0')}:${String(nextM).padStart(2, '0')}`);
+    }
   };
   const commitHour = (raw: string | null) => {
     if (raw === null) return;
     const digits = raw.replace(/\D/g, '');
+    draftRef.current.hourDraft = null;
     setHourDraft(null);
     if (!digits) return;
     const parsed = Math.min(23, Math.max(0, Number.parseInt(digits, 10)));
-    if (Number.isFinite(parsed)) emit(parsed, minute);
+    if (Number.isFinite(parsed)) emit(parsed, parseDraftUnit(draftRef.current.minuteDraft, 59, minute));
   };
   const commitMinute = (raw: string | null) => {
     if (raw === null) return;
     const digits = raw.replace(/\D/g, '');
+    draftRef.current.minuteDraft = null;
     setMinuteDraft(null);
     if (!digits) return;
     const parsed = Math.min(59, Math.max(0, Number.parseInt(digits, 10)));
-    if (Number.isFinite(parsed)) emit(hour, parsed);
+    if (Number.isFinite(parsed)) emit(parseDraftUnit(draftRef.current.hourDraft, 23, hour), parsed);
   };
   useEffect(() => { if (!open) { setHourDraft(null); setMinuteDraft(null); } }, [open]);
 
@@ -243,16 +297,30 @@ export function TimePickerButton({
     if (!open) return;
     const outside = (event: PointerEvent) => {
       const target = event.target as Node | null;
-      if (target && !popRef.current?.contains(target) && !triggerRef.current?.contains(target)) setOpen(false);
+      if (target && !popRef.current?.contains(target) && !triggerRef.current?.contains(target)) {
+        commitDrafts();
+        setOpen(false);
+      }
     };
     const key = (event: KeyboardEvent) => {
+      if (event.isComposing || event.keyCode === 229) return;
       if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setOpen(false); }
+    };
+    const close = () => { commitDrafts(); setOpen(false); };
+    const onScroll = (event: Event) => {
+      if (event.target instanceof Node && popRef.current?.contains(event.target)) return;
+      commitDrafts();
+      setOpen(false);
     };
     document.addEventListener('pointerdown', outside, true);
     document.addEventListener('keydown', key, true);
+    window.addEventListener('scroll', onScroll, true);
+    window.addEventListener('resize', close);
     return () => {
       document.removeEventListener('pointerdown', outside, true);
       document.removeEventListener('keydown', key, true);
+      window.removeEventListener('scroll', onScroll, true);
+      window.removeEventListener('resize', close);
     };
   }, [open]);
 
@@ -276,7 +344,7 @@ export function TimePickerButton({
           <div className="ax-time-unit">
             <span>{t('时', 'Hr')}</span>
             <div className="ax-time-stepper">
-              <button type="button" aria-label={t('减少小时', 'Decrease hour')} onClick={() => emit(hour - 1, minute)}><Minus size={11} /></button>
+              <button type="button" aria-label={t('减少小时', 'Decrease hour')} onClick={() => stepTime(-1, 0)}><Minus size={11} /></button>
               <input
                 type="text"
                 inputMode="numeric"
@@ -292,21 +360,22 @@ export function TimePickerButton({
                 onChange={event => {
                   setHourDraft(event.currentTarget.value.replace(/\D/g, '').slice(0, 2));
                 }}
-                onBlur={() => commitHour(hourDraft)}
+                onBlur={() => commitHour(draftRef.current.hourDraft)}
                 onKeyDown={event => {
-                  if (event.key === 'Enter') { event.preventDefault(); commitHour(hourDraft); event.currentTarget.blur(); }
-                  else if (event.key === 'ArrowUp') { event.preventDefault(); emit(hour + 1, minute); }
-                  else if (event.key === 'ArrowDown') { event.preventDefault(); emit(hour - 1, minute); }
+                  if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+                  if (event.key === 'Enter') { event.preventDefault(); commitHour(draftRef.current.hourDraft); event.currentTarget.blur(); }
+                  else if (event.key === 'ArrowUp') { event.preventDefault(); stepTime(1, 0); }
+                  else if (event.key === 'ArrowDown') { event.preventDefault(); stepTime(-1, 0); }
                 }}
               />
-              <button type="button" aria-label={t('增加小时', 'Increase hour')} onClick={() => emit(hour + 1, minute)}><Plus size={11} /></button>
+              <button type="button" aria-label={t('增加小时', 'Increase hour')} onClick={() => stepTime(1, 0)}><Plus size={11} /></button>
             </div>
           </div>
           <span className="ax-time-colon">:</span>
           <div className="ax-time-unit">
             <span>{t('分', 'Min')}</span>
             <div className="ax-time-stepper">
-              <button type="button" aria-label={t('减少分钟', 'Decrease minute')} onClick={() => emit(hour, minute - 1)}><Minus size={11} /></button>
+              <button type="button" aria-label={t('减少分钟', 'Decrease minute')} onClick={() => stepTime(0, -1)}><Minus size={11} /></button>
               <input
                 type="text"
                 inputMode="numeric"
@@ -322,14 +391,15 @@ export function TimePickerButton({
                 onChange={event => {
                   setMinuteDraft(event.currentTarget.value.replace(/\D/g, '').slice(0, 2));
                 }}
-                onBlur={() => commitMinute(minuteDraft)}
+                onBlur={() => commitMinute(draftRef.current.minuteDraft)}
                 onKeyDown={event => {
-                  if (event.key === 'Enter') { event.preventDefault(); commitMinute(minuteDraft); event.currentTarget.blur(); }
-                  else if (event.key === 'ArrowUp') { event.preventDefault(); emit(hour, minute + 1); }
-                  else if (event.key === 'ArrowDown') { event.preventDefault(); emit(hour, minute - 1); }
+                  if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+                  if (event.key === 'Enter') { event.preventDefault(); commitMinute(draftRef.current.minuteDraft); event.currentTarget.blur(); }
+                  else if (event.key === 'ArrowUp') { event.preventDefault(); stepTime(0, 1); }
+                  else if (event.key === 'ArrowDown') { event.preventDefault(); stepTime(0, -1); }
                 }}
               />
-              <button type="button" aria-label={t('增加分钟', 'Increase minute')} onClick={() => emit(hour, minute + 1)}><Plus size={11} /></button>
+              <button type="button" aria-label={t('增加分钟', 'Increase minute')} onClick={() => stepTime(0, 1)}><Plus size={11} /></button>
             </div>
           </div>
         </div>

@@ -1,6 +1,6 @@
 //! Host-only ownership boundary for automatic retention and isolated imports.
 //! Ordinary CLI paths never gain ownership just by resembling a managed path.
-mod identity;
+pub(crate) mod identity;
 
 use std::{env, fs, io::ErrorKind, path::{Component, Path, PathBuf}};
 use serde_json::{json, Value};

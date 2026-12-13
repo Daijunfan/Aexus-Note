@@ -1,7 +1,8 @@
 import { unlockNoteWithNativeAuth } from '../api/auth';
 import { request } from '../api/request';
+import { isEnglishDocument } from '../components/common/useLanguage';
 import type { Note } from '../types';
-import { acquireWorkspaceInert } from './inert';
+import { acquireWorkspaceTransitionInert } from './inert';
 
 export type WorkspaceFlush = () => void | Promise<void>;
 
@@ -98,22 +99,22 @@ export function withWorkspaceWriteBarrier<T>(action: () => T | Promise<T>): Prom
         activeTransitions = 0;
         return Promise.resolve(outcome);
       }
-      const releaseInert = acquireWorkspaceInert();
+      const releaseInert = acquireWorkspaceTransitionInert();
       const result = Promise.resolve(outcome).finally(() => {
-        releaseInert();
         activeTransitions -= 1;
+        releaseInert();
       });
       transitionQueue = result.then(() => undefined, () => undefined);
       return result;
     }
-    const releaseInert = acquireWorkspaceInert();
+    const releaseInert = acquireWorkspaceTransitionInert();
     const result = (async () => {
       try {
         await flushed;
         return await action();
       } finally {
-        releaseInert();
         activeTransitions -= 1;
+        releaseInert();
       }
     })();
     transitionQueue = result.then(() => undefined, () => undefined);
@@ -130,12 +131,12 @@ function enqueueTransition<T>(action: () => Promise<T>): Promise<T> {
   const result = transitionQueue.then(async () => {
     // Acquire before any flush phase: body input must not create a new draft
     // while a later metadata flush or the durable operation is still awaiting.
-    const releaseInert = acquireWorkspaceInert();
+    const releaseInert = acquireWorkspaceTransitionInert();
     try {
       return await action();
     } finally {
-      releaseInert();
       activeTransitions -= 1;
+      releaseInert();
     }
   });
   transitionQueue = result.then(() => undefined, () => undefined);
@@ -154,7 +155,9 @@ export type DraftRecoveryCredential =
 export async function recoverLockedNoteSession(
   id: string, credential: DraftRecoveryCredential, canRecover: (id: string) => boolean,
 ): Promise<void> {
-  const stale = () => new Error('The protected draft or its workspace changed. Reopen the note.');
+  const stale = () => new Error(isEnglishDocument()
+    ? 'The protected draft or its workspace changed. Reopen the note.'
+    : '受保护的草稿或工作区已变更，请重新打开此笔记。');
   if (!id.trim() || !canRecover(id)) throw stale();
   let replaced = false;
   const invalidate = () => { replaced = true; };

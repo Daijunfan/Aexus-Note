@@ -61,14 +61,21 @@ pub(super) fn protect_canvas(conn:&Connection,xml:&str)->Result<(String,bool)>{
 }
 
 fn redact_diagrams(conn:&Connection,id:&str,remove_binding:bool)->Result<()>{
-    let mut statement=conn.prepare("SELECT id,xml_content,updated_at FROM drawio_diagrams")?;
-    let diagrams=statement.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,f64>(2)?)))?
+    let mut statement=conn.prepare(
+        "SELECT id,xml_content,updated_at FROM drawio_diagrams
+         WHERE instr(upper(xml_content),upper(?1))>0
+            OR id IN (SELECT diagram_id FROM drawio_node_bindings WHERE upper(note_id)=upper(?1))
+            OR (length(xml_content) - length(replace(xml_content, '<diagram', ''))) / 8
+             > (length(xml_content) - length(replace(xml_content, '<mxGraphModel', ''))) / 13",
+    )?;
+    let diagrams=statement.query_map([id],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,f64>(2)?)))?
         .collect::<std::result::Result<Vec<_>,_>>()?;
     drop(statement);
     for(diagram_id,xml,updated)in diagrams{
         let result=super::pure("canvas.xml.redact",json!({"xml":xml,"noteIds":[id],"removeBindings":remove_binding}))?;
         let cleaned=util::required_str(&result,"xml")?;
-        let had_binding=conn.query_row("SELECT EXISTS(SELECT 1 FROM drawio_node_bindings WHERE diagram_id=?1 AND upper(note_id)=upper(?2))",
+        let had_binding=conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM drawio_node_bindings WHERE diagram_id=?1 AND upper(note_id)=upper(?2))",
             params![diagram_id,id],|r|r.get::<_,bool>(0))?;
         if cleaned!=xml||had_binding{
             conn.execute("UPDATE drawio_diagrams SET xml_content=?1,svg_preview=NULL,updated_at=?2 WHERE id=?3",

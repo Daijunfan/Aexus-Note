@@ -1,3 +1,5 @@
+import { isEnglishDocument } from '../common/useLanguage';
+
 export interface NoteInspectorProps {
   noteId: string;
   note: unknown;
@@ -26,7 +28,7 @@ export function number(value: unknown, fallback = 0): number {
 }
 export function array(value: unknown): unknown[] { return Array.isArray(value) ? value : []; }
 export function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : typeof error === 'string' ? error : '操作未能完成';
+  return error instanceof Error ? error.message : typeof error === 'string' ? error : (isEnglishDocument() ? 'Operation failed' : '操作未能完成');
 }
 export function redacted(value: unknown): boolean {
   const note = object(value);

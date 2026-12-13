@@ -50,7 +50,9 @@ pub fn run() {
         if let Some(configuration) = &audit_configuration {
             configuration.fail_before_runtime(&error);
         }
-        panic!("Cannot open the independent Aexus-Note workspace: {error}");
+        let message = format!("Cannot open the independent Aexus-Note workspace: {error}");
+        show_startup_error("Aexus-Note", &message);
+        std::process::exit(1);
     });
 
     // Native idle locking must drain every editor before clearing session plaintext.
@@ -60,7 +62,9 @@ pub fn run() {
         if let Some(configuration) = &audit_configuration {
             configuration.fail_before_runtime(&error);
         }
-        panic!("Cannot initialize native authentication scope: {error}");
+        let message = format!("Cannot initialize native authentication scope: {error}");
+        show_startup_error("Aexus-Note", &message);
+        std::process::exit(1);
     });
 
     let context = tauri::generate_context!();
@@ -75,6 +79,9 @@ pub fn run() {
 
     let english = store.execute("settings.resolvedLanguage", serde_json::Value::Null)
         .map_or(true, |settings| settings["language"] != "zhHans");
+    let initial_theme = store.execute("settings.get", serde_json::Value::Null)
+        .ok()
+        .and_then(|settings| settings["appearance"].as_str().and_then(menu::parse_theme));
     let builder = tauri::Builder::default();
     #[cfg(target_os = "windows")]
     let builder = {
@@ -101,7 +108,7 @@ pub fn run() {
         .manage(pdf::PdfExportState::default())
         .manage(lifecycle::LifecycleState::default())
         .manage(gui_links::Pending::default())
-        .manage(menu::MenuState::new(english))
+        .manage(menu::MenuState::new(english, initial_theme))
         .manage(note_output::QuickNoteWindowState::default())
         .manage(session_monitor::SessionMonitor::default())
         .manage(speech::SpeechState::default())
@@ -130,9 +137,20 @@ pub fn run() {
             if let Err(error) = ocr::configure_resources(app.handle()) {
                 events::native_error(app.handle(), "pdf.resources", None, &error);
             }
-            #[cfg(target_os = "macos")]
             if let Some(window) = app.get_webview_window("main") {
+                #[cfg(target_os = "macos")]
                 window.set_title_bar_style(tauri::TitleBarStyle::Overlay)?;
+                let theme = menu::current_theme(app.handle());
+                let _ = window.set_theme(theme);
+                let _ = window.set_background_color(Some(menu::window_background_color_for(Some(&window), theme)));
+                #[cfg(debug_assertions)]
+                let is_audit = audit::is_active(app.handle());
+                #[cfg(not(debug_assertions))]
+                let is_audit = false;
+                if !is_audit {
+                    let _ = window.show();
+                    let _ = window.set_focus();
+                }
             }
             for target in std::env::args_os().skip(1) {
                 if let Some(target) = target.to_str() {
@@ -158,108 +176,77 @@ pub fn run() {
         builder
     };
 
+    macro_rules! app_invoke_handler {
+        ($($extra:path),* $(,)?) => {
+            tauri::generate_handler![
+                commands::request,
+                commands::pick_page_cover,
+                commands::migrate_legacy_page_cover,
+                attachment_output::reveal_attachment,
+                attachment_output::get_attachment_file_icon,
+                attachment_output::get_attachment_pdf_preview,
+                workspace::workspace_import_availability,
+                workspace::pick_workspace_database,
+                workspace::import_workspace_copy,
+                session_monitor::record_user_activity,
+                ui_bootstrap::get_ui_bootstrap,
+                speech::native_speech_capabilities,
+                speech::speech_begin_upload,
+                speech::speech_append_audio,
+                speech::speech_start,
+                speech::speech_cancel,
+                pdf::export_vector_pdf,
+                note_output::export_note_pdf,
+                note_output::print_note,
+                note_output::open_note_window,
+                note_output::open_quick_note_window,
+                settings_window::open_settings_window,
+                settings_window::set_settings_import_folder,
+                settings_window::get_settings_import_folder,
+                note_output::pending_quick_note_opens,
+                note_output::complete_quick_note_open,
+                note_output::current_quick_note_owner,
+                rich_text_service::native_import_rich_text,
+                rich_text_service::native_convert_rich_text_folder,
+                rich_text_service::native_export_rich_text,
+                auth_service::native_auth_status,
+                auth_service::enable_native_auth,
+                auth_service::disable_native_auth,
+                auth_service::unlock_note_native,
+                lifecycle::frontend_ready,
+                gui_links::pending_gui_links,
+                gui_links::show_main_workspace,
+                lifecycle::complete_close,
+                lifecycle::cancel_close,
+                menu::dispatch_menu_command,
+                menu::set_menu_context,
+                menu::set_menu_language,
+                menu::set_window_theme,
+                menu::set_window_floating,
+                $($extra,)*
+            ]
+        };
+    }
+
     #[cfg(debug_assertions)]
     let builder = builder
         .manage(audit::AuditState::new(audit_configuration.clone()))
         .on_page_load(audit::on_page_load)
-        .invoke_handler(tauri::generate_handler![
-            commands::request,
-            commands::pick_page_cover,
-            commands::migrate_legacy_page_cover,
-            attachment_output::reveal_attachment,
-            attachment_output::get_attachment_file_icon,
-            attachment_output::get_attachment_pdf_preview,
-            workspace::workspace_import_availability,
-            workspace::pick_workspace_database,
-            workspace::import_workspace_copy,
-            session_monitor::record_user_activity,
-            ui_bootstrap::get_ui_bootstrap,
-            speech::native_speech_capabilities,
-            speech::speech_begin_upload,
-            speech::speech_append_audio,
-            speech::speech_start,
-            speech::speech_cancel,
-            pdf::export_vector_pdf,
-            note_output::export_note_pdf,
-            note_output::print_note,
-            note_output::open_note_window,
-            note_output::open_quick_note_window,
-            settings_window::open_settings_window,
-            settings_window::set_settings_import_folder,
-            settings_window::get_settings_import_folder,
-            note_output::pending_quick_note_opens,
-            note_output::complete_quick_note_open,
-            note_output::current_quick_note_owner,
-            rich_text_service::native_import_rich_text,
-            rich_text_service::native_convert_rich_text_folder,
-            rich_text_service::native_export_rich_text,
-            auth_service::native_auth_status,
-            auth_service::enable_native_auth,
-            auth_service::disable_native_auth,
-            auth_service::unlock_note_native,
-            lifecycle::frontend_ready,
-            gui_links::pending_gui_links,
-            gui_links::show_main_workspace,
-            lifecycle::complete_close,
-            lifecycle::cancel_close,
-            menu::set_menu_context,
-            menu::set_menu_language,
-            menu::set_window_floating,
+        .invoke_handler(app_invoke_handler![
             audit::audit_snapshot,
             audit::audit_report,
         ]);
     #[cfg(not(debug_assertions))]
-    let builder = builder.invoke_handler(tauri::generate_handler![
-        commands::request,
-        commands::pick_page_cover,
-        commands::migrate_legacy_page_cover,
-        attachment_output::reveal_attachment,
-        attachment_output::get_attachment_file_icon,
-        attachment_output::get_attachment_pdf_preview,
-        workspace::workspace_import_availability,
-        workspace::pick_workspace_database,
-        workspace::import_workspace_copy,
-        session_monitor::record_user_activity,
-        ui_bootstrap::get_ui_bootstrap,
-        speech::native_speech_capabilities,
-        speech::speech_begin_upload,
-        speech::speech_append_audio,
-        speech::speech_start,
-        speech::speech_cancel,
-        pdf::export_vector_pdf,
-        note_output::export_note_pdf,
-        note_output::print_note,
-        note_output::open_note_window,
-        note_output::open_quick_note_window,
-        settings_window::open_settings_window,
-        settings_window::set_settings_import_folder,
-        settings_window::get_settings_import_folder,
-        note_output::pending_quick_note_opens,
-        note_output::complete_quick_note_open,
-        note_output::current_quick_note_owner,
-        rich_text_service::native_import_rich_text,
-        rich_text_service::native_convert_rich_text_folder,
-        rich_text_service::native_export_rich_text,
-        auth_service::native_auth_status,
-        auth_service::enable_native_auth,
-        auth_service::disable_native_auth,
-        auth_service::unlock_note_native,
-        lifecycle::frontend_ready,
-        gui_links::pending_gui_links,
-        gui_links::show_main_workspace,
-        lifecycle::complete_close,
-        lifecycle::cancel_close,
-        menu::set_menu_context,
-        menu::set_menu_language,
-        menu::set_window_floating,
-    ]);
+    let builder = builder.invoke_handler(app_invoke_handler![]);
 
     let app = builder.build(context).unwrap_or_else(|error| {
         #[cfg(debug_assertions)]
         if let Some(configuration) = &audit_configuration {
             configuration.fail_before_runtime(&error.to_string());
         }
-        panic!("Cannot initialize Aexus-Note: {error}");
+        let message = format!("Cannot initialize Aexus-Note: {error}");
+        show_startup_error("Aexus-Note", &message);
+        std::process::exit(1);
     });
     #[cfg(all(debug_assertions, target_os = "macos"))]
     let mut app = app;
@@ -275,7 +262,9 @@ pub fn run() {
         }
     }
     session_monitor::start(app.handle()).unwrap_or_else(|error| {
-        panic!("Cannot initialize native session monitoring: {error}");
+        let message = format!("Cannot initialize native session monitoring: {error}");
+        show_startup_error("Aexus-Note", &message);
+        std::process::exit(1);
     });
     if app.state::<workspace::Selector>().is_managed() {
         if let Err(error) = workspace::retention::start(app.handle()) {
@@ -296,4 +285,34 @@ pub fn run() {
         }
         lifecycle::on_run_event(handle, event);
     });
+}
+
+fn show_startup_error(title: &str, message: &str) {
+    eprintln!("{title}: {message}");
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("osascript")
+            .args([
+                "-e",
+                "on run argv\ndisplay alert (item 1 of argv) message (item 2 of argv) as critical\nend run",
+                "--",
+                title,
+                message,
+            ])
+            .status();
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::ffi::OsStr;
+        use std::os::windows::ffi::OsStrExt;
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn MessageBoxW(hwnd: *mut std::ffi::c_void, text: *const u16, caption: *const u16, kind: u32) -> i32;
+        }
+        let wide = |s: &str| OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect::<Vec<u16>>();
+        let text = wide(message);
+        let caption = wide(title);
+        // SAFETY: Both pointers are null-terminated UTF-16 buffers kept alive across the synchronous call.
+        unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), caption.as_ptr(), 0x10); }
+    }
 }

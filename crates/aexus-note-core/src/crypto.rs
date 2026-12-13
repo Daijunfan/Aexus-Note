@@ -192,8 +192,8 @@ fn scrub_plaintext(conn: &Connection, id: &str) -> Result<()> {
          has_checklist=0,has_attachments=0,has_tables=0,has_sketches=0,has_links=0,has_math=0,
          word_count=0,character_count=0,thumbnail_attachment_id=NULL WHERE id=?1",[id]
     )?;
+    crate::notes::delete_note_fts(conn, id)?;
     for sql in [
-        "DELETE FROM notes_fts WHERE note_id=?1",
         "DELETE FROM note_tasks_index WHERE note_id=?1",
         "DELETE FROM note_links WHERE source_note_id=?1",
         "DELETE FROM note_versions WHERE note_id=?1",

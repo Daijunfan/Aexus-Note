@@ -1,3 +1,5 @@
+import { isEnglishDocument } from './useLanguage';
+
 export type RecordValue = Record<string, unknown>;
 
 export function record(value: unknown): RecordValue {
@@ -9,9 +11,12 @@ export function numeric(value: unknown, fallback = 0): number {
 }
 export function items(value: unknown): unknown[] { return Array.isArray(value) ? value : []; }
 export function message(error: unknown): string { return error instanceof Error ? error.message : String(error); }
+function modelText(zh: string, en: string): string {
+  return isEnglishDocument() ? en : zh;
+}
 export function parseDocument(value: unknown): unknown {
   if (typeof value !== 'string') return value;
-  try { return JSON.parse(value) as unknown; } catch { throw new Error('笔记文档格式损坏，已保留原始内容。'); }
+  try { return JSON.parse(value) as unknown; } catch { throw new Error(modelText('笔记文档格式损坏，已保留原始内容。', 'Note document is corrupted; original content was preserved.')); }
 }
 
 export interface NoteRecord extends RecordValue {
@@ -25,7 +30,7 @@ export type NoteActionTarget = Pick<NoteRecord, 'id' | 'title'>
   & { isRedacted?: boolean };
 export function noteRecord(value: unknown): NoteRecord {
   const note = record(value);
-  if (typeof note.id !== 'string' || !note.id) throw new Error('笔记响应缺少有效 ID。');
+  if (typeof note.id !== 'string' || !note.id) throw new Error(modelText('笔记响应缺少有效 ID。', 'Note response is missing a valid ID.'));
   const document = parseDocument(note.document ?? note.documentJSON ?? null);
   return {
     ...note, id: note.id, title: text(note.title), document,
@@ -70,11 +75,18 @@ export function dateValue(value: unknown): Date | null {
 }
 export function dateLabel(value: unknown, detailed = false): string {
   const date = dateValue(value);
-  return date ? new Intl.DateTimeFormat(undefined, detailed
+  const locale = typeof document !== 'undefined' && document.documentElement.lang ? document.documentElement.lang : undefined;
+  return date ? new Intl.DateTimeFormat(locale, detailed
     ? { dateStyle: 'medium', timeStyle: 'short' } : { month: 'short', day: 'numeric' }).format(date) : '';
 }
 export function isMac(): boolean {
-  return typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform);
+  if (typeof document !== 'undefined' && document.documentElement.dataset.platform) {
+    return document.documentElement.dataset.platform === 'macos';
+  }
+  if (typeof navigator === 'undefined') return false;
+  const nav = navigator as Navigator & { userAgentData?: { platform?: string } };
+  const platform = nav.userAgentData?.platform || nav.platform || nav.userAgent;
+  return /mac|iphone|ipad|ipod/i.test(platform);
 }
 export function primaryKey(event: Pick<KeyboardEvent, 'metaKey' | 'ctrlKey'>): boolean {
   return isMac() ? event.metaKey : event.ctrlKey;
@@ -83,4 +95,4 @@ export const modifierLabel = (): string => isMac() ? '⌘' : 'Ctrl+';
 export function isTextInput(target: EventTarget | null): boolean {
   return target instanceof HTMLElement && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName));
 }
-export function titleOf(value: unknown, fallback = '无标题'): string { return text(record(value).title).trim() || fallback; }
+export function titleOf(value: unknown, fallback = modelText('无标题', 'Untitled')): string { return text(record(value).title).trim() || fallback; }

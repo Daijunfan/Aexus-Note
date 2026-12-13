@@ -44,7 +44,11 @@ pub(super) fn execute(conn:&Connection,operation:&str,payload:&Value)->Result<Va
             source["blocks"]=json!(content);
             let source=save(conn,&source)?;
             let affected=propagate(conn,id,&array(&source,"blocks"))?;
-            Ok(json!({"sourceId":id,"updatedPageIds":affected,"sourcePage":source,"updatedAt":source["updatedAt"]}))
+            let updated_ids:Vec<String>=affected.iter().map(|(page_id,_,_)|page_id.clone()).collect();
+            let updated_mirrors:Vec<Value>=affected.iter().map(|(page_id,previous_updated_at,updated_at)|json!({
+                "id":page_id,"previousUpdatedAt":previous_updated_at,"updatedAt":updated_at
+            })).collect();
+            Ok(json!({"sourceId":id,"updatedPageIds":updated_ids,"updatedMirrors":updated_mirrors,"sourcePage":source,"updatedAt":source["updatedAt"]}))
         }
         "blocks.synced.link"=>{
             let source=get(conn,required(payload,"sourceId")?)?;ensure_source(&source)?;
@@ -80,8 +84,8 @@ pub(super) fn execute(conn:&Connection,operation:&str,payload:&Value)->Result<Va
         "blocks.synced.references"=>{
             let id=required(payload,"sourceId")?;
             let mut result=Vec::new();
-            for page in super::all(conn)?{
-                if page["isDeleted"].as_bool()==Some(true)||page["properties"]["_syncedSource"].as_str()==Some("true"){continue;}
+            for page in super::containing_text(conn,id,Some(id),true)?{
+                if page["properties"]["_syncedSource"].as_str()==Some("true"){continue;}
                 blocks::visit(&array(&page,"blocks"),&mut |block|{
                     if string(block,"type")==Some("syncedBlock")&&string(block,"syncedSourceId")==Some(id){
                         result.push(json!({"sourceId":id,"pageId":page["id"],"pageTitle":page["title"],"pageIcon":page["icon"],"blockId":block["id"]}));
@@ -107,7 +111,7 @@ fn wrapper(source:&Value)->Value{
     block["children"]=source["blocks"].clone();block
 }
 
-pub(super) fn propagate(conn:&Connection,source_id:&str,content:&[Value])->Result<Vec<String>>{
+pub(super) fn propagate(conn:&Connection,source_id:&str,content:&[Value])->Result<Vec<(String, f64, f64)>>{
     fn replace(blocks:&mut [Value],source:&str,content:&[Value])->bool{
         let mut changed=false;
         for block in blocks{
@@ -127,12 +131,15 @@ pub(super) fn propagate(conn:&Connection,source_id:&str,content:&[Value])->Resul
         changed
     }
     let mut affected=Vec::new();
-    for mut page in super::all(conn)?{
-        if string(&page,"id")==Some(source_id)||page["properties"]["_syncedSource"].as_str()==Some("true"){continue;}
+    for mut page in super::containing_text(conn,source_id,Some(source_id),false)?{
+        if page["properties"]["_syncedSource"].as_str()==Some("true"){continue;}
         let mut list=array(&page,"blocks");
         if replace(&mut list,source_id,content){
+            let previous_updated_at=page["updatedAt"].as_f64().unwrap_or(0.0);
             page["blocks"]=Value::Array(list);
-            affected.push(required(&page,"id")?.to_owned());save(conn,&page)?;
+            let saved=save(conn,&page)?;
+            let updated_at=saved["updatedAt"].as_f64().unwrap_or(0.0);
+            affected.push((required(&saved,"id")?.to_owned(), previous_updated_at, updated_at));
         }
     }
     Ok(affected)

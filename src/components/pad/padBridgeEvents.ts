@@ -36,16 +36,24 @@ export async function dispatchPadEvent(controller: PadController, event: DrawioE
       if (controller.options.isActive) useWorkspaceStore.getState().setFocusContext(payload.focused === true ? 'editor' : 'canvas');
       return;
     case 'htmlInputCompositionChanged': {
-      if (controller.options.isActive) useWorkspaceStore.getState().setComposing(payload.composing === true);
+      const composing = payload.composing === true;
+      if (controller.options.isActive) useWorkspaceStore.getState().setComposing(composing);
       const sequence = (compositionEnds.get(controller) ?? 0) + 1;
       compositionEnds.set(controller, sequence);
-      if (payload.composing !== false || !diagram || !controller.bridge) return;
+      if (composing) {
+        controller.setComposing(true);
+        return;
+      }
+      if (payload.composing !== false) return;
       // PostConfig still protects the editor for 45 ms after compositionend.
-      // Only deferred bound titles require a fresh access check and projection.
+      // Defer both bound-title syncs and preference updates until after that window.
       const bridge = controller.bridge;
       await new Promise<void>(resolve => window.setTimeout(resolve, 70));
+      if (!controller.isCurrent || compositionEnds.get(controller) !== sequence) return;
+      controller.setComposing(false);
+      await controller.flushPendingPreferences();
       if (controller.isCurrent && controller.bridge === bridge && compositionEnds.get(controller) === sequence
-        && controller.getSnapshot().diagram?.id === diagram.id && controller.notes.hasPendingTitles) {
+        && diagram && controller.getSnapshot().diagram?.id === diagram.id && controller.notes.hasPendingTitles) {
         await controller.refreshNotes();
       }
       return;
@@ -118,10 +126,14 @@ export async function dispatchPadEvent(controller: PadController, event: DrawioE
         if (!controller.isCurrent) return;
         const note = controller.notes.get(id);
         if (!note || note.isDeleted) throw new Error(controller.options.language === 'zh' ? '未找到绑定的笔记。' : 'Bound note not found.');
-        controller.patch({ noteId: id, noteDetached: controller.notes.isDetached(id), floatingNote: {
-          noteId: id, cellId: stringValue(payload.cellId) || undefined, pageId: stringValue(payload.pageId) || state.pageId,
-          shapeLabel: isPrivateNote(note) ? '' : stringValue(payload.shapeLabel, note.title),
-        } });
+        controller.patch({
+          noteId: id,
+          noteDetached: controller.notes.isDetached(id),
+          floatingNote: controller.options.splitVisible ? null : {
+            noteId: id, cellId: stringValue(payload.cellId) || undefined, pageId: stringValue(payload.pageId) || state.pageId,
+            shapeLabel: isPrivateNote(note) ? '' : stringValue(payload.shapeLabel, note.title),
+          },
+        });
       });
       return;
     }

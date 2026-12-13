@@ -64,15 +64,13 @@ function TemplateIcon() {
 export interface ActivityRailProps {
   section: WorkspaceSection;
   onSectionChange: (section: WorkspaceSection) => void;
-  onToggleSidebar?: () => void;
-  onSearch?: () => void;
   onSettings?: () => void;
   sidebarExpanded?: boolean;
   language?: string;
   onLanguageChange?: (language: RailLanguage) => Promise<void>;
   onError?: (message: string) => void;
 }
-export function ActivityRail({ section, onSectionChange, onToggleSidebar, onSettings, sidebarExpanded = true, language, onLanguageChange, onError }: ActivityRailProps) {
+export function ActivityRail({ section, onSectionChange, onSettings, sidebarExpanded = true, language, onLanguageChange, onError }: ActivityRailProps) {
   const l = useSidebarLabels();
   const utilityKey = isMacPlatform() ? '⌃' : 'Ctrl+Alt+';
   const [menuAnchor, setMenuAnchor] = useState<MenuAnchor | null>(null);
@@ -105,8 +103,7 @@ export function ActivityRail({ section, onSectionChange, onToggleSidebar, onSett
   const active = section === 'pages' ? 'notes' : section === 'smart-folders' ? 'tags' : section;
   const secondary = sidebarExpanded && ['tags', 'attachments', 'trash'].includes(active);
   const choose = (next: WorkspaceSection) => {
-    if (active === next && onToggleSidebar) onToggleSidebar();
-    else onSectionChange(next);
+    onSectionChange(next);
   };
   const showUtility = (next: WorkspaceSection) => {
     if (active !== next || !sidebarExpanded) onSectionChange(next);

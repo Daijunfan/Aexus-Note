@@ -1,28 +1,62 @@
-import { useLayoutEffect, useRef } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
 import { Columns3, Rows3, Table2, Trash2 } from "lucide-react";
 import { array, number, record, text } from "./model";
 import type { JsonRecord } from "./types";
 import { useLanguage } from "../common/useLanguage";
 
-export function TableBlock({ data, readOnly, onChange }: { data: JsonRecord; readOnly: boolean; onChange: (data: JsonRecord) => void }) {
+export function TableBlock({ data, readOnly, onChange }: { data: JsonRecord; readOnly: boolean; onChange: (data: JsonRecord, streaming?: boolean) => void }) {
   const t = useLanguage();
   const root = useRef<HTMLDivElement>(null);
   const pendingCell = useRef<string | null>(null);
+  const lastEmittedRowsRef = useRef<unknown>(null);
+  const lastHeaderRowRef = useRef<unknown>(data.hasHeaderRow);
+  const resizeCells = useCallback(() => {
+    const host = root.current;
+    if (!host) return;
+    const areas = Array.from(host.querySelectorAll<HTMLTextAreaElement>("textarea[data-cell]"));
+    if (!areas.length) return;
+    for (const area of areas) area.style.height = "auto";
+    const heights = areas.map(area => area.scrollHeight);
+    for (let i = 0; i < areas.length; i += 1) {
+      if (heights[i] > 0) areas[i].style.height = heights[i] + "px";
+    }
+  }, []);
   useLayoutEffect(() => {
+    if (data.rows !== lastEmittedRowsRef.current || lastHeaderRowRef.current !== data.hasHeaderRow) {
+      lastHeaderRowRef.current = data.hasHeaderRow;
+      resizeCells();
+    }
     const cell = pendingCell.current;
     if (!cell) return;
     pendingCell.current = null;
     root.current?.querySelector<HTMLTextAreaElement>(`[data-cell="${cell}"]`)?.focus();
-  }, [data.rows]);
+  }, [data.rows, data.hasHeaderRow, resizeCells]);
+  useEffect(() => {
+    const host = root.current;
+    if (!host || typeof ResizeObserver === "undefined") return;
+    let lastWidth = host.clientWidth;
+    const observer = new ResizeObserver(() => {
+      const nextWidth = host.clientWidth;
+      if (nextWidth > 0 && nextWidth !== lastWidth) {
+        lastWidth = nextWidth;
+        resizeCells();
+      }
+    });
+    observer.observe(host);
+    return () => observer.disconnect();
+  }, [resizeCells]);
   const rows = array(data.rows).map(row => array(row));
   const columns = Math.max(1, ...rows.map(row => row.length));
-  const patchRows = (next: unknown[][]) => onChange({ ...data, rows: next });
+  const patchRows = (next: unknown[][], streaming = false) => {
+    lastEmittedRowsRef.current = streaming ? next : null;
+    onChange({ ...data, rows: next }, streaming);
+  };
   const edit = (row: number, column: number, value: string) => {
     const next = rows.slice();
     next[row] = [...rows[row]];
     while (next[row].length < columns) next[row].push("");
     next[row][column] = value;
-    patchRows(next);
+    patchRows(next, true);
   };
   const addRow = (column = 0) => {
     pendingCell.current = rows.length + ":" + column;
@@ -70,7 +104,7 @@ export function TableBlock({ data, readOnly, onChange }: { data: JsonRecord; rea
                   || (!returnToNextRow && event.key !== "Tab")) return;
                 const next = returnToNextRow ? (rowIndex + 1) * columns + column
                   : rowIndex * columns + column + (event.shiftKey ? -1 : 1);
-                if (next < 0) return;
+                if (next < 0 || (!returnToNextRow && next >= rows.length * columns)) return;
                 event.preventDefault(); event.stopPropagation();
                 if (next >= rows.length * columns) addRow(next % columns);
                 else root.current?.querySelector<HTMLTextAreaElement>("[data-cell='" + Math.floor(next / columns) + ":" + next % columns + "']")?.focus();

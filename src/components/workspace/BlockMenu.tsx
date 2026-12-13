@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { CSSProperties, RefObject } from 'react';
 import { createPortal } from 'react-dom';
-import { AlignLeft, ArrowDownToLine, ArrowUpRight, BookOpen, Bookmark, Braces, CheckSquare2, ChevronRight, Columns3, FileText, PanelTop, AlignJustify, Lightbulb, Link2, List, ListOrdered, Minus, Network, Quote, RefreshCw, Sigma, Table2 } from 'lucide-react';
+import { AlignLeft, BookOpen, Bookmark, Braces, CheckSquare2, ChevronRight, Columns3, FileText, PanelTop, AlignJustify, Lightbulb, List, ListOrdered, Minus, Network, Quote, RefreshCw, Sigma, Table2 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import type { BlockType } from './domain';
 import { t } from './ui';
@@ -43,11 +43,17 @@ export function blockCommands(): BlockCommand[] {
     { type: 'tableOfContents', label: t('页面目录', 'Table of Contents'), description: t('根据页面标题自动生成实时目录', 'Live auto-generated outline of page headings'), category: 'advanced', aliases: 'toc outline contents 目录 大纲', icon: BookOpen },
   ];
 }
-export const blockMenuIcons = { ArrowDownToLine, ArrowUpRight, Link2 };
-export const blockTones = [
-  ['default', '默认', 'Default', 'transparent'], ['gray', '灰色', 'Gray', '#F1F1EF'], ['brown', '棕色', 'Brown', '#F4EEEE'],
-  ['orange', '橙色', 'Orange', '#FBECDD'], ['yellow', '黄色', 'Yellow', '#FBF3DB'], ['green', '绿色', 'Green', '#EDF3EC'],
-  ['blue', '蓝色', 'Blue', '#E7F3F8'], ['purple', '紫色', 'Purple', '#F4F0F7'], ['pink', '粉色', 'Pink', '#F9EEF3'], ['red', '红色', 'Red', '#FDEBEC'],
+export const blockTones: ReadonlyArray<readonly [string, string, string, string, string]> = [
+  ['default', '默认', 'Default', 'transparent', 'var(--ws-ink)'],
+  ['gray', '灰色', 'Gray', 'var(--tone-gray)', 'var(--ink-gray)'],
+  ['brown', '棕色', 'Brown', 'var(--tone-brown)', 'var(--ink-brown)'],
+  ['orange', '橙色', 'Orange', 'var(--tone-orange)', 'var(--ink-orange)'],
+  ['yellow', '黄色', 'Yellow', 'var(--tone-yellow)', 'var(--ink-yellow)'],
+  ['green', '绿色', 'Green', 'var(--tone-green)', 'var(--ink-green)'],
+  ['blue', '蓝色', 'Blue', 'var(--tone-blue)', 'var(--ink-blue)'],
+  ['purple', '紫色', 'Purple', 'var(--tone-purple)', 'var(--ink-purple)'],
+  ['pink', '粉色', 'Pink', 'var(--tone-pink)', 'var(--ink-pink)'],
+  ['red', '红色', 'Red', 'var(--tone-red)', 'var(--ink-red)'],
 ];
 
 export function slashCommands(query: string, category: SlashCategory): BlockCommand[] {

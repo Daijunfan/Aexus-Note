@@ -97,9 +97,19 @@
   --page-cover-sand: linear-gradient(135deg, #fbf0d4, #f4e1b2);
   --page-cover-aurora: linear-gradient(135deg, #d3f6f2, #dcf0ff);
   --page-cover-midnight: linear-gradient(135deg, #dce1f7, #e8ecfc);
+  --ax-editor-color-graphite: #4b5563;
+  --ax-editor-color-crimson: #dc2626;
+  --ax-editor-color-coral: #c2410c;
+  --ax-editor-color-amber: #b45309;
+  --ax-editor-color-emerald: #047857;
+  --ax-editor-color-teal: #0f766e;
+  --ax-editor-color-cobalt: #2563eb;
+  --ax-editor-color-indigo: #4f46e5;
+  --ax-editor-color-purple: #7c3aed;
+  --ax-editor-color-rose: #e11d48;
 }
 
-:root[data-theme="dark"] {
+:root[data-theme="dark"], :root[data-resolved-theme="dark"] {
   color-scheme: dark;
   --notes-editor: #1e1e1f;
   --notes-list: #232325;
@@ -192,6 +202,16 @@
   --page-cover-sand: linear-gradient(135deg, #3b3019, #2d2516);
   --page-cover-aurora: linear-gradient(135deg, #143437, #1b3045);
   --page-cover-midnight: linear-gradient(135deg, #15192c, #202746);
+  --ax-editor-color-graphite: #9ca3af;
+  --ax-editor-color-crimson: #f87171;
+  --ax-editor-color-coral: #fb923c;
+  --ax-editor-color-amber: #fbbf24;
+  --ax-editor-color-emerald: #34d399;
+  --ax-editor-color-teal: #2dd4bf;
+  --ax-editor-color-cobalt: #60a5fa;
+  --ax-editor-color-indigo: #818cf8;
+  --ax-editor-color-purple: #a78bfa;
+  --ax-editor-color-rose: #fb7185;
 }
 
 /* CSS follows the OS even before application bootstrap has installed listeners. */
@@ -289,5 +309,15 @@
     --page-cover-sand: linear-gradient(135deg, #3b3019, #2d2516);
     --page-cover-aurora: linear-gradient(135deg, #143437, #1b3045);
     --page-cover-midnight: linear-gradient(135deg, #15192c, #202746);
+    --ax-editor-color-graphite: #9ca3af;
+    --ax-editor-color-crimson: #f87171;
+    --ax-editor-color-coral: #fb923c;
+    --ax-editor-color-amber: #fbbf24;
+    --ax-editor-color-emerald: #34d399;
+    --ax-editor-color-teal: #2dd4bf;
+    --ax-editor-color-cobalt: #60a5fa;
+    --ax-editor-color-indigo: #818cf8;
+    --ax-editor-color-purple: #a78bfa;
+    --ax-editor-color-rose: #fb7185;
   }
 }

@@ -9,3 +9,4 @@ CREATE INDEX IF NOT EXISTS idx_notes_has_links ON notes(is_deleted, is_locked, h
 CREATE INDEX IF NOT EXISTS idx_cross_links_source_upper ON entity_cross_links(source_kind, UPPER(source_id));
 CREATE INDEX IF NOT EXISTS idx_cross_links_target_upper ON entity_cross_links(target_kind, UPPER(target_id));
 CREATE INDEX IF NOT EXISTS idx_block_pages_active_sort ON block_pages(is_deleted, is_template, sort_order ASC, created_at ASC);
+CREATE INDEX IF NOT EXISTS idx_drawio_bindings_note_upper ON drawio_node_bindings(UPPER(note_id));
