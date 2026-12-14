@@ -239,7 +239,6 @@ export function RichTextSegment(props: RichTextSegmentProps) {
   const lastProp = useRef("");
   const pendingEmitTimer = useRef<number | null>(null);
   const compositionTimer = useRef<number | null>(null);
-  const compositionRaf = useRef<number | null>(null);
   const pendingBeforeSel = useRef<{ from: number; to: number } | null>(null);
   const typing = useRef<"insert" | "backspace" | "delete" | "color-preview" | null>(null);
   const [trigger, setTrigger] = useState<SmartTrigger | null>(null);
@@ -283,7 +282,6 @@ export function RichTextSegment(props: RichTextSegmentProps) {
   const clearPendingEmit = () => {
     if (pendingEmitTimer.current !== null) { window.clearTimeout(pendingEmitTimer.current); pendingEmitTimer.current = null; }
     if (compositionTimer.current !== null) { window.clearTimeout(compositionTimer.current); compositionTimer.current = null; }
-    if (compositionRaf.current !== null) { cancelAnimationFrame(compositionRaf.current); compositionRaf.current = null; }
     pendingBeforeSel.current = null;
     typing.current = null;
   };
@@ -472,9 +470,7 @@ export function RichTextSegment(props: RichTextSegmentProps) {
       handleDOMEvents: {
         compositionend: () => {
           if (compositionTimer.current !== null) { window.clearTimeout(compositionTimer.current); compositionTimer.current = null; }
-          if (compositionRaf.current !== null) { cancelAnimationFrame(compositionRaf.current); compositionRaf.current = null; }
           const finish = () => {
-            compositionRaf.current = null;
             compositionTimer.current = null;
             const instance = editorRef.current;
             if (!instance || instance.isDestroyed) return;
@@ -488,7 +484,7 @@ export function RichTextSegment(props: RichTextSegmentProps) {
             updateTrigger(instance, true);
             latest.current.onCompositionSettled?.(committed);
           };
-          compositionRaf.current = requestAnimationFrame(finish);
+          compositionTimer.current = window.setTimeout(finish, 25);
           return false;
         },
         copy: (view, event) => {
@@ -626,7 +622,7 @@ export function RichTextSegment(props: RichTextSegmentProps) {
     const handle: SegmentFlushHandle = {
       flush: () => flushPendingEmit(captured),
       discard: () => discardPendingEmit(captured),
-      isComposing: () => !!captured && !captured.isDestroyed && (captured.view.composing || compositionTimer.current !== null || compositionRaf.current !== null),
+      isComposing: () => !!captured && !captured.isDestroyed && (captured.view.composing || compositionTimer.current !== null),
     };
     const unregister = props.onFlushRegister?.(props.segmentId, handle);
     return () => {

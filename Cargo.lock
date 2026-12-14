@@ -45,7 +45,7 @@ dependencies = [
 
 [[package]]
 name = "aexus-mind"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -60,7 +60,7 @@ dependencies = [
 
 [[package]]
 name = "aexus-note"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "aexus-note-canvas",
  "aexus-note-core",
@@ -103,7 +103,7 @@ dependencies = [
 
 [[package]]
 name = "aexus-note-canvas"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "aexus-mind",
  "base64 0.22.1",
@@ -121,7 +121,7 @@ dependencies = [
 
 [[package]]
 name = "aexus-note-cli"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "aexus-note-canvas",
  "aexus-note-core",
@@ -135,7 +135,7 @@ dependencies = [
 
 [[package]]
 name = "aexus-note-core"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "aes-gcm",
  "aexus-note-canvas",
@@ -164,7 +164,7 @@ dependencies = [
 
 [[package]]
 name = "aexus-note-native-text"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "block2",
  "libloading",
