@@ -9,6 +9,7 @@ pub(super) fn save_new(
     folder: Option<&str>,
     pinned: bool,
     original_xml: Option<&str>,
+    parent_diagram: Option<&str>,
     session: &mut Session,
 ) -> Result<Value> {
     let folder = folder.map(|id| validate_uuid(id, "folder")).transpose()?;
@@ -29,6 +30,11 @@ pub(super) fn save_new(
         }
     };
     data["folderId"] = json!(folder);
+    if kind == "diagram" {
+        if let Some(parent_id) = parent_diagram {
+            data["parentDiagramId"] = json!(parent_id);
+        }
+    }
     data[if kind == "mindmap" { "isFavorite" } else { "isPinned" }] = json!(pinned);
     let saved = session.request(if kind == "mindmap" { "mindmap.create" } else { "canvas.create" }, data)?;
     Ok(presentation::summary(&saved, document, kind))

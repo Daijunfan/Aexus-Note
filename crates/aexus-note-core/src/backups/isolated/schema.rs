@@ -44,8 +44,12 @@ pub(super) fn validate(path: &Path) -> Result<()> {
         } else if compact(source).starts_with("createvirtualtable") {
             return Err(Error::Message(format!("Unexpected virtual table in Aexus database: {table}")));
         }
-        if columns(&conn, table)? != columns(&reference, table)?
-            || foreign_keys(&conn, table)? != foreign_keys(&reference, table)? {
+        let incoming_cols = columns(&conn, table)?;
+        let expected_cols = columns(&reference, table)?;
+        let incoming_fks = foreign_keys(&conn, table)?;
+        let expected_fks = foreign_keys(&reference, table)?;
+        if !compatible_columns(table, &incoming_cols, &expected_cols)
+            || !compatible_foreign_keys(table, &incoming_fks, &expected_fks) {
             return Err(Error::Message(format!("Incompatible columns or foreign keys in Aexus table {table}")));
         }
     }
@@ -92,6 +96,36 @@ fn foreign_keys(conn: &Connection, table: &str) -> Result<ForeignKeys> {
         Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?))
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+fn is_additive_v7_column(table: &str, col: &str) -> bool {
+    matches!(
+        (table, col),
+        ("drawio_diagrams", "pad_folder_id" | "parent_diagram_id" | "pad_kind" | "diagram_type" | "code_source")
+            | ("topology_maps", "parent_map_id" | "map_kind" | "mindmap_json")
+    )
+}
+
+fn compatible_columns(table: &str, incoming: &Columns, expected: &Columns) -> bool {
+    if incoming == expected {
+        return true;
+    }
+    // Every incoming column must match the reference definition, and any missing
+    // column from an older v7 DB may only be an additive (since: 0) column.
+    incoming.iter().all(|col| expected.contains(col))
+        && expected
+            .iter()
+            .all(|col| incoming.contains(col) || is_additive_v7_column(table, &col.0))
+}
+
+fn compatible_foreign_keys(table: &str, incoming: &ForeignKeys, expected: &ForeignKeys) -> bool {
+    if incoming == expected {
+        return true;
+    }
+    incoming.iter().all(|fk| expected.contains(fk))
+        && expected
+            .iter()
+            .all(|fk| incoming.contains(fk) || is_additive_v7_column(table, &fk.0))
 }
 
 fn compact(sql: &str) -> String {

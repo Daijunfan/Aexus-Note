@@ -328,7 +328,7 @@ fn export(rest: &[String], globals: &GlobalArgs, session: &mut Session) -> Resul
         crate::output::format_dates(&mut note);
         content = serde_json::to_string_pretty(&note).map_err(|e| CliError::runtime(e.to_string()))?;
     }
-    input::write_text(options.value("out"), &content)?;
+    input::write_text(options.value("out"), &content, Some(session.db_path()))?;
     Ok(Output::raw(json!({"noteId":note_id,"format":format,"content":content}),content))
 }
 

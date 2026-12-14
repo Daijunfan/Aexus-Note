@@ -85,8 +85,20 @@ export async function loadSmartFolders(): Promise<SidebarSmartFolder[]> {
 export async function evaluateSmartFolder(id: string): Promise<SidebarNote[]> {
   return list(await request<unknown>('smart-folder.evaluate', { id }), ['notes', 'items', 'matches']).map(normalizeNote);
 }
-export async function createPage(kind: TreeKind, destination: TreeDestination, title = '', document?: unknown): Promise<PageReference> {
-  const result = record(await request<unknown>('tree.create', { kind, title, ...destination, ...(document === undefined ? {} : { document }) }));
+export async function createPage(
+  kind: TreeKind,
+  destination: TreeDestination,
+  title = '',
+  document?: unknown,
+  extras?: Record<string, unknown>,
+): Promise<PageReference> {
+  const result = record(await request<unknown>('tree.create', {
+    kind,
+    title,
+    ...destination,
+    ...(document === undefined ? {} : { document }),
+    ...(extras ?? {}),
+  }));
   const ref = reference(result.reference) ?? reference(result) ?? (nullableText(result.id) ? { kind, id: text(result.id) } : null);
   if (!ref) throw new Error(errMsg('新建页面未返回有效标识符。', 'The created page did not include an identifier.'));
   return ref;

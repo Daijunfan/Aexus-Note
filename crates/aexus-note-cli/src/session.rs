@@ -27,6 +27,10 @@ impl Session {
         Self { path, client, store: None }
     }
 
+    pub fn db_path(&self) -> &std::path::Path {
+        &self.path
+    }
+
     /// Draining the host notification queue must never open or refresh a store.
     pub fn take_revoked_note_ids(&mut self) -> Vec<String> {
         self.store.as_mut().map_or_else(Vec::new, AexusStore::take_revoked_note_ids)

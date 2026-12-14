@@ -12,7 +12,7 @@ fn fields(value:&mut Value,canvas:bool)->Result<()>{
     for key in ["id","noteId","folderId","parentFolderId","parentNoteId","parentPageId","databaseId","itemId",
         "sourceId","targetId","mapId","diagramId","mindmapId","canvasId","topicId","versionId","attachmentId",
         "targetNoteId","targetPageId","viewId","templateId","columnId","propertyId","categoryId",
-        "blockId","subtaskId","tabId","padFolderId"]{
+        "blockId","subtaskId","tabId","padFolderId","parentDiagramId","parentMapId"]{
         if let Some(value)=value.get_mut(key){uuid(value);}
     }
     if !canvas{if let Some(value)=value.get_mut("pageId"){uuid(value);}}

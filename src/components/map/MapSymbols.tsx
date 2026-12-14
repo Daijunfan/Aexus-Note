@@ -32,3 +32,12 @@ export const MapNoteSymbol = createLucideIcon('MapNoteSymbol', [
   ['rect', { x: '4', y: '2', width: '16', height: '20', rx: '2.5', key: 'paper' }],
   ['path', { d: 'M8 7h8M8 10h8M8 13h4', strokeWidth: '1.6', key: 'text' }],
 ]);
+
+// Crisp branching tree icon for Mind Maps (visually paired with TopologySymbol in Map sidebar).
+export const MindMapSymbol = createLucideIcon('MindMapSymbol', [
+  ['rect', { x: '2.2', y: '9', width: '6.2', height: '6', rx: '1.6', key: 'root' }],
+  ['rect', { x: '15.2', y: '3.2', width: '6.4', height: '4.4', rx: '1.3', key: 'top' }],
+  ['rect', { x: '15.2', y: '9.8', width: '6.4', height: '4.4', rx: '1.3', key: 'mid' }],
+  ['rect', { x: '15.2', y: '16.4', width: '6.4', height: '4.4', rx: '1.3', key: 'bot' }],
+  ['path', { d: 'M8.4 12h3.2M11.6 12c0-4.4 1.2-6.6 3.6-6.6M11.6 12h3.6M11.6 12c0 4.4 1.2 6.6 3.6 6.6', key: 'branches' }],
+]);

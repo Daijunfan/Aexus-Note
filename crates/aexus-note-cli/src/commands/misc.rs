@@ -1,6 +1,6 @@
 mod presentation;
 
-use super::{action,call,id,payload};
+use super::{action,call,id};
 use crate::args::Options;
 use crate::error::{CliError,Result};
 use crate::{input,output::Output,session::Session};
@@ -90,19 +90,111 @@ fn topology(rest:&[String],session:&mut Session)->Result<Output>{
         let result=session.request(operation,data)?;
         if sub=="serialize"{
             let code=result["code"].as_str().ok_or_else(||CliError::runtime("Topology serializer returned no code."))?;
-            input::write_text(options.value("out"),code)?;
+            input::write_text(options.value("out"),code,Some(session.db_path()))?;
             return Ok(Output::raw(result.clone(),code));
         }
         return Ok(Output::data(result));
     }
-    let options=Options::parse(tokens,&["title","folder","file"],&[],&[])?;
-    let mut data=payload(&options,&[("title","title"),("folder","folderId")]);
-    if !matches!(verb,"list"|"create"){data["id"]=json!(id(&options,"topology map")?);}
+    if verb=="mind"{
+        let (sub,rest)=action(tokens)?;
+        return match sub{
+            "catalog"=>{
+                Options::parse(rest,&[],&[],&[])?.expect_count(0,0)?;
+                call(session,"mind.catalog",json!({}))
+            }
+            "layout"=>{
+                let options=Options::parse(rest,&[],&[],&["dark"])?;
+                let sheet=input::read_json(options.required(0,"sheet JSON path or '-'")?)?;
+                call(session,"mind.layout",json!({"sheet":sheet,"dark":options.has("dark")}))
+            }
+            "svg"=>{
+                let options=Options::parse(rest,&["out"],&[],&["dark"])?;
+                let sheet=input::read_json(options.required(0,"sheet JSON path or '-'")?)?;
+                let res=session.request("mind.svg",json!({"sheet":sheet,"dark":options.has("dark")}))?;
+                let svg=res["svg"].as_str().ok_or_else(||CliError::runtime("Mind SVG renderer returned no svg."))?;
+                input::write_text(options.value("out"),svg,Some(session.db_path()))?;
+                Ok(Output::raw(res.clone(),svg))
+            }
+            "livecode-parse"=>{
+                let options=Options::parse(rest,&["format"],&[],&[])?;
+                let text=input::read_text(options.required(0,"source path or '-'")?)?;
+                let format=options.value("format").unwrap_or("markdown").to_lowercase();
+                if !matches!(format.as_str(),"markdown"|"mermaid"){return Err(CliError::usage("Unknown --format. Expected: markdown or mermaid."));}
+                call(session,"mind.livecode.parse",json!({"text":text,"format":format}))
+            }
+            "livecode-serialize"=>{
+                let options=Options::parse(rest,&["format","out"],&[],&[])?;
+                let sheet=input::read_json(options.required(0,"sheet JSON path or '-'")?)?;
+                let format=options.value("format").unwrap_or("markdown").to_lowercase();
+                if !matches!(format.as_str(),"markdown"|"mermaid"){return Err(CliError::usage("Unknown --format. Expected: markdown or mermaid."));}
+                let res=session.request("mind.livecode.serialize",json!({"sheet":sheet,"format":format}))?;
+                let text=res["text"].as_str().or_else(||res["source"].as_str()).unwrap_or("");
+                input::write_text(options.value("out"),text,Some(session.db_path()))?;
+                Ok(Output::raw(res.clone(),text))
+            }
+            "xmind-import"=>{
+                let options=Options::parse(rest,&[],&[],&[])?;
+                let bytes=std::fs::read(input::resolve_path(options.required(0,"xmind file path")?))
+                    .map_err(|error|CliError::runtime(error.to_string()))?;
+                use base64::Engine as _;
+                let b64=base64::engine::general_purpose::STANDARD.encode(bytes);
+                call(session,"mind.xmind.import",json!({"base64":b64}))
+            }
+            "xmind-export"=>{
+                let options=Options::parse(rest,&["out"],&[],&[])?;
+                let sheet=input::read_json(options.required(0,"sheet JSON path or '-'")?)?;
+                let out_path=options.value("out").ok_or_else(||CliError::usage("--out PATH is required for xmind-export."))?;
+                if out_path=="-"{return Err(CliError::usage("xmind-export writes a binary archive and requires a file path for --out (cannot use '-')."));}
+                let res=session.request("mind.xmind.export",json!({"sheet":sheet}))?;
+                let b64=res["base64"].as_str().ok_or_else(||CliError::runtime("Mind XMind exporter returned no base64 payload."))?;
+                use base64::Engine as _;
+                let bytes=base64::engine::general_purpose::STANDARD.decode(b64).map_err(|e|CliError::runtime(e.to_string()))?;
+                let resolved=input::resolve_path(out_path);
+                input::write_bytes(Some(out_path),&bytes,Some(session.db_path()))?;
+                Ok(Output::raw(json!({"path":resolved}),format!("Exported XMind archive to {}",resolved.display())))
+            }
+            _=>Err(CliError::usage("Use topology mind catalog|layout|svg|livecode-parse|livecode-serialize|xmind-import|xmind-export.")),
+        };
+    }
+    if verb=="reorder"{
+        let options=Options::parse(tokens,&[],&[],&[])?;
+        if options.positionals.is_empty(){return Err(CliError::usage("Provide at least one topology map UUID to reorder."));}
+        let mut ids=Vec::with_capacity(options.positionals.len());
+        for raw in &options.positionals{ids.push(crate::args::validate_uuid(raw,"topology map")?);}
+        return call(session,"topology.reorder",json!({"orderedIds":ids}));
+    }
+    let options=Options::parse(tokens,&["title","folder","file","map-kind","parent","mindmap-file"],&[],&[])?;
+    let mut data=json!({});
+    // Load --file first so explicit CLI flags always override JSON file fields.
     if let Some(path)=options.value("file"){
         let map=input::read_json(path)?;
-        for key in ["nodes","edges","title"]{if let Some(value)=map.get(key){data[key]=value.clone();}}
+        for key in ["nodes","edges","title","mapKind","mindmap","parentMapId","folderId"]{
+            if let Some(value)=map.get(key){data[key]=value.clone();}
+        }
     }
-    if !matches!(verb,"list"|"get"|"create"|"update"|"delete"){return Err(CliError::usage("Unknown topology action."));}
+    if let Some(title)=options.value("title"){data["title"]=json!(title);}
+    if let Some(folder)=options.value("folder"){
+        data["folderId"]=if folder.eq_ignore_ascii_case("root")||folder.eq_ignore_ascii_case("none"){serde_json::Value::Null}
+        else{json!(crate::args::validate_uuid(folder,"topology folder")?)};
+    }
+    if let Some(kind)=options.value("map-kind"){
+        let kind=kind.to_lowercase();
+        if !matches!(kind.as_str(),"topology"|"mindmap"){return Err(CliError::usage("Unknown --map-kind. Expected: topology or mindmap."));}
+        data["mapKind"]=json!(kind);
+    }
+    if !matches!(verb,"list"|"create"){data["id"]=json!(id(&options,"topology map")?);}
+    if let Some(parent_raw)=options.value("parent"){
+        if parent_raw.eq_ignore_ascii_case("root")||parent_raw.eq_ignore_ascii_case("none"){
+            data["parentMapId"]=serde_json::Value::Null;
+        }else{
+            data["parentMapId"]=json!(crate::args::validate_uuid(parent_raw,"parent topology map")?);
+        }
+    }
+    if let Some(path)=options.value("mindmap-file"){
+        data["mindmap"]=input::read_json(path)?;
+        if data.get("mapKind").is_none(){data["mapKind"]=json!("mindmap");}
+    }
+    if !matches!(verb,"list"|"get"|"create"|"update"|"delete"|"duplicate"){return Err(CliError::usage("Unknown topology action."));}
     call(session,&format!("topology.{verb}"),data)
 }
 

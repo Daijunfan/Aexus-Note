@@ -6,8 +6,30 @@ export const padApi = {
   list: () => request<PadDiagram[]>('canvas.list'),
   get: (id: string) => request<PadDiagram>('canvas.get', { id }),
   // Core supplies DrawioDiagram.blankXML and the native square.on.circle identity.
-  create: (title: string, padFolderId?: string | null, folderId?: string | null) =>
-    request<PadDiagram>('canvas.create', { title, padFolderId, folderId, autoBindNewNodes: false, syncEdgesToNoteLinks: false }),
+  create: (title: string, padFolderId?: string | null, folderId?: string | null, parentDiagramId?: string | null) =>
+    request<PadDiagram>('canvas.create', {
+      title, padFolderId, folderId,
+      ...(parentDiagramId ? { parentDiagramId } : {}),
+      autoBindNewNodes: false, syncEdgesToNoteLinks: false,
+    }),
+  createCodeDiagram: (
+    title: string,
+    diagramType: string,
+    codeSource: string,
+    padFolderId?: string | null,
+    parentDiagramId?: string | null,
+  ) =>
+    request<PadDiagram>('canvas.create', {
+      title,
+      padFolderId,
+      ...(parentDiagramId ? { parentDiagramId } : {}),
+      padKind: 'code',
+      diagramType,
+      codeSource,
+      autoBindNewNodes: false,
+      syncEdgesToNoteLinks: false,
+    }),
+  reorder: (orderedIds: string[]) => request<PadDiagram[]>('canvas.reorder', { orderedIds }),
   update: (id: string, patch: Partial<PadDiagram>, expectedUpdatedAt: number) => request<PadDiagram>('canvas.update', { ...patch, id, expectedUpdatedAt }),
   remove: (id: string, expectedUpdatedAt: number) => request<{deleted: boolean; id: string}>('canvas.delete', { id, expectedUpdatedAt }),
   saveSnapshot: (snapshot: PadSnapshot, expectedUpdatedAt: number) => request<PadDiagram>('canvas.update', { ...snapshot, id: snapshot.diagramId, expectedUpdatedAt }),

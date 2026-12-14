@@ -14,6 +14,7 @@ import { PadFrame } from './PadFrame';
 import { PadHeader } from './PadHeader';
 import { PadToolbar } from './PadToolbar';
 import { PadCodePanel, type PadCodeDrafts } from './PadCodePanel';
+import { PadCodeDiagramWorkspace } from './PadCodeDiagramWorkspace';
 import { PadNotePane } from './PadNotePane';
 import { PadFloatingNoteWindow } from './PadFloatingNoteWindow';
 import { PadTemplateGallery } from './PadTemplateGallery';
@@ -503,6 +504,20 @@ function PadWorkspaceSession({ selectedId, onSelect, onOpenNote, onSplitVisibili
     state.selection.selectionCount === 0 && !steps.length);
 
   const fatalError = isFatalPadError(state);
+
+  if (state.diagram?.padKind === 'code') {
+    return (
+      <div ref={root} className={`pad-workspace ${narrow ? 'pad-narrow' : ''}`} style={{ '--pad-accent': state.diagram.accentHex || '#C68A12' } as CSSProperties} data-active={active} data-workspace-focus="canvas">
+        <PadCodeDiagramWorkspace
+          key={state.diagram.id}
+          diagram={state.diagram}
+          dark={dark}
+          t={t}
+          onUpdate={(targetId, patch) => controller.update(patch, targetId)}
+        />
+      </div>
+    );
+  }
 
   return <div ref={root} className={`pad-workspace ${narrow ? 'pad-narrow' : ''}`} style={{ '--pad-accent': state.diagram?.accentHex || '#C68A12' } as CSSProperties} data-active={active} data-workspace-focus="canvas" onKeyDown={(event) => {
     if (!active || event.nativeEvent.isComposing || event.keyCode === 229 || event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement || (event.target instanceof HTMLElement && event.target.isContentEditable)) return;

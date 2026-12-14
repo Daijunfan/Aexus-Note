@@ -78,6 +78,7 @@
 .ax-sidebar-row-icon-box .ax-sidebar-row-icon.is-doc { width: calc(13px * min(1.3, var(--ui-scale, 1))); height: calc(14.8px * min(1.3, var(--ui-scale, 1))); }
 .ax-sidebar-row-icon-box .ax-sidebar-row-icon.is-symbol { display: inline-flex; align-items: center; justify-content: center; width: calc(15px * min(1.3, var(--ui-scale, 1))); height: calc(15px * min(1.3, var(--ui-scale, 1))); }
 .ax-sidebar-row-icon.is-note { color: var(--sb-accent-ink); }
+.ax-tree-row.is-selected .ax-sidebar-row-icon { color: var(--sb-accent-ink); }
 .ax-sidebar-row-icon.is-symbol > svg { width: 100%; height: 100%; }
 .ax-tree-row.is-selected .ax-tree-label { font-weight: 600; }
 .ax-sidebar-page-icon { display: inline-flex; width: 100%; justify-content: center; flex-shrink: 0; font-size: calc(14px * min(1.3, var(--ui-scale, 1))); line-height: 1; }
@@ -146,7 +147,7 @@
 .ax-rail-utility:hover > span { background: var(--aexus-hover, var(--sb-hover)); border-color: var(--aexus-hairline, var(--sb-divider)); color: var(--sb-text); }
 .ax-rail-utility.is-active > span { background: color-mix(in srgb, var(--sb-accent) 15%, transparent); border-color: color-mix(in srgb, var(--sb-accent) 36%, transparent); color: var(--sb-accent-ink); }
 .ax-sidebar-rail-error { position: absolute; left: 4px; right: 4px; bottom: 1px; color: var(--danger, #d3352c); text-align: center; font-size: 9px; }
-.ax-sidebar-menu { position: fixed; z-index: var(--z-popover, 1500); overflow: auto; overscroll-behavior: contain; padding: 5px; border-radius: 10px; border: .85px solid var(--workspace-border, var(--sb-divider)); background: var(--workspace-card, var(--editor-bg, #fff)); box-shadow: 0 6px 14px rgb(0 0 0 / 14%), 0 1px 2.5px rgb(0 0 0 / 5%); }
+.ax-sidebar-menu { position: fixed; z-index: var(--z-popover, 1500); overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--sb-text) 24%, transparent) transparent; padding: 5px; border-radius: 10px; border: .85px solid var(--workspace-border, var(--sb-divider)); background: var(--workspace-card, var(--editor-bg, #fff)); box-shadow: 0 6px 14px rgb(0 0 0 / 14%), 0 1px 2.5px rgb(0 0 0 / 5%); }
 .ax-sidebar-menu > button { transition: background-color var(--duration-hover) ease-out; display: flex; align-items: center; gap: 8px; width: 100%; min-height: 30px; padding: 5px 9px; margin-bottom: 2px; border-radius: 7px; font-size: 13px; font-weight: 500; }
 .ax-sidebar-menu > button:last-child { margin-bottom: 0; }
 .ax-sidebar-menu > button[aria-checked="true"] { font-weight: 600; }

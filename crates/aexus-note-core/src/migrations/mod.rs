@@ -63,6 +63,34 @@ const ADDED_COLUMNS: &[AddedColumn] = &[
         table: "drawio_diagrams", name: "pad_folder_id",
         declaration: "TEXT REFERENCES drawio_folders(id) ON DELETE SET NULL", since: 0,
     },
+    AddedColumn {
+        table: "drawio_diagrams", name: "parent_diagram_id",
+        declaration: "TEXT REFERENCES drawio_diagrams(id) ON DELETE SET NULL", since: 0,
+    },
+    AddedColumn {
+        table: "drawio_diagrams", name: "pad_kind",
+        declaration: "TEXT NOT NULL DEFAULT 'drawio'", since: 0,
+    },
+    AddedColumn {
+        table: "drawio_diagrams", name: "diagram_type",
+        declaration: "TEXT", since: 0,
+    },
+    AddedColumn {
+        table: "drawio_diagrams", name: "code_source",
+        declaration: "TEXT", since: 0,
+    },
+    AddedColumn {
+        table: "topology_maps", name: "parent_map_id",
+        declaration: "TEXT REFERENCES topology_maps(id) ON DELETE SET NULL", since: 0,
+    },
+    AddedColumn {
+        table: "topology_maps", name: "map_kind",
+        declaration: "TEXT NOT NULL DEFAULT 'topology'", since: 0,
+    },
+    AddedColumn {
+        table: "topology_maps", name: "mindmap_json",
+        declaration: "TEXT", since: 0,
+    },
 ];
 
 pub(super) fn check_compatible(connection: &Connection) -> Result<()> {

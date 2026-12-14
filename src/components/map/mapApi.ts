@@ -1,9 +1,11 @@
 import { isEnglishDocument } from '../common/useLanguage';
 import { mapRequest as request } from './storeLifetime';
 import { publishMapSummary } from './metadata';
-import type { DetachedNote, MapDocument, MapFolder, MapNode, MapSummary, NoteBinding, NoteSummary, ParsedTopology } from './types';
+import type { DetachedNote, MapDocument, MapFolder, MapKind, MapNode, MapSummary, NoteBinding, NoteSummary, ParsedTopology } from './types';
+import { getTopicBinding, walkTopics } from './mindmapTypes';
+import type { MindSheet, MindSheetLayout } from './mindmapTypes';
 
-export type MapPatch = Partial<Pick<MapDocument, 'title' | 'folderId' | 'nodes' | 'edges' | 'sortOrder'>>;
+export type MapPatch = Partial<Pick<MapDocument, 'title' | 'folderId' | 'parentMapId' | 'mapKind' | 'nodes' | 'edges' | 'mindmap' | 'sortOrder'>>;
 export function requireEntityToken(updatedAt: unknown): number {
   if (typeof updatedAt !== 'number' || !Number.isFinite(updatedAt)) {
     throw new Error(isEnglishDocument()
@@ -19,7 +21,11 @@ function normalizeBinding(binding: NoteBinding | undefined): NoteBinding {
 }
 function normalizeMap(document: MapDocument): MapDocument {
   return {
-    ...document, folderId: document.folderId ?? null,
+    ...document,
+    folderId: document.folderId ?? null,
+    parentMapId: document.parentMapId ?? null,
+    mapKind: document.mapKind === 'mindmap' ? 'mindmap' : 'topology',
+    mindmap: document.mindmap ?? null,
     nodes: (document.nodes ?? []).map(node => ({
       ...node, x: Number.isFinite(node.x) ? node.x : 0, y: Number.isFinite(node.y) ? node.y : 0,
       colorHex: node.colorHex ?? null, noteBinding: normalizeBinding(node.noteBinding),
@@ -41,8 +47,21 @@ export const mapApi = {
     const raw = await request<MapDocument | null>('topology.findByNote', { noteId });
     return raw ? normalizeMap(raw) : null;
   },
-  create: async (title: string, folderId: string | null = null): Promise<MapDocument> =>
-    normalizeMap(await request<MapDocument>('topology.create', { title, folderId, nodes: [], edges: [] })),
+  create: async (
+    title: string,
+    folderId: string | null = null,
+    options?: { parentMapId?: string | null; mapKind?: MapKind; mindmap?: MindSheet | null },
+  ): Promise<MapDocument> =>
+    normalizeMap(await request<MapDocument>('topology.create', {
+      title,
+      folderId,
+      ...(options?.parentMapId ? { parentMapId: options.parentMapId } : {}),
+      mapKind: options?.mapKind ?? 'topology',
+      ...(options?.mindmap ? { mindmap: options.mindmap } : {}),
+      nodes: [],
+      edges: [],
+    })),
+  reorder: (orderedIds: string[]): Promise<unknown> => request('topology.reorder', { orderedIds }),
   patch: async (id: string, patch: MapPatch, expectedUpdatedAt: number): Promise<MapDocument> => {
     const saved = normalizeMap(await request<MapDocument>('topology.update', { id, ...patch, expectedUpdatedAt: requireEntityToken(expectedUpdatedAt) }));
     publishMapSummary(saved, expectedUpdatedAt); return saved;
@@ -67,6 +86,14 @@ export const mapApi = {
   detachedNote: (id: string): Promise<DetachedNote> => request('topology.detached.get', { id }),
   referencedDetached: async (map: MapDocument): Promise<DetachedNote[]> => {
     const ids = new Set(map.nodes.flatMap(node => node.noteBinding.kind === 'detachedMapNote' ? [node.noteBinding.mapNoteId] : []));
+    const collectDetached = (topic: Parameters<typeof walkTopics>[0]) => {
+      walkTopics(topic, item => {
+        const b = getTopicBinding(item);
+        if (b.kind === 'detachedMapNote') ids.add(b.mapNoteId);
+      });
+    };
+    if (map.mindmap?.root) collectDetached(map.mindmap.root);
+    for (const floating of map.mindmap?.floating ?? []) collectDetached(floating);
     if (!ids.size) return [];
     const listed = await request<DetachedNote[]>('topology.detached.list', { mapId: map.id });
     const byId = new Map<string, DetachedNote>();
@@ -102,6 +129,18 @@ export const mapApi = {
       .map(note => [note.id, note.title])) }),
   layout: (document: MapDocument): Promise<{ nodes: MapNode[] }> =>
     request('graph.layout', { mode: 'topology', nodes: document.nodes, edges: document.edges }),
+  mindLayout: (sheet: MindSheet, options?: { dark?: boolean; hostPaper?: string; hostInk?: string }): Promise<MindSheetLayout> =>
+    request('mind.layout', { sheet, ...options }),
+  mindExportSvg: (sheet: MindSheet, dark = false): Promise<{ svg: string }> =>
+    request('mind.svg', { sheet, dark }),
+  mindExportXmind: (sheet: MindSheet): Promise<{ base64: string }> =>
+    request('mind.xmind.export', { sheet }),
+  mindImportXmind: (base64: string): Promise<{ workbook: { sheets: MindSheet[] } }> =>
+    request('mind.xmind.import', { base64 }),
+  mindSerializeCode: (sheet: MindSheet, format: 'markdown' | 'mermaid' = 'markdown'): Promise<{ text: string }> =>
+    request('mind.livecode.serialize', { sheet, format }),
+  mindParseCode: (text: string, format: 'markdown' | 'mermaid' = 'markdown', existingSheet?: MindSheet): Promise<{ sheet: MindSheet }> =>
+    request('mind.livecode.parse', { text, format, ...(existingSheet ? { existingSheet } : {}) }),
 };
 export function errorText(error: unknown): string {
   return error instanceof Error ? error.message : typeof error === 'string' ? error : (JSON.stringify(error) ?? String(error));

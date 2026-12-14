@@ -7,7 +7,7 @@ pub fn text(command:Option<&str>)->&'static str{
         "doctor"=>"USAGE: aexus doctor [--prune-links]\nChecks integrity, WAL, attachments, and links.\n",
         "search"=>"USAGE: aexus search <query> [--scope all|notes|attachments|workspace|mindmap|drawio|topology] [--folder UUID] [--limit N]\n",
         "database"=>"USAGE: aexus database import <path>\nCopies an existing database into the selected store.\n",
-        "topology"=>"USAGE: aexus topology list|get|create|update|delete [ID] [--title TEXT] [--folder UUID] [--file JSON]\n       aexus topology dsl parse|serialize <path|-> [--out PATH]\n",
+        "topology"=>"USAGE: aexus topology list|get|create|update|duplicate|delete [ID] [--title TEXT] [--folder UUID|root] [--map-kind topology|mindmap] [--parent UUID|root] [--mindmap-file JSON] [--file JSON]\n       aexus topology reorder UUID [UUID ...]\n       aexus topology dsl parse|serialize <path|-> [--out PATH]\n       aexus topology mind catalog|layout|svg|livecode-parse|livecode-serialize|xmind-import|xmind-export [path|-] [--format markdown|mermaid] [--dark] [--out PATH]\n",
         _=>ROOT,
     }
 }
@@ -69,7 +69,8 @@ const NOTE:&str=r#"USAGE: aexus note <action> [options]
 "#;
 const PAGES:&str=r#"USAGE: aexus pages <action> [options]
   tree [--folder UUID] [--trash]
-  create notes|notion [--title TEXT] [--body MARKDOWN] [--folder UUID|--parent KIND:UUID]
+  create notes|notion [--title TEXT] [--body MARKDOWN] [--studio html|markdown|svg|latex|slides|data] [--code TEXT|--code-file PATH|-] [--folder UUID|--parent KIND:UUID]
+  update KIND:UUID [--title TEXT] [--body MARKDOWN] [--file PATH|-] [--append MARKDOWN] [--studio html|markdown|svg|latex|slides|data] [--code TEXT|--code-file PATH|-] [--property KEY=VALUE ...] [--remove-property KEY ...]
   duplicate KIND:UUID
   move KIND:UUID (--folder UUID|--parent KIND:UUID|--before KIND:UUID|--after KIND:UUID)
   trash KIND:UUID
@@ -118,9 +119,10 @@ enableMathNotes,showWordCountBar,useBiometricsForLockedNotes,autoLockMinutes,tas
 "#;
 const CANVAS:&str=r#"USAGE: aexus canvas <action> [options]
   list [--kind all|mindmap|diagram]
-  get UUID [--format dsl|json|xml|svg]
-  create [--kind mindmap|diagram] [--title TEXT] [--dsl PATH|-] [--template NAME] [--var KEY=VALUE ...]
-  update UUID [--title TEXT] [--dsl PATH|-] [--xml PATH|-] [--structure LAYOUT] [--pin|--favorite]
+  get UUID [--format dsl|code|json|xml|svg]
+  create [--kind mindmap|diagram] [--pad-kind drawio|code] [--diagram-type TYPE] [--code TEXT|--code-file PATH|-] [--parent UUID] [--title TEXT] [--dsl PATH|-] [--template NAME] [--var KEY=VALUE ...]
+  update UUID [--title TEXT] [--diagram-type TYPE] [--code TEXT|--code-file PATH|-] [--parent UUID|root] [--dsl PATH|-] [--xml PATH|-] [--structure LAYOUT] [--pin|--favorite]
+  reorder UUID [UUID ...]
   duplicate UUID
   delete UUID
   convert ID|PATH|- --to mindmap|diagram [--save] [--title TEXT] [--out PATH]
@@ -147,8 +149,8 @@ const CANVAS:&str=r#"USAGE: aexus canvas <action> [options]
 const WORKSPACE:&str=r#"USAGE: aexus workspace <action> [options]
   pages [--tree] [--deleted]
   page-get UUID [--format text|md|json]
-  page-create --title TEXT [--body MARKDOWN] [--file PATH|-] [--parent UUID] [--favorite]
-  page-update UUID [--title TEXT] [--body MARKDOWN] [--append MARKDOWN] [--favorite BOOL]
+  page-create --title TEXT [--body MARKDOWN] [--file PATH|-] [--studio html|markdown|svg|latex|slides|data] [--code TEXT|--code-file PATH|-] [--parent UUID] [--favorite]
+  page-update UUID [--title TEXT] [--body MARKDOWN] [--append MARKDOWN] [--studio KIND] [--code TEXT|--code-file PATH|-] [--favorite BOOL]
     [--full-width BOOL] [--small-text BOOL] [--font default|serif|mono] [--cover PRESET|none]
     [--icon SYMBOL] [--description TEXT] [--property KEY=VALUE ...] [--remove-property KEY ...]
   page-delete UUID [--permanent]

@@ -70,7 +70,7 @@ pub fn run(verb:&str,rest:&[String],session:&mut Session)->Result<Output>{
             let options=Options::parse(rest,&["format","out"],&[],&[])?;
             let result=session.request("workspace.export",json!({"databaseId":id(&options,"database")?,"format":options.value("format").unwrap_or("csv")}))?;
             let text=content_string(&result)?;
-            input::write_text(options.value("out"),&text)?;
+            input::write_text(options.value("out"),&text,Some(session.db_path()))?;
             Ok(Output::raw(result,text))
         }
         "formula"=>{

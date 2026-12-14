@@ -2,6 +2,7 @@ import { useSyncExternalStore } from 'react';
 import { flushSync } from 'react-dom';
 import type { NoteVisibilityInvalidation } from '../../api';
 import { isEnglishDocument } from '../common/useLanguage';
+import { getTopicBinding, mapTopicTree, type MindTopic } from './mindmapTypes';
 import type { MapDocument, NoteSummary } from './types';
 
 function redactedNoteLabel(deleted: boolean): string {
@@ -73,5 +74,37 @@ export function projectMap(map: MapDocument, notes: readonly NoteSummary[]): Map
       x: node.x, y: node.y, colorHex: node.colorHex, noteBinding: node.noteBinding, isRedacted: true,
     };
   });
-  return changed ? { ...map, nodes } : map;
+  let mindmap = map.mindmap ?? null;
+  if (mindmap?.root) {
+    let sheetChanged = false;
+    const protectTopic = (topic: MindTopic): MindTopic => {
+      const binding = getTopicBinding(topic);
+      if (binding.kind !== 'linkedNote') return topic;
+      const note = byId.get(binding.noteId.toUpperCase());
+      if (note && !note.isLocked && !note.isDeleted && !note.isRedacted) {
+        if (!topic.isRedacted) return topic;
+        sheetChanged = true;
+        return { ...topic, isRedacted: false };
+      }
+      sheetChanged = true;
+      return {
+        ...topic,
+        title: redactedNoteLabel(!note || Boolean(note.isDeleted)),
+        notes: '',
+        callout: null,
+        equation: null,
+        link: null,
+        labels: [],
+        markers: [],
+        isRedacted: true,
+      };
+    };
+    const nextRoot = mapTopicTree(mindmap.root, protectTopic);
+    const nextFloating = mindmap.floating?.map(item => mapTopicTree(item, protectTopic));
+    if (sheetChanged) {
+      changed = true;
+      mindmap = { ...mindmap, root: nextRoot, ...(nextFloating ? { floating: nextFloating } : {}) };
+    }
+  }
+  return changed ? { ...map, nodes, mindmap } : map;
 }

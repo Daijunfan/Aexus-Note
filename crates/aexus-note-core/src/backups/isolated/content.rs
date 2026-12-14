@@ -50,5 +50,22 @@ pub(super) fn validate(conn: &Connection) -> Result<()> {
             }
         }
     }
+    let has_mindmap_col: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('topology_maps') WHERE name='mindmap_json')",
+        [],
+        |r| r.get(0),
+    )?;
+    if has_mindmap_col {
+        let mut stmt = conn.prepare("SELECT mindmap_json FROM topology_maps WHERE mindmap_json IS NOT NULL")?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let value: Value = serde_json::from_slice(
+                row.get_ref(0)?.as_bytes().map_err(|_| Error::Message("Expected JSON in topology_maps.mindmap_json".into()))?,
+            )?;
+            if !value.is_object() {
+                return Err(Error::Message("Invalid document shape in topology_maps.mindmap_json".into()));
+            }
+        }
+    }
     Ok(())
 }

@@ -1,0 +1,346 @@
+.mind-workspace {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--map-paper, #faf8f4);
+}
+.mind-header {
+  height: 42px;
+  min-height: 42px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 12px;
+  border-bottom: 0.5px solid var(--map-divider, rgb(0 0 0 / 9%));
+  background: var(--map-paper, #faf8f4);
+  z-index: 4;
+}
+.mind-header-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex: 1;
+}
+.mind-header-icon {
+  color: var(--map-accent-ink, #855b00);
+  flex-shrink: 0;
+}
+.mind-header-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--map-text, #1f1d19);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+  padding: 2px 5px;
+  border-radius: 5px;
+}
+.mind-header-title:hover {
+  background: var(--map-hover, rgb(0 0 0 / 4%));
+}
+.mind-header-stats {
+  font-size: 11.5px;
+  color: var(--map-text-secondary, #77756f);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.mind-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.mind-pill-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 27px;
+  padding: 0 10px;
+  border-radius: 7px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--map-text, #1f1d19);
+  background: color-mix(in srgb, var(--map-text, #1f1d19) 4.5%, transparent);
+  box-shadow: inset 0 0 0 0.85px var(--map-divider, rgb(0 0 0 / 10%));
+  cursor: pointer;
+  transition: background-color 120ms ease, transform 90ms ease;
+}
+.mind-pill-btn:hover {
+  background: color-mix(in srgb, var(--map-text, #1f1d19) 8.5%, transparent);
+}
+.mind-pill-btn:active {
+  transform: scale(0.97);
+}
+.mind-pill-btn.is-primary {
+  background: color-mix(in srgb, var(--map-accent, #e5a900) 16%, transparent);
+  color: var(--map-accent-ink, #855b00);
+  box-shadow: inset 0 0 0 0.85px color-mix(in srgb, var(--map-accent, #e5a900) 42%, transparent);
+  font-weight: 600;
+}
+.mind-pill-btn.is-primary:hover {
+  background: color-mix(in srgb, var(--map-accent, #e5a900) 24%, transparent);
+}
+.mind-stage-wrap {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+}
+.mind-canvas-stage {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+.mind-canvas-host {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  outline: none;
+  cursor: grab;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.mind-canvas-host:active {
+  cursor: grabbing;
+}
+.mind-canvas-host.is-linking {
+  cursor: crosshair;
+}
+.mind-canvas-el {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.mind-inline-editor {
+  position: absolute;
+  z-index: 20;
+  box-sizing: border-box;
+  padding: 4px 8px;
+  border-radius: 9px;
+  border: 2px solid var(--map-accent, #e5a900);
+  background: var(--map-paper, #ffffff);
+  color: var(--map-text, #1f1d19);
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
+  font-weight: 500;
+  text-align: center;
+  line-height: 1.25;
+  overflow: hidden;
+  resize: none;
+  outline: none;
+  box-shadow: 0 8px 22px rgb(0 0 0 / 16%);
+}
+
+/* Signature Aexus Note floating bottom dock (distinct from XMind side panels) */
+.mind-bottom-hud {
+  position: absolute;
+  left: 14px;
+  right: 14px;
+  bottom: 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  pointer-events: none;
+  z-index: 12;
+}
+.mind-bottom-hud.is-compact {
+  left: 10px;
+  right: 10px;
+  gap: 6px;
+}
+.mind-bottom-hud.is-compact .mind-hud-pill {
+  gap: 1px;
+  padding: 3px;
+}
+.mind-bottom-hud.is-compact .mind-hud-btn {
+  min-width: 26px;
+  padding: 0 6px;
+}
+.mind-hud-pill {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 4px;
+  border-radius: 11px;
+  background: color-mix(in srgb, var(--map-paper, #ffffff) 92%, transparent);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  box-shadow: 0 4px 16px rgb(0 0 0 / 10%), inset 0 0 0 0.85px var(--map-divider, rgb(0 0 0 / 10%));
+}
+.mind-hud-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 28px;
+  min-width: 28px;
+  padding: 0 8px;
+  border-radius: 7px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--map-text, #1f1d19);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.mind-hud-btn:hover:not(:disabled) {
+  background: var(--map-hover, rgb(0 0 0 / 6%));
+}
+.mind-hud-btn:disabled {
+  opacity: 0.36;
+  cursor: default;
+}
+.mind-hud-btn.is-accent {
+  background: color-mix(in srgb, var(--map-accent, #e5a900) 18%, transparent);
+  color: var(--map-accent-ink, #855b00);
+  font-weight: 600;
+}
+.mind-hud-btn.is-accent:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--map-accent, #e5a900) 28%, transparent);
+}
+.mind-hud-btn.is-danger {
+  color: var(--danger, #d9382e);
+}
+.mind-hud-sep {
+  width: 1px;
+  height: 16px;
+  background: var(--map-divider, rgb(0 0 0 / 10%));
+  margin: 0 2px;
+}
+.mind-zoom-label {
+  min-width: 40px;
+  text-align: center;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--map-text-secondary, #77756f);
+}
+
+/* Compact Aexus Note popovers for Structure / Theme / Annotate / Color */
+.mind-popover-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px;
+  padding: 4px;
+  width: 280px;
+}
+.mind-popover-section {
+  grid-column: 1 / -1;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--map-text-secondary, #77756f);
+  padding: 5px 4px 2px;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+}
+.mind-struct-card {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--map-text, #1f1d19);
+  background: color-mix(in srgb, var(--map-text, #1f1d19) 3%, transparent);
+  box-shadow: inset 0 0 0 1px transparent;
+  cursor: pointer;
+}
+.mind-struct-card:hover {
+  background: var(--map-hover, rgb(0 0 0 / 6%));
+}
+.mind-struct-card.is-active {
+  background: color-mix(in srgb, var(--map-accent, #e5a900) 15%, transparent);
+  color: var(--map-accent-ink, #855b00);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--map-accent, #e5a900) 55%, transparent);
+  font-weight: 600;
+}
+.mind-theme-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  padding: 6px;
+  width: 264px;
+}
+.mind-theme-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 7px 6px;
+  border-radius: 8px;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  box-shadow: inset 0 0 0 1px var(--map-divider, rgb(0 0 0 / 10%));
+}
+.mind-theme-card.is-active {
+  box-shadow: inset 0 0 0 1.8px var(--map-accent, #e5a900);
+}
+.mind-theme-dot {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 2px solid rgb(255 255 255 / 80%);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 15%);
+}
+.mind-toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 8px;
+  font-size: 12px;
+  border-top: 0.5px solid var(--map-divider, rgb(0 0 0 / 9%));
+}
+.mind-linking-banner {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 15;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  background: #007aff;
+  color: #ffffff;
+  box-shadow: 0 4px 14px rgb(0 122 255 / 32%);
+}
+.mind-linking-banner button {
+  color: #ffffff;
+  opacity: 0.88;
+  text-decoration: underline;
+  font-size: 11.5px;
+}
+.mind-code-modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: min(640px, 82vw);
+}
+.mind-code-textarea {
+  width: 100%;
+  min-height: 300px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--map-divider, rgb(0 0 0 / 14%));
+  background: var(--map-paper, #fff);
+  color: var(--map-text, #1f1d19);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12.5px;
+  line-height: 1.5;
+  resize: vertical;
+}

@@ -27,6 +27,8 @@ pub(super) fn restore(connection: &mut Connection, archive: &Value) -> Result<()
     let pad_folders = identifiers(manifest::array(archive, "drawioFolders")?)?;
     let note_ids = identifiers(&prepared_notes)?;
     let diagram_ids = identifiers(manifest::array(archive, "drawioDiagrams")?)?;
+    let map_ids = identifiers(manifest::array(archive, "topologyMaps")?)?;
+    let map_folders = identifiers(manifest::array(archive, "topologyFolders")?)?;
     for (field, table) in codec::ENTITIES {
         let mut entities = manifest::array(archive, field)?.to_vec();
         if *table == "note_versions" {
@@ -48,6 +50,11 @@ pub(super) fn restore(connection: &mut Connection, archive: &Value) -> Result<()
             if *table == "drawio_diagrams" {
                 // Original v2 archives did not include drawio_folders.
                 clear_missing_reference(entity, "padFolderId", &pad_folders);
+                clear_missing_reference(entity, "parentDiagramId", &diagram_ids);
+            }
+            if *table == "topology_maps" {
+                clear_missing_reference(entity, "folderId", &map_folders);
+                clear_missing_reference(entity, "parentMapId", &map_ids);
             }
             if matches!(*table, "block_pages" | "mindmap_documents") {
                 clear_missing_reference(entity, "linkedNoteId", &note_ids);

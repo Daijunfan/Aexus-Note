@@ -60,15 +60,85 @@ pub fn normalize_document_dates(value: &mut Value) {
     }
 }
 
-pub fn write_text(path: Option<&str>, content: &str) -> Result<()> {
+fn absolute_canonical(path: &Path) -> std::io::Result<PathBuf> {
+    let path = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()?.join(path)
+    };
+    let mut ancestor = path.as_path();
+    let mut suffix = Vec::new();
+    loop {
+        match std::fs::symlink_metadata(ancestor) {
+            Ok(_) => {
+                let mut resolved = ancestor.canonicalize()?;
+                for part in suffix.into_iter().rev() {
+                    resolved.push(part);
+                }
+                return Ok(resolved);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                let Some(leaf) = ancestor.file_name() else {
+                    return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "Invalid export path"));
+                };
+                suffix.push(leaf.to_os_string());
+                let Some(parent) = ancestor.parent() else {
+                    return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "Invalid export path"));
+                };
+                ancestor = parent;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+fn validate_export_destination(resolved: &Path, db_path: Option<&Path>) -> Result<()> {
+    let Some(db) = db_path.filter(|p| !p.as_os_str().is_empty() && *p != Path::new(":memory:")) else {
+        return Ok(());
+    };
+    let destination = absolute_canonical(resolved)
+        .map_err(|e| CliError::runtime(format!("Invalid output path '{}': {e}", resolved.display())))?;
+    let database = absolute_canonical(db)
+        .map_err(|e| CliError::runtime(format!("Invalid database path '{}': {e}", db.display())))?;
+    for suffix in ["", "-wal", "-shm", "-journal"] {
+        let mut name = database.as_os_str().to_os_string();
+        name.push(suffix);
+        let protected = absolute_canonical(Path::new(&name))
+            .unwrap_or_else(|_| PathBuf::from(&name));
+        if destination == protected {
+            return Err(CliError::usage(
+                "Output destination cannot overwrite the active database or a SQLite sidecar.",
+            ));
+        }
+    }
+    let attachments = std::env::var_os("AEXUS_ATTACHMENTS_DIR")
+        .filter(|s| !s.is_empty())
+        .and_then(|s| s.to_str().map(resolve_path))
+        .unwrap_or_else(|| database.parent().unwrap_or_else(|| Path::new(".")).join("Attachments"));
+    if let Ok(managed) = absolute_canonical(&attachments) {
+        if destination.starts_with(&managed) {
+            return Err(CliError::usage(
+                "Output destination must be outside the store's managed attachments directory.",
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub fn write_bytes(path: Option<&str>, content: &[u8], db_path: Option<&Path>) -> Result<()> {
     let Some(path) = path.filter(|p| !p.is_empty()) else { return Ok(()); };
     if path == "-" { return Ok(()); }
     let resolved = resolve_path(path);
+    validate_export_destination(&resolved, db_path)?;
     if let Some(parent) = resolved.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent).map_err(|e| CliError::runtime(format!("Cannot create output directory: {e}")))?;
     }
-    write_output(&resolved, content.as_bytes())
+    write_output(&resolved, content)
         .map_err(|e| CliError::runtime(format!("Cannot write '{}': {e}", resolved.display())))
+}
+
+pub fn write_text(path: Option<&str>, content: &str, db_path: Option<&Path>) -> Result<()> {
+    write_bytes(path, content.as_bytes(), db_path)
 }
 
 // Match the native CLI's atomic text exports. In-place formatting must never

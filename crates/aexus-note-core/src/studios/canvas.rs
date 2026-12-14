@@ -3,7 +3,7 @@ use serde_json::{json,Value};
 use crate::{util,Client,Error,Result};
 
 const COLUMNS:&str="id,folder_id,title,xml_content,svg_preview,icon,accent_hex,is_pinned,auto_bind_new_nodes,
-    sync_edges_to_links,node_count,edge_count,page_count,sort_order,created_at,updated_at,pad_folder_id";
+    sync_edges_to_links,node_count,edge_count,page_count,sort_order,created_at,updated_at,pad_folder_id,parent_diagram_id,pad_kind,diagram_type,code_source";
 const BLANK_XML:&str=r#"<mxfile host="AexusNotes" version="32.7.4" type="device">
   <diagram id="page-1" name="Page-1">
     <mxGraphModel dx="1420" dy="860" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="0" pageScale="1" pageWidth="1600" pageHeight="1000" math="1" shadow="0">
@@ -19,7 +19,58 @@ fn row(r:&rusqlite::Row<'_>)->rusqlite::Result<Value>{
         "autoBindNewNodes":r.get::<_,bool>(8)?,"syncEdgesToNoteLinks":r.get::<_,bool>(9)?,
         "nodeCount":r.get::<_,i64>(10)?,"edgeCount":r.get::<_,i64>(11)?,"pageCount":r.get::<_,i64>(12)?,
         "sortOrder":r.get::<_,i64>(13)?,"createdAt":r.get::<_,f64>(14)?,"updatedAt":r.get::<_,f64>(15)?,
-        "padFolderId":r.get::<_,Option<String>>(16)?}))
+        "padFolderId":r.get::<_,Option<String>>(16)?,"parentDiagramId":r.get::<_,Option<String>>(17)?,
+        "padKind":r.get::<_,String>(18)?,"diagramType":r.get::<_,Option<String>>(19)?,"codeSource":r.get::<_,Option<String>>(20)?}))
+}
+
+fn validate_parent_diagram(conn: &Connection, id: &str, parent_id: Option<&str>) -> Result<Option<String>> {
+    let Some(parent) = parent_id else { return Ok(None); };
+    if parent == id {
+        return Err(Error::Message("A pad cannot be nested inside itself".into()));
+    }
+    let mut cursor = Some(parent.to_owned());
+    let mut seen = std::collections::HashSet::new();
+    let mut inherited_folder: Option<String> = None;
+    let mut first = true;
+    while let Some(curr) = cursor {
+        if !seen.insert(curr.clone()) {
+            return Err(Error::Message("Circular pad nesting is not allowed".into()));
+        }
+        let row: Option<(Option<String>, Option<String>)> = conn
+            .query_row(
+                "SELECT parent_diagram_id, pad_folder_id FROM drawio_diagrams WHERE id=?1",
+                [&curr],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let Some((next_parent, folder)) = row else {
+            return Err(util::not_found("Parent diagram", &curr));
+        };
+        if first {
+            inherited_folder = folder;
+            first = false;
+        }
+        if next_parent.as_deref() == Some(id) {
+            return Err(Error::Message("Cannot nest a pad inside its own descendant".into()));
+        }
+        cursor = next_parent;
+    }
+    Ok(inherited_folder)
+}
+
+fn propagate_pad_folder(conn: &Connection, root_id: &str, folder_id: Option<&str>) -> Result<()> {
+    let now = util::now();
+    conn.execute(
+        "WITH RECURSIVE desc_pads(id) AS (
+            SELECT id FROM drawio_diagrams WHERE parent_diagram_id=?1
+            UNION
+            SELECT d.id FROM drawio_diagrams d JOIN desc_pads p ON d.parent_diagram_id=p.id
+        ) UPDATE drawio_diagrams
+          SET pad_folder_id=?2, updated_at=MAX(updated_at+0.000001, ?3)
+          WHERE id IN (SELECT id FROM desc_pads) AND pad_folder_id IS NOT ?2",
+        params![root_id, folder_id, now],
+    )?;
+    Ok(())
 }
 
 pub(super) fn get(conn:&Connection,id:&str)->Result<Value>{
@@ -52,7 +103,7 @@ pub(super) fn get(conn:&Connection,id:&str)->Result<Value>{
 }
 
 fn list(conn:&Connection,p:&Value)->Result<Value>{
-    let columns=COLUMNS.replace("xml_content","NULL").replace("svg_preview",
+    let columns=COLUMNS.replace("xml_content","NULL").replace("code_source","NULL").replace("svg_preview",
         "CASE WHEN EXISTS(SELECT 1 FROM drawio_node_bindings b JOIN notes n ON n.id=b.note_id
         WHERE b.diagram_id=drawio_diagrams.id AND (n.is_locked=1 OR n.is_deleted=1)) THEN NULL ELSE svg_preview END");
     let mut statement=conn.prepare_cached(&format!("SELECT {columns} FROM drawio_diagrams
@@ -61,7 +112,7 @@ fn list(conn:&Connection,p:&Value)->Result<Value>{
     let mut rows=statement.query_map(params![p.get("folderId").is_some(),util::optional_str(p,"folderId"),
         p.get("padFolderId").is_some(),util::optional_str(p,"padFolderId")],row)?
         .collect::<std::result::Result<Vec<_>,_>>()?;
-    for value in &mut rows{if let Some(object)=value.as_object_mut(){object.remove("xmlContent");}}
+    for value in &mut rows{if let Some(object)=value.as_object_mut(){object.remove("xmlContent");object.remove("codeSource");}}
     Ok(json!(rows))
 }
 
@@ -95,7 +146,8 @@ pub(super) fn save_for(conn:&Connection,p:&Value,creating:bool,client:Client)->R
     let now=util::now();
     let mut value=if creating{
         let order=conn.query_row("SELECT coalesce(max(sort_order),-1)+1 FROM drawio_diagrams",[],|r|r.get::<_,i64>(0))?;
-        json!({"id":id,"folderId":null,"padFolderId":null,"title":"Untitled Diagram","xmlContent":BLANK_XML,
+        json!({"id":id,"folderId":null,"padFolderId":null,"parentDiagramId":null,"padKind":"drawio","diagramType":null,"codeSource":null,
+            "title":"Untitled Diagram","xmlContent":BLANK_XML,
             "svgPreview":null,"icon":"square.on.circle","accentHex":"#F08705","isPinned":false,
             "autoBindNewNodes":false,"syncEdgesToNoteLinks":true,"nodeCount":0,"edgeCount":0,"pageCount":1,
             "sortOrder":order,"createdAt":now,"updatedAt":now})
@@ -113,48 +165,77 @@ pub(super) fn save_for(conn:&Connection,p:&Value,creating:bool,client:Client)->R
         .is_some_and(|xml| Some(xml) != value["xmlContent"].as_str());
     let previous_edges=if !studio||creating||value["syncEdgesToNoteLinks"].as_bool()!=Some(true){json!([])}
         else{value["directedEdges"].clone()};
-    for key in ["folderId","padFolderId","title","xmlContent","svgPreview","icon","accentHex","isPinned",
+    let previous_pad_folder = value["padFolderId"].as_str().map(str::to_owned);
+    for key in ["folderId","padFolderId","parentDiagramId","padKind","diagramType","codeSource","title","xmlContent","svgPreview","icon","accentHex","isPinned",
         "autoBindNewNodes","syncEdgesToNoteLinks","sortOrder"]{
         if let Some(field)=p.get(key){value[key]=field.clone();}
     }
-    if let Some(xml)=util::optional_str(p,"xml"){value["xmlContent"]=json!(xml);}
-    let(xml,changed)=super::privacy::protect_canvas(conn,util::required_str(&value,"xmlContent")?)?;
-    let mut inspection=super::canvas_bindings::inspect(&xml)?;
-    let reindex = studio || cli_options(conn, &mut value, p, creating)? || xml_changed;
-    // The bridge omits older direct mxCell bindings. Only reuse its display
-    // captions for matching bindings, never its partial list of notes or edges.
-    if studio {
-        if let Some(captions)=p.get("bindings"){
-            super::canvas_bindings::apply_captions(&mut inspection["bindings"],captions)?;
-        }
+    if p.get("parentDiagramId").is_none()
+        && p.get("padFolderId").is_some()
+        && p["padFolderId"].as_str() != previous_pad_folder.as_deref()
+    {
+        value["parentDiagramId"] = Value::Null;
     }
+    if let Some(parent_id) = value["parentDiagramId"].as_str().map(str::to_owned) {
+        let inherited = validate_parent_diagram(conn, &id, Some(&parent_id))?;
+        value["padFolderId"] = json!(inherited);
+    }
+    let pad_kind = match value["padKind"].as_str() {
+        None | Some("drawio") => "drawio",
+        Some("code") => "code",
+        Some(other) => return Err(Error::Message(format!("Invalid padKind: {other}"))),
+    };
+    value["padKind"] = json!(pad_kind);
+    if let Some(xml)=util::optional_str(p,"xml"){value["xmlContent"]=json!(xml);}
+    let skip_xml_pipeline = pad_kind == "code" && !xml_changed;
+    let (mut inspection, reindex) = if skip_xml_pipeline {
+        (json!({"bindings": [], "directedEdges": [], "nodeCount": 0, "edgeCount": 0, "pageCount": 1}), false)
+    } else {
+        let(xml,changed)=super::privacy::protect_canvas(conn,util::required_str(&value,"xmlContent")?)?;
+        let mut inspection=super::canvas_bindings::inspect(&xml)?;
+        let reindex = studio || cli_options(conn, &mut value, p, creating)? || xml_changed;
+        // The bridge omits older direct mxCell bindings. Only reuse its display
+        // captions for matching bindings, never its partial list of notes or edges.
+        if studio {
+            if let Some(captions)=p.get("bindings"){
+                super::canvas_bindings::apply_captions(&mut inspection["bindings"],captions)?;
+            }
+        }
+        let bindings=&inspection["bindings"];
+        if changed||super::canvas_bindings::has_private(conn,bindings)?||
+            super::canvas_bindings::has_private(conn,&p["bindings"])?{value["svgPreview"]=Value::Null;}
+        value["xmlContent"]=json!(xml);
+        if reindex {
+            for key in ["nodeCount","edgeCount","pageCount"]{
+                let minimum=if key=="pageCount"{1}else{0};
+                value[key]=json!(p[key].as_i64().unwrap_or_else(||inspection[key].as_i64().unwrap_or(minimum)).max(minimum));
+            }
+        }
+        (inspection, reindex)
+    };
     let bindings=&inspection["bindings"];
     let edges=&inspection["directedEdges"];
-    if changed||super::canvas_bindings::has_private(conn,bindings)?||
-        super::canvas_bindings::has_private(conn,&p["bindings"])?{value["svgPreview"]=Value::Null;}
-    value["xmlContent"]=json!(xml);
-    if reindex {
-        for key in ["nodeCount","edgeCount","pageCount"]{
-            let minimum=if key=="pageCount"{1}else{0};
-            value[key]=json!(p[key].as_i64().unwrap_or_else(||inspection[key].as_i64().unwrap_or(minimum)).max(minimum));
-        }
-    }
     let sql=if creating{"INSERT INTO drawio_diagrams(id,folder_id,title,xml_content,svg_preview,icon,accent_hex,is_pinned,
-        auto_bind_new_nodes,sync_edges_to_links,node_count,edge_count,page_count,sort_order,created_at,updated_at,pad_folder_id)
-        VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)"}
+        auto_bind_new_nodes,sync_edges_to_links,node_count,edge_count,page_count,sort_order,created_at,updated_at,pad_folder_id,parent_diagram_id,pad_kind,diagram_type,code_source)
+        VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21)"}
         else{"UPDATE drawio_diagrams SET folder_id=?2,title=?3,xml_content=?4,svg_preview=?5,icon=?6,accent_hex=?7,
         is_pinned=?8,auto_bind_new_nodes=?9,sync_edges_to_links=?10,node_count=?11,edge_count=?12,page_count=?13,
-        sort_order=?14,created_at=?15,updated_at=?16,pad_folder_id=?17 WHERE id=?1"};
+        sort_order=?14,created_at=?15,updated_at=?16,pad_folder_id=?17,parent_diagram_id=?18,pad_kind=?19,diagram_type=?20,code_source=?21 WHERE id=?1"};
     conn.execute(sql,params![id,value["folderId"].as_str(),value["title"].as_str().unwrap_or("Untitled Diagram"),
         value["xmlContent"].as_str(),value["svgPreview"].as_str(),value["icon"].as_str().unwrap_or("square.on.circle"),
         value["accentHex"].as_str().unwrap_or("#F08705"),value["isPinned"].as_bool().unwrap_or(false),
         value["autoBindNewNodes"].as_bool().unwrap_or(false),value["syncEdgesToNoteLinks"].as_bool().unwrap_or(true),
         value["nodeCount"].as_i64(),value["edgeCount"].as_i64(),value["pageCount"].as_i64(),
-        value["sortOrder"].as_i64().unwrap_or(0),value["createdAt"].as_f64(),updated_at,value["padFolderId"].as_str()])?;
+        value["sortOrder"].as_i64().unwrap_or(0),value["createdAt"].as_f64(),updated_at,value["padFolderId"].as_str(),
+        value["parentDiagramId"].as_str(),pad_kind,value["diagramType"].as_str(),value["codeSource"].as_str()])?;
+    if !creating && (p.get("padFolderId").is_some() || p.get("parentDiagramId").is_some()) {
+        propagate_pad_folder(conn, &id, value["padFolderId"].as_str())?;
+    }
     if reindex { super::canvas_bindings::replace(conn,&id,bindings)?; }
-    if studio && value["syncEdgesToNoteLinks"].as_bool()==Some(true){
+    if !skip_xml_pipeline && studio && value["syncEdgesToNoteLinks"].as_bool()==Some(true){
         super::canvas_bindings::synchronize_edges(conn,&id,&previous_edges,edges)?;
     }
+    let _ = &mut inspection;
     get(conn,&id)
 }
 
@@ -194,39 +275,40 @@ pub(super) fn backlinks(conn:&Connection,p:&Value)->Result<Value>{
 
 fn reorder(conn:&Connection,p:&Value)->Result<Value>{
     let ids=p["orderedIds"].as_array().ok_or_else(||Error::Message("orderedIds must be an array".into()))?;
-    let existing=list(conn,&json!({}))?;
-    let rows=existing.as_array().ok_or_else(||Error::Message("Diagram list must be an array".into()))?;
-    let by_id=rows.iter().map(|row|Ok((util::required_str(row,"id")?,row)))
-        .collect::<Result<std::collections::HashMap<_,_>>>()?;
-    let mut ordered=Vec::new();
+    let mut statement=conn.prepare_cached("SELECT id,sort_order,updated_at FROM drawio_diagrams ORDER BY is_pinned DESC,sort_order ASC,updated_at DESC")?;
+    let rows:Vec<(String,i64,f64)>=statement.query_map([],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?
+        .collect::<std::result::Result<Vec<_>,_>>()?;
+    drop(statement);
+    let by_id:std::collections::HashMap<&str,(i64,f64)>=rows.iter().map(|(id,ord,upd)|(id.as_str(),(*ord,*upd))).collect();
+    let mut ordered:Vec<&str>=Vec::with_capacity(rows.len());
     for value in ids{
         let id=value.as_str().ok_or_else(||Error::Message("orderedIds must contain diagram ID strings".into()))?;
         if !by_id.contains_key(id){return Err(util::not_found("Diagram",id));}
         if !ordered.contains(&id){ordered.push(id);}
     }
-    for row in rows{
-        let id=util::required_str(row,"id")?;
-        if !ordered.contains(&id){ordered.push(id);}
+    for(id,_,_)in &rows{
+        if !ordered.contains(&id.as_str()){ordered.push(id.as_str());}
     }
     if p.get("expectedUpdatedAt").is_some(){
         if ordered.len()!=1{return Err(Error::Message("A multi-diagram reorder uses expectedUpdatedAts keyed by diagram ID".into()));}
         let id=ordered[0];
-        let actual=by_id[id]["updatedAt"].as_f64().ok_or_else(||Error::Message("Diagram updatedAt is invalid".into()))?;
-        util::check_expected(p,"canvas",id,actual)?;
+        util::check_expected(p,"canvas",id,by_id[id].1)?;
     }
     if let Some(tokens)=p.get("expectedUpdatedAts"){
         let tokens=tokens.as_object().ok_or_else(||Error::Message("expectedUpdatedAts must be an object".into()))?;
         for(id,token)in tokens{
-            let row=by_id.get(id.as_str()).ok_or_else(||util::not_found("Reordered diagram",id))?;
-            let actual=row["updatedAt"].as_f64().ok_or_else(||Error::Message("Diagram updatedAt is invalid".into()))?;
-            util::check_expected(&json!({"expectedUpdatedAt":token}),"canvas",id,actual)?;
+            let Some((_,actual))=by_id.get(id.as_str()) else {return Err(util::not_found("Reordered diagram",id));};
+            util::check_expected(&json!({"expectedUpdatedAt":token}),"canvas",id,*actual)?;
         }
     }
     for(index,id)in ordered.iter().enumerate(){
-        let previous=by_id[*id]["updatedAt"].as_f64().ok_or_else(||Error::Message("Diagram updatedAt is invalid".into()))?;
-        let updated_at=util::next_timestamp(previous)?;
-        conn.execute("UPDATE drawio_diagrams SET sort_order=?1,updated_at=?2 WHERE id=?3",
-            params![util::checked_count(index)?,updated_at,id])?;
+        let target_order=util::checked_count(index)?;
+        let(prev_order,prev_updated)=by_id[*id];
+        if prev_order!=target_order{
+            let updated_at=util::next_timestamp(prev_updated)?;
+            conn.execute("UPDATE drawio_diagrams SET sort_order=?1,updated_at=?2 WHERE id=?3",
+                params![target_order,updated_at,id])?;
+        }
     }
     list(conn,&json!({}))
 }

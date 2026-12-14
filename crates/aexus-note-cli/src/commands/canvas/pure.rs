@@ -31,7 +31,7 @@ pub fn run(verb: &str, rest: &[String], session: &mut Session) -> Result<Output>
             let source = input::read_text(options.required(0, "DSL path or '-'")?)?;
             let document = codec::parse(&source, session)?;
             let text = codec::format(&document, session)?;
-            input::write_text(options.value("out"), &text)?;
+            input::write_text(options.value("out"), &text, Some(session.db_path()))?;
             Ok(Output::raw(json!({ "dsl": text }), text))
         }
         "diff" => {
@@ -46,7 +46,7 @@ pub fn run(verb: &str, rest: &[String], session: &mut Session) -> Result<Output>
             let document = codec::resolve(options.required(0, "canvas ID or path")?, session)?;
             let result = session.request("canvas.dsl.svg", json!({ "document": document, "isDark": options.has("dark") }))?;
             let text = super::super::content_string(&result)?;
-            input::write_text(options.value("out"), &text)?;
+            input::write_text(options.value("out"), &text, Some(session.db_path()))?;
             Ok(Output::raw(json!({ "title": document["title"], "kind": document["kind"], "svg": text }), text))
         }
         "compile" => {
@@ -61,7 +61,7 @@ pub fn run(verb: &str, rest: &[String], session: &mut Session) -> Result<Output>
                 "drawio" | "xml" | "svg" | "dsl" => codec::export(&document, &target, None, session)?,
                 _ => return Err(CliError::usage(format!("Unsupported compile target '{target}'. Expected: drawio, mindmap, svg, dsl."))),
             };
-            input::write_text(options.value("out"), &text)?;
+            input::write_text(options.value("out"), &text, Some(session.db_path()))?;
             Ok(Output::raw(json!({ "to": target, "output": text }), text))
         }
         _ => Err(CliError::usage(format!("Unknown canvas DSL action '{verb}'."))),
@@ -116,9 +116,9 @@ fn template(rest: &[String], force_list: bool, session: &mut Session) -> Result<
     let mut document = apply_template(name, &options, session)?;
     if let Some(title) = options.value("title").filter(|title| !title.is_empty()) { document["title"] = json!(title); }
     let text = codec::format(&document, session)?;
-    input::write_text(options.value("out"), &text)?;
+    input::write_text(options.value("out"), &text, Some(session.db_path()))?;
     if options.has("create") {
-        Ok(presentation::saved(persist::save_new(&document, None, false, None, session)?, "Created "))
+        Ok(presentation::saved(persist::save_new(&document, None, false, None, None, session)?, "Created "))
     } else {
         Ok(Output::raw(json!({ "template": name, "dsl": text, "document": document }), text))
     }

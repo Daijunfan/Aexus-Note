@@ -1,9 +1,14 @@
+import { countSheetTopics } from './mindmapTypes';
 import type { MapDocument, MapSummary } from './types';
 
 const listeners = new Set<(summary: MapSummary, previousVersion: number) => void>();
 export function publishMapSummary(map: MapDocument, previousVersion: number): void {
-  const summary: MapSummary = { id: map.id, title: map.title, folderId: map.folderId, sortOrder: map.sortOrder,
-    createdAt: map.createdAt, updatedAt: map.updatedAt, nodeCount: map.nodes.length, edgeCount: map.edges.length };
+  const nodeCount = map.mapKind === 'mindmap' ? countSheetTopics(map.mindmap).topics : map.nodes.length;
+  const summary: MapSummary = {
+    id: map.id, title: map.title, folderId: map.folderId, parentMapId: map.parentMapId ?? null,
+    mapKind: map.mapKind ?? 'topology', sortOrder: map.sortOrder,
+    createdAt: map.createdAt, updatedAt: map.updatedAt, nodeCount, edgeCount: map.edges.length,
+  };
   listeners.forEach(listener => listener(summary, previousVersion));
 }
 export function subscribeMapSummaries(listener: (summary: MapSummary, previousVersion: number) => void): () => void {

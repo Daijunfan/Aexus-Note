@@ -13,18 +13,27 @@ pub(super) fn populate(conn: &Connection, visibility: &Visibility) -> Result<()>
 }
 
 fn canvases(conn: &Connection, visibility: &Visibility) -> Result<()> {
-    let mut statement = conn.prepare("SELECT id,folder_id,pad_folder_id,title,xml_content,icon,accent_hex,is_pinned,node_count,edge_count,page_count,sort_order,created_at,updated_at FROM drawio_diagrams ORDER BY is_pinned DESC,sort_order,updated_at DESC")?;
+    let mut statement = conn.prepare("SELECT id,folder_id,pad_folder_id,title,xml_content,icon,accent_hex,is_pinned,node_count,edge_count,page_count,sort_order,created_at,updated_at,pad_kind,diagram_type,code_source FROM drawio_diagrams ORDER BY is_pinned DESC,sort_order,updated_at DESC")?;
     let rows = statement.query_map([],|row| Ok((
         json!({"id":row.get::<_,String>(0)?,"folderId":row.get::<_,Option<String>>(1)?,"padFolderId":row.get::<_,Option<String>>(2)?,
             "title":row.get::<_,String>(3)?,"icon":row.get::<_,String>(5)?,"accentHex":row.get::<_,String>(6)?,
             "isPinned":row.get::<_,bool>(7)?,"nodeCount":row.get::<_,i64>(8)?,"edgeCount":row.get::<_,i64>(9)?,
             "pageCount":row.get::<_,i64>(10)?,"sortOrder":row.get::<_,i64>(11)?,"createdAt":row.get::<_,f64>(12)?,"updatedAt":row.get::<_,f64>(13)?,
+            "padKind":row.get::<_,String>(14)?,"diagramType":row.get::<_,Option<String>>(15)?,
             "hasSketches":true}),
-        row.get::<_,String>(4)?
+        row.get::<_,String>(4)?,
+        row.get::<_,Option<String>>(16)?
     )))?;
     for row in rows {
-        let (mut metadata,xml) = row?;
+        let (mut metadata,xml,code_source) = row?;
         let id = required_str(&metadata,"id")?.to_owned();
+        if metadata["padKind"].as_str() == Some("code") {
+            let mut body = Vec::new();
+            if let Some(dt) = metadata["diagramType"].as_str() { body.push(dt.to_owned()); }
+            if let Some(code) = code_source { body.push(code); }
+            add(conn,"canvas",metadata,body.join("\n"))?;
+            continue;
+        }
         let (mut body,detached_ids) = detached(conn,"drawio_detached_notes","diagram_id",&id)?;
         let bindings = {
             let mut statement = conn.prepare("SELECT page_id,cell_id,note_id FROM drawio_node_bindings WHERE diagram_id=?")?;
@@ -92,20 +101,41 @@ fn mindmaps(conn: &Connection, visibility: &Visibility) -> Result<()> {
 }
 
 fn topology(conn: &Connection, visibility: &Visibility) -> Result<()> {
-    let mut statement = conn.prepare("SELECT id,title,folder_id,nodes_json,edges_json,sort_order,created_at,updated_at FROM topology_maps ORDER BY id")?;
+    let mut statement = conn.prepare("SELECT id,title,folder_id,nodes_json,edges_json,sort_order,created_at,updated_at,map_kind,mindmap_json FROM topology_maps ORDER BY id")?;
     let rows = statement.query_map([],|row| Ok((
         json!({"id":row.get::<_,String>(0)?,"title":row.get::<_,String>(1)?,"folderId":row.get::<_,Option<String>>(2)?,
-            "sortOrder":row.get::<_,i64>(5)?,"createdAt":row.get::<_,f64>(6)?,"updatedAt":row.get::<_,f64>(7)?,"hasSketches":true}),
-        row.get::<_,String>(3)?,row.get::<_,String>(4)?
+            "sortOrder":row.get::<_,i64>(5)?,"createdAt":row.get::<_,f64>(6)?,"updatedAt":row.get::<_,f64>(7)?,
+            "mapKind":row.get::<_,Option<String>>(8)?.unwrap_or_else(||"topology".into()),"hasSketches":true}),
+        row.get::<_,String>(3)?,row.get::<_,String>(4)?,row.get::<_,Option<String>>(9)?
     )))?;
     for row in rows {
-        let (mut metadata,nodes,edges) = row?;
+        let (mut metadata,nodes,edges,mindmap_raw) = row?;
         let id = required_str(&metadata,"id")?.to_owned();
         let nodes: Value = serde_json::from_str(&nodes)?;
         let edges: Value = serde_json::from_str(&edges)?;
         let (mut body,detached_ids) = detached(conn,"topology_detached_notes","map_id",&id)?;
         let visible = node_text(&nodes,visibility,&detached_ids,&mut body);
         edge_text(&edges,&visible,&mut body);
+        if let Some(mraw) = mindmap_raw {
+            if let Ok(sheet) = serde_json::from_str::<Value>(&mraw) {
+                fn collect_topics(topic: &Value, visibility: &Visibility, out: &mut Vec<String>) {
+                    let is_private_linked = topic.get("extras").and_then(|e| e.get("noteBinding"))
+                        .filter(|b| b["kind"].as_str() == Some("linkedNote"))
+                        .and_then(|b| b["noteId"].as_str())
+                        .is_some_and(|nid| !visibility.linked_note(Some(nid)));
+                    if !is_private_linked {
+                        if let Some(t) = topic["title"].as_str().filter(|s| !s.trim().is_empty()) { out.push(t.to_owned()); }
+                        if let Some(n) = topic["notes"].as_str().filter(|s| !s.trim().is_empty()) { out.push(n.to_owned()); }
+                        if let Some(c) = topic["callout"].as_str().filter(|s| !s.trim().is_empty()) { out.push(c.to_owned()); }
+                    }
+                    for child in topic["children"].as_array().into_iter().flatten() {
+                        collect_topics(child, visibility, out);
+                    }
+                }
+                if let Some(root) = sheet.get("root") { collect_topics(root, visibility, &mut body); }
+                for item in sheet["floating"].as_array().into_iter().flatten() { collect_topics(item, visibility, &mut body); }
+            }
+        }
         metadata["nodeCount"]=json!(nodes.as_array().map(Vec::len).unwrap_or(0));
         metadata["edgeCount"]=json!(edges.as_array().map(Vec::len).unwrap_or(0));
         metadata["hasLinks"]=json!(edges.as_array().is_some_and(|edges| !edges.is_empty()));

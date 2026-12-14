@@ -51,6 +51,35 @@ pub(super) fn copy(conn:&Connection,p:&Value,draft:bool)->Result<Value>{
                 .ok_or_else(||Error::Message("Map edge references a missing node".into()))?);
         }
     }
+    if value["mindmap"].is_object() {
+        value["mindmap"]["id"] = json!(util::new_id());
+        fn rewrite_topic(topic: &mut Value, detached_ids: &mut HashMap<String, String>) {
+            if let Some(binding) = topic
+                .get_mut("extras")
+                .and_then(|e| e.get_mut("noteBinding"))
+            {
+                if binding["kind"].as_str() == Some("detachedMapNote") {
+                    if let Some(old) = binding["mapNoteId"].as_str().map(str::to_ascii_uppercase) {
+                        let new_note_id = detached_ids.entry(old).or_insert_with(util::new_id);
+                        binding["mapNoteId"] = json!(new_note_id);
+                    }
+                }
+            }
+            if let Some(children) = topic.get_mut("children").and_then(Value::as_array_mut) {
+                for child in children {
+                    rewrite_topic(child, detached_ids);
+                }
+            }
+        }
+        if let Some(root) = value["mindmap"].get_mut("root") {
+            rewrite_topic(root, &mut detached_ids);
+        }
+        if let Some(floating) = value["mindmap"].get_mut("floating").and_then(Value::as_array_mut) {
+            for item in floating {
+                rewrite_topic(item, &mut detached_ids);
+            }
+        }
+    }
     if let Some(object)=value.as_object_mut(){
         for key in ["sortOrder","createdAt","updatedAt","expectedUpdatedAt"]{object.remove(key);}
     }

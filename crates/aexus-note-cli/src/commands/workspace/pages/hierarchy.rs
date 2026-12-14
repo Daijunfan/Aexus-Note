@@ -7,8 +7,31 @@ use serde_json::{json,Value};
 use std::collections::{BTreeMap,BTreeSet};
 
 pub(super) fn run(verb:&str,rest:&[String],session:&mut Session)->Result<Output>{
+    if verb=="update"{
+        let mut first_pos:Option<&str>=None;
+        let mut i=0;
+        while i<rest.len(){
+            let tok=&rest[i];
+            if tok=="--"{first_pos=rest.get(i+1).map(String::as_str);break;}
+            if tok.starts_with("--"){i+=if tok.contains('='){1}else{2};continue;}
+            first_pos=Some(tok.as_str());
+            break;
+        }
+        if first_pos.is_some_and(|arg|arg.get(..6).is_some_and(|p|p.eq_ignore_ascii_case("notes:"))){
+            let options=Options::parse(rest,&["title","body","file","append"],&[],&[])?;
+            let reference=page_reference(options.required(0,"page reference")?)?;
+            let mut data=payload(&options,&[("title","title")]);
+            data["id"]=reference["id"].clone();
+            if let Some(path)=options.value("file"){data["markdown"]=json!(crate::input::read_text(path)?);}
+            else if let Some(body)=options.value("body"){data["markdown"]=json!(body);}
+            if let Some(append)=options.value("append"){data["appendMarkdown"]=json!(append);}
+            session.request("note.update",data)?;
+            return Ok(reference_output(reference));
+        }
+        return super::update(rest,session);
+    }
     let values:&[&str]=match verb{
-        "tree"|"list"=>&["folder"],"create"=>&["title","body","folder","parent"],
+        "tree"|"list"=>&["folder"],"create"=>&["title","body","folder","parent","studio","code","code-file"],
         "move"=>&["folder","parent","before","after"],_=>&[],
     };
     let options=Options::parse(rest,values,&[],if matches!(verb,"tree"|"list"){&["trash"]}else{&[]})?;
@@ -24,11 +47,26 @@ pub(super) fn run(verb:&str,rest:&[String],session:&mut Session)->Result<Output>
             let kind=options.required(0,"page kind")?.to_lowercase();
             if !matches!(kind.as_str(),"notes"|"notion"){return Err(CliError::usage("Choose 'notes' or 'notion'. Run 'aexus pages --help'."));}
             if options.value("folder").is_some()&&options.value("parent").is_some(){return Err(CliError::usage("Choose either --folder or --parent."));}
-            let mut data=payload(&options,&[("body","markdown")]);
+            let mut data=json!({});
+            if options.value("studio").is_none(){
+                data=payload(&options,&[("body","markdown")]);
+            }
             data["title"]=json!(options.value("title").unwrap_or(""));
             data["kind"]=json!(kind);
             if let Some(folder)=options.value("folder"){data["folderId"]=json!(validate_uuid(folder,"folder")?);}
             if let Some(parent)=options.value("parent"){data["parent"]=page_reference(parent)?;}
+            if let Some(studio)=options.value("studio"){
+                if kind!="notion"{return Err(CliError::usage("--studio is only valid for 'notion' pages."));}
+                let studio=studio.to_lowercase();
+                let lang=super::studio_language(&studio)?;
+                let code=if let Some(path)=options.value("code-file"){crate::input::read_text(path)?}
+                    else if let Some(inline)=options.value("code"){inline.to_owned()}
+                    else if let Some(body)=options.value("body"){body.to_owned()}
+                    else{String::new()};
+                data["icon"]=json!(format!("studio.{studio}"));
+                data["properties"]=json!({"aexusStudioKind":studio});
+                data["blocks"]=json!([super::studio_code_block(code, lang)]);
+            }
             let saved=session.request("tree.create",data)?;
             Ok(reference_output(json!({"kind":kind,"id":saved["id"]})))
         }

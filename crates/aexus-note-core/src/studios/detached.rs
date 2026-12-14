@@ -20,12 +20,37 @@ pub(super) fn get(conn:&Connection,topology:bool,id:&str)->Result<Value>{
         [id],|r|row(r,key)).optional()?.ok_or_else(||util::not_found("Detached note",id))
 }
 
+fn unlink_mindmap_topics(sheet:&mut Value,id:&str)->bool{
+    fn visit(topic:&mut Value,id:&str)->bool{
+        let mut changed=false;
+        let matches=topic.get("extras").and_then(|e|e.get("noteBinding"))
+            .and_then(|b|b.get("mapNoteId")).and_then(Value::as_str)
+            .is_some_and(|v|v.eq_ignore_ascii_case(id));
+        if matches{
+            if let Some(extras)=topic.get_mut("extras").and_then(Value::as_object_mut){
+                extras.insert("noteBinding".into(),json!({"kind":"none"}));
+                changed=true;
+            }
+        }
+        if let Some(children)=topic.get_mut("children").and_then(Value::as_array_mut){
+            for child in children{changed|=visit(child,id);}
+        }
+        changed
+    }
+    let mut changed=false;
+    if let Some(root)=sheet.get_mut("root"){changed|=visit(root,id);}
+    if let Some(floating)=sheet.get_mut("floating").and_then(Value::as_array_mut){
+        for item in floating{changed|=visit(item,id);}
+    }
+    changed
+}
+
 fn unlink_topology(conn:&Connection,id:&str)->Result<()>{
-    let mut statement=conn.prepare("SELECT id,nodes_json,updated_at FROM topology_maps WHERE instr(upper(nodes_json),upper(?1))>0")?;
-    let rows=statement.query_map([id],|row|Ok((row.get::<_,String>(0)?,super::parse_json(row,1)?,row.get::<_,f64>(2)?)))?
+    let mut statement=conn.prepare("SELECT id,nodes_json,mindmap_json,updated_at FROM topology_maps WHERE instr(upper(nodes_json),upper(?1))>0 OR instr(upper(coalesce(mindmap_json,'')),upper(?1))>0")?;
+    let rows=statement.query_map([id],|row|Ok((row.get::<_,String>(0)?,super::parse_json(row,1)?,row.get::<_,Option<String>>(2)?,row.get::<_,f64>(3)?)))?
         .collect::<std::result::Result<Vec<_>,_>>()?;
     drop(statement);
-    for(map_id,mut nodes,updated)in rows{
+    for(map_id,mut nodes,mindmap_raw,updated)in rows{
         let mut changed=false;
         for node in nodes.as_array_mut().into_iter().flatten(){
             if node["noteBinding"]["mapNoteId"].as_str().is_some_and(|value|value.eq_ignore_ascii_case(id)){
@@ -33,9 +58,18 @@ fn unlink_topology(conn:&Connection,id:&str)->Result<()>{
                 changed=true;
             }
         }
+        let mut next_mindmap=mindmap_raw;
+        if let Some(raw)=next_mindmap.as_ref(){
+            if let Ok(mut sheet)=serde_json::from_str::<Value>(raw){
+                if unlink_mindmap_topics(&mut sheet,id){
+                    next_mindmap=Some(serde_json::to_string(&sheet)?);
+                    changed=true;
+                }
+            }
+        }
         if changed{
-            conn.execute("UPDATE topology_maps SET nodes_json=?1,updated_at=?2 WHERE id=?3",
-                params![serde_json::to_string(&nodes)?,util::next_timestamp(updated)?,map_id])?;
+            conn.execute("UPDATE topology_maps SET nodes_json=?1,mindmap_json=?2,updated_at=?3 WHERE id=?4",
+                params![serde_json::to_string(&nodes)?,next_mindmap,util::next_timestamp(updated)?,map_id])?;
         }
     }
     Ok(())
@@ -138,18 +172,29 @@ pub(super) fn execute(conn:&Connection,topology:bool,action:&str,p:&Value)->Resu
 }
 
 fn referenced(conn:&Connection,topology:bool,id:&str)->Result<bool>{
-    let sql=if topology{"SELECT nodes_json FROM topology_maps"}else{"SELECT xml_content FROM drawio_diagrams"};
-    let mut statement=conn.prepare(sql)?;
+    if topology{
+        let mut statement=conn.prepare("SELECT nodes_json,mindmap_json FROM topology_maps WHERE instr(upper(nodes_json),upper(?1))>0 OR instr(upper(coalesce(mindmap_json,'')),upper(?1))>0")?;
+        let rows=statement.query_map([id],|row|Ok((row.get::<_,String>(0)?,row.get::<_,Option<String>>(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        for(raw,mindmap_raw)in rows{
+            let nodes:Value=serde_json::from_str(&raw)?;
+            if nodes.as_array().into_iter().flatten().any(|node|node["noteBinding"]["mapNoteId"].as_str().is_some_and(|value|value.eq_ignore_ascii_case(id))){
+                return Ok(true);
+            }
+            if let Some(mraw)=mindmap_raw{
+                if let Ok(sheet)=serde_json::from_str::<Value>(&mraw){
+                    if super::topology::mindmap_has_detached(&sheet,id){return Ok(true);}
+                }
+            }
+        }
+        return Ok(false);
+    }
+    let mut statement=conn.prepare("SELECT xml_content FROM drawio_diagrams")?;
     let rows=statement.query_map([],|row|row.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
     for raw in rows{
-        let found=if topology{
-            let nodes:Value=serde_json::from_str(&raw)?;
-            nodes.as_array().into_iter().flatten().any(|node|node["noteBinding"]["mapNoteId"].as_str().is_some_and(|value|value.eq_ignore_ascii_case(id)))
-        }else{
-            let inspected=super::canvas_bindings::inspect(&raw)?;
-            inspected["bindings"].as_array().into_iter().flatten().any(|binding|binding["noteId"].as_str().is_some_and(|value|value.eq_ignore_ascii_case(id)))
-        };
-        if found{return Ok(true);}
+        let inspected=super::canvas_bindings::inspect(&raw)?;
+        if inspected["bindings"].as_array().into_iter().flatten().any(|binding|binding["noteId"].as_str().is_some_and(|value|value.eq_ignore_ascii_case(id))){
+            return Ok(true);
+        }
     }
     Ok(false)
 }

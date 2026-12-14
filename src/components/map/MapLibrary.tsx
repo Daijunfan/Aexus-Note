@@ -1,72 +1,110 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowUpToLine, ChevronRight, Copy, Pencil, Plus, Trash2 } from 'lucide-react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import type { CSSProperties, DragEvent } from 'react';
+import { ArrowUpToLine, Copy, MoreHorizontal, Pencil, Plus, Search, Trash2, X } from 'lucide-react';
 import { isMac } from '../common/models';
-import { FolderBadgePlusSymbol, FolderSymbol } from '../sidebar/ui';
-import type { DragEvent as ReactDragEvent, ReactNode } from 'react';
+import {
+  anchorAt, DisclosureChevronSymbol, EllipsisSymbol, FolderBadgePlusSymbol, FolderSymbol,
+  SidebarMenu, SquareAndArrowDownSymbol,
+} from '../sidebar/ui';
+import type { MenuAnchor, SidebarMenuItem } from '../sidebar/ui';
+import {
+  buildLibraryTree, canDropLibraryRow, handleLibraryTreeKeyDown, useLibraryDrag, useRestoreDeleteFocus,
+} from '../sidebar/libraryTree';
+import type { LibraryTreeRow } from '../sidebar/libraryTree';
 import { afterWorkspaceInert, isTextEditingTarget, registerWorkspaceCommand, useWorkspaceStore } from '../../store';
 import { flushWorkspaceChanges } from '../../store/transitions';
 import { MapConfirmDialog } from './MapDialog';
-import { MapInlineField } from './MapObjects';
-import { TopologySymbol } from './MapSymbols';
-import { MapPopover } from './MapPopover';
+import { MindMapSymbol, TopologySymbol } from './MapSymbols';
 import { errorText, mapApi, requireEntityToken } from './mapApi';
 import { mergeMapSummaries, subscribeMapSummaries } from './metadata';
+import { createDefaultMindSheet } from './mindmapTypes';
 import { useMapLanguage } from './platform';
 import { useMapStoreGeneration, useMapStoreLease } from './storeLifetime';
-import type { MapFolder, MapSummary, MapWorkspaceProps, Point } from './types';
+import type { MapFolder, MapKind, MapSummary, MapWorkspaceProps } from './types';
 import './map.css';
 
-interface LibraryItem { draft?: string; kind: 'map' | 'folder'; id: string; name: string; parentId: string | null; expectedUpdatedAt: number }
-interface ItemMenu { point: Point; item: LibraryItem | null }
-const asMap = (map: MapSummary): LibraryItem => ({ kind: 'map', id: map.id, name: map.title, parentId: map.folderId, expectedUpdatedAt: map.updatedAt });
-const asFolder = (folder: MapFolder): LibraryItem => ({ kind: 'folder', id: folder.id, name: folder.name, parentId: folder.parentId, expectedUpdatedAt: folder.updatedAt });
-const dragType = 'application/x-aexus-map';
-const folderDragType = 'application/x-aexus-map-folder';
+interface Row extends LibraryTreeRow {
+  kind: 'folder' | 'map';
+  mapKind: MapKind;
+  name: string;
+  folderId: string | null;
+  parentMapId: string | null;
+  expectedUpdatedAt: number;
+}
+interface RenameDraft { row: Row; value: string }
+interface OpenMenu {
+  anchor: MenuAnchor;
+  row: Row | null;
+  mode: 'header' | 'row' | 'quickAdd' | 'nesting' | 'rootArea';
+}
+
+const folderKey = (id: string) => `folder:${id}`;
+const mapKey = (id: string) => `map:${id}`;
+
 export function MapLibrary(props: MapWorkspaceProps = {}) {
   const generation = useMapStoreGeneration();
   return <MapLibraryOwner key={generation} {...props} />;
 }
+
 function MapLibraryOwner({ selectedId, onSelect }: MapWorkspaceProps) {
   const store = useMapStoreLease();
+  const treeId = useId();
   const flush = useCallback(async () => { store.assert(); await flushWorkspaceChanges(); store.assert(); }, [store]);
   const sharedId = useWorkspaceStore(state => state.selectedId);
   const revision = useWorkspaceStore(state => state.revision);
   const selected = selectedId === undefined ? sharedId : selectedId;
   const t = useMapLanguage();
+  const isChinese = t('中文', 'EN') === '中文';
+
   const [maps, setMaps] = useState<MapSummary[]>([]);
   const [folders, setFolders] = useState<MapFolder[]>([]);
   const mapsRef = useRef<MapSummary[]>([]);
   const treeRef = useRef<HTMLDivElement>(null);
+  const searchInput = useRef<HTMLInputElement>(null);
+  const xmindFileInput = useRef<HTMLInputElement>(null);
   const pendingDeleteFocusId = useRef<string | null | undefined>(undefined);
   const ownedVersions = useRef(new Map<string, Map<number, number>>());
+
+  const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
+  const [focusedKey, setFocusedKey] = useState<string | null>(null);
+  const [menu, setMenu] = useState<OpenMenu | null>(null);
+  const [renaming, setRenaming] = useState<RenameDraft | null>(null);
+  const [deleting, setDeleting] = useState<Row | null>(null);
+  const [showSearch, setShowSearch] = useState(false);
+  const [query, setQuery] = useState('');
+  const [kindFilter, setKindFilter] = useState<'all' | MapKind>('all');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const closeMenu = useCallback(() => setMenu(null), []);
+  const focusRename = useCallback((field: HTMLInputElement | null) => {
+    if (field) afterWorkspaceInert(() => { if (field.isConnected) { field.focus(); field.select(); } });
+  }, []);
+
   const receiveMaps = useCallback((received: MapSummary[]) => {
     const merged = mergeMapSummaries(mapsRef.current, received);
     mapsRef.current = merged; setMaps(merged);
   }, []);
+
   const mutationToken = (id: string, initial: unknown): number => {
     let token = requireEntityToken(initial);
     const seen = new Set<number>(), versions = ownedVersions.current.get(id);
     while (versions?.has(token) && !seen.has(token)) { seen.add(token); token = versions.get(token) ?? token; }
     return token;
   };
-  const [expanded, setExpanded] = useState(new Set<string>());
-  const [focusedFolder, setFocusedFolder] = useState<string | null>(null);
-  const [dropTarget, setDropTarget] = useState<string | null>(null);
-  const [menu, setMenu] = useState<ItemMenu | null>(null);
-  const [renaming, setRenaming] = useState<LibraryItem | null>(null);
-  const [deleting, setDeleting] = useState<LibraryItem | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+
   const select = useCallback((id: string | null) => {
     store.assert();
     if (onSelect) onSelect(id); else useWorkspaceStore.getState().navigateTo('map', id);
-    setFocusedFolder(null);
-  }, [onSelect]);
+    if (id) setFocusedKey(mapKey(id));
+  }, [onSelect, store]);
+
   const reload = useCallback(async () => {
     store.assert();
     const [nextMaps, nextFolders] = await Promise.all([mapApi.list(), mapApi.folders()]);
     receiveMaps(nextMaps); setFolders(nextFolders);
-  }, []);
+  }, [receiveMaps, store]);
+
   const isMapActive = useWorkspaceStore(state => state.section === 'map');
   const dirtyRef = useRef(true);
   const lastRevisionRef = useRef<number | null>(null);
@@ -83,16 +121,28 @@ function MapLibraryOwner({ selectedId, onSelect }: MapWorkspaceProps) {
     }).catch((cause: unknown) => { if (active) setError(errorText(cause)); });
     return () => { active = false; };
   }, [revision, isMapActive, receiveMaps]);
+
+  // Auto-expand ancestor folders & parent maps when selected map changes
   useEffect(() => {
-    const folderById = new Map(folders.map(folder => [folder.id, folder]));
-    setFocusedFolder(current => current && folderById.has(current) ? current : null);
+    if (!selected) return;
+    const mapById = new Map(maps.map(m => [m.id, m]));
+    const folderById = new Map(folders.map(f => [f.id, f]));
+    const target = mapById.get(selected);
+    if (!target) return;
     const parents = new Set<string>();
-    let parentId = maps.find(map => map.id === selected)?.folderId;
-    while (parentId && !parents.has(parentId)) {
-      parents.add(parentId); parentId = folderById.get(parentId)?.parentId;
+    let pMap = target.parentMapId ?? null;
+    while (pMap && !parents.has(mapKey(pMap))) {
+      parents.add(mapKey(pMap));
+      pMap = mapById.get(pMap)?.parentMapId ?? null;
+    }
+    let pFolder = target.folderId ?? null;
+    while (pFolder && !parents.has(folderKey(pFolder))) {
+      parents.add(folderKey(pFolder));
+      pFolder = folderById.get(pFolder)?.parentId ?? null;
     }
     if (parents.size > 0) setExpanded(current => new Set([...current, ...parents]));
   }, [selected, maps, folders]);
+
   useEffect(() => subscribeMapSummaries((summary, previousVersion) => {
     if (!store.current()) return;
     const versions = ownedVersions.current.get(summary.id) ?? new Map<number, number>();
@@ -100,100 +150,227 @@ function MapLibraryOwner({ selectedId, onSelect }: MapWorkspaceProps) {
     const current = mapsRef.current;
     const next = current.some(map => map.id === summary.id) ? current.map(map => map.id === summary.id ? summary : map) : [...current, summary];
     mapsRef.current = next; setMaps(next);
-  }), []);
+  }), [store]);
+
+  const { rows, allRowsByKey, ancestorsOf } = useMemo(() => {
+    const needle = showSearch ? query.trim().toLocaleLowerCase() : '';
+    return buildLibraryTree<MapFolder, MapSummary & { parentItemId?: string | null }, Row>({
+      folders,
+      items: maps.map(m => ({ ...m, parentItemId: m.parentMapId ?? null })),
+      expanded,
+      folderKey,
+      itemKey: mapKey,
+      makeFolderRow: (folder, depth, parentKey, hasChildren) => ({
+        key: folderKey(folder.id), isFolder: true, kind: 'folder', mapKind: 'topology',
+        id: folder.id, name: folder.name, depth, parentKey,
+        folderId: folder.parentId ?? null, parentMapId: null, hasChildren, expectedUpdatedAt: folder.updatedAt,
+      }),
+      makeItemRow: (map, depth, parentKey, hasChildren) => ({
+        key: mapKey(map.id), isFolder: false, kind: 'map',
+        mapKind: map.mapKind === 'mindmap' ? 'mindmap' : 'topology',
+        id: map.id, name: map.title, depth, parentKey,
+        folderId: map.folderId ?? null, parentMapId: map.parentMapId ?? null, hasChildren, expectedUpdatedAt: map.updatedAt,
+      }),
+      filterActive: Boolean(needle || kindFilter !== 'all'),
+      matchesRow: row => row.kind === 'map'
+        ? (kindFilter === 'all' || row.mapKind === kindFilter) && (!needle || row.name.toLocaleLowerCase().includes(needle))
+        : Boolean(needle && kindFilter === 'all' && row.name.toLocaleLowerCase().includes(needle)),
+    });
+  }, [maps, folders, expanded, query, showSearch, kindFilter]);
+
+  const canDrop = useCallback((source: Row, target: Row | null): boolean => (
+    canDropLibraryRow(source, target, ancestorsOf)
+  ), [ancestorsOf]);
+
+  const { dragSource, dropTarget, setDropTarget, clearDrag, hoverDrop, leaveDrop } = useLibraryDrag(canDrop, expanded, setExpanded);
+
+  const expandBranch = (key: string) => {
+    const parents = ancestorsOf(key);
+    setExpanded(current => new Set([...current, ...parents, key]));
+  };
+  const toggle = (key: string) => setExpanded(current => {
+    const next = new Set(current);
+    if (next.has(key)) next.delete(key); else next.add(key);
+    return next;
+  });
+
   const perform = async (action: () => Promise<void>) => {
     setBusy(true); setError(null);
     try { await flush(); await action(); await reload(); useWorkspaceStore.getState().refresh(); }
     catch (cause) { if (store.current()) setError(errorText(cause)); }
     finally { if (store.current()) setBusy(false); }
   };
-  const create = (kind: LibraryItem['kind'], parentId: string | null) => {
+
+  const creationDestination = (row?: Row | null, inside = false): { folderId: string | null; parentMapId: string | null } => {
+    const target = row ?? (focusedKey ? allRowsByKey.get(focusedKey) : undefined) ?? (selected ? allRowsByKey.get(mapKey(selected)) : undefined);
+    if (!target) return { folderId: null, parentMapId: null };
+    if (target.kind === 'folder') return { folderId: target.id, parentMapId: null };
+    if (inside) return { folderId: target.folderId, parentMapId: target.id };
+    return { folderId: target.folderId, parentMapId: target.parentMapId };
+  };
+
+  const createFolder = (parentId: string | null = null) => {
     setMenu(null);
     void perform(async () => {
-      if (parentId) setExpanded(current => new Set([...current, parentId]));
-      if (kind === 'map') {
-        const created = await mapApi.create(t('未命名图谱', 'Untitled Map'), parentId);
-        select(created.id);
-        setRenaming(asMap({ ...created, nodeCount: created.nodes.length, edgeCount: created.edges.length }));
-      } else {
-        const created = await mapApi.createFolder(t('新建文件夹', 'New Folder'), parentId);
-        setFocusedFolder(created.id); setExpanded(current => new Set([...current, created.id]));
-        setRenaming(asFolder(created));
-      }
+      if (parentId) expandBranch(folderKey(parentId));
+      const created = await mapApi.createFolder(t('未命名文件夹', 'Untitled Folder'), parentId);
+      const key = folderKey(created.id);
+      setFocusedKey(key);
+      expandBranch(key);
+      setRenaming({
+        row: {
+          key, isFolder: true, kind: 'folder', mapKind: 'topology', id: created.id, name: created.name, depth: 0,
+          parentKey: parentId ? folderKey(parentId) : null, folderId: parentId, parentMapId: null,
+          hasChildren: false, expectedUpdatedAt: created.updatedAt,
+        },
+        value: created.name,
+      });
     });
   };
-  const saveName = (item: LibraryItem, name: string) => {
-    setRenaming(null);
-    if (!name || name === item.name) return;
+
+  const createMap = (mapKind: MapKind, dest = creationDestination()) => {
+    setMenu(null);
     void perform(async () => {
-      try {
-        if (item.kind === 'map') await mapApi.patch(item.id, { title: name }, mutationToken(item.id, item.expectedUpdatedAt));
-        else await mapApi.renameFolder(item.id, name, item.expectedUpdatedAt);
-      } catch (cause) {
-        // Keep the rejected text and the original version. Never rebase a rename silently.
-        if (store.current()) setRenaming({ ...item, draft: name });
-        throw cause;
+      if (dest.parentMapId) expandBranch(mapKey(dest.parentMapId));
+      else if (dest.folderId) expandBranch(folderKey(dest.folderId));
+      const title = mapKind === 'mindmap' ? t('未命名脑图', 'Untitled Mind Map') : t('未命名图谱', 'Untitled Map');
+      const mindmap = mapKind === 'mindmap' ? createDefaultMindSheet(title, isChinese) : null;
+      const created = await mapApi.create(title, dest.folderId, {
+        parentMapId: dest.parentMapId,
+        mapKind,
+        mindmap,
+      });
+      select(created.id);
+      setRenaming({
+        row: {
+          key: mapKey(created.id), isFolder: false, kind: 'map', mapKind: created.mapKind, id: created.id, name: created.title, depth: 0,
+          parentKey: dest.parentMapId ? mapKey(dest.parentMapId) : dest.folderId ? folderKey(dest.folderId) : null,
+          folderId: created.folderId, parentMapId: created.parentMapId, hasChildren: false, expectedUpdatedAt: created.updatedAt,
+        },
+        value: created.title,
+      });
+    });
+  };
+
+  const importXmindFile = async (file: File) => {
+    const dest = creationDestination();
+    await perform(async () => {
+      const buf = await file.arrayBuffer();
+      const bytes = new Uint8Array(buf);
+      let binary = '';
+      for (let i = 0; i < bytes.length; i += 0x8000) {
+        binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+      }
+      const base64 = btoa(binary);
+      const imported = await mapApi.mindImportXmind(base64);
+      const sheet = imported.workbook?.sheets?.[0];
+      if (!sheet) throw new Error(t('未在 .xmind 文件中找到有效画布。', 'No valid sheet found in .xmind file.'));
+      const baseName = file.name.replace(/\.xmind$/i, '').trim() || sheet.title || t('导入脑图', 'Imported Mind Map');
+      const created = await mapApi.create(baseName, dest.folderId, {
+        parentMapId: dest.parentMapId,
+        mapKind: 'mindmap',
+        mindmap: { ...sheet, title: baseName },
+      });
+      select(created.id);
+    });
+  };
+
+  const commitRename = () => {
+    if (!renaming) return;
+    const { row, value } = renaming;
+    const trimmed = value.trim();
+    setRenaming(null);
+    if (!trimmed || trimmed === row.name) return;
+    void perform(async () => {
+      if (row.kind === 'map') {
+        if (row.mapKind === 'mindmap') {
+          const full = await mapApi.get(row.id);
+          const nextSheet = full.mindmap && full.mindmap.root
+            ? {
+              ...full.mindmap,
+              title: trimmed,
+              root: full.mindmap.root.title === full.title || full.mindmap.root.title === 'Untitled Mind Map' || full.mindmap.root.title === '未命名脑图'
+                ? { ...full.mindmap.root, title: trimmed }
+                : full.mindmap.root,
+            }
+            : full.mindmap;
+          await mapApi.patch(row.id, { title: trimmed, ...(nextSheet ? { mindmap: nextSheet } : {}) }, mutationToken(row.id, full.updatedAt));
+        } else {
+          await mapApi.patch(row.id, { title: trimmed }, mutationToken(row.id, row.expectedUpdatedAt));
+        }
+      } else {
+        await mapApi.renameFolder(row.id, trimmed, row.expectedUpdatedAt);
       }
     });
   };
+
   const duplicate = async (id: string) => {
     const title = mapsRef.current.find(map => map.id === id)?.title;
     const created = await mapApi.duplicate(id, title ? title + t(' 副本', ' Copy') : undefined);
     select(created.id);
   };
-  const { foldersByParent, mapsByParent, flatItems } = useMemo(() => {
-    const sm = [...maps].sort((a, b) => a.sortOrder - b.sortOrder || b.updatedAt - a.updatedAt);
-    const sf = [...folders].sort((a, b) => a.sortOrder - b.sortOrder || a.name.localeCompare(b.name));
-    const fIds = new Set(folders.map(folder => folder.id));
-    const foldersMap = new Map<string | null, MapFolder[]>();
-    const mapsMap = new Map<string | null, MapSummary[]>();
-    for (const folder of sf) {
-      const parent = folder.parentId && fIds.has(folder.parentId) ? folder.parentId : null;
-      const bucket = foldersMap.get(parent);
-      if (bucket) bucket.push(folder); else foldersMap.set(parent, [folder]);
-    }
-    for (const map of sm) {
-      const parent = map.folderId && fIds.has(map.folderId) ? map.folderId : null;
-      const bucket = mapsMap.get(parent);
-      if (bucket) bucket.push(map); else mapsMap.set(parent, [map]);
-    }
-    const list: LibraryItem[] = [];
-    const visit = (parentId: string | null) => {
-      for (const folder of foldersMap.get(parentId) ?? []) {
-        list.push(asFolder(folder));
-        if (expanded.has(folder.id)) visit(folder.id);
+
+  const moveRow = (source: Row, target: Row | null, placement: 'before' | 'after' | 'inside' = 'inside') => {
+    if (!canDrop(source, target)) return;
+    void perform(async () => {
+      if (source.kind === 'folder') {
+        const nextParentId = target && target.kind === 'folder' ? target.id : null;
+        if (source.folderId === nextParentId) return;
+        await mapApi.moveFolder(source.id, nextParentId, source.expectedUpdatedAt);
+        if (nextParentId) expandBranch(folderKey(nextParentId));
+      } else if (target && placement !== 'inside' && target.kind === 'map') {
+        const sameParent = source.parentMapId === target.parentMapId && source.folderId === target.folderId;
+        if (!sameParent) {
+          await mapApi.patch(
+            source.id,
+            target.parentMapId
+              ? { parentMapId: target.parentMapId, folderId: target.folderId }
+              : { parentMapId: null, folderId: target.folderId },
+            mutationToken(source.id, source.expectedUpdatedAt),
+          );
+        }
+        const sortedMaps = [...mapsRef.current].sort((a, b) => (a.sortOrder - b.sortOrder) || (b.updatedAt - a.updatedAt));
+        const ids = sortedMaps.map(m => m.id).filter(id => id !== source.id);
+        const idx = ids.indexOf(target.id);
+        if (idx >= 0) {
+          ids.splice(placement === 'before' ? idx : idx + 1, 0, source.id);
+          await mapApi.reorder(ids);
+        }
+      } else {
+        const patch = !target
+          ? { folderId: null, parentMapId: null }
+          : target.kind === 'folder'
+            ? { folderId: target.id, parentMapId: null }
+            : { folderId: target.folderId, parentMapId: target.id };
+        await mapApi.patch(source.id, patch, mutationToken(source.id, source.expectedUpdatedAt));
+        if (target) expandBranch(target.key);
       }
-      for (const map of mapsMap.get(parentId) ?? []) list.push(asMap(map));
-    };
-    visit(null);
-    return { foldersByParent: foldersMap, mapsByParent: mapsMap, flatItems: list };
-  }, [maps, folders, expanded]);
-  const flatItemsRef = useRef<LibraryItem[]>(flatItems);
-  flatItemsRef.current = flatItems;
+    });
+  };
+
+  const rowsRef = useRef<Row[]>(rows);
+  rowsRef.current = rows;
   useEffect(() => registerWorkspaceCommand('file.delete', () => {
-    const focused = document.activeElement?.closest<HTMLElement>('[role="treeitem"][data-map-id]');
-    const id = focused?.dataset.mapId ?? focusedFolder ?? selected;
-    const kind = focused?.dataset.mapKind ?? (focusedFolder ? 'folder' : 'map');
-    const match = flatItemsRef.current.find(item => item.id === id && item.kind === kind);
+    const focused = document.activeElement?.closest<HTMLElement>('[role="treeitem"][data-map-key]');
+    const key = focused?.dataset.mapKey ?? focusedKey ?? (selected ? mapKey(selected) : null);
+    const match = rowsRef.current.find(item => item.key === key);
     if (!match) return false;
     setDeleting(match);
     return true;
   }, {
     priority: 90,
     when: () => useWorkspaceStore.getState().section === 'map' && useWorkspaceStore.getState().focusContext === 'tree' && !useWorkspaceStore.getState().isComposing && !isTextEditingTarget(document.activeElement),
-  }), [focusedFolder, selected]);
+  }), [focusedKey, selected]);
+
   const remove = async () => {
     if (!deleting) return;
     const target = deleting;
-    const before = flatItemsRef.current;
-    const idx = before.findIndex(item => item.id === target.id && item.kind === target.kind);
-    const nextSibling = before.slice(idx + 1).find(item => !(item.id === target.id && item.kind === target.kind))
-      ?? before.slice(0, Math.max(0, idx)).reverse().find(item => !(item.id === target.id && item.kind === target.kind))
-      ?? null;
+    const before = rowsRef.current;
+    const idx = before.findIndex(item => item.key === target.key);
+    const nextSibling = before.slice(idx + 1).find(item => item.key !== target.key)
+      ?? before.slice(0, Math.max(0, idx)).reverse().find(item => item.key !== target.key) ?? null;
     await perform(async () => {
       if (target.kind === 'map') {
-        const current = mapsRef.current.find(map => map.id === target.id);
-        if (!current) throw new Error(t('图谱已不存在，请刷新。', 'The map no longer exists. Reload the library.'));
         await mapApi.remove(target.id, mutationToken(target.id, target.expectedUpdatedAt));
         useWorkspaceStore.getState().forgetEntity(target.id, 'map');
         if (selected === target.id) {
@@ -201,170 +378,244 @@ function MapLibraryOwner({ selectedId, onSelect }: MapWorkspaceProps) {
           const mIdx = visibleMaps.findIndex(item => item.id === target.id);
           select(visibleMaps[mIdx + 1]?.id ?? visibleMaps[mIdx - 1]?.id ?? null);
         }
-        if (nextSibling?.kind === 'folder') setFocusedFolder(nextSibling.id);
+        setFocusedKey(nextSibling?.key ?? null);
       } else {
-        const current = folders.find(folder => folder.id === target.id);
-        if (!current) throw new Error(t('文件夹已不存在，请刷新。', 'The folder no longer exists. Reload the library.'));
         await mapApi.removeFolder(target.id, target.expectedUpdatedAt);
-        if (focusedFolder === target.id) {
-          if (nextSibling?.kind === 'folder') setFocusedFolder(nextSibling.id);
-          else { setFocusedFolder(null); if (nextSibling) select(nextSibling.id); }
-        }
+        setFocusedKey(nextSibling?.key ?? null);
+        if (nextSibling?.kind === 'map') select(nextSibling.id);
       }
       pendingDeleteFocusId.current = nextSibling?.id ?? null;
       setDeleting(null);
     });
   };
-  useEffect(() => {
-    if (deleting !== null || pendingDeleteFocusId.current === undefined) return;
-    const targetId = pendingDeleteFocusId.current;
-    pendingDeleteFocusId.current = undefined;
-    const applyFocus = () => afterWorkspaceInert(() => {
-      if (!treeRef.current || treeRef.current.closest('[hidden], [inert]') || useWorkspaceStore.getState().section !== 'map') return;
-      const el = targetId
-        ? treeRef.current?.querySelector<HTMLElement>(`[role="treeitem"][data-map-id="${CSS.escape(targetId)}"]`)
-        : treeRef.current?.querySelector<HTMLElement>('[role="treeitem"]');
-      (el ?? treeRef.current)?.focus({ preventScroll: true });
-      useWorkspaceStore.getState().setFocusContext('tree');
-    });
-    applyFocus();
-    const raf = requestAnimationFrame(applyFocus);
-    return () => cancelAnimationFrame(raf);
-  }, [deleting, maps, folders]);
-  const toggle = (id: string) => setExpanded(current => {
-    const next = new Set(current);
-    if (next.has(id)) next.delete(id); else next.add(id);
-    return next;
+
+  useRestoreDeleteFocus({
+    section: 'map',
+    deleting,
+    pendingTargetIdRef: pendingDeleteFocusId,
+    treeRef,
+    isAlive: () => true,
+    itemSelector: id => `[role="treeitem"][data-map-id="${CSS.escape(id)}"]`,
+    deps: [maps, folders],
   });
-  const move = (item: LibraryItem, folderId: string | null) => {
-    setDropTarget(null);
-    if (folderId === item.parentId || item.id === folderId) return;
-    void perform(async () => {
-      if (item.kind === 'folder') await mapApi.moveFolder(item.id, folderId, item.expectedUpdatedAt);
-      else await mapApi.patch(item.id, { folderId }, mutationToken(item.id, item.expectedUpdatedAt));
-      if (folderId) setExpanded(current => new Set([...current, folderId]));
-    });
+
+  const handleDrop = (event: DragEvent, row: Row | null) => {
+    event.preventDefault(); event.stopPropagation();
+    const source = dragSource.current;
+    const placement = dropTarget?.key === row?.key ? dropTarget?.placement : 'inside';
+    clearDrag();
+    if (!source || !canDrop(source, row)) return;
+    moveRow(source, row, placement);
   };
-  const dragOver = (event: ReactDragEvent, folderId: string | null) => {
-    const types = event.dataTransfer.types;
-    if (!types.includes(dragType) && !types.includes(folderDragType)) return;
-    event.preventDefault(); event.stopPropagation(); setDropTarget(folderId || 'root');
-  };
-  const drop = (event: ReactDragEvent, folderId: string | null) => {
-    event.preventDefault(); event.stopPropagation(); setDropTarget(null);
-    const mapId = event.dataTransfer.getData(dragType), draggedFolderId = event.dataTransfer.getData(folderDragType);
-    const map = maps.find(item => item.id === mapId), folder = folders.find(item => item.id === draggedFolderId);
-    if (map) move(asMap(map), folderId);
-    else if (folder) move(asFolder(folder), folderId);
-  };
-  const row = (item: LibraryItem, depth: number) => {
-    const isFolder = item.kind === 'folder', active = !isFolder && item.id === selected;
-    const selectedRow = isFolder ? item.id === focusedFolder : active && !focusedFolder;
-    const open = isFolder && expanded.has(item.id), target = isFolder ? item.id : item.parentId;
-    const edit = renaming?.id === item.id && renaming.kind === item.kind ? renaming : null;
-    const classes = ['map-library-row', selectedRow ? 'is-selected' : active ? 'is-active' : '',
-      isFolder && dropTarget === item.id ? 'is-drop' : ''].join(' ');
-    const choose = () => {
-      if (edit) return;
-      if (isFolder) { setFocusedFolder(item.id); toggle(item.id); }
-      else void flush().then(() => select(item.id)).catch((cause: unknown) => setError(errorText(cause)));
-    };
-    return <div key={item.id} role="treeitem" data-map-id={item.id} data-map-kind={item.kind} aria-level={depth + 1} aria-selected={selectedRow} aria-expanded={isFolder ? open : undefined}
-      tabIndex={edit ? -1 : 0} className={classes} aria-current={active ? 'page' : undefined} style={{ paddingLeft: 6 + depth * 14 }}
-      draggable={!edit} onDragStart={event => {
-        event.dataTransfer.setData(isFolder ? folderDragType : dragType, item.id);
-        event.dataTransfer.effectAllowed = 'move';
-      }}
-      onDragEnd={() => setDropTarget(null)} onDragOver={event => dragOver(event, target)} onDrop={event => drop(event, target)}
-      onClick={event => {
-        event.currentTarget.focus({ preventScroll: true });
-        useWorkspaceStore.getState().setFocusContext('tree');
-        choose();
-      }} onDoubleClick={() => { if (!edit) setRenaming(item); }}
-      onKeyDown={event => {
-        if (event.nativeEvent.isComposing || event.keyCode === 229 || edit) return;
-        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-          event.preventDefault();
-          const els = Array.from(treeRef.current?.querySelectorAll<HTMLElement>('[role="treeitem"]') ?? []);
-          const pos = els.indexOf(event.currentTarget);
-          els[Math.max(0, Math.min(els.length - 1, pos + (event.key === 'ArrowDown' ? 1 : -1)))]?.focus();
-          return;
+
+  const menuItems = (): SidebarMenuItem[] => {
+    if (!menu) return [];
+    if (menu.mode === 'rootArea') {
+      return [
+        { label: t('新建文件夹', 'New Folder'), icon: <FolderBadgePlusSymbol size={14} />, onSelect: () => createFolder(null) },
+        { label: t('新建图谱', 'New Map'), icon: <TopologySymbol size={14} />, onSelect: () => createMap('topology', { folderId: null, parentMapId: null }) },
+        { label: t('新建脑图', 'New Mind Map'), icon: <MindMapSymbol size={14} />, onSelect: () => createMap('mindmap', { folderId: null, parentMapId: null }) },
+      ];
+    }
+    if (menu.mode === 'header') {
+      const focusedRow = focusedKey ? allRowsByKey.get(focusedKey) : null;
+      const focusedFolderRow = focusedRow?.kind === 'folder' ? focusedRow : null;
+      const items: SidebarMenuItem[] = focusedFolderRow ? [
+        { label: t(`在“${focusedFolderRow.name}”中新建子文件夹`, `New Subfolder in “${focusedFolderRow.name}”`), icon: <FolderBadgePlusSymbol size={15} />, onSelect: () => createFolder(focusedFolderRow.id) },
+        { label: t('新建顶层文件夹', 'New Top-Level Folder'), icon: <FolderBadgePlusSymbol size={15} />, onSelect: () => createFolder(null) },
+      ] : [
+        { label: t('新建文件夹', 'New Folder'), icon: <FolderBadgePlusSymbol size={15} />, onSelect: () => createFolder(null) },
+      ];
+      items.push(
+        { type: 'separator' },
+        { type: 'label', label: t('视图筛选', 'Filter') },
+        { label: t('全部', 'All'), selected: kindFilter === 'all', onSelect: () => setKindFilter('all') },
+        { label: t('仅图谱', 'Maps Only'), icon: <TopologySymbol size={14} />, selected: kindFilter === 'topology', onSelect: () => setKindFilter('topology') },
+        { label: t('仅脑图', 'Mind Maps Only'), icon: <MindMapSymbol size={14} />, selected: kindFilter === 'mindmap', onSelect: () => setKindFilter('mindmap') },
+        { type: 'separator' },
+        { label: t('搜索图谱与脑图…', 'Filter Maps…'), icon: <Search size={14} />, onSelect: () => { setShowSearch(true); requestAnimationFrame(() => searchInput.current?.focus()); } },
+        { label: t('导入 .xmind 文件…', 'Import .xmind…'), icon: <SquareAndArrowDownSymbol size={14} />, onSelect: () => xmindFileInput.current?.click() },
+      );
+      return items;
+    }
+    const row = menu.row!;
+    if (menu.mode === 'nesting') {
+      const candidates = [...allRowsByKey.values()].filter(c => c.kind === 'map' && canDrop(row, c));
+      return [
+        { type: 'label', label: t('放入图谱 / 脑图', 'Nest inside Map') },
+        ...candidates.map(target => ({
+          label: target.name || t('未命名图谱', 'Untitled Map'),
+          icon: target.mapKind === 'mindmap' ? <MindMapSymbol size={14} /> : <TopologySymbol size={14} />,
+          onSelect: () => moveRow(row, target, 'inside'),
+        })),
+      ];
+    }
+    const childDest = row.kind === 'folder'
+      ? { folderId: row.id, parentMapId: null }
+      : { folderId: row.folderId, parentMapId: row.id };
+    const additions: SidebarMenuItem[] = [
+      { label: row.kind === 'folder' ? t('新建图谱', 'New Map') : t('新建子图谱', 'New Sub-Map'), icon: <TopologySymbol size={14} />, onSelect: () => { expandBranch(row.key); createMap('topology', childDest); } },
+      { label: row.kind === 'folder' ? t('新建脑图', 'New Mind Map') : t('新建子脑图', 'New Sub-Mind Map'), icon: <MindMapSymbol size={14} />, onSelect: () => { expandBranch(row.key); createMap('mindmap', childDest); } },
+    ];
+    if (menu.mode === 'quickAdd') {
+      return row.kind === 'folder'
+        ? [...additions, { type: 'separator' }, { label: t('新建子文件夹', 'New Subfolder'), icon: <FolderBadgePlusSymbol size={15} />, onSelect: () => createFolder(row.id) }]
+        : additions;
+    }
+    const items: SidebarMenuItem[] = [
+      { label: t('重命名', 'Rename'), icon: <Pencil size={15} />, onSelect: () => setRenaming({ row, value: row.name }) },
+    ];
+    if (row.kind === 'folder') {
+      if (row.parentKey !== null) {
+        items.push({ label: t('移至顶层', 'Move to Top Level'), icon: <ArrowUpToLine size={15} />, onSelect: () => moveRow(row, null, 'inside') });
+      }
+      items.push(
+        { type: 'separator' },
+        { label: t('新建子文件夹', 'New Subfolder'), icon: <FolderBadgePlusSymbol size={15} />, onSelect: () => createFolder(row.id) },
+        ...additions,
+      );
+    } else {
+      items.push(
+        { type: 'separator' },
+        ...additions,
+        { label: t('创建副本', 'Duplicate'), icon: <Copy size={15} />, onSelect: () => { void perform(() => duplicate(row.id)); } },
+        { type: 'separator' },
+        { type: 'label', label: t('移动到', 'Move to') },
+        { label: t('顶层', 'Top Level'), icon: <ArrowUpToLine size={15} />, onSelect: () => moveRow(row, null, 'inside') },
+      );
+      for (const folder of folders) {
+        const target = allRowsByKey.get(folderKey(folder.id));
+        if (target && canDrop(row, target)) {
+          items.push({ label: folder.name, icon: <FolderSymbol className="ax-sidebar-menu-folder" />, onSelect: () => moveRow(row, target, 'inside') });
         }
-        if (isFolder && (event.key === 'ArrowRight' || event.key === 'ArrowLeft')) {
-          event.preventDefault();
-          if ((event.key === 'ArrowRight') !== open) toggle(item.id);
-          return;
-        }
-        if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); choose(); }
-        if (event.key === 'F2') { event.preventDefault(); setRenaming(item); }
-        if (((isMac() ? event.metaKey : event.ctrlKey) && (event.key === 'Backspace' || event.key === 'Delete'))
-          || (!isMac() && event.key === 'Delete' && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey)) {
-          event.preventDefault(); event.stopPropagation(); setDeleting(item);
-        }
-      }}
-      onContextMenu={event => {
-        event.stopPropagation();
-        if (edit) return;
-        event.preventDefault(); setMenu({ point: { x: event.clientX, y: event.clientY }, item });
-      }}>
-      {isFolder ? <>
-        <button className="map-library-disclosure" aria-label={open ? t('折叠', 'Collapse') : t('展开', 'Expand')} aria-expanded={open}
-          onKeyDown={event => event.stopPropagation()} onClick={event => { event.stopPropagation(); toggle(item.id); }}>
-          <ChevronRight size={10} strokeWidth={2.5} />
-        </button>
-        <FolderSymbol className="map-library-folder-icon" filled={open} />
-      </> : <><span className="map-library-indent" /><TopologySymbol className="map-library-topo-icon" strokeWidth={active ? 2.1 : 1.75} /></>}
-      {edit ? <MapInlineField value={edit.draft ?? edit.name} label={isFolder ? t('文件夹名称', 'Folder Name') : t('图谱名称', 'Map Name')}
-        onCommit={name => saveName(edit, name)} onCancel={() => setRenaming(null)} /> : <span className="map-library-title">{item.name}</span>}
-    </div>;
+      }
+      if (maps.some(m => m.id !== row.id)) {
+        items.push({ label: t('放入图谱 / 脑图…', 'Nest inside Map…'), icon: <MindMapSymbol size={14} />, onSelect: () => setMenu({ anchor: menu.anchor, row, mode: 'nesting' }) });
+      }
+    }
+    items.push(
+      { type: 'separator' },
+      { label: row.kind === 'folder' ? t('删除文件夹', 'Delete Folder') : (row.mapKind === 'mindmap' ? t('删除脑图', 'Delete Mind Map') : t('删除图谱', 'Delete Map')), icon: <Trash2 size={15} />, destructive: true, onSelect: () => setDeleting(row) },
+    );
+    return items;
   };
-  const tree = (parentId: string | null, depth: number): ReactNode => <>
-    {(foldersByParent.get(parentId) ?? []).map(folder => <div className="map-library-branch" key={folder.id}>
-      {row(asFolder(folder), depth)}
-      {expanded.has(folder.id) && <div className="map-library-group" role="group">{tree(folder.id, depth + 1)}</div>}
-    </div>)}
-    {(mapsByParent.get(parentId) ?? []).map(map => row(asMap(map), depth))}
-  </>;
-  const target = menu?.item;
-  return <nav className="aexus-map-theme map-library" data-workspace-focus="tree" aria-label={t('图谱资料库', 'Map Library')}>
-    <header onDragOver={event => dragOver(event, null)} onDrop={event => drop(event, null)}>
-      <strong>{t('图谱', 'Maps')}</strong><span />
-      <button className="map-icon-button" disabled={busy} title={t('新建文件夹', 'New Folder')} aria-label={t('新建文件夹', 'New Folder')}
-        onClick={() => create('folder', focusedFolder)}><FolderBadgePlusSymbol className="map-hdr-folder-plus" /></button>
+
+  return <section className="ax-sidebar-panel ax-tree-sidebar aexus-map-theme" data-sidebar-section="map" data-workspace-focus="tree" aria-label={t('图谱与脑图', 'Maps & Mind')}>
+    <input ref={xmindFileInput} type="file" accept=".xmind" hidden onChange={event => {
+      const file = event.currentTarget.files?.[0];
+      event.currentTarget.value = '';
+      if (file) void importXmindFile(file);
+    }} />
+    <header className="ax-sidebar-header"
+      onDragOver={event => { if (dragSource.current) { event.preventDefault(); event.dataTransfer.dropEffect = 'move'; } }}
+      onDrop={event => handleDrop(event, null)}>
+      <h2>{t('图谱 / 脑图', 'Maps & Mind')}</h2>
+      <div className="ax-sidebar-header-actions">
+        <button type="button" className="ax-sidebar-icon-button" disabled={busy} title={t('新建文件夹', 'New Folder')} aria-label={t('新建文件夹', 'New Folder')}
+          onClick={() => createFolder(focusedKey?.startsWith('folder:') ? focusedKey.slice(7) : null)}><FolderBadgePlusSymbol className="ax-hdr-folder-plus" /></button>
+        <button type="button" className="ax-sidebar-icon-button" disabled={busy} title={t('导入 .xmind 文件', 'Import .xmind')} aria-label={t('导入 .xmind 文件', 'Import .xmind')}
+          onClick={() => xmindFileInput.current?.click()}><SquareAndArrowDownSymbol className="ax-hdr-home" /></button>
+        <button type="button" className="ax-sidebar-icon-button" disabled={busy} title={t('图谱选项', 'Map Options')} aria-label={t('图谱选项', 'Map Options')} aria-haspopup="menu"
+          onClick={event => setMenu({ anchor: anchorAt(event.currentTarget), row: null, mode: 'header' })}><EllipsisSymbol className="ax-hdr-ellipsis" /></button>
+      </div>
     </header>
-    <button className="map-library-new" disabled={busy} title={t('新建图谱', 'Create New Map')}
-      onClick={() => create('map', focusedFolder)}><Plus className="map-create-plus" strokeWidth={2.4} /><span>{t('新建图谱', 'New Map')}</span></button>
-    {error && <div className="map-error" role="alert"><span>{error}</span><button onClick={() => {
-      void reload().then(() => setError(null)).catch((cause: unknown) => setError(errorText(cause)));
-    }}>{t('重新载入', 'Reload')}</button></div>}
-    <div ref={treeRef} className="map-library-tree" role="tree" tabIndex={-1} aria-label={t('图谱', 'Maps')} onDragOver={event => dragOver(event, null)}
-      onDrop={event => drop(event, null)} onDragLeave={event => { if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) setDropTarget(null); }}
-      onClick={event => { if (event.target instanceof Element && !event.target.closest('.map-library-row')) setFocusedFolder(null); }}
-      onContextMenu={event => { event.preventDefault(); setMenu({ point: { x: event.clientX, y: event.clientY }, item: null }); }}>
-      {tree(null, 0)}
-      {!maps.length && !folders.length && <div className="map-library-empty">
-        <strong>{t('从一张空白图谱开始', 'Start with a blank map')}</strong>
-        <span>{t('新建图谱或文件夹来组织拓扑关系。', 'Create a map or folder to organize topologies.')}</span>
-      </div>}
-      {dropTarget === 'root' && <div className="map-library-drop"><ArrowUpToLine size={13} />{t('拖放到此处移至顶层', 'Drop here to move to top level')}</div>}
+    <div className="ax-sidebar-create-row">
+      <button type="button" disabled={busy} title={t('新建知识图谱', 'New Knowledge Map')} onClick={() => createMap('topology')}>
+        <Plus className="ax-create-plus" strokeWidth={2.4} /><span>{t('新建图谱', 'New Map')}</span>
+      </button>
+      <button type="button" disabled={busy} title={t('新建思维导图', 'New Mind Map')} onClick={() => createMap('mindmap')}>
+        <Plus className="ax-create-plus" strokeWidth={2.4} /><span>{t('新建脑图', 'Mind Map')}</span>
+      </button>
     </div>
-    {menu && <MapPopover anchor={menu.point} onClose={() => setMenu(null)} label={t('图谱资料库操作', 'Map Library Actions')}>
-      {(!target || target.kind === 'folder') && <>
-        <button className="map-menu-row" onClick={() => create('map', target?.id ?? null)}><Plus size={14} /><span>{target ? t('在此文件夹新建图谱', 'New Map Here') : t('新建图谱', 'New Map')}</span></button>
-        <button className="map-menu-row" onClick={() => create('folder', target?.id ?? null)}><FolderBadgePlusSymbol size={15} /><span>{target ? t('新建子文件夹', 'New Subfolder') : t('新建文件夹', 'New Folder')}</span></button>
-        {target && <div className="map-menu-divider" />}
-      </>}
-      {target && <>
-        <button className="map-menu-row" onClick={() => { setRenaming(target); setMenu(null); }}><Pencil size={14} /><span>{t('重命名', 'Rename')}</span></button>
-        {target.kind === 'map' && <button className="map-menu-row" onClick={() => { setMenu(null); void perform(() => duplicate(target.id)); }}><Copy size={14} /><span>{t('创建副本', 'Duplicate')}</span></button>}
-        {target.parentId && <button className="map-menu-row" onClick={() => { setMenu(null); move(target, null); }}><ArrowUpToLine size={14} /><span>{t('移至顶层', 'Move to Top Level')}</span></button>}
-        <div className="map-menu-divider" />
-        <button className="map-menu-row is-destructive" onClick={() => { setDeleting(target); setMenu(null); }}><Trash2 size={14} /><span>{target.kind === 'map' ? t('删除图谱', 'Delete Map') : t('删除文件夹', 'Delete Folder')}</span></button>
-      </>}
-    </MapPopover>}
+    <div className="ax-sidebar-hairline" />
+    {showSearch && <label className="ax-sidebar-search"><Search size={13} aria-hidden="true" />
+      <input ref={searchInput} autoFocus value={query} placeholder={t('筛选图谱与脑图', 'Filter Maps & Mind')} aria-label={t('筛选图谱与脑图', 'Filter Maps & Mind')}
+        onChange={event => setQuery(event.currentTarget.value)}
+        onKeyDown={event => {
+          if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+          if (event.key === 'Escape') { setQuery(''); setShowSearch(false); treeRef.current?.focus(); }
+        }} />
+      <button type="button" aria-label={t('清除搜索', 'Clear Search')} onClick={() => { setQuery(''); setShowSearch(false); }}><X size={12} /></button>
+    </label>}
+    {error && <div className="ax-sidebar-error" role="alert"><span>{error}</span><button type="button" onClick={() => { void reload().then(() => setError(null)).catch((cause: unknown) => setError(errorText(cause))); }}>{t('重试', 'Retry')}</button></div>}
+    <div ref={treeRef} className="ax-sidebar-tree" role="tree" tabIndex={0} aria-label={t('图谱与脑图目录', 'Maps and Mind Maps Tree')}
+      onKeyDown={event => handleLibraryTreeKeyDown({
+        event, rows, focusedKey, expanded, isMac: isMac(), renaming: Boolean(renaming),
+        onOpenSearch: () => { setShowSearch(true); requestAnimationFrame(() => searchInput.current?.select()); },
+        onFocusKey: setFocusedKey,
+        onToggle: toggle,
+        onActivate: row => {
+          if (row.kind === 'folder') toggle(row.key);
+          else void flush().then(() => select(row.id)).catch((cause: unknown) => setError(errorText(cause)));
+        },
+        onRename: row => setRenaming({ row, value: row.name }),
+        onDelete: row => setDeleting(row),
+      })}>
+      {rows.map(row => {
+        const isSelected = renaming ? renaming.row.key === row.key : focusedKey?.startsWith('folder:') ? focusedKey === row.key : row.kind === 'map' && row.id === selected;
+        const target = dropTarget?.key === row.key ? dropTarget.placement : null;
+        const title = row.name.trim() || (row.kind === 'folder' ? t('未命名文件夹', 'Untitled Folder') : row.mapKind === 'mindmap' ? t('未命名脑图', 'Untitled Mind Map') : t('未命名图谱', 'Untitled Map'));
+        const iconNode = <span className="ax-sidebar-row-icon-box" aria-hidden="true">
+          {row.kind === 'folder'
+            ? <FolderSymbol />
+            : row.mapKind === 'mindmap'
+              ? <MindMapSymbol className={'ax-sidebar-row-icon is-symbol' + (isSelected ? ' is-note' : '')} strokeWidth={1.65} />
+              : <TopologySymbol className="ax-sidebar-row-icon is-note" strokeWidth={1.75} />}
+        </span>;
+        return <div id={treeId + row.key} key={row.key} role="treeitem" data-map-id={row.id} data-map-key={row.key} data-map-kind={row.kind === 'folder' ? 'folder' : row.mapKind}
+          aria-level={row.depth + 1} aria-selected={isSelected} aria-expanded={row.hasChildren ? expanded.has(row.key) : undefined}
+          className={'ax-tree-row' + (isSelected ? ' is-selected' : '') + (focusedKey === row.key ? ' is-focused' : '') + (target ? ' drop-' + target : '') + (menu?.row?.key === row.key ? ' is-menu-open' : '')}
+          style={{ '--ax-tree-depth': Math.min(row.depth, 8) } as CSSProperties}
+          draggable={!busy && renaming?.row.key !== row.key}
+          onContextMenu={event => { event.preventDefault(); event.stopPropagation(); setFocusedKey(row.key); setMenu({ anchor: { left: event.clientX, top: event.clientY, bottom: event.clientY }, row, mode: 'row' }); }}
+          onDragStart={event => { dragSource.current = row; event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData('application/x-aexus-map-tree', row.key); }}
+          onDragOver={event => hoverDrop(event, row, busy)}
+          onDragLeave={leaveDrop}
+          onDrop={event => handleDrop(event, row)}
+          onDragEnd={clearDrag}>
+          <span className="ax-tree-indent" />
+          {row.hasChildren
+            ? <button type="button" className="ax-tree-chevron" aria-label={(expanded.has(row.key) ? t('折叠 ', 'Collapse ') : t('展开 ', 'Expand ')) + title}
+              onClick={() => { toggle(row.key); treeRef.current?.focus({ preventScroll: true }); }}><DisclosureChevronSymbol expanded={expanded.has(row.key)} /></button>
+            : <span className="ax-tree-chevron-placeholder" />}
+          {renaming?.row.key === row.key
+            ? <div className="ax-tree-rename">{iconNode}<input ref={focusRename} aria-label={t('名称', 'Name')} value={renaming.value}
+              onChange={event => setRenaming({ row, value: event.currentTarget.value })}
+              onBlur={commitRename}
+              onKeyDown={event => { event.stopPropagation(); if (event.nativeEvent.isComposing || event.keyCode === 229) return; if (event.key === 'Enter') { event.preventDefault(); commitRename(); } else if (event.key === 'Escape') { event.preventDefault(); setRenaming(null); treeRef.current?.focus(); } }} /></div>
+            : <button type="button" className="ax-tree-label"
+              onClick={() => {
+                setFocusedKey(row.key);
+                treeRef.current?.focus({ preventScroll: true });
+                useWorkspaceStore.getState().setFocusContext('tree');
+                if (row.kind === 'folder') toggle(row.key);
+                else {
+                  if (row.hasChildren && !expanded.has(row.key)) expandBranch(row.key);
+                  void flush().then(() => select(row.id)).catch((cause: unknown) => setError(errorText(cause)));
+                }
+              }}
+              onDoubleClick={event => { event.stopPropagation(); if (!busy) setRenaming({ row, value: row.name }); }}
+              title={row.hasChildren ? title + t('（点击展开/折叠）', ' (Click to expand/collapse)') : title}>{iconNode}<span>{title}</span></button>}
+          {!renaming && <span className="ax-tree-actions">
+            <button type="button" aria-label={t('更多操作：', 'More actions: ') + title} onClick={event => setMenu({ anchor: anchorAt(event.currentTarget, true), row, mode: 'row' })}><MoreHorizontal size={12} /></button>
+            <button type="button" aria-label={t('添加子项：', 'Add child: ') + title} onClick={event => setMenu({ anchor: anchorAt(event.currentTarget, true), row, mode: 'quickAdd' })}><Plus size={12} /></button>
+          </span>}
+        </div>;
+      })}
+      {rows.length === 0 && <div className="ax-sidebar-empty">
+        <strong>{showSearch && query.trim() ? t('没有匹配的图谱或脑图', 'No Matching Maps') : t('从一张空白图谱或脑图开始', 'Start with a blank map')}</strong>
+        <span>{t('新建知识图谱或思维导图，支持无限嵌套。', 'Create a Knowledge Map or Mind Map with infinite nesting.')}</span>
+      </div>}
+      <div className="ax-sidebar-tree-bottom"
+        onClick={() => { setFocusedKey(null); treeRef.current?.focus(); }}
+        onContextMenu={event => { event.preventDefault(); event.stopPropagation(); setMenu({ anchor: { left: event.clientX, top: event.clientY, bottom: event.clientY }, row: null, mode: 'rootArea' }); }}
+        onDragOver={event => { if (dragSource.current) { event.preventDefault(); event.dataTransfer.dropEffect = 'move'; setDropTarget(null); } }}
+        onDrop={event => handleDrop(event, null)} />
+    </div>
+    {menu && <SidebarMenu anchor={menu.anchor} items={menuItems()} onClose={closeMenu} width={menu.mode === 'rootArea' ? 188 : menu.mode === 'quickAdd' ? 210 : 244} />}
     {deleting && <MapConfirmDialog title={t('确认删除？', 'Confirm Delete?')} message={deleting.kind === 'map'
-      ? t('确定永久删除图谱「', 'Permanently delete map “') + deleting.name + t('」及其独立 Map 笔记吗？', '” and its detached Map notes?')
-      : t('确定删除文件夹「', 'Delete folder “') + deleting.name + t('」吗？其中的图谱将移至上一级。', '”? Maps inside will be moved up.')}
+      ? t('确定永久删除「', 'Permanently delete “') + deleting.name + t('」及其独立笔记吗？', '” and its detached notes?')
+      : t('确定删除文件夹「', 'Delete folder “') + deleting.name + t('」吗？其中的项目将移至上一级。', '”? Items inside will be moved up.')}
       confirmLabel={t('删除', 'Delete')} translate={t} busy={busy} onConfirm={() => { void remove(); }} onClose={() => setDeleting(null)} />}
-  </nav>;
+  </section>;
 }

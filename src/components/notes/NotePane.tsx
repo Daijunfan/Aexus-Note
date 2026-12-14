@@ -146,25 +146,27 @@ export function NotePane({ mainScene = false, library, active = true, note, sele
         });
       }}
     />}
-    {mainScene && <NoteTimestamp note={note} folder={folders.get(note.folderId)} zoomScale={preferences.zoomScale} onError={onError} />}
     {(catalog.error || connections.error || categories.error) && <ErrorState error={catalog.error || connections.error || categories.error || ''} onRetry={() => { catalog.reload(); connections.reload(); categories.reload(); }} />}
-    {connections.data && connections.data.length > 0 && <div className="ax-note-connections">
-      <Link2 size={12} className="ax-note-connections-icon" aria-hidden="true" />
-      {connections.data.map((raw) => {
-        const item = record(raw);
-        const diagramTitle = text(item.diagramTitle);
-        const pageName = text(item.pageName);
-        const label = diagramTitle ? (pageName ? `${diagramTitle} · ${pageName}` : diagramTitle) : (text(item.cellLabel) || t('关联画板', 'Linked Pad'));
-        const accent = text(item.diagramAccentHex) || 'var(--ax-accent, #e5a900)';
-        return <button key={[item.diagramId, item.pageId, item.cellId].join(':')} title={t('打开对应的节点流图形状', 'Open bound shape in Node Flow')} type="button" style={{ '--conn-accent': accent } as CSSProperties}
-          onClick={() => onOpen(text(item.diagramId), 'drawio', text(item.pageId) ? text(item.pageId) + ':' + text(item.cellId) : text(item.cellId) || undefined)}>
-          <PadFlowchartSymbol size={11.5} strokeWidth={1.4} /><span>{label}</span>
-        </button>;
-      })}
-    </div>}
-    {mainScene && <NoteSubpages noteId={note.id} revision={revision} readOnly={note.isDeleted} zoomScale={preferences.zoomScale} active={active} onOpen={onOpen} onChanged={onChanged} onError={onError} />}
     {saveError && <div><ErrorState error={saveError} onRetry={saveConflict ? undefined : onRetrySave} /><div className="ax-draft-recovery">{!note.isLocked && <button type="button" className="ax-button" onClick={onSaveDraftAsNew}>{t('保存草稿为新笔记', 'Save Draft as a New Note')}</button>}<button type="button" className="ax-button" onClick={onDiscardDraft}>{t('重新载入已保存版本…', 'Reload Saved Version…')}</button></div></div>}
-    <div className="ax-note-editor-scroll"><NoteEditor noteId={note.id} document={note.document} scrollTargetId={scrollTargetId} readOnly={note.isDeleted} fontSize={preferences.defaultFontSize} zoom={preferences.zoomScale} enableMarkdownShortcuts={preferences.enableMarkdownShortcuts} enableMathNotes={preferences.enableMathNotes} sortCheckedItemsToBottom={preferences.sortCheckedItemsToBottom} onChange={onChange} onOpenNote={(id, subId) => onOpen(id, 'notes', subId)} onError={onError} availableNotes={availableNotes} availableTags={tags} taskCategories={taskCategories} onCreateTaskCategory={async (name, icon, colorHex) => { const category = record(await request('task.category.create', { name, icon, colorHex })); const id = text(category.id); if (!id) throw new Error(t('任务分类响应缺少有效 ID。', 'The task category response has no valid ID.')); onChanged(); categories.reload(); return { id, name: text(category.name), icon: text(category.icon), colorHex: text(category.colorHex) }; }} onSelectTag={onSelectTag} onCreateNote={async (title) => { const value = record(await request('note.create', { title, document: { schemaVersion: 1, segments: [makeRichText(title, preferences.newNoteStartsWith)] }, folderId: note.folderId })); onChanged(); return text(value.id) || null; }} onCreateAttachment={(file) => createAttachment(note.id, file)} resolveAttachment={resolveAttachment} onOpenEmbed={(kind, id) => onOpen(id, kind === 'drawioDiagram' ? 'drawio' : 'database')} onRequestInsertBlock={insertBlock} renderEmbed={(context) => <NoteEmbed context={context} revision={revision} onOpen={onOpen} />} /></div>
+    <div className="ax-note-editor-scroll">
+      {mainScene && <NoteTimestamp note={note} folder={folders.get(note.folderId)} zoomScale={preferences.zoomScale} onError={onError} />}
+      {connections.data && connections.data.length > 0 && <div className="ax-note-connections">
+        <Link2 size={12} className="ax-note-connections-icon" aria-hidden="true" />
+        {connections.data.map((raw) => {
+          const item = record(raw);
+          const diagramTitle = text(item.diagramTitle);
+          const pageName = text(item.pageName);
+          const label = diagramTitle ? (pageName ? `${diagramTitle} · ${pageName}` : diagramTitle) : (text(item.cellLabel) || t('关联画板', 'Linked Pad'));
+          const accent = text(item.diagramAccentHex) || 'var(--ax-accent, #e5a900)';
+          return <button key={[item.diagramId, item.pageId, item.cellId].join(':')} title={t('打开对应的节点流图形状', 'Open bound shape in Node Flow')} type="button" style={{ '--conn-accent': accent } as CSSProperties}
+            onClick={() => onOpen(text(item.diagramId), 'drawio', text(item.pageId) ? text(item.pageId) + ':' + text(item.cellId) : text(item.cellId) || undefined)}>
+            <PadFlowchartSymbol size={11.5} strokeWidth={1.4} /><span>{label}</span>
+          </button>;
+        })}
+      </div>}
+      {mainScene && <NoteSubpages noteId={note.id} revision={revision} readOnly={note.isDeleted} zoomScale={preferences.zoomScale} active={active} onOpen={onOpen} onChanged={onChanged} onError={onError} />}
+      <NoteEditor noteId={note.id} document={note.document} scrollTargetId={scrollTargetId} readOnly={note.isDeleted} fontSize={preferences.defaultFontSize} zoom={preferences.zoomScale} enableMarkdownShortcuts={preferences.enableMarkdownShortcuts} enableMathNotes={preferences.enableMathNotes} sortCheckedItemsToBottom={preferences.sortCheckedItemsToBottom} onChange={onChange} onOpenNote={(id, subId) => onOpen(id, 'notes', subId)} onError={onError} availableNotes={availableNotes} availableTags={tags} taskCategories={taskCategories} onCreateTaskCategory={async (name, icon, colorHex) => { const category = record(await request('task.category.create', { name, icon, colorHex })); const id = text(category.id); if (!id) throw new Error(t('任务分类响应缺少有效 ID。', 'The task category response has no valid ID.')); onChanged(); categories.reload(); return { id, name: text(category.name), icon: text(category.icon), colorHex: text(category.colorHex) }; }} onSelectTag={onSelectTag} onCreateNote={async (title) => { const value = record(await request('note.create', { title, document: { schemaVersion: 1, segments: [makeRichText(title, preferences.newNoteStartsWith)] }, folderId: note.folderId })); onChanged(); return text(value.id) || null; }} onCreateAttachment={(file) => createAttachment(note.id, file)} resolveAttachment={resolveAttachment} onOpenEmbed={(kind, id) => onOpen(id, kind === 'drawioDiagram' ? 'drawio' : 'database')} onRequestInsertBlock={insertBlock} renderEmbed={(context) => <NoteEmbed context={context} revision={revision} onOpen={onOpen} />} />
+    </div>
     {mainScene && (preferences.showWordCountBar || focus || preferences.zoomScale !== 1) &&
       <NoteStatsStrip note={note} saveState={saveState} onSelectTag={onSelectTag} zoomScale={preferences.zoomScale} onError={onError} />}
   </section>;

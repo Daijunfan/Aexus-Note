@@ -12,13 +12,26 @@ pub(super) fn private_note_label(conn:&Connection,id:&str)->Result<Option<&'stat
     })
 }
 
-fn redact_fields(node:&mut Value,label:&str){
-    node["title"]=json!(label);
-    for key in ["noteText","quoteText","calloutText","equationLatex","snippet","plainText","noteBody","noteTitle","projectedSpec"]{
-        if node.get(key).is_some(){node[key]=json!("");}
+fn redact_fields(node:&mut Value,label:&str)->bool{
+    let mut changed=false;
+    if node["title"].as_str()!=Some(label){node["title"]=json!(label);changed=true;}
+    for key in ["noteText","quoteText","calloutText","equationLatex","snippet","plainText","noteBody","noteTitle","projectedSpec","notes"]{
+        if let Some(val)=node.get_mut(key){
+            if val.as_str()!=Some(""){*val=json!("");changed=true;}
+        }
     }
-    for key in ["tags","labels"]{if node.get(key).is_some(){node[key]=json!([]);}}
-    node["isRedacted"]=json!(true);
+    for key in ["callout","equation","link"]{
+        if let Some(val)=node.get_mut(key){
+            if !val.is_null(){*val=Value::Null;changed=true;}
+        }
+    }
+    for key in ["tags","labels","markers"]{
+        if let Some(val)=node.get_mut(key){
+            if val.as_array().is_none_or(|a|!a.is_empty()){*val=json!([]);changed=true;}
+        }
+    }
+    if node["isRedacted"].as_bool()!=Some(true){node["isRedacted"]=json!(true);changed=true;}
+    changed
 }
 
 pub(super) fn protect_topology_nodes(conn:&Connection,nodes:&mut Value)->Result<bool>{
@@ -91,12 +104,87 @@ fn redact_diagrams(conn:&Connection,id:&str,remove_binding:bool)->Result<()>{
     Ok(())
 }
 
+pub(super) fn protect_mindmap_sheet_topics(conn:&Connection,sheet:&mut Value)->Result<bool>{
+    // Batch-load all note visibility states once to eliminate N+1 queries and O(N^2) subtree clones.
+    let mut stmt=conn.prepare_cached("SELECT UPPER(id),is_locked,is_deleted FROM notes")?;
+    let states:std::collections::HashMap<String,(bool,bool)>=stmt
+        .query_map([],|r|Ok((r.get::<_,String>(0)?,(r.get::<_,bool>(1)?,r.get::<_,bool>(2)?))))?
+        .collect::<std::result::Result<_,_>>()?;
+    fn visit(states:&std::collections::HashMap<String,(bool,bool)>,topic:&mut Value)->bool{
+        let mut changed=false;
+        if let Some(id)=topic.get("extras").and_then(|e|e.get("noteBinding"))
+            .filter(|b|b["kind"].as_str()==Some("linkedNote"))
+            .and_then(|b|b["noteId"].as_str())
+        {
+            let label=match states.get(&id.to_ascii_uppercase()){
+                Some((true,_))=>Some("Locked Note"),
+                Some((_,true))|None=>Some("Deleted Note"),
+                _=>None,
+            };
+            if let Some(label)=label{
+                changed|=redact_fields(topic,label);
+            }
+        }
+        if let Some(children)=topic.get_mut("children").and_then(Value::as_array_mut){
+            for child in children{
+                changed|=visit(states,child);
+            }
+        }
+        changed
+    }
+    let mut changed=false;
+    if let Some(root)=sheet.get_mut("root"){
+        changed|=visit(&states,root);
+    }
+    if let Some(floating)=sheet.get_mut("floating").and_then(Value::as_array_mut){
+        for item in floating{
+            changed|=visit(&states,item);
+        }
+    }
+    Ok(changed)
+}
+
+fn redact_mindmap_sheet_topics(sheet:&mut Value,id:&str,remove_binding:bool)->bool{
+    let label=if remove_binding{"Deleted Note"}else{"Locked Note"};
+    fn visit(topic:&mut Value,id:&str,remove_binding:bool,label:&str)->bool{
+        let mut changed=false;
+        let matches=topic.get("extras").and_then(|e|e.get("noteBinding"))
+            .and_then(|b|b.get("noteId")).and_then(Value::as_str)
+            .is_some_and(|v|v.eq_ignore_ascii_case(id));
+        if matches{
+            redact_fields(topic,label);
+            if remove_binding{
+                if let Some(extras)=topic.get_mut("extras").and_then(Value::as_object_mut){
+                    extras.insert("noteBinding".into(),json!({"kind":"none"}));
+                }
+            }
+            changed=true;
+        }
+        if let Some(children)=topic.get_mut("children").and_then(Value::as_array_mut){
+            for child in children{
+                changed|=visit(child,id,remove_binding,label);
+            }
+        }
+        changed
+    }
+    let mut changed=false;
+    if let Some(root)=sheet.get_mut("root"){
+        changed|=visit(root,id,remove_binding,label);
+    }
+    if let Some(floating)=sheet.get_mut("floating").and_then(Value::as_array_mut){
+        for item in floating{
+            changed|=visit(item,id,remove_binding,label);
+        }
+    }
+    changed
+}
+
 fn redact_maps(conn:&Connection,id:&str,remove_binding:bool)->Result<()>{
-    let mut statement=conn.prepare("SELECT id,nodes_json,updated_at FROM topology_maps WHERE instr(upper(nodes_json),upper(?1))>0")?;
-    let maps=statement.query_map([id],|r|Ok((r.get::<_,String>(0)?,super::parse_json(r,1)?,r.get::<_,f64>(2)?)))?
+    let mut statement=conn.prepare("SELECT id,nodes_json,mindmap_json,updated_at FROM topology_maps WHERE instr(upper(nodes_json),upper(?1))>0 OR instr(upper(coalesce(mindmap_json,'')),upper(?1))>0")?;
+    let maps=statement.query_map([id],|r|Ok((r.get::<_,String>(0)?,super::parse_json(r,1)?,r.get::<_,Option<String>>(2)?,r.get::<_,f64>(3)?)))?
         .collect::<std::result::Result<Vec<_>,_>>()?;
     drop(statement);
-    for(map_id,mut nodes,updated)in maps{
+    for(map_id,mut nodes,mindmap_raw,updated)in maps{
         let mut changed=false;
         for node in nodes.as_array_mut().into_iter().flatten(){
             if node["noteBinding"]["noteId"].as_str().is_some_and(|value|value.eq_ignore_ascii_case(id)){
@@ -105,9 +193,19 @@ fn redact_maps(conn:&Connection,id:&str,remove_binding:bool)->Result<()>{
                 changed=true;
             }
         }
-        if changed{
-            conn.execute("UPDATE topology_maps SET nodes_json=?1,updated_at=?2 WHERE id=?3",
-                params![serde_json::to_string(&nodes)?,util::next_timestamp(updated)?,map_id])?;
+        let mut mindmap_changed=false;
+        let mut next_mindmap_str=mindmap_raw.clone();
+        if let Some(raw)=mindmap_raw.as_deref(){
+            if let Ok(mut sheet)=serde_json::from_str::<Value>(raw){
+                if redact_mindmap_sheet_topics(&mut sheet,id,remove_binding){
+                    next_mindmap_str=Some(serde_json::to_string(&sheet)?);
+                    mindmap_changed=true;
+                }
+            }
+        }
+        if changed||mindmap_changed{
+            conn.execute("UPDATE topology_maps SET nodes_json=?1,mindmap_json=?2,updated_at=?3 WHERE id=?4",
+                params![serde_json::to_string(&nodes)?,next_mindmap_str,util::next_timestamp(updated)?,map_id])?;
         }
     }
     let mut statement=conn.prepare("SELECT id,nodes_json,linked_note_id,updated_at FROM mindmap_documents

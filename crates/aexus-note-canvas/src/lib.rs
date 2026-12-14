@@ -4,6 +4,7 @@ mod api;
 mod diagram_layout;
 mod dsl;
 mod graph;
+mod mind;
 mod note_outline;
 mod seed_templates;
 mod svg;
@@ -22,7 +23,10 @@ pub fn is_pure_operation(operation: &str) -> bool {
         "canvas.xml.decode" | "canvas.xml.encode" | "canvas.xml.cachedMetrics" |
         "canvas.xml.inspect" | "canvas.xml.redact" | "canvas.xml.bind" | "canvas.xml.preview" |
         "canvas.mindmap.decode" | "canvas.mindmap.encode" | "canvas.noteOutline.compile" |
-        "graph.layout" | "topology.dsl.parse" | "topology.dsl.serialize"
+        "graph.layout" | "topology.dsl.parse" | "topology.dsl.serialize" |
+        "mind.layout" | "mind.catalog" | "mind.svg" |
+        "mind.xmind.import" | "mind.xmind.export" |
+        "mind.livecode.parse" | "mind.livecode.serialize"
     )
 }
 
@@ -46,6 +50,7 @@ pub fn execute(operation: &str, payload: Value) -> Result<Value, String> {
         "canvas.noteOutline.compile" => note_outline::compile(&payload),
         "graph.layout" => graph::layout(payload),
         "topology.dsl.parse" | "topology.dsl.serialize" => topology::execute(operation, &payload),
+        op if op.starts_with("mind.") => mind::execute(op, payload),
         _ => Err(format!("Unknown pure canvas operation: {operation}")),
     }
 }

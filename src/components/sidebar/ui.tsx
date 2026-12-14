@@ -1,7 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { CSSProperties, KeyboardEvent, ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, Layers, X } from 'lucide-react';
+import { Braces, Check, Code2, FileCode, Layers, PenTool, Presentation, Sigma, X } from 'lucide-react';
 import { primaryModifier } from '../../api/platform';
 import { PageBadge } from '../common/PageBadge';
 import { isMac as isMacPlatform } from '../common/models';
@@ -56,6 +56,12 @@ export function PadFlowchartSymbol({ className = 'ax-sf-flowchart', size, stroke
     <rect x="1.8" y="9.05" width="16.4" height="4.65" rx="1.15" />
     <path d="M10 6.2V9.05M10 13.7V16.65" />
     <path fill="currentColor" stroke="currentColor" strokeWidth=".65" d="M8.1 16.4h3.8L10 18.85Z" />
+  </svg>;
+}
+export function CodeDiagramSymbol({ className = 'ax-sf-flowchart', size, strokeWidth = 1.45 }: { className?: string; size?: number; strokeWidth?: number }) {
+  return <svg className={className} width={size} height={size} viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth={strokeWidth} strokeLinejoin="round" strokeLinecap="round" aria-hidden="true" focusable="false">
+    <rect x="2.1" y="2.4" width="15.8" height="15.2" rx="2.6" />
+    <path d="M7.6 7.4L5.1 10l2.5 2.6M12.4 7.4l2.5 2.6-2.5 2.6M10.7 6.8l-1.4 6.4" />
   </svg>;
 }
 // Matches macOS SF Symbol `square.and.arrow.down` used in the Pad sidebar header.
@@ -163,6 +169,18 @@ export function RowIcon({ row }: { row: Pick<TreeRow, 'kind' | 'icon' | 'isLocke
     glyph = <NoteTextSymbol />;
   } else if (trimmed === 'square.stack.3d.up') {
     glyph = <Layers className="ax-sidebar-row-icon is-symbol" strokeWidth={1.6} aria-hidden="true" />;
+  } else if (trimmed === 'studio.html') {
+    glyph = <Code2 className="ax-sidebar-row-icon is-symbol" strokeWidth={1.65} aria-hidden="true" />;
+  } else if (trimmed === 'studio.markdown') {
+    glyph = <FileCode className="ax-sidebar-row-icon is-symbol" strokeWidth={1.6} aria-hidden="true" />;
+  } else if (trimmed === 'studio.svg') {
+    glyph = <PenTool className="ax-sidebar-row-icon is-symbol" strokeWidth={1.6} aria-hidden="true" />;
+  } else if (trimmed === 'studio.latex') {
+    glyph = <Sigma className="ax-sidebar-row-icon is-symbol" strokeWidth={1.65} aria-hidden="true" />;
+  } else if (trimmed === 'studio.slides') {
+    glyph = <Presentation className="ax-sidebar-row-icon is-symbol" strokeWidth={1.6} aria-hidden="true" />;
+  } else if (trimmed === 'studio.data') {
+    glyph = <Braces className="ax-sidebar-row-icon is-symbol" strokeWidth={1.65} aria-hidden="true" />;
   } else if (trimmed === 'doc.richtext') {
     glyph = <DocRichtextSymbol className="ax-sidebar-row-icon is-doc" />;
   } else if (trimmed && !['doc', 'doc.text', 'note.text'].includes(trimmed)) {

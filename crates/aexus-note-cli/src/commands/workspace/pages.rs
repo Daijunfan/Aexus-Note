@@ -7,6 +7,29 @@ use crate::error::{CliError,Result};
 use crate::{input,output::Output,session::Session};
 use serde_json::{json,Value};
 
+pub(super) fn studio_language(studio: &str) -> Result<&'static str> {
+    match studio {
+        "html" => Ok("html"),
+        "markdown" => Ok("markdown"),
+        "svg" => Ok("xml"),
+        "latex" => Ok("latex"),
+        "slides" => Ok("markdown"),
+        "data" => Ok("json"),
+        _ => Err(CliError::usage(
+            "Unknown --studio kind. Expected: html, markdown, svg, latex, slides, data.",
+        )),
+    }
+}
+
+pub(super) fn studio_code_block(code: String, lang: &str) -> Value {
+    json!({
+        "id": uuid::Uuid::new_v4().to_string().to_uppercase(),
+        "type": "codeBlock",
+        "text": code,
+        "codeLanguage": lang
+    })
+}
+
 pub fn tree(verb:&str,rest:&[String],session:&mut Session)->Result<Output>{
     hierarchy::run(verb,rest,session)
 }
@@ -45,14 +68,25 @@ pub fn run(verb:&str,rest:&[String],globals:&GlobalArgs,session:&mut Session)->R
             }
         }
         "page-create"=>{
-            let options=Options::parse(rest,&["title","body","file","parent","folder"],&[],&["favorite"])?;
+            let options=Options::parse(rest,&["title","body","file","parent","folder","studio","code","code-file"],&[],&["favorite"])?;
             let title=options.value("title").or_else(||options.positionals.first().map(String::as_str))
                 .filter(|title|!title.trim().is_empty()).ok_or_else(||CliError::usage("Missing block page title."))?;
             let mut data=json!({"title":title,"isFavorite":options.has("favorite")});
             for (option,key) in [("parent","parentPageId"),("folder","folderId")]{
                 if let Some(raw)=options.value(option){data[key]=json!(validate_uuid(raw,option)?);}
             }
-            if let Some(path)=options.value("file"){data["markdown"]=json!(input::read_text(path)?);}
+            if let Some(studio)=options.value("studio"){
+                let studio=studio.to_lowercase();
+                let lang=studio_language(&studio)?;
+                let code=if let Some(path)=options.value("code-file"){input::read_text(path)?}
+                    else if let Some(inline)=options.value("code"){inline.to_owned()}
+                    else if let Some(path)=options.value("file"){input::read_text(path)?}
+                    else if let Some(body)=options.value("body"){body.to_owned()}
+                    else{String::new()};
+                data["icon"]=json!(format!("studio.{studio}"));
+                data["properties"]=json!({"aexusStudioKind":studio});
+                data["blocks"]=json!([studio_code_block(code, lang)]);
+            } else if let Some(path)=options.value("file"){data["markdown"]=json!(input::read_text(path)?);}
             else if let Some(body)=options.value("body"){data["markdown"]=json!(body);}
             Ok(presentation::summary(session.request("pages.create",data)?))
         }
@@ -109,9 +143,14 @@ fn bridge(verb:&str,rest:&[String],session:&mut Session)->Result<Output>{
     Ok(presentation::summary(session.request(operation,data)?))
 }
 
-fn update(rest:&[String],session:&mut Session)->Result<Output>{
-    let options=Options::parse(rest,&["title","body","file","append","favorite","full-width","small-text","font","cover","icon","description"],&["property","remove-property"],&[])?;
-    let page_id=id(&options,"page")?;
+pub(super) fn update(rest:&[String],session:&mut Session)->Result<Output>{
+    let options=Options::parse(rest,&["title","body","file","append","favorite","full-width","small-text","font","cover","icon","description","studio","code","code-file"],&["property","remove-property"],&[])?;
+    let raw_id=options.required(0,"page ID")?;
+    let page_id=if raw_id.get(..7).is_some_and(|p|p.eq_ignore_ascii_case("notion:")){
+        validate_uuid(&raw_id[7..],"page")?
+    }else{
+        id(&options,"page")?
+    };
     let mut data=payload(&options,&[("title","title"),("description","pageDescription")]);
     if let Some(icon)=options.value("icon"){data["icon"]=json!(if icon.is_empty(){"doc.richtext"}else{icon});}
     data["id"]=json!(page_id);
@@ -128,12 +167,38 @@ fn update(rest:&[String],session:&mut Session)->Result<Output>{
         }
         data["coverStyle"]=if cover=="none"{Value::Null}else{json!(cover)};
     }
-    if let Some(path)=options.value("file"){data["markdown"]=json!(input::read_text(path)?);}
-    else if let Some(body)=options.value("body"){data["markdown"]=json!(body);}
-    else if let Some(append)=options.value("append"){data["appendMarkdown"]=json!(append);}
-    if !options.many("property").is_empty()||!options.many("remove-property").is_empty(){
+    let has_studio_edit=options.value("studio").is_some()||options.value("code").is_some()||options.value("code-file").is_some();
+    if !has_studio_edit{
+        if let Some(path)=options.value("file"){data["markdown"]=json!(input::read_text(path)?);}
+        else if let Some(body)=options.value("body"){data["markdown"]=json!(body);}
+        else if let Some(append)=options.value("append"){data["appendMarkdown"]=json!(append);}
+    }
+    let has_prop_edit=!options.many("property").is_empty()||!options.many("remove-property").is_empty();
+    if has_studio_edit||has_prop_edit{
         let page=session.request("pages.get",json!({"id":page_id}))?;
         let mut properties=presentation::object(&page["properties"]);
+        if has_studio_edit{
+            let studio=options.value("studio").map(str::to_lowercase)
+                .or_else(||page["properties"]["aexusStudioKind"].as_str().map(str::to_owned))
+                .unwrap_or_else(||"html".to_owned());
+            let lang=studio_language(&studio)?;
+            properties.insert("aexusStudioKind".to_owned(),json!(studio));
+            if options.value("icon").is_none()&&options.value("studio").is_some(){data["icon"]=json!(format!("studio.{studio}"));}
+            let code_opt=if let Some(path)=options.value("code-file"){Some(input::read_text(path)?)}
+                else if let Some(inline)=options.value("code"){Some(inline.to_owned())}
+                else if let Some(path)=options.value("file"){Some(input::read_text(path)?)}
+                else{options.value("body").map(str::to_owned)};
+            if let Some(code)=code_opt{
+                let mut blocks=page["blocks"].as_array().cloned().unwrap_or_default();
+                if let Some(existing)=blocks.iter_mut().find(|b|b["type"].as_str()==Some("codeBlock")){
+                    existing["text"]=json!(code);
+                    existing["codeLanguage"]=json!(lang);
+                }else{
+                    blocks.insert(0,studio_code_block(code, lang));
+                }
+                data["blocks"]=Value::Array(blocks);
+            }
+        }
         for assignment in options.many("property"){
             let (key,value)=assignment.split_once('=').ok_or_else(||CliError::usage("--property expects key=value."))?;
             validate_property_key(key)?;properties.insert(key.trim().to_owned(),json!(value));

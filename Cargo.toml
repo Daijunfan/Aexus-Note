@@ -1,10 +1,10 @@
 [workspace]
 resolver = "2"
-members = ["crates/aexus-note-core", "crates/aexus-note-canvas", "crates/aexus-note-cli", "crates/aexus-note-native-text", "src-tauri"]
-default-members = ["crates/aexus-note-core", "crates/aexus-note-canvas", "crates/aexus-note-cli", "crates/aexus-note-native-text", "src-tauri"]
+members = ["crates/aexus-note-core", "crates/aexus-note-canvas", "crates/aexus-mind", "crates/aexus-note-cli", "crates/aexus-note-native-text", "src-tauri"]
+default-members = ["crates/aexus-note-core", "crates/aexus-note-canvas", "crates/aexus-mind", "crates/aexus-note-cli", "crates/aexus-note-native-text", "src-tauri"]
 
 [workspace.package]
-version = "2.0.5"
+version = "2.1.0"
 edition = "2021"
 license = "MIT"
 rust-version = "1.95"
@@ -12,7 +12,10 @@ rust-version = "1.95"
 [workspace.dependencies]
 aexus-note-core = { path = "crates/aexus-note-core" }
 aexus-note-canvas = { path = "crates/aexus-note-canvas" }
+aexus-mind = { path = "crates/aexus-mind" }
 aexus-note-native-text = { path = "crates/aexus-note-native-text" }
+anyhow = "1.0"
+zip = { version = "2.2", default-features = false, features = ["deflate"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 thiserror = "2"

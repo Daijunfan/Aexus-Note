@@ -13,8 +13,14 @@ pub(super) fn summary(entity: &Value, document: &Value, kind: &str) -> Value {
     } else {
         entity["edgeCount"].as_u64()
     }.unwrap_or_else(|| document["edges"].as_array().map_or(0, |items| items.len() as u64));
-    json!({ "id": entity["id"], "kind": kind, "title": entity["title"],
-        "nodeCount": nodes, "edgeCount": edges, "updatedAt": entity["updatedAt"] })
+    let mut out = json!({ "id": entity["id"], "kind": kind, "title": entity["title"],
+        "nodeCount": nodes, "edgeCount": edges, "updatedAt": entity["updatedAt"] });
+    for field in ["padKind", "diagramType", "parentDiagramId", "sortOrder"] {
+        if let Some(val) = entity.get(field).filter(|v| !v.is_null()) {
+            out[field] = val.clone();
+        }
+    }
+    out
 }
 
 /// MindMap's synthesized Encodable omits absent optional struct properties.

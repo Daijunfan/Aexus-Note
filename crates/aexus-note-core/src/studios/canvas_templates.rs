@@ -67,6 +67,7 @@ pub(super) fn create(conn:&Connection,p:&Value)->Result<Value>{
     let node_count=util::checked_count(bindings.len())?;
     let mut saved=super::canvas::save(conn,&json!({
         "title":title,"folderId":folder,"padFolderId":p.get("padFolderId"),
+        "parentDiagramId":p.get("parentDiagramId"),
         "xmlContent":xml,"svgPreview":compiled.get("svg"),"bindings":bindings,
         "icon":util::required_str(&compiled,"icon")?,"accentHex":util::required_str(&compiled,"accentHex")?,
         "nodeCount":node_count,"edgeCount":compiled["edgeCount"],"pageCount":1,

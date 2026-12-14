@@ -10,3 +10,6 @@ CREATE INDEX IF NOT EXISTS idx_cross_links_source_upper ON entity_cross_links(so
 CREATE INDEX IF NOT EXISTS idx_cross_links_target_upper ON entity_cross_links(target_kind, UPPER(target_id));
 CREATE INDEX IF NOT EXISTS idx_block_pages_active_sort ON block_pages(is_deleted, is_template, sort_order ASC, created_at ASC);
 CREATE INDEX IF NOT EXISTS idx_drawio_bindings_note_upper ON drawio_node_bindings(UPPER(note_id));
+CREATE INDEX IF NOT EXISTS idx_drawio_diagrams_parent ON drawio_diagrams(parent_diagram_id);
+CREATE INDEX IF NOT EXISTS idx_drawio_diagrams_pad_folder ON drawio_diagrams(pad_folder_id);
+CREATE INDEX IF NOT EXISTS idx_topology_maps_parent ON topology_maps(parent_map_id);

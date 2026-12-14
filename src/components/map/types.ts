@@ -1,4 +1,7 @@
 import type { NoteActionTarget } from '../common/models';
+import type { MindSheet } from './mindmapTypes';
+
+export type MapKind = 'topology' | 'mindmap';
 
 export interface Point { x: number; y: number }
 export interface Viewport { pan: Point; zoom: number; width: number; height: number }
@@ -37,13 +40,16 @@ export interface MapDocument {
   id: string;
   title: string;
   folderId: string | null;
+  parentMapId: string | null;
+  mapKind: MapKind;
   nodes: MapNode[];
   edges: MapEdge[];
+  mindmap?: MindSheet | null;
   sortOrder: number;
   createdAt: number;
   updatedAt: number;
 }
-export interface MapSummary extends Omit<MapDocument, 'nodes' | 'edges'> {
+export interface MapSummary extends Omit<MapDocument, 'nodes' | 'edges' | 'mindmap'> {
   nodeCount: number;
   edgeCount: number;
 }

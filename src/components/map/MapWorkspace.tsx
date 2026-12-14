@@ -1,7 +1,9 @@
 import { freeNodePosition } from './geometry';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CodeXml, FilePlus2, FileText, Link, Link2Off, Pencil, Plus, Redo2, StickyNote, Trash2, Undo2, X } from 'lucide-react';
-import { MapFitSymbol, MapLayoutSymbol, TopologySymbol } from './MapSymbols';
+import { MapFitSymbol, MapLayoutSymbol, MindMapSymbol, TopologySymbol } from './MapSymbols';
+import { MindMapWorkspace } from './MindMapWorkspace';
+import { createDefaultMindSheet } from './mindmapTypes';
 import type { KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { primaryModifier } from '../../api';
 import { useWorkspaceStore } from '../../store';
@@ -189,11 +191,16 @@ function MapWorkspaceOwner({ selectedId, onSelect, onOpenNote, onActionNoteChang
   const updateEdge = (edgeId: string, patch: Partial<MapEdge>) => state.mutate(current => ({
     ...current, edges: current.edges.map(edge => edge.id === edgeId ? { ...edge, ...patch } : edge),
   }));
-  const createMap = async () => {
+  const createMap = async (kind: 'topology' | 'mindmap' = 'topology') => {
     setBusy(true); setMessage(null);
     try {
       await flush();
-      const created = await mapApi.create(t('未命名图谱', 'Untitled Map'));
+      const isChinese = t('中文', 'EN') === '中文';
+      const title = kind === 'mindmap' ? t('未命名脑图', 'Untitled Mind Map') : t('未命名图谱', 'Untitled Map');
+      const created = await mapApi.create(title, null, {
+        mapKind: kind,
+        mindmap: kind === 'mindmap' ? createDefaultMindSheet(title, isChinese) : null,
+      });
       selectMap(created.id); useWorkspaceStore.getState().refresh();
     } catch (cause) { setMessage(errorText(cause)); }
     finally { setBusy(false); }
@@ -393,6 +400,34 @@ function MapWorkspaceOwner({ selectedId, onSelect, onOpenNote, onActionNoteChang
   const paneNode = openNode ?? (state.loading && openNodeId && lastOpenNodeRef.current?.mapId === (map?.id ?? id)
     ? lastOpenNodeRef.current.node : null);
 
+  if (map && map.mapKind === 'mindmap') {
+    return <section ref={workspace} className="aexus-map-theme map-workspace" data-workspace-focus="canvas" aria-label={t('思维导图', 'Mind Map')}>
+      <MindMapWorkspace
+        map={map}
+        state={state}
+        notes={projectedNotes}
+        onNotesChange={setNotes}
+        revision={revision}
+        visibility={visibility}
+        masked={masked}
+        splitWidth={splitWidth}
+        maximumSplit={maximumSplit}
+        onSplitWidthCommit={width => {
+          setSplitWidth(width);
+          const previous = splitWrite.current ?? Promise.resolve();
+          const write = previous.catch(() => undefined).then(() =>
+            request('settings.update', { settings: { 'aexus.map.splitNoteWidth.v1': width } }));
+          splitWrite.current = write;
+          run(write);
+        }}
+        translate={t}
+        onOpenNote={openNote}
+        onActionNoteChange={onActionNoteChange}
+        flush={flush}
+      />
+    </section>;
+  }
+
   return <section ref={workspace} className="aexus-map-theme map-workspace" data-workspace-focus="canvas" aria-label={t('图谱', 'Map')}>
     {masked && <div className="map-pane-status" role="status">
       <span>{message || (state.error && !state.recovery) ? t('暂时无法确认笔记访问权限。', 'Unable to verify note access.')
@@ -466,8 +501,11 @@ function MapWorkspaceOwner({ selectedId, onSelect, onOpenNote, onActionNoteChang
             if (visibility === mapVisibility()) setNotes(current => [...current.filter(note => note.id !== saved.id), projectNoteSummary(saved)]);
           }} />
       </ResizableSplit>}
-    </div> : !masked && <div className="map-workspace-empty"><TopologySymbol size={36} strokeWidth={1.2} /><h2>{t('暂无图谱', 'No Map Selected')}</h2>
-      <button className="map-button is-primary" disabled={busy} onClick={() => { void createMap(); }}><Plus size={15} />{t('新建图谱', 'Create Map')}</button></div>}
+    </div> : !masked && <div className="map-workspace-empty"><TopologySymbol size={36} strokeWidth={1.2} /><h2>{t('暂无图谱或脑图', 'No Map Selected')}</h2>
+      <div style={{ display: 'flex', gap: 10 }}>
+        <button className="map-button is-primary" disabled={busy} onClick={() => { void createMap('topology'); }}><Plus size={15} />{t('新建图谱', 'New Map')}</button>
+        <button className="map-button" disabled={busy} onClick={() => { void createMap('mindmap'); }}><MindMapSymbol size={15} />{t('新建脑图', 'New Mind Map')}</button>
+      </div></div>}
     {!masked && menu?.kind === 'binding' && bindingNode && <MapBindingPopover anchor={menu.anchor} node={bindingNode} notes={projectedNotes} busy={busy} translate={t}
       onChoose={choice => { void bind(bindingNode.id, choice); }} onClose={() => setMenu(null)} />}
     {!masked && menu?.kind === 'color' && <MapPopover anchor={menu.anchor} onClose={() => setMenu(null)} label={t('颜色', 'Color')} className="map-color-popover">

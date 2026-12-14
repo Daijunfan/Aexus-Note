@@ -321,8 +321,8 @@ export class PadController {
     this.inFlightOpen = null;
     this.inFlightOpenId = undefined;
     for (const id of this.notes.maskVisibility(ids)) this.revokedIds.add(id);
-    if (!diagram || isPadUnavailable(diagram)) {
-      this.revokedIds.clear(); this.patch({ loading: false, visibilityRevision: this.state.visibilityRevision + 1 });
+    if (!diagram || diagram.padKind === 'code' || isPadUnavailable(diagram)) {
+      this.revokedIds.clear(); this.patch({ loading: false, privacyPending: false, visibilityRevision: this.state.visibilityRevision + 1 });
       return;
     }
     const capture = this.acceptingSnapshots && this.state.visualReady && bridge !== null;
@@ -413,8 +413,8 @@ export class PadController {
       if (!this.isCurrent || generation !== this.loadGeneration) return false;
       this.acceptingSnapshots = false;
       this.markCanvasActivity();
-      this.patch({ diagram, floatingNote: null, noteId: null, noteDetached: false, bindingTarget: null, selection: emptySelection, pages: [], visualReady: false, error: '', failure: null });
-      if (isPadUnavailable(diagram)) { this.focusTarget = null; return true; }
+      this.patch({ diagram, floatingNote: null, noteId: null, noteDetached: false, bindingTarget: null, selection: emptySelection, pages: [], visualReady: diagram.padKind === 'code', error: '', failure: null });
+      if (diagram.padKind === 'code' || isPadUnavailable(diagram)) { this.focusTarget = null; return true; }
       if (this.state.engineReady) await this.mountDiagram();
       return true;
     } catch (error) {
@@ -455,11 +455,20 @@ export class PadController {
     return diagram;
   }
 
-  async update(patch: Partial<PadDiagram>): Promise<void> {
+  async update(patch: Partial<PadDiagram>, expectedDiagramId?: string): Promise<void> {
     this.assertEditable();
     if (this.state.privacyPending) throw new Error(this.options.language === 'zh' ? '请等待画布权限确认完成。' : 'Wait for the canvas access check.');
-    const id = this.state.diagram?.id;
+    const id = expectedDiagramId ?? this.state.diagram?.id;
     if (!id) return;
+    if (expectedDiagramId && this.state.diagram?.id && this.state.diagram.id !== expectedDiagramId) {
+      // Explicit target ID no longer active: still persist safely against that target's own token without clobbering the newly active diagram.
+      await this.writes.enqueue(async () => {
+        const saved = await padApi.update(expectedDiagramId, patch, this.tokenFor(expectedDiagramId));
+        this.acceptSaved(saved);
+      });
+      if ('title' in patch) this.options.onChanged();
+      return;
+    }
     await this.writes.enqueue(async () => { this.assertEditable(id); const saved = await padApi.update(id, patch, this.tokenFor(id)); this.acceptSaved(saved); });
     if ('title' in patch) this.options.onChanged();
     if ('autoBindNewNodes' in patch || 'syncEdgesToNoteLinks' in patch) await this.applyPreferences();
@@ -488,7 +497,7 @@ export class PadController {
   async mountDiagram(): Promise<void> {
     const diagram = this.state.diagram;
     const bridge = this.bridge;
-    if (!this.isCurrent || !diagram || isPadUnavailable(diagram) || !bridge || !this.state.engineReady) return;
+    if (!this.isCurrent || !diagram || diagram.padKind === 'code' || isPadUnavailable(diagram) || !bridge || !this.state.engineReady) return;
     this.acceptingSnapshots = false;
     this.composing = false;
     this.pendingPreferences = false;

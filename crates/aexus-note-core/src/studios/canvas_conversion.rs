@@ -6,9 +6,13 @@ use crate::{asset_files,util,Error,Result};
 fn export(conn:&Connection,p:&Value)->Result<Value>{
     let diagram=super::canvas::get(conn,util::required_str(p,"id")?)?;
     let format=util::optional_str(p,"format").unwrap_or("dsl");
+    let is_code=diagram["padKind"].as_str()==Some("code");
     let content=match format{
         "xml"|"drawio"=>util::required_str(&diagram,"xmlContent")?.to_owned(),
         "json"=>serde_json::to_string_pretty(&diagram)?,
+        "code"=>if is_code{diagram["codeSource"].as_str().unwrap_or("").to_owned()}
+            else{return Err(Error::Message("Code export is only supported for code diagram pads".into()));},
+        "dsl" if is_code=>diagram["codeSource"].as_str().unwrap_or("").to_owned(),
         "dsl"|"svg"=>{
             let mut document=super::pure("canvas.xml.decode",json!({"xml":diagram["xmlContent"]}))?;
             document["title"]=diagram["title"].clone();

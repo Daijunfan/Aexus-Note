@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { CSSProperties, DragEvent, KeyboardEvent } from 'react';
-import { ArrowLeft, ArrowUpToLine, Copy, FilePlus2, FileText, Home, LoaderCircle, LockKeyhole, MoreHorizontal, Pencil, Pin, Plus, Search, SquarePen, Table2, Trash2, X, Zap } from 'lucide-react';
+import { ArrowLeft, ArrowUpToLine, Braces, ChevronDown, Code2, Copy, FileCode, FilePlus2, FileText, Home, LoaderCircle, LockKeyhole, MoreHorizontal, PenTool, Pencil, Pin, Plus, Presentation, Search, Sigma, SquarePen, Table2, Trash2, X, Zap } from 'lucide-react';
 import { request } from '../../api';
 import { formatForDisplay } from '../common/formulaDisplay';
 import { makeRichText } from '../editor/model';
+import { createStudioPageInit, STUDIO_PAGE_SPECS } from '../workspace/studioPageCatalog';
+import type { StudioPageKind } from '../workspace/studioPageCatalog';
 import { afterWorkspaceInert, isTextEditingTarget, registerWorkspaceCommand, useWorkspaceStore } from '../../store';
 import type { SidebarProps } from './props';
 import { indexTree, itemKey, parentKey } from './model';
@@ -15,7 +17,7 @@ import { useSidebarProjection } from './useSidebarProjection';
 import { anchorAt, DisclosureChevronSymbol, EllipsisSymbol, FolderBadgePlusSymbol, FolderSymbol, isMacPlatform, primaryKey, primaryModifier, RowIcon, SidebarMenu, useSidebarLabels } from './ui';
 import type { MenuAnchor, SidebarMenuItem } from './ui';
 
-interface OpenMenu { anchor: MenuAnchor; row: TreeRow | null; quickAdd?: boolean; noteList?: boolean; nesting?: boolean; rootArea?: boolean }
+interface OpenMenu { anchor: MenuAnchor; row: TreeRow | null; quickAdd?: boolean; noteList?: boolean; nesting?: boolean; rootArea?: boolean; newPageMenu?: boolean }
 
 interface TreeSidebarProps extends SidebarProps { createFolderRequest?: number | null; onCreateFolderRequestConsumed?: () => void }
 
@@ -241,6 +243,32 @@ export function TreeSidebar({ library: data, onLibraryChange: setData, section, 
       onSelect(ref.id, ref.kind);
     });
   };
+  const createStudioPage = (studioKind: StudioPageKind, destination = destinationFor(selectedRow)) => {
+    void run(async () => {
+      const isChinese = l('中文', 'EN') === '中文';
+      const init = createStudioPageInit(studioKind, isChinese);
+      const ref = await sidebarApi.createPage('notion', destination, init.title, undefined, {
+        icon: init.icon,
+        properties: init.properties,
+        blocks: init.blocks,
+      });
+      if (!isCurrent()) return;
+      onSelect(ref.id, ref.kind);
+    });
+  };
+  const createStandaloneDatabase = (destination = destinationFor(selectedRow)) => {
+    void run(async () => {
+      const folderId = 'folderId' in destination ? destination.folderId : data.defaultFolderId;
+      const created = await request<{ id: string }>('workspace.database.create', {
+        title: l('无标题数据库', 'Untitled Database'),
+        folderId,
+        defaultView: 'table',
+      });
+      if (!isCurrent()) return;
+      onChanged?.();
+      onSelect(created.id, 'database');
+    });
+  };
   const newFolder = (parentId: string | null = null) => {
     void run(async () => {
       setScope('tree'); setQuery(''); setShowTreeSearch(false);
@@ -411,13 +439,39 @@ export function TreeSidebar({ library: data, onLibraryChange: setData, section, 
     });
   };
 
+  const studioIconFor = (studioKind: StudioPageKind) => {
+    switch (studioKind) {
+      case 'html': return <Code2 size={14} />;
+      case 'markdown': return <FileCode size={14} />;
+      case 'svg': return <PenTool size={14} />;
+      case 'latex': return <Sigma size={14} />;
+      case 'slides': return <Presentation size={14} />;
+      case 'data': return <Braces size={14} />;
+    }
+  };
   const menuItems = (): SidebarMenuItem[] => {
+    if (menu?.newPageMenu) {
+      const targetDest = destinationFor(selectedRow);
+      return [
+        { label: l('块页面', 'Block Page'), icon: <FilePlus2 size={14} />, onSelect: () => create('notion', targetDest) },
+        { type: 'separator' },
+        { type: 'label', label: l('实时渲染页面', 'Live Rendered Pages') },
+        ...STUDIO_PAGE_SPECS.map(spec => ({
+          label: l(spec.menuLabelZh, spec.menuLabelEn),
+          icon: studioIconFor(spec.kind),
+          onSelect: () => createStudioPage(spec.kind, targetDest),
+        })),
+        { type: 'separator' },
+        { label: l('多视图数据库', 'Database'), icon: <Table2 size={14} />, onSelect: () => createStandaloneDatabase(targetDest) },
+      ];
+    }
     if (menu?.rootArea) {
       const rootDest = data.defaultFolderId ? { folderId: data.defaultFolderId } : undefined;
       return [
         { label: l('新建文件夹', 'New Folder'), icon: <FolderBadgePlusSymbol size={14} />, onSelect: () => newFolder() },
         { label: l('新建笔记', 'New Note'), icon: <SquarePen size={14} />, onSelect: () => create('notes', rootDest) },
         { label: l('新建页面', 'New Page'), icon: <FilePlus2 size={14} />, onSelect: () => create('notion', rootDest) },
+        { label: l('新建 HTML 渲染页', 'New HTML Live Page'), icon: <Code2 size={14} />, onSelect: () => createStudioPage('html', rootDest) },
       ];
     }
     if (!menu?.row) {
@@ -455,6 +509,7 @@ export function TreeSidebar({ library: data, onLibraryChange: setData, section, 
     const additions: SidebarMenuItem[] = [
       { label: row.kind === 'folder' ? l('新建笔记', 'New Note') : l('新建子笔记', 'New Subnote'), icon: <FileText size={15} />, onSelect: () => { expandBranch(row.key); create('notes', destinationFor(row, true)); } },
       { label: row.kind === 'folder' ? l('新建页面', 'New Page') : l('新建子页面', 'New Subpage'), icon: <FilePlus2 size={15} />, onSelect: () => { expandBranch(row.key); create('notion', destinationFor(row, true)); } },
+      { label: row.kind === 'folder' ? l('新建 HTML 渲染页', 'New HTML Page') : l('新建子 HTML 页', 'New HTML Subpage'), icon: <Code2 size={15} />, onSelect: () => { expandBranch(row.key); createStudioPage('html', destinationFor(row, true)); } },
     ];
     if (menu.quickAdd) {
       return row.kind === 'folder'
@@ -514,7 +569,7 @@ export function TreeSidebar({ library: data, onLibraryChange: setData, section, 
         <button type="button" className="ax-sidebar-icon-button" title={l('页面选项', 'Page Options')} aria-label={l('页面选项', 'Page Options')} aria-haspopup="menu" onClick={event => setMenu({ anchor: anchorAt(event.currentTarget), row: null })}><EllipsisSymbol className="ax-hdr-ellipsis" /></button></>
         : <button type="button" className="ax-sidebar-icon-button" aria-label={l('新建笔记', 'New Note')} disabled={busy} onClick={() => create('notes')}><FilePlus2 size={16} strokeWidth={1.65} /></button>}
     </div></header>
-    {scope === 'tree' ? <div className="ax-sidebar-create-row"><button type="button" disabled={busy} title={l('新建笔记', 'New Note') + '  ' + primaryKey() + 'N'} onClick={() => create('notes')}><Plus className="ax-create-plus" strokeWidth={2.4} /><span>{l('新建笔记', 'New Note')}</span></button><button type="button" disabled={busy} title={l('新建页面', 'New Page') + '  ' + (isMacPlatform() ? '⌥⌘N' : 'Ctrl+Alt+N')} onClick={() => create('notion')}><Plus className="ax-create-plus" strokeWidth={2.4} /><span>{l('新建页面', 'New Page')}</span></button></div>
+    {scope === 'tree' ? <div className="ax-sidebar-create-row"><button type="button" disabled={busy} title={l('新建笔记', 'New Note') + '  ' + primaryKey() + 'N'} onClick={() => create('notes')}><Plus className="ax-create-plus" strokeWidth={2.4} /><span>{l('新建笔记', 'New Note')}</span></button><button type="button" disabled={busy} aria-haspopup="menu" title={l('新建页面与渲染视图', 'New Page & Live Render')} onClick={event => setMenu({ anchor: anchorAt(event.currentTarget), row: null, newPageMenu: true })}><Plus className="ax-create-plus" strokeWidth={2.4} /><span>{l('新建页面', 'New Page')}</span><ChevronDown size={11} strokeWidth={2.2} style={{ opacity: 0.55, marginLeft: -2 }} /></button></div>
       : <div className="ax-sidebar-scope"><span>{scope === 'all' ? l('全部笔记', 'All Notes') : scope === 'quick' ? l('快速笔记', 'Quick Notes') : l('已加密', 'Locked Notes')}</span><button type="button" onClick={() => setScopeAndClear('tree')}><ArrowLeft size={11} />{l('返回目录', 'Tree')}</button></div>}
     <div className="ax-sidebar-hairline" />
     {(scope !== 'tree' || showTreeSearch) && searchField}
@@ -567,6 +622,6 @@ export function TreeSidebar({ library: data, onLibraryChange: setData, section, 
       onContextMenu={event => { event.preventDefault(); const row = data.entries.find(entry => entry.kind === 'notes' && entry.id === note.id); if (row) setMenu({ anchor: { left: event.clientX, top: event.clientY, bottom: event.clientY }, row: { ...row, key: itemKey('notes', note.id), depth: 0, parentKey: null, hasChildren: false }, noteList: true }); }}>
       <span className="ax-sidebar-note-title">{note.isPinned && <Pin size={10} />}{note.isLocked && <LockKeyhole size={11} />}{formatForDisplay(note.title) || l('无标题笔记', 'Untitled Note')}</span>{!loading && !note.isLocked && note.snippet && <span className="ax-sidebar-note-snippet">{formatForDisplay(note.snippet)}</span>}
     </button>}</SidebarRows>{!loading && visibleNotes.length === 0 && !error && <div className="ax-sidebar-empty"><FileText size={24} /><span>{l('没有笔记', 'No Notes')}</span></div>}</div>}
-    {menu && <SidebarMenu anchor={menu.anchor} items={menuItems()} onClose={closeMenu} width={menu.rootArea ? 188 : menu.quickAdd ? 210 : 244} />}
+    {menu && <SidebarMenu anchor={menu.anchor} items={menuItems()} onClose={closeMenu} width={menu.newPageMenu ? 226 : menu.rootArea ? 196 : menu.quickAdd ? 216 : 244} />}
   </section>;
 }

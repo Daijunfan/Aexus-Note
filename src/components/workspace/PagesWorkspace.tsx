@@ -7,6 +7,8 @@ import { makeBlock, object } from './domain';
 import { workspaceApi } from './api';
 import { DatabaseWorkspace, viewName } from './DatabaseWorkspace';
 import { BlockPageEditor } from './BlockPageEditor';
+import { StudioPageEditor } from './StudioPageEditor';
+import { getStudioPageKind } from './studioPageCatalog';
 import { updateBlock } from './blockTreeModel';
 import { localDayKey, PageLibraryRow, PagesHome } from './PagesHome';
 import type { TreeNode } from '../../types/tree';
@@ -56,7 +58,7 @@ function PagesWorkspaceOwner({ selectedId: controlledId, folderId: controlledFol
   const overview = !selectedId && !folderId;
   const [recentNotes, setRecentNotes] = useState<NoteSummary[]>([]);
   const [page, setPage] = useState<BlockPage | null>(null), [loading, setLoading] = useState(true);
-  const [catalogReady, setCatalogReady] = useState(false), [libraryReady, setLibraryReady] = useState(false), [error, setError] = useState(''), [query, setQuery] = useState('');
+  const [catalogReady, setCatalogReady] = useState(false), [catalogRevision, setCatalogRevision] = useState(-1), [libraryReady, setLibraryReady] = useState(false), [error, setError] = useState(''), [query, setQuery] = useState('');
   const [templatePicker, setTemplatePicker] = useState<{ templates: PageTemplate[]; target?: BlockPage; selected?: PageTemplate; error?: string } | null>(null);
   const [busy, setBusy] = useState(false), [reloadPage, setReloadPage] = useState(0);
   const currentId = useRef(selectedId), owner = useRef(workspaceGeneration()); currentId.current = selectedId;
@@ -95,7 +97,7 @@ function PagesWorkspaceOwner({ selectedId: controlledId, folderId: controlledFol
         else {
           setDefaultFolderId(library.defaultFolderId); setTree(library.entries); setFolders(library.folders); setLibraryReady(true);
         }
-        setPages(nextPages); setDatabases(nextDatabases); setCatalogReady(true);
+        setPages(nextPages); setDatabases(nextDatabases); setCatalogReady(true); setCatalogRevision(revision);
         const current = pageRef.current;
         if (current) {
           const fresh = nextPages.find(candidate => candidate.id === current.id);
@@ -133,7 +135,7 @@ function PagesWorkspaceOwner({ selectedId: controlledId, folderId: controlledFol
       setPage(null); setLoading(false);
       return;
     }
-    if (!pageListed && !libraryReady) {
+    if (!pageListed && (!libraryReady || catalogRevision !== revision)) {
       setLoading(true);
       return;
     }
@@ -166,7 +168,7 @@ function PagesWorkspaceOwner({ selectedId: controlledId, folderId: controlledFol
       else if (loadedPageKeyRef.current === loadKey && pageRef.current?.id !== selectedId) loadedPageKeyRef.current = null;
     });
     return () => { cancelled = true; };
-  }, [selectedId, database?.id, catalogReady, libraryReady, pageListed, selectedFolder, reloadPage, onError]);
+  }, [selectedId, database?.id, catalogReady, catalogRevision, revision, libraryReady, pageListed, selectedFolder, reloadPage, onError]);
   useEffect(() => () => { useWorkspaceStore.getState().setComposing(false); }, []);
   const navigate = (id: string | null) => {
     void writeBarrier(() => {
@@ -336,13 +338,15 @@ function PagesWorkspaceOwner({ selectedId: controlledId, folderId: controlledFol
   const heading = folder?.name || (home ? t('页面', 'Pages') : database?.title || page?.title || t('无标题', 'Untitled'));
   const targetPage = templatePicker?.target;
   const selectedTemplate = templatePicker?.selected;
-  const saved = (value: BlockPage) => {
-    const metadataChanged = page?.title !== value.title || page?.icon !== value.icon;
+  const saved = useCallback((value: BlockPage) => {
+    const isCurrent = pageRef.current?.id === value.id;
+    const metadataChanged = isCurrent && (pageRef.current?.title !== value.title || pageRef.current?.icon !== value.icon);
     setError('');
-    setPage(value); setPages(values => values.map(previous => previous.id === value.id ? { ...previous, ...value } : previous));
+    setPage(current => (current?.id === value.id ? value : current));
+    setPages(values => values.map(previous => previous.id === value.id ? { ...previous, ...value } : previous));
     if (metadataChanged) refresh();
     window.dispatchEvent(new CustomEvent('aexus:entity-updated', { detail: { kind: 'notion', id: value.id, title: value.title } }));
-  };
+  }, [refresh]);
   const createMenu = <Popover align="end" title={t('创建页面或数据库', 'Create Page or Database')} label={<Plus size={15} />} disabled={busy}>{close => <>
     <MenuRow icon={FilePlus2} onClick={() => { void createPage(); close(); }}>{t('新建页面', 'New Page')}</MenuRow>
     <MenuRow icon={Table2} onClick={() => { void createDatabase(); close(); }}>{t('新建数据库', 'New Database')}</MenuRow>
@@ -406,11 +410,27 @@ function PagesWorkspaceOwner({ selectedId: controlledId, folderId: controlledFol
         </div>
       </main> : database ? <DatabaseWorkspace key={database.id} id={database.id} navigation={navigation} onTitle={onDatabaseTitle}
           onOpenNote={openNote} onDeleteDatabase={deleteDatabase} />
-        : page ? <BlockPageEditor key={page.id + ':' + reloadPage} page={page} pages={pages} databases={databases} onOpenPage={navigate} onOpenNote={openNote} onOpenMap={openMap}
-          navigation={{ catalog: { tree, folders, defaultFolderId }, onNavigate: navigate, onOpenNote: openNote,
-            onCreateChild: () => void createPage(page), creating: busy }}
-          onSaved={saved} onCatalogChange={changed} onDelete={deletePage} onDuplicate={duplicatePage} onConvert={convertPage}
-          onApplyTemplate={() => void openTemplates(page)} onEmbedDatabase={embedDatabase} onNotice={message => onNotice?.(message)} onError={onError} />
+        : page ? (() => {
+          const studioKind = getStudioPageKind(page);
+          return studioKind ? (
+            <StudioPageEditor
+              key={page.id + ':' + reloadPage}
+              page={page}
+              kind={studioKind}
+              onSaved={saved}
+              onDelete={deletePage}
+              onDuplicate={duplicatePage}
+              onNotice={message => onNotice?.(message)}
+              onError={onError}
+            />
+          ) : (
+            <BlockPageEditor key={page.id + ':' + reloadPage} page={page} pages={pages} databases={databases} onOpenPage={navigate} onOpenNote={openNote} onOpenMap={openMap}
+              navigation={{ catalog: { tree, folders, defaultFolderId }, onNavigate: navigate, onOpenNote: openNote,
+                onCreateChild: () => void createPage(page), creating: busy }}
+              onSaved={saved} onCatalogChange={changed} onDelete={deletePage} onDuplicate={duplicatePage} onConvert={convertPage}
+              onApplyTemplate={() => void openTemplates(page)} onEmbedDatabase={embedDatabase} onNotice={message => onNotice?.(message)} onError={onError} />
+          );
+        })()
           : <EmptyState title={t('无法打开此页面', 'Unable to Open Page')} action={<button className="ax-secondary-button" onClick={() => setReloadPage(value => value + 1)}>{t('重试', 'Retry')}</button>} />}
     {templatePicker && <Modal title={t('页面模板', 'Page Templates')} onClose={() => { if (!busy) setTemplatePicker(null); }} className="ax-template-picker"
       footer={targetPage && <>

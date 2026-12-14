@@ -9,18 +9,31 @@ import type { MapSnapshot } from './mapRecovery';
 import { registerWorkspaceFlush } from '../../store/transitions';
 import { useWorkspaceStore } from '../../store/workspace';
 import type { DetachedNote, MapDocument } from './types';
+import { getTopicBinding, walkTopics } from './mindmapTypes';
 import { subscribeMapStore, useMapStoreLease } from './storeLifetime';
 import { mapVisibility, useMapVisibility } from './mapVisibility';
 
 interface History { undo: MapSnapshot[]; redo: MapSnapshot[] }
-const detachedIds = (map: MapDocument): Set<string> => new Set(map.nodes.flatMap(node =>
-  node.noteBinding.kind === 'detachedMapNote' ? [node.noteBinding.mapNoteId] : []));
+const detachedIds = (map: MapDocument): Set<string> => {
+  const ids = new Set(map.nodes.flatMap(node =>
+    node.noteBinding.kind === 'detachedMapNote' ? [node.noteBinding.mapNoteId] : []));
+  if (map.mindmap?.root) {
+    walkTopics(map.mindmap.root, topic => {
+      const b = getTopicBinding(topic);
+      if (b.kind === 'detachedMapNote') ids.add(b.mapNoteId);
+    });
+  }
+  return ids;
+};
 function changedFields(before: MapDocument, next: MapDocument): MapPatch {
   return {
     ...(before.title !== next.title ? { title: next.title } : {}),
     ...(before.folderId !== next.folderId ? { folderId: next.folderId } : {}),
+    ...(before.parentMapId !== next.parentMapId ? { parentMapId: next.parentMapId } : {}),
+    ...(before.mapKind !== next.mapKind ? { mapKind: next.mapKind } : {}),
     ...(before.nodes !== next.nodes ? { nodes: next.nodes } : {}),
     ...(before.edges !== next.edges ? { edges: next.edges } : {}),
+    ...(before.mindmap !== next.mindmap ? { mindmap: next.mindmap } : {}),
     ...(before.sortOrder !== next.sortOrder ? { sortOrder: next.sortOrder } : {}),
   };
 }
@@ -118,11 +131,18 @@ export function useMapDocument(id: string | null, revision: number) {
         const stack = history.current.get(nextMap.id);
         if (stack) {
           const sameGraph = JSON.stringify(priorAck.nodes) === JSON.stringify(nextMap.nodes)
-            && JSON.stringify(priorAck.edges) === JSON.stringify(nextMap.edges);
+            && JSON.stringify(priorAck.edges) === JSON.stringify(nextMap.edges)
+            && JSON.stringify(priorAck.mindmap ?? null) === JSON.stringify(nextMap.mindmap ?? null);
           if (sameGraph) {
             const rebase = (entry: MapSnapshot): MapSnapshot => ({
               ...entry,
-              map: { ...entry.map, title: nextMap.title, folderId: nextMap.folderId, sortOrder: nextMap.sortOrder },
+              map: {
+                ...entry.map,
+                title: nextMap.title,
+                folderId: nextMap.folderId,
+                parentMapId: nextMap.parentMapId ?? null,
+                sortOrder: nextMap.sortOrder,
+              },
             });
             stack.undo = stack.undo.map(rebase);
             stack.redo = stack.redo.map(rebase);

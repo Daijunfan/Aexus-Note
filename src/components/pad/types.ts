@@ -9,6 +9,10 @@ export interface PadDiagram {
   xmlUnavailableForPrivacy?: boolean;
   folderId?: string | null;
   padFolderId?: string | null;
+  parentDiagramId?: string | null;
+  padKind?: 'drawio' | 'code';
+  diagramType?: string | null;
+  codeSource?: string | null;
   icon?: string;
   accentHex?: string;
   svgPreview?: string | null;
