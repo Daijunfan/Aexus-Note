@@ -8,7 +8,10 @@ import { workspaceApi } from './api';
 import { DatabaseWorkspace, viewName } from './DatabaseWorkspace';
 import { BlockPageEditor } from './BlockPageEditor';
 import { StudioPageEditor } from './StudioPageEditor';
-import { getStudioPageKind } from './studioPageCatalog';
+import { createStudioPageInit, getStudioPageKind } from './studioPageCatalog';
+import type { SubpageCreateOption } from './PageNavigation';
+import { makeRichText } from '../editor/model';
+import { preferences } from '../common/models';
 import { updateBlock } from './blockTreeModel';
 import { localDayKey, PageLibraryRow, PagesHome } from './PagesHome';
 import type { TreeNode } from '../../types/tree';
@@ -192,6 +195,54 @@ function PagesWorkspaceOwner({ selectedId: controlledId, folderId: controlledFol
       setPages(values => values.some(value => value.id === created.id) ? values : [...values, created]);
       setFolderId(null); refresh(); if (onSelect) onSelect(created.id); else select('pages', created.id);
     }); } catch (value) { onError(value); } finally { setBusy(false); }
+  };
+  const createChild = async (parent: BlockPage, option?: SubpageCreateOption) => {
+    if (!option || (option.kind === 'notion' && !option.studioKind)) {
+      await createPage(parent);
+      return;
+    }
+    if (busy) return;
+    setBusy(true);
+    try {
+      await writeBarrier(async () => {
+        if (option.kind === 'notes') {
+          const document = {
+            schemaVersion: 1,
+            segments: [makeRichText('', preferences(await request('settings.get')).newNoteStartsWith)],
+          };
+          const created = await request<{ id: string }>('tree.create', {
+            kind: 'notes',
+            parent: { id: parent.id, kind: 'notion' },
+            document,
+          });
+          assertWorkspaceGeneration(owner.current);
+          refresh();
+          openNote(created.id);
+          return;
+        }
+        const isChinese = t('中文', 'EN') === '中文';
+        const init = createStudioPageInit(option.studioKind!, isChinese);
+        const created = await request<{ id: string }>('tree.create', {
+          kind: 'notion',
+          parent: { id: parent.id, kind: 'notion' },
+          title: init.title,
+          icon: init.icon,
+          properties: init.properties,
+          blocks: init.blocks,
+        });
+        assertWorkspaceGeneration(owner.current);
+        const loaded = await workspaceApi.page(created.id).catch(() => null);
+        assertWorkspaceGeneration(owner.current);
+        if (loaded) setPages(values => values.some(value => value.id === loaded.id) ? values : [...values, loaded]);
+        setFolderId(null);
+        refresh();
+        if (onSelect) onSelect(created.id); else select('pages', created.id);
+      });
+    } catch (value) {
+      onError(value);
+    } finally {
+      setBusy(false);
+    }
   };
   const createDatabase = async () => {
     if (busy) return;
@@ -426,7 +477,7 @@ function PagesWorkspaceOwner({ selectedId: controlledId, folderId: controlledFol
           ) : (
             <BlockPageEditor key={page.id + ':' + reloadPage} page={page} pages={pages} databases={databases} onOpenPage={navigate} onOpenNote={openNote} onOpenMap={openMap}
               navigation={{ catalog: { tree, folders, defaultFolderId }, onNavigate: navigate, onOpenNote: openNote,
-                onCreateChild: () => void createPage(page), creating: busy }}
+                onCreateChild: (option) => void createChild(page, option), creating: busy }}
               onSaved={saved} onCatalogChange={changed} onDelete={deletePage} onDuplicate={duplicatePage} onConvert={convertPage}
               onApplyTemplate={() => void openTemplates(page)} onEmbedDatabase={embedDatabase} onNotice={message => onNotice?.(message)} onError={onError} />
           );

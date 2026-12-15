@@ -1,15 +1,19 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
-import { ChevronRight, FileText, Plus } from 'lucide-react';
+import { ChevronRight, FilePlus2, FileText, Plus } from 'lucide-react';
 import { request } from '../../api';
 import { withWorkspaceWriteBarrier } from '../../store';
-import { Dropdown } from '../common/Dropdown';
 import { PageBadge } from '../common/PageBadge';
 import { ErrorState } from '../common/ResourceState';
 import { formatForDisplay } from '../common/formulaDisplay';
 import { message, preferences } from '../common/models';
 import { useLanguage } from '../common/useLanguage';
 import { makeRichText } from '../editor/model';
+import { buildPageCreationItems } from '../sidebar/pageMenuItems';
+import { anchorAt, SidebarMenu } from '../sidebar/ui';
+import type { MenuAnchor } from '../sidebar/ui';
+import { createStudioPageInit } from '../workspace/studioPageCatalog';
+import type { StudioPageKind } from '../workspace/studioPageCatalog';
 import './note-subpages.css';
 
 type Kind = 'notes' | 'notion';
@@ -44,6 +48,8 @@ function SubpageIndex({ noteId, revision, readOnly, zoomScale, active = true, on
   const [error, setError] = useState('');
   const [attempt, setAttempt] = useState(0);
   const [busy, setBusy] = useState(false);
+  const [addMenuAnchor, setAddMenuAnchor] = useState<MenuAnchor | null>(null);
+  const closeAddMenu = useCallback(() => setAddMenuAnchor(null), []);
   const generation = useRef(0);
   const writing = useRef(false);
   const writable = useRef(!readOnly);
@@ -85,13 +91,24 @@ function SubpageIndex({ noteId, revision, readOnly, zoomScale, active = true, on
     return () => { live = false; };
   }, [noteId, revision, attempt, active]);
 
-  const create = async (kind: Kind) => {
+  const create = async (kind: Kind, studioKind?: StudioPageKind) => {
     if (writing.current || !writable.current) return;
     writing.current = true; setBusy(true);
     const owner = generation.current;
     try {
       const created = await withWorkspaceWriteBarrier(async () => {
         if (owner !== generation.current || !writable.current) return;
+        if (kind === 'notion' && studioKind) {
+          const init = createStudioPageInit(studioKind, t('中文', 'EN') === '中文');
+          return request<{ id: string }>('tree.create', {
+            kind: 'notion',
+            parent: { id: noteId, kind: 'notes' },
+            title: init.title,
+            icon: init.icon,
+            properties: init.properties,
+            blocks: init.blocks,
+          });
+        }
         const document = kind === 'notes' ? {
           schemaVersion: 1, segments: [makeRichText('', preferences(await request('settings.get')).newNoteStartsWith)],
         } : undefined;
@@ -123,13 +140,33 @@ function SubpageIndex({ noteId, revision, readOnly, zoomScale, active = true, on
         <ChevronRight className="ax-subpages-disclosure" size={12} strokeWidth={3} aria-hidden="true" />
         <StackedPages /><span>{label}</span><span className="ax-subpages-count">{children.length}</span>
       </button>
-      {!readOnly && <Dropdown className="ax-subpages-add" disabled={busy} minWidth={168} align="end"
-        label={t('新建子页', 'Add Subpage')} help={t('在此笔记下新建子笔记或子页面', 'Create a subnote or subpage under this note')}
-        trigger={<><Plus size={11} strokeWidth={3} aria-hidden="true" />{t('新建子页', 'Add Subpage')}</>}
+      {!readOnly && <button type="button" className="ax-menu-trigger ax-subpages-add" disabled={busy}
+        aria-label={t('新建子页', 'Add Subpage')} aria-haspopup="menu" aria-expanded={Boolean(addMenuAnchor)}
+        title={t('在此笔记下新建子笔记或子页面', 'Create a subnote or subpage under this note')}
+        onClick={event => {
+          const el = event.currentTarget;
+          setAddMenuAnchor(prev => prev ? null : { ...anchorAt(el), trigger: el });
+        }}>
+        <Plus size={11} strokeWidth={3} aria-hidden="true" />{t('新建子页', 'Add Subpage')}
+      </button>}
+      {addMenuAnchor && <SidebarMenu
+        anchor={addMenuAnchor}
+        width={198}
+        onClose={closeAddMenu}
         items={[
-          { id: 'subnote', label: t('新建子笔记', 'New Subnote'), icon: <FileText size={14} />, onSelect: () => void create('notes') },
-          { id: 'subpage', label: t('新建子页面', 'New Subpage'), icon: <PageBadge size={14} />, onSelect: () => void create('notion') },
-        ]} />}
+          { label: t('新建子笔记', 'New Subnote'), icon: <FileText size={14} />, onSelect: () => void create('notes') },
+          {
+            label: t('新建子页面', 'New Subpage'),
+            icon: <FilePlus2 size={14} />,
+            submenuWidth: 226,
+            children: buildPageCreationItems({
+              t,
+              onCreateBlockPage: () => void create('notion'),
+              onCreateStudioPage: kind => void create('notion', kind),
+            }),
+          },
+        ]}
+      />}
     </header>
     <div className="ax-subpages-content" data-collapsed={!expanded || undefined} inert={!expanded} aria-hidden={!expanded || undefined}>
       <ul id={listId} className="ax-subpages-list">

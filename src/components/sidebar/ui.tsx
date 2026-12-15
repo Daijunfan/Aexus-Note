@@ -1,7 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { CSSProperties, KeyboardEvent, ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { Braces, Check, Code2, FileCode, Layers, PenTool, Presentation, Sigma, X } from 'lucide-react';
+import { Braces, Check, ChevronRight, Code2, FileCode, Layers, PenTool, Presentation, Sigma, X } from 'lucide-react';
 import { primaryModifier } from '../../api/platform';
 import { PageBadge } from '../common/PageBadge';
 import { isMac as isMacPlatform } from '../common/models';
@@ -201,54 +201,161 @@ export function anchorAt(element: HTMLElement, side = false): MenuAnchor {
 export type SidebarMenuItem =
   | { type: 'separator' }
   | { type: 'label'; label: string }
-  | { type?: 'item'; label: string; icon?: ReactNode; shortcut?: string; selected?: boolean; destructive?: boolean; disabled?: boolean; onSelect: () => void };
-export function SidebarMenu({ anchor, items, onClose, width = 244, railLabel }: {
-  anchor: MenuAnchor; items: SidebarMenuItem[]; onClose: () => void; width?: number; railLabel?: string;
+  | {
+      type?: 'item';
+      label: string;
+      icon?: ReactNode;
+      shortcut?: string;
+      selected?: boolean;
+      destructive?: boolean;
+      disabled?: boolean;
+      onSelect?: () => void;
+      children?: SidebarMenuItem[];
+      submenuWidth?: number;
+    };
+
+function SidebarMenuPanel({
+  anchor,
+  items,
+  onCloseAll,
+  onCloseSelf,
+  width = 244,
+  railLabel,
+  depth = 0,
+  panelsRef,
+  onPointerEnterPanel,
+}: {
+  anchor: MenuAnchor;
+  items: SidebarMenuItem[];
+  onCloseAll: () => void;
+  onCloseSelf: () => void;
+  width?: number;
+  railLabel?: string;
+  depth?: number;
+  panelsRef: React.MutableRefObject<Set<HTMLElement>>;
+  onPointerEnterPanel?: () => void;
 }) {
   const menuRef = useRef<HTMLDivElement>(null);
+  const [openSub, setOpenSub] = useState<{ index: number; anchor: MenuAnchor; items: SidebarMenuItem[]; width: number; trigger: HTMLButtonElement } | null>(null);
+  const openTimerRef = useRef<number | null>(null);
+  const closeTimerRef = useRef<number | null>(null);
+
+  const clearTimers = () => {
+    if (openTimerRef.current !== null) { window.clearTimeout(openTimerRef.current); openTimerRef.current = null; }
+    if (closeTimerRef.current !== null) { window.clearTimeout(closeTimerRef.current); closeTimerRef.current = null; }
+  };
+  useEffect(() => () => clearTimers(), []);
+
   useLayoutEffect(() => {
     const menu = menuRef.current;
     if (!menu) return;
+    panelsRef.current.add(menu);
     const place = () => {
       const bounds = menu.getBoundingClientRect();
-      const preferredLeft = anchor.right !== undefined && anchor.left + bounds.width > window.innerWidth - 8 ? anchor.right - bounds.width : anchor.left;
+      const preferredLeft = anchor.right !== undefined && anchor.left + bounds.width > window.innerWidth - 8
+        ? anchor.right - bounds.width
+        : anchor.left;
       const above = anchor.top - bounds.height - 4;
-      const preferredTop = !railLabel && anchor.bottom + bounds.height > window.innerHeight - 8 && above >= 8 ? above : anchor.bottom;
+      const preferredTop = depth > 0
+        ? anchor.top
+        : (!railLabel && anchor.bottom + bounds.height > window.innerHeight - 8 && above >= 8 ? above : anchor.bottom);
       menu.style.left = Math.max(8, Math.min(preferredLeft, window.innerWidth - bounds.width - 8)) + 'px';
       menu.style.top = Math.max(8, Math.min(preferredTop, window.innerHeight - bounds.height - 8)) + 'px';
     };
     place();
     const observer = new ResizeObserver(place);
     observer.observe(menu);
-    return () => observer.disconnect();
-  }, [anchor, railLabel]);
-  useEffect(() => {
-    const before = anchor.trigger ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
-    const menu = menuRef.current;
-    const buttons = menu?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)');
-    if (anchor.initialFocus === 'pointer') menu?.focus({ preventScroll: true });
-    else if (buttons?.length) buttons[anchor.initialFocus === 'last' ? buttons.length - 1 : 0]?.focus();
-    const outside = (event: Event) => {
-      if (event.target instanceof Node && !menu?.contains(event.target) && !anchor.trigger?.contains(event.target)) onClose();
-    };
-    const resize = () => onClose();
-    document.addEventListener('pointerdown', outside, true);
-    document.addEventListener('focusin', outside, true);
-    window.addEventListener('resize', resize);
-    window.addEventListener('blur', resize);
     return () => {
-      document.removeEventListener('pointerdown', outside, true);
-      document.removeEventListener('focusin', outside, true);
-      window.removeEventListener('resize', resize);
-      window.removeEventListener('blur', resize);
-      if (before?.isConnected && (document.activeElement === document.body || menu?.contains(document.activeElement))) before.focus({ preventScroll: true });
+      observer.disconnect();
+      panelsRef.current.delete(menu);
     };
-  }, [anchor, onClose]);
+  }, [anchor, railLabel, depth, panelsRef]);
+
+  useEffect(() => {
+    const menu = menuRef.current;
+    if (!menu) return;
+    if (depth === 0) {
+      const before = anchor.trigger ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
+      const buttons = menu.querySelectorAll<HTMLButtonElement>(':scope > button:not(:disabled)');
+      if (anchor.initialFocus === 'pointer') menu.focus({ preventScroll: true });
+      else if (buttons.length) buttons[anchor.initialFocus === 'last' ? buttons.length - 1 : 0]?.focus();
+      const outside = (event: Event) => {
+        if (!(event.target instanceof Node)) return;
+        for (const panel of panelsRef.current) {
+          if (panel.contains(event.target)) return;
+        }
+        if (anchor.trigger?.contains(event.target)) return;
+        onCloseAll();
+      };
+      const resize = () => onCloseAll();
+      document.addEventListener('pointerdown', outside, true);
+      document.addEventListener('focusin', outside, true);
+      window.addEventListener('resize', resize);
+      window.addEventListener('blur', resize);
+      return () => {
+        document.removeEventListener('pointerdown', outside, true);
+        document.removeEventListener('focusin', outside, true);
+        window.removeEventListener('resize', resize);
+        window.removeEventListener('blur', resize);
+        if (before?.isConnected && (document.activeElement === document.body || menu.contains(document.activeElement))) {
+          before.focus({ preventScroll: true });
+        }
+      };
+    }
+    if (anchor.initialFocus === 'first') {
+      const firstBtn = menu.querySelector<HTMLButtonElement>(':scope > button:not(:disabled)');
+      firstBtn?.focus({ preventScroll: true });
+    }
+  }, [anchor, depth, onCloseAll, panelsRef]);
+
+  const openSubmenuFor = (index: number, button: HTMLButtonElement, subItems: SidebarMenuItem[], submenuWidth: number, focusFirst = false) => {
+    const rect = button.getBoundingClientRect();
+    const subAnchor: MenuAnchor = {
+      left: rect.right + 2,
+      right: rect.left - 2,
+      top: rect.top - 5,
+      bottom: rect.top - 5,
+      trigger: button,
+      initialFocus: focusFirst ? 'first' : 'pointer',
+    };
+    setOpenSub({ index, anchor: subAnchor, items: subItems, width: submenuWidth, trigger: button });
+  };
+
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-    if (event.key === 'Escape' || event.key === 'Tab') { event.preventDefault(); event.stopPropagation(); onClose(); return; }
+    if (event.key === 'Tab') { event.preventDefault(); event.stopPropagation(); onCloseAll(); return; }
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      if (depth > 0) {
+        onCloseSelf();
+        anchor.trigger?.focus({ preventScroll: true });
+      } else {
+        onCloseAll();
+      }
+      return;
+    }
+    if (event.key === 'ArrowLeft' && depth > 0) {
+      event.preventDefault();
+      event.stopPropagation();
+      onCloseSelf();
+      anchor.trigger?.focus({ preventScroll: true });
+      return;
+    }
+    if (event.key === 'ArrowRight') {
+      const active = document.activeElement as HTMLButtonElement | null;
+      const itemIndex = active?.dataset.menuItemIndex ? Number(active.dataset.menuItemIndex) : -1;
+      const targetItem = itemIndex >= 0 ? items[itemIndex] : undefined;
+      if (targetItem && targetItem.type !== 'separator' && targetItem.type !== 'label' && targetItem.children?.length && active) {
+        event.preventDefault();
+        event.stopPropagation();
+        clearTimers();
+        openSubmenuFor(itemIndex, active, targetItem.children, targetItem.submenuWidth ?? 226, true);
+      }
+      return;
+    }
     if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
-    const buttons = Array.from(menuRef.current?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)') ?? []);
+    const buttons = Array.from(menuRef.current?.querySelectorAll<HTMLButtonElement>(':scope > button:not(:disabled)') ?? []);
     if (buttons.length === 0) return;
     event.preventDefault();
     event.stopPropagation();
@@ -257,22 +364,128 @@ export function SidebarMenu({ anchor, items, onClose, width = 244, railLabel }: 
       : event.key === 'ArrowDown' ? (index + 1) % buttons.length : index <= 0 ? buttons.length - 1 : index - 1;
     buttons[next]?.focus();
   };
+
   const style: CSSProperties = {
     width: Math.max(0, Math.min(width, window.innerWidth - 16)),
     maxHeight: Math.max(0, Math.min(560, Math.max(240, window.innerHeight - 56), window.innerHeight - 16)),
+    zIndex: `calc(var(--z-popover, 1500) + ${depth})`,
   };
-  return createPortal(<div ref={menuRef} className={'ax-sidebar-menu' + (railLabel ? ' ax-rail-menu' : '')}
-    role="menu" aria-label={railLabel} tabIndex={-1} style={style} onKeyDown={onKeyDown}>
-    {items.map((item, index) => item.type === 'separator'
-      ? <div className="ax-sidebar-menu-divider" role="separator" key={index} />
-      : item.type === 'label' ? <div className="ax-sidebar-menu-label" key={index}>{item.label}</div>
-      : <button type="button" role={item.selected === undefined ? 'menuitem' : 'menuitemcheckbox'} aria-checked={item.selected}
-        className={item.destructive ? 'is-destructive' : undefined} disabled={item.disabled} key={index}
-        onClick={() => { onClose(); item.onSelect(); }}>
-        <span className="ax-sidebar-menu-icon">{item.icon}</span><span className="ax-sidebar-menu-title">{item.label}</span>
-        {item.shortcut && <kbd>{item.shortcut}</kbd>}{item.selected && <Check className="ax-sidebar-menu-check" size={railLabel ? 11 : 13} strokeWidth={railLabel ? 3 : 2} aria-hidden="true" />}
-      </button>)}
-  </div>, document.body);
+
+  return <>
+    {createPortal(
+      <div
+        ref={menuRef}
+        className={'ax-sidebar-menu' + (railLabel ? ' ax-rail-menu' : '') + (depth > 0 ? ' ax-sidebar-submenu' : '')}
+        role="menu"
+        aria-label={railLabel}
+        tabIndex={-1}
+        style={style}
+        onKeyDown={onKeyDown}
+        onPointerEnter={() => {
+          clearTimers();
+          onPointerEnterPanel?.();
+        }}
+      >
+        {items.map((item, index) => {
+          if (item.type === 'separator') {
+            return <div className="ax-sidebar-menu-divider" role="separator" key={index} />;
+          }
+          if (item.type === 'label') {
+            return <div className="ax-sidebar-menu-label" key={index}>{item.label}</div>;
+          }
+          const hasSub = Boolean(item.children && item.children.length > 0);
+          const isSubOpen = hasSub && openSub?.index === index;
+          const classes = [
+            item.destructive ? 'is-destructive' : '',
+            hasSub ? 'has-submenu' : '',
+            isSubOpen ? 'is-submenu-open' : '',
+          ].filter(Boolean).join(' ') || undefined;
+          return (
+            <button
+              type="button"
+              key={index}
+              data-menu-item-index={index}
+              role={item.selected === undefined ? 'menuitem' : 'menuitemcheckbox'}
+              aria-checked={item.selected}
+              aria-haspopup={hasSub ? 'menu' : undefined}
+              aria-expanded={hasSub ? isSubOpen : undefined}
+              className={classes}
+              disabled={item.disabled}
+              onPointerEnter={event => {
+                if (item.disabled) return;
+                clearTimers();
+                if (hasSub && item.children) {
+                  const target = event.currentTarget;
+                  if (openSub && openSub.index !== index) {
+                    openTimerRef.current = window.setTimeout(() => {
+                      openSubmenuFor(index, target, item.children!, item.submenuWidth ?? 226, false);
+                    }, 45);
+                  } else {
+                    openSubmenuFor(index, target, item.children, item.submenuWidth ?? 226, false);
+                  }
+                } else if (openSub) {
+                  closeTimerRef.current = window.setTimeout(() => {
+                    setOpenSub(null);
+                  }, 140);
+                }
+              }}
+              onClick={event => {
+                if (hasSub && item.children) {
+                  event.stopPropagation();
+                  clearTimers();
+                  openSubmenuFor(index, event.currentTarget, item.children, item.submenuWidth ?? 226, false);
+                  return;
+                }
+                onCloseAll();
+                item.onSelect?.();
+              }}
+            >
+              <span className="ax-sidebar-menu-icon">{item.icon}</span>
+              <span className="ax-sidebar-menu-title">{item.label}</span>
+              {item.shortcut && <kbd>{item.shortcut}</kbd>}
+              {item.selected && <Check className="ax-sidebar-menu-check" size={railLabel ? 11 : 13} strokeWidth={railLabel ? 3 : 2} aria-hidden="true" />}
+              {hasSub && <ChevronRight className="ax-sidebar-menu-chevron" size={13} strokeWidth={2} aria-hidden="true" />}
+            </button>
+          );
+        })}
+      </div>,
+      document.body,
+    )}
+    {openSub && (
+      <SidebarMenuPanel
+        key={openSub.index}
+        anchor={openSub.anchor}
+        items={openSub.items}
+        onCloseAll={onCloseAll}
+        onCloseSelf={() => setOpenSub(null)}
+        width={openSub.width}
+        depth={depth + 1}
+        panelsRef={panelsRef}
+        onPointerEnterPanel={() => {
+          clearTimers();
+          onPointerEnterPanel?.();
+        }}
+      />
+    )}
+  </>;
+}
+
+export function SidebarMenu({ anchor, items, onClose, width = 244, railLabel }: {
+  anchor: MenuAnchor; items: SidebarMenuItem[]; onClose: () => void; width?: number; railLabel?: string;
+}) {
+  const panelsRef = useRef<Set<HTMLElement>>(new Set());
+  return (
+    <SidebarMenuPanel
+      anchor={anchor}
+      items={items}
+      onCloseAll={onClose}
+      onCloseSelf={onClose}
+      width={width}
+      railLabel={railLabel}
+      depth={0}
+      panelsRef={panelsRef}
+    />
+  );
 }
 export interface TextDialogState { title: string; initialValue: string; description?: string; submitLabel: string; onSubmit: (value: string) => Promise<void> }
 export function SidebarTextDialog({ state, onClose, onError }: { state: TextDialogState; onClose: () => void; onError: (message: string) => void }) {

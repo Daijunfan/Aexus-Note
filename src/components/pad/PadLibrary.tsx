@@ -47,7 +47,7 @@ interface DeleteTarget extends Row { acknowledged: { updatedAt: number } }
 interface OpenMenu {
   anchor: MenuAnchor;
   row: Row | null;
-  mode: 'header' | 'diagrams' | 'templates' | 'row' | 'quickAdd' | 'nesting' | 'rootArea';
+  mode: 'header' | 'diagrams' | 'row' | 'quickAdd' | 'rootArea';
 }
 export interface PadLibraryProps { selectedId?: string | null; onSelect?: (id: string | null) => void }
 
@@ -82,7 +82,7 @@ export function PadLibrary({ selectedId, onSelect }: PadLibraryProps = {}) {
   const tree = useRef<HTMLDivElement>(null);
   const searchInput = useRef<HTMLInputElement>(null);
   const pendingDeleteFocusId = useRef<string | null | undefined>(undefined);
-  const menuOpenForNote = menu?.mode === 'header' || menu?.mode === 'templates';
+  const menuOpenForNote = menu?.mode === 'header' || menu?.mode === 'diagrams' || menu?.mode === 'quickAdd' || menu?.mode === 'row';
   const { data: activeNote } = useResource<PadNoteSummary>('note.get', { id: activeNoteId }, 0, Boolean(activeNoteId && menuOpenForNote));
 
   const setFocusKey = (key: string | null) => { focusedKeyRef.current = key; setFocusedKey(key); };
@@ -460,48 +460,63 @@ export function PadLibrary({ selectedId, onSelect }: PadLibraryProps = {}) {
     }
   };
 
+  const buildTemplateSubmenu = (dest: { padFolderId: string | null; parentDiagramId: string | null }, expandRowKey?: string): SidebarMenuItem[] => {
+    const items: SidebarMenuItem[] = [
+      { type: 'label', label: t('从精选模板新建', 'New from Template') },
+      ...seedTemplates.filter(({ id }) => id !== 'blankCanvas').map(({ id, title, Icon }) => ({
+        label: t(title[0], title[1]),
+        icon: <Icon size={14} />,
+        onSelect: () => {
+          if (expandRowKey) expandBranch(expandRowKey);
+          createDiagram(dest, id);
+        },
+      })),
+    ];
+    const convert = convertCurrentNoteItem();
+    if (convert) items.push({ type: 'separator' }, convert);
+    return items;
+  };
+
+  const buildDiagramSubmenu = (dest: { padFolderId: string | null; parentDiagramId: string | null }, expandRowKey?: string): SidebarMenuItem[] => {
+    const items: SidebarMenuItem[] = [];
+    PAD_DIAGRAM_CATEGORIES.forEach((cat, idx) => {
+      if (idx > 0) items.push({ type: 'separator' });
+      items.push({ type: 'label', label: t(cat.labelZh, cat.labelEn) });
+      for (const spec of PAD_CODE_DIAGRAM_SPECS.filter(s => s.category === cat.id)) {
+        items.push({
+          label: t(spec.labelZh, spec.labelEn),
+          icon: diagramTypeIcon(spec.type),
+          onSelect: () => {
+            if (expandRowKey) expandBranch(expandRowKey);
+            createCodeDiagram(dest, spec.type);
+          },
+        });
+      }
+    });
+    items.push(
+      { type: 'separator' },
+      {
+        label: t('节点流图模板库', 'Node Flow Templates'),
+        icon: <WandSparkles size={14} />,
+        submenuWidth: 224,
+        children: buildTemplateSubmenu(dest, expandRowKey),
+      },
+    );
+    return items;
+  };
+
   const menuItems = (): SidebarMenuItem[] => {
     if (!menu) return [];
-    const dest = creationDestination(menu.row, menu.row !== null && !menu.row.folder && (menu.mode === 'quickAdd' || menu.mode === 'diagrams' || menu.mode === 'templates'));
+    const dest = creationDestination(menu.row, menu.row !== null && !menu.row.folder && (menu.mode === 'quickAdd' || menu.mode === 'diagrams'));
     if (menu.mode === 'diagrams') {
-      const items: SidebarMenuItem[] = [];
-      PAD_DIAGRAM_CATEGORIES.forEach((cat, idx) => {
-        if (idx > 0) items.push({ type: 'separator' });
-        items.push({ type: 'label', label: t(cat.labelZh, cat.labelEn) });
-        for (const spec of PAD_CODE_DIAGRAM_SPECS.filter(s => s.category === cat.id)) {
-          items.push({
-            label: t(spec.labelZh, spec.labelEn),
-            icon: diagramTypeIcon(spec.type),
-            onSelect: () => {
-              if (menu.row) expandBranch(menu.row.key);
-              createCodeDiagram(dest, spec.type);
-            },
-          });
-        }
-      });
-      items.push(
-        { type: 'separator' },
-        { label: t('节点流图模板库…', 'Node Flow Templates…'), icon: <WandSparkles size={14} />, onSelect: () => setMenu({ anchor: menu.anchor, row: menu.row, mode: 'templates' }) },
-      );
-      return items;
-    }
-    if (menu.mode === 'templates') {
-      const items: SidebarMenuItem[] = [
-        { type: 'label', label: t('从精选模板新建', 'New from Template') },
-        ...seedTemplates.filter(({ id }) => id !== 'blankCanvas').map(({ id, title, Icon }) => ({
-          label: t(title[0], title[1]),
-          icon: <Icon size={14} />,
-          onSelect: () => createDiagram(dest, id),
-        })),
-      ];
-      const convert = convertCurrentNoteItem();
-      if (convert) items.push({ type: 'separator' }, convert);
-      return items;
+      return buildDiagramSubmenu(dest, menu.row?.key);
     }
     if (menu.mode === 'rootArea') {
+      const rootDest = { padFolderId: null, parentDiagramId: null };
       return [
         { label: t('新建文件夹', 'New Folder'), icon: <FolderBadgePlusSymbol size={14} />, onSelect: () => createFolder(null) },
-        { label: t('新建画板', 'New Pad'), icon: <PadFlowchartSymbol size={14} strokeWidth={1.5} />, onSelect: () => createDiagram({ padFolderId: null, parentDiagramId: null }) },
+        { label: t('新建画板', 'New Pad'), icon: <PadFlowchartSymbol size={14} strokeWidth={1.5} />, onSelect: () => createDiagram(rootDest) },
+        { label: t('代码绘图', 'Code Diagram'), icon: <CodeDiagramSymbol size={14} strokeWidth={1.5} />, submenuWidth: 232, children: buildDiagramSubmenu(rootDest) },
       ];
     }
     if (menu.mode === 'header') {
@@ -523,30 +538,18 @@ export function PadLibrary({ selectedId, onSelect }: PadLibraryProps = {}) {
       return items;
     }
     const row = menu.row!;
-    if (menu.mode === 'nesting') {
-      const candidates = [...allRowsByKey.values()].filter((c) => !c.folder && canDrop(row, c));
-      return [
-        { type: 'label', label: t('放入画板', 'Nest inside Pad') },
-        ...candidates.map((target) => ({
-          label: target.title.trim() || t('未命名画板', 'Untitled Pad'),
-          icon: <PadFlowchartSymbol size={14} strokeWidth={1.5} />,
-          onSelect: () => moveRow(row, target, 'inside'),
-        })),
-      ];
-    }
+    const childDest = row.folder
+      ? { padFolderId: row.id, parentDiagramId: null }
+      : { padFolderId: row.padFolderId, parentDiagramId: row.id };
+    const additions: SidebarMenuItem[] = [
+      { label: row.folder ? t('新建画板', 'New Pad') : t('新建子画板', 'New Sub-Pad'), icon: <PadFlowchartSymbol size={14} strokeWidth={1.5} />, onSelect: () => { expandBranch(row.key); createDiagram(childDest); } },
+      { label: row.folder ? t('新建代码绘图', 'New Code Diagram') : t('新建子代码绘图', 'New Sub-Diagram'), icon: <CodeDiagramSymbol size={14} strokeWidth={1.5} />, submenuWidth: 232, children: buildDiagramSubmenu(childDest, row.key) },
+      { label: t('从模板新建', 'New from Template'), icon: <WandSparkles size={14} />, submenuWidth: 224, children: buildTemplateSubmenu(childDest, row.key) },
+    ];
     if (menu.mode === 'quickAdd') {
-      const childDest = row.folder
-        ? { padFolderId: row.id, parentDiagramId: null }
-        : { padFolderId: row.padFolderId, parentDiagramId: row.id };
-      const items: SidebarMenuItem[] = [
-        { label: row.folder ? t('新建画板', 'New Pad') : t('新建子画板', 'New Sub-Pad'), icon: <PadFlowchartSymbol size={14} strokeWidth={1.5} />, onSelect: () => { expandBranch(row.key); createDiagram(childDest); } },
-        { label: row.folder ? t('新建代码绘图…', 'New Code Diagram…') : t('新建子代码绘图…', 'New Sub-Diagram…'), icon: <CodeDiagramSymbol size={14} strokeWidth={1.5} />, onSelect: () => setMenu({ anchor: menu.anchor, row, mode: 'diagrams' }) },
-        { label: t('从模板新建…', 'New from Template…'), icon: <WandSparkles size={14} />, onSelect: () => setMenu({ anchor: menu.anchor, row, mode: 'templates' }) },
-      ];
-      if (row.folder) {
-        items.push({ type: 'separator' }, { label: t('新建子文件夹', 'New Subfolder'), icon: <FolderBadgePlusSymbol size={15} />, onSelect: () => createFolder(row.id) });
-      }
-      return items;
+      return row.folder
+        ? [...additions, { type: 'separator' }, { label: t('新建子文件夹', 'New Subfolder'), icon: <FolderBadgePlusSymbol size={15} />, onSelect: () => createFolder(row.id) }]
+        : additions;
     }
     const items: SidebarMenuItem[] = [
       { label: t('重命名', 'Rename'), icon: <Pencil size={15} />, onSelect: () => beginRename(row) },
@@ -558,12 +561,12 @@ export function PadLibrary({ selectedId, onSelect }: PadLibraryProps = {}) {
       items.push(
         { type: 'separator' },
         { label: t('新建子文件夹', 'New Subfolder'), icon: <FolderBadgePlusSymbol size={15} />, onSelect: () => createFolder(row.id) },
-        { label: t('新建画板', 'New Pad'), icon: <PadFlowchartSymbol size={14} strokeWidth={1.5} />, onSelect: () => { expandBranch(row.key); createDiagram({ padFolderId: row.id, parentDiagramId: null }); } },
+        ...additions,
       );
     } else {
       items.push(
         { type: 'separator' },
-        { label: t('新建子画板', 'New Sub-Pad'), icon: <PadFlowchartSymbol size={14} strokeWidth={1.5} />, onSelect: () => { expandBranch(row.key); createDiagram({ padFolderId: row.padFolderId, parentDiagramId: row.id }); } },
+        ...additions,
         { type: 'separator' },
         { type: 'label', label: t('移动到', 'Move to') },
         { label: t('顶层', 'Top Level'), icon: <ArrowUpToLine size={15} />, onSelect: () => moveRow(row, null, 'inside') },
@@ -574,8 +577,20 @@ export function PadLibrary({ selectedId, onSelect }: PadLibraryProps = {}) {
           items.push({ label: folder.name, icon: <FolderSymbol className="ax-sidebar-menu-folder" />, onSelect: () => moveRow(row, target, 'inside') });
         }
       }
-      if (diagrams.some((d) => d.id !== row.id)) {
-        items.push({ label: t('放入画板…', 'Nest inside Pad…'), icon: <PadFlowchartSymbol size={14} strokeWidth={1.5} />, onSelect: () => setMenu({ anchor: menu.anchor, row, mode: 'nesting' }) });
+      const nestCandidates: SidebarMenuItem[] = [...allRowsByKey.values()]
+        .filter((c) => !c.folder && canDrop(row, c))
+        .map((target) => ({
+          label: target.title.trim() || t('未命名画板', 'Untitled Pad'),
+          icon: target.padKind === 'code' ? <CodeDiagramSymbol size={14} strokeWidth={1.5} /> : <PadFlowchartSymbol size={14} strokeWidth={1.5} />,
+          onSelect: () => moveRow(row, target, 'inside'),
+        }));
+      if (nestCandidates.length) {
+        items.push({
+          label: t('放入画板', 'Nest inside Pad'),
+          icon: <PadFlowchartSymbol size={14} strokeWidth={1.5} />,
+          submenuWidth: 230,
+          children: nestCandidates,
+        });
       }
     }
     items.push(

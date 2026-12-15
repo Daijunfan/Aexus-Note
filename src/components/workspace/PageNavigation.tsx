@@ -1,9 +1,13 @@
-import { useMemo } from 'react';
-import { ChevronLeft, ChevronRight, Folder, House, ListTree, MoreHorizontal, Pin, Plus } from 'lucide-react';
+import { useCallback, useMemo, useState } from 'react';
+import { ChevronLeft, ChevronRight, FilePlus2, FileText, Folder, House, ListTree, MoreHorizontal, Pin, Plus } from 'lucide-react';
 import { PageBadge } from '../common/PageBadge';
 export { PageBadge } from '../common/PageBadge';
 import type { TreeNode } from '../../types/tree';
 import { useWorkspaceStore, withWorkspaceWriteBarrier } from '../../store';
+import { buildPageCreationItems } from '../sidebar/pageMenuItems';
+import { anchorAt, SidebarMenu } from '../sidebar/ui';
+import type { MenuAnchor } from '../sidebar/ui';
+import type { StudioPageKind } from './studioPageCatalog';
 import type { BlockPage, PageBlock } from './domain';
 import { walkBlocks } from './blockTreeModel';
 import { IconButton, MenuRow, Popover, t } from './ui';
@@ -16,11 +20,12 @@ export interface PageCatalog {
   defaultFolderId?: string;
 }
 interface Destination { id: string; kind: 'notes' | 'notion' | 'folder'; title: string; icon?: string; isLocked?: boolean }
+export type SubpageCreateOption = { kind: 'notes' } | { kind: 'notion'; studioKind?: StudioPageKind };
 export interface PageNavigationProps {
   catalog: PageCatalog;
   onNavigate: (id: string | null) => void;
   onOpenNote: (id: string) => void;
-  onCreateChild: () => void;
+  onCreateChild: (option?: SubpageCreateOption) => void;
   creating: boolean;
 }
 const key = (ref: Pick<Destination, 'kind' | 'id'>) => ref.kind + ':' + ref.id.toUpperCase();
@@ -113,14 +118,40 @@ export function PageBreadcrumbs({ page, ancestors, onError, ...routing }: RouteP
   </nav>;
 }
 export function SubpageIndex({ entries, readOnly, onCreateChild, creating, ...routing }: RouteProps & {
-  entries: Destination[]; readOnly: boolean; onCreateChild: () => void; creating: boolean;
+  entries: Destination[]; readOnly: boolean; onCreateChild: (option?: SubpageCreateOption) => void; creating: boolean;
 }) {
+  const [addAnchor, setAddAnchor] = useState<MenuAnchor | null>(null);
+  const closeAddAnchor = useCallback(() => setAddAnchor(null), []);
   if (!entries.length) return null;
   return <section className="ax-page-child-strip" aria-label={t('子页面索引', 'Subpages')}>
     <header><svg width="12" height="14" viewBox="0 0 12 14" fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <path d="M3.7 2.2V1.7q0-1 1-1h3.5l3 3.1v6q0 1-1 1h-.6M8 1v2q0 .9.9.9h2M.8 4.5q0-1 1-1h3.3l3 3.2v5.6q0 1-1 1H1.8q-1 0-1-1ZM5 3.7V6q0 .8.8.8h2" />
     </svg><span>{t('子页面索引', 'Subpages')}</span><small>{entries.length}</small>
-      {!readOnly && <button onClick={onCreateChild} disabled={creating}><Plus size={11} strokeWidth={2.6} />{t('新建子页', 'Add Subpage')}</button>}
+      {!readOnly && <button type="button" aria-haspopup="menu" aria-expanded={Boolean(addAnchor)} disabled={creating}
+        onClick={event => {
+          const el = event.currentTarget;
+          setAddAnchor(prev => prev ? null : { ...anchorAt(el), trigger: el });
+        }}>
+        <Plus size={11} strokeWidth={2.6} />{t('新建子页', 'Add Subpage')}
+      </button>}
+      {addAnchor && <SidebarMenu
+        anchor={addAnchor}
+        width={198}
+        onClose={closeAddAnchor}
+        items={[
+          { label: t('新建子笔记', 'New Subnote'), icon: <FileText size={14} />, onSelect: () => onCreateChild({ kind: 'notes' }) },
+          {
+            label: t('新建子页面', 'New Subpage'),
+            icon: <FilePlus2 size={14} />,
+            submenuWidth: 226,
+            children: buildPageCreationItems({
+              t,
+              onCreateBlockPage: () => onCreateChild({ kind: 'notion' }),
+              onCreateStudioPage: kind => onCreateChild({ kind: 'notion', studioKind: kind }),
+            }),
+          },
+        ]}
+      />}
     </header>
     <div>{entries.map(entry => <button key={key(entry)} aria-label={title(entry)} onClick={() => follow(entry, routing)}>
       <i><DestinationIcon entry={entry} /></i><span>{title(entry)}</span>

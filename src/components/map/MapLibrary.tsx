@@ -35,7 +35,7 @@ interface RenameDraft { row: Row; value: string }
 interface OpenMenu {
   anchor: MenuAnchor;
   row: Row | null;
-  mode: 'header' | 'row' | 'quickAdd' | 'nesting' | 'rootArea';
+  mode: 'header' | 'row' | 'quickAdd' | 'rootArea';
 }
 
 const folderKey = (id: string) => `folder:${id}`;
@@ -439,17 +439,6 @@ function MapLibraryOwner({ selectedId, onSelect }: MapWorkspaceProps) {
       return items;
     }
     const row = menu.row!;
-    if (menu.mode === 'nesting') {
-      const candidates = [...allRowsByKey.values()].filter(c => c.kind === 'map' && canDrop(row, c));
-      return [
-        { type: 'label', label: t('放入图谱 / 脑图', 'Nest inside Map') },
-        ...candidates.map(target => ({
-          label: target.name || t('未命名图谱', 'Untitled Map'),
-          icon: target.mapKind === 'mindmap' ? <MindMapSymbol size={14} /> : <TopologySymbol size={14} />,
-          onSelect: () => moveRow(row, target, 'inside'),
-        })),
-      ];
-    }
     const childDest = row.kind === 'folder'
       ? { folderId: row.id, parentMapId: null }
       : { folderId: row.folderId, parentMapId: row.id };
@@ -489,8 +478,20 @@ function MapLibraryOwner({ selectedId, onSelect }: MapWorkspaceProps) {
           items.push({ label: folder.name, icon: <FolderSymbol className="ax-sidebar-menu-folder" />, onSelect: () => moveRow(row, target, 'inside') });
         }
       }
-      if (maps.some(m => m.id !== row.id)) {
-        items.push({ label: t('放入图谱 / 脑图…', 'Nest inside Map…'), icon: <MindMapSymbol size={14} />, onSelect: () => setMenu({ anchor: menu.anchor, row, mode: 'nesting' }) });
+      const nestCandidates: SidebarMenuItem[] = [...allRowsByKey.values()]
+        .filter(c => c.kind === 'map' && canDrop(row, c))
+        .map(target => ({
+          label: target.name || t('未命名图谱', 'Untitled Map'),
+          icon: target.mapKind === 'mindmap' ? <MindMapSymbol size={14} /> : <TopologySymbol size={14} />,
+          onSelect: () => moveRow(row, target, 'inside'),
+        }));
+      if (nestCandidates.length) {
+        items.push({
+          label: t('放入图谱 / 脑图', 'Nest inside Map'),
+          icon: <MindMapSymbol size={14} />,
+          submenuWidth: 230,
+          children: nestCandidates,
+        });
       }
     }
     items.push(
