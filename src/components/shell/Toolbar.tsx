@@ -72,7 +72,7 @@ export function Toolbar({
     { id: 'd2', separator: true }, { id: 'pad', section: t('Pad 与跨空间联动', 'Pad & Studios') },
     { id: 'diagram', label: t('嵌入节点流图', 'Embed Node Flow'), icon: <Workflow size={12.5} />, shortcut: '/pad', onSelect: () => onEditorCommand('drawioDiagram') },
     { id: 'convert-page', label: t('转为块页面…', 'Convert to Block Page…'), icon: <Grid2X2 size={12.5} />, disabled: !canConvertToPage, onSelect: onConvertToPage },
-    { id: 'compile-pad', label: t('编译为节点流图…', 'Compile to Node Flow…'), icon: <Workflow size={12.5} />, disabled: !canEdit, onSelect: onCompileToPad },
+    { id: 'compile-pad', label: t('编译为 Pad 节点流图…', 'Compile to Pad Diagram…'), icon: <Workflow size={12.5} />, disabled: !canEdit, onSelect: onCompileToPad },
   ];
   const searchLabel = searchLayout.size === 'full' ? t('搜索笔记、画板与图谱…', 'Search notes, Pad & Map…')
     : searchLayout.size === 'compact' ? t('搜索…', 'Search…') : t('搜索', 'Search');
@@ -114,12 +114,12 @@ export function Toolbar({
           preserveSelection onClick={() => onEditorCommand('checklist')}><ListChecks size={17} strokeWidth={1.55} /></IconButton>
         <Dropdown label={t('插入', 'Insert')} disabled={!canEdit} trigger={<Plus size={17} strokeWidth={1.7} />} items={insert}
           help={t('插入待办、数据库、表格、附件、链接、手绘、语音、公式或节点流图', 'Insert checklist, database, table, attachment, link, sketch, audio, math, or Node Flow')}
-          minWidth={288} maxWidth={340} maxHeight={540} resignFirstResponderOnOpen={false} />
+          minWidth={288} maxWidth={340} maxHeight={640} resignFirstResponderOnOpen={false} />
       </>}
       {showInspectorToggle && <IconButton className="ax-toolbar-inspector" label={t('切换右侧检查器', 'Toggle Inspector') + ' (' + shortcutLabel('I', { alt: true }) + ')'}
         active={inspectorVisible} onClick={onInspector}><SidebarLeftSymbol size={17} strokeWidth={inspectorVisible ? 1.85 : 1.5} /></IconButton>}
       <Dropdown className="ax-toolbar-more" label={t('更多操作', 'More Actions')} trigger={<CircleEllipsis size={17.5} strokeWidth={1.5} />}
-        help={t('更多操作（模板、画廊、专注模式、锁定、导出、删除）', 'More Actions (Templates, Gallery, Focus, Lock, Export, Delete)')} items={moreItems} minWidth={288} maxWidth={340} maxHeight={560} resignFirstResponderOnOpen />
+        help={t('更多操作（模板、画廊、专注模式、锁定、导出、删除）', 'More Actions (Templates, Gallery, Focus, Lock, Export, Delete)')} items={moreItems} minWidth={288} maxWidth={340} maxHeight={780} resignFirstResponderOnOpen />
     </div>
   </header>;
 }

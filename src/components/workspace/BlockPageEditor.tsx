@@ -15,6 +15,7 @@ import { headingList, walkBlocks } from './blockTreeModel';
 import { BlockTree } from './BlockTree';
 import { PageBadge, PageBreadcrumbs, PageOutline, SubpageIndex, pageMetrics, usePageRelations } from './PageNavigation';
 import type { PageNavigationProps } from './PageNavigation';
+import { STUDIO_PAGE_SPECS } from './studioPageCatalog';
 import { DeferredHeadingsContext } from './BlockEmbeds';
 import type { BlockContext } from './BlockEmbeds';
 import { IconButton, MenuRow, Modal, Popover, t } from './ui';
@@ -373,7 +374,13 @@ export function BlockPageEditor({ page, pages, databases, navigation, onOpenPage
         <MenuRow icon={Copy} onClick={() => { void copyMarkdown().catch(onError); close(); }}>{t('复制 Markdown 到剪贴板', 'Copy Markdown to Clipboard')}</MenuRow>
         <div className="ax-menu-divider" />
         <MenuRow icon={Table2} disabled={readOnly} onClick={() => { onEmbedDatabase(); close(); }}>{t('嵌入新建 6 视图数据库', 'Embed New 6-View Database')}</MenuRow>
-        <MenuRow icon={FilePlus2} disabled={readOnly || navigation.creating} onClick={() => { navigation.onCreateChild(); close(); }}>{t('新建子页面', 'New Subpage')}</MenuRow>
+        <MenuRow icon={FileText} disabled={readOnly || navigation.creating} onClick={() => { navigation.onCreateChild({ kind: 'notes' }); close(); }}>{t('新建子笔记', 'New Subnote')}</MenuRow>
+        <MenuRow icon={FilePlus2} disabled={readOnly || navigation.creating} onClick={() => { navigation.onCreateChild({ kind: 'notion' }); close(); }}>{t('新建子块页面', 'New Block Subpage')}</MenuRow>
+        {STUDIO_PAGE_SPECS.map(spec => (
+          <MenuRow key={spec.kind} icon={FilePlus2} disabled={readOnly || navigation.creating} onClick={() => { navigation.onCreateChild({ kind: 'notion', studioKind: spec.kind }); close(); }}>
+            {t(`新建 ${spec.menuLabelZh}子页`, `New ${spec.menuLabelEn} Subpage`)}
+          </MenuRow>
+        ))}
         <MenuRow icon={Copy} onClick={() => { void flush().then(onDuplicate).catch(onError); close(); }}>{t('复制页面及子页', 'Duplicate with Subpages')}</MenuRow>
         <MenuRow icon={Star} disabled={readOnly} selected={draft.isTemplate} onClick={() => { if (!readOnly) change(value => ({ ...value, isTemplate: !value.isTemplate })); close(); }}>{t('保存为模板', 'Save as Template')}</MenuRow>
         <div className="ax-menu-divider" /><MenuRow icon={Trash2} danger onClick={() => { setDeleteOpen(true); close(); }}>{t('删除页面', 'Delete Page')}</MenuRow>

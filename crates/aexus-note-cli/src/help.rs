@@ -120,7 +120,7 @@ enableMathNotes,showWordCountBar,useBiometricsForLockedNotes,autoLockMinutes,tas
 const CANVAS:&str=r#"USAGE: aexus canvas <action> [options]
   list [--kind all|mindmap|diagram]
   get UUID [--format dsl|code|json|xml|svg]
-  create [--kind mindmap|diagram] [--pad-kind drawio|code] [--diagram-type TYPE] [--code TEXT|--code-file PATH|-] [--parent UUID] [--title TEXT] [--dsl PATH|-] [--template NAME] [--var KEY=VALUE ...]
+  create [--kind diagram|mindmap] [--pad-kind drawio|code] [--diagram-type TYPE] [--code TEXT|--code-file PATH|-] [--parent UUID] [--title TEXT] [--dsl PATH|-] [--template NAME] [--var KEY=VALUE ...]
   update UUID [--title TEXT] [--diagram-type TYPE] [--code TEXT|--code-file PATH|-] [--parent UUID|root] [--dsl PATH|-] [--xml PATH|-] [--structure LAYOUT] [--pin|--favorite]
   reorder UUID [UUID ...]
   duplicate UUID

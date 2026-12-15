@@ -137,7 +137,7 @@ fn create(rest: &[String], session: &mut Session) -> Result<Output> {
         }))?;
         return Ok(presentation::saved(presentation::summary(&saved, &Value::Null, "diagram"), ""));
     }
-    let default_kind = if parent.is_some() { "diagram" } else { "mindmap" };
+    let default_kind = "diagram";
     let mut document = if let Some(name) = options.value("template") {
         pure::apply_template(name, &options, session)?
     } else if let Some(path) = options.value("dsl") {
@@ -170,6 +170,9 @@ fn update(rest: &[String], session: &mut Session) -> Result<Output> {
     let mut data = json!({ "id": loaded.entity["id"] });
     let mut document = loaded.document.clone();
     let replaces_dsl = options.value("dsl").is_some();
+    if loaded.kind != "diagram" && options.value("xml").is_some() {
+        return Err(CliError::usage("--xml is only valid for Pad diagrams."));
+    }
     let replaces_xml = loaded.kind == "diagram" && options.value("xml").is_some();
     if let Some(path) = options.value("dsl") {
         document = codec::parse(&input::read_text(path)?, session)?;
@@ -178,6 +181,7 @@ fn update(rest: &[String], session: &mut Session) -> Result<Output> {
         }
         if let Some(title) = options.value("title") { document["title"] = json!(title); }
         data = persist::encode_update(&loaded, &document, None, session)?;
+        if loaded.kind == "diagram" { data["padKind"] = json!("drawio"); }
     } else if loaded.kind == "diagram" {
         if let Some(path) = options.value("xml") {
             let xml = input::read_text(path)?;
@@ -185,6 +189,7 @@ fn update(rest: &[String], session: &mut Session) -> Result<Output> {
             data = persist::diagram_data(&document, &xml, session)?;
             data["id"] = loaded.entity["id"].clone();
             data["title"] = loaded.entity["title"].clone();
+            data["padKind"] = json!("drawio");
         }
     }
     if let Some(title) = options.value("title") { data["title"] = json!(title); document["title"] = json!(title); }
@@ -203,10 +208,10 @@ fn update(rest: &[String], session: &mut Session) -> Result<Output> {
         }
     }
     if options.has("pin") || options.has("favorite") {
-        if loaded.kind == "mindmap" && replaces_dsl {
-            data["isFavorite"] = json!(true);
-        } else if !replaces_dsl && !replaces_xml {
-            let flag = if loaded.kind == "mindmap" { "isFavorite" } else { "isPinned" };
+        let flag = if loaded.kind == "mindmap" { "isFavorite" } else { "isPinned" };
+        if replaces_dsl || replaces_xml {
+            data[flag] = json!(true);
+        } else {
             data[flag] = json!(!loaded.entity[flag].as_bool().unwrap_or(false));
         }
     }
@@ -238,6 +243,7 @@ fn import(rest: &[String], session: &mut Session) -> Result<Output> {
     let summary = if let Some(id) = id {
         let loaded = codec::load_stored(&id, session)?;
         let mut data = persist::encode_update(&loaded, &document, original_xml, session)?;
+        if loaded.kind == "diagram" { data["padKind"] = json!("drawio"); }
         if let Some(folder) = folder { data["folderId"] = json!(folder); }
         let saved = session.request(if loaded.kind == "mindmap" { "mindmap.update" } else { "canvas.update" }, data)?;
         presentation::summary(&saved, &document, loaded.kind)

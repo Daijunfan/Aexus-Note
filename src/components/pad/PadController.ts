@@ -43,8 +43,9 @@ export interface PadState {
 }
 
 export function isFatalPadError(state: PadState): boolean {
+  const isCode = state.diagram?.padKind === 'code';
   return Boolean(state.error || state.writeError)
-    && (state.privacyPending || !state.engineReady || !state.visualReady || isPadUnavailable(state.diagram));
+    && (state.privacyPending || (!isCode && (!state.engineReady || !state.visualReady)) || isPadUnavailable(state.diagram));
 }
 
 export interface PadControllerOptions {
@@ -760,8 +761,26 @@ export class PadController {
     finally { if (this.activeRetry === token) this.activeRetry = null; }
   };
 
+  /** Discard a wedged write failure (e.g. optimistic-concurrency conflict) and reload the latest server state. */
+  async discardFailedWrite(targetId?: string | null): Promise<'completed' | 'missing' | 'stale'> {
+    if (!this.isCurrent) return 'stale';
+    const msg = (zh: string, en: string) => this.options.language === 'zh' ? zh : en;
+    const desired = targetId === undefined ? this.requestedId : targetId;
+    this.writes.discard(new Error(msg('已放弃未保存的冲突草稿并重新载入最新版本。', 'Discarded conflicting local draft and reloaded the latest version.')));
+    this.unconfirmedSnapshot = null;
+    this.pendingReplacement = null;
+    this.patch({ error: '', failure: null, writeError: '', writeFailure: null });
+    const catalog = await this.refreshCatalog();
+    if (!this.isCurrent) return 'stale';
+    if (!desired) return 'completed';
+    if (!catalog.some((item) => item.id === desired)) return 'missing';
+    const opened = await this.open(desired, true);
+    this.options.onChanged();
+    return opened ? 'completed' : 'missing';
+  }
+
   /** Preserve a conflicting local canvas as a new entity without replacing the newer original. */
-  async saveConflictCopy(): Promise<PadDiagram> {
+  async saveConflictCopy(overridePatch?: Partial<PadDiagram>, onBeforeSwitch?: () => void): Promise<PadDiagram> {
     this.assertEditable();
     const epoch = this.visibilityEpoch;
     const msg = (zh: string, en: string) => this.options.language === 'zh' ? zh : en;
@@ -770,15 +789,27 @@ export class PadController {
     if (!original) throw new Error(msg('当前没有可保留的画布草稿。', 'There is no canvas draft to preserve.'));
     const replacement = this.pendingReplacement?.diagramId === original.id ? this.pendingReplacement.patch : null;
     let snapshot = this.unconfirmedSnapshot;
-    if (!replacement && this.bridge && this.state.engineReady) snapshot = this.capture(await this.bridge.call('__flushChecked', original.id), original.id) ?? snapshot;
+    if (original.padKind !== 'code' && !replacement && this.bridge && this.state.engineReady) {
+      snapshot = this.capture(await this.bridge.call('__flushChecked', original.id), original.id) ?? snapshot;
+    }
     this.assertEditable(original.id);
     if (epoch !== this.visibilityEpoch) throw new Error(msg('绑定笔记的访问权限已变化，请重试恢复。', 'The visibility of linked notes changed. Retry the recovery.'));
+    const draftTitle = (overridePatch?.title ?? replacement?.title ?? original.title) + msg(' — 草稿副本', ' — Draft Copy');
+    const draftDiagram: PadDiagram = {
+      ...original,
+      ...(overridePatch ?? {}),
+      xmlContent: overridePatch?.xmlContent ?? replacement?.xmlContent ?? snapshot?.xmlContent ?? original.xmlContent,
+      svgPreview: overridePatch?.svgPreview !== undefined
+        ? overridePatch.svgPreview
+        : (replacement?.svgPreview ?? snapshot?.svgPreview ?? original.svgPreview ?? null),
+    };
     const copy = await request<PadDiagram>('canvas.copyDraft', {
-      title: (replacement?.title ?? original.title) + msg(' — 草稿副本', ' — Draft Copy'),
-      diagram: { ...original, xmlContent: replacement?.xmlContent ?? snapshot?.xmlContent ?? original.xmlContent,
-        svgPreview: replacement?.svgPreview ?? snapshot?.svgPreview ?? original.svgPreview ?? null },
+      title: draftTitle,
+      diagram: draftDiagram,
     });
     this.assertActive();
+    // Clear editor dirty draft BEFORE discarding queue & switching active diagram so unmount cleanup cannot write back to the original!
+    onBeforeSwitch?.();
     this.writes.discard(new Error(msg('草稿已另存为独立画板。', 'The draft has been preserved as a separate Pad.')));
     this.unconfirmedSnapshot = null;
     this.pendingReplacement = null;
@@ -789,9 +820,9 @@ export class PadController {
       return copy;
     }
     this.acceptingSnapshots = false;
-    this.patch({ diagram: copy, selection: emptySelection, error: '', failure: null });
+    this.patch({ diagram: copy, selection: emptySelection, error: '', failure: null, writeError: '', writeFailure: null });
     await this.refreshCatalog();
-    if (epoch === this.visibilityEpoch) await this.mountDiagram();
+    if (epoch === this.visibilityEpoch && copy.padKind !== 'code') await this.mountDiagram();
     this.options.onChanged();
     return copy;
   }

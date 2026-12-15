@@ -12,7 +12,7 @@ import { makeRichText } from '../editor/model';
 import { buildPageCreationItems } from '../sidebar/pageMenuItems';
 import { anchorAt, SidebarMenu } from '../sidebar/ui';
 import type { MenuAnchor } from '../sidebar/ui';
-import { createStudioPageInit } from '../workspace/studioPageCatalog';
+import { createStudioPageInit, getStudioPageKind } from '../workspace/studioPageCatalog';
 import type { StudioPageKind } from '../workspace/studioPageCatalog';
 import './note-subpages.css';
 
@@ -172,11 +172,21 @@ function SubpageIndex({ noteId, revision, readOnly, zoomScale, active = true, on
       <ul id={listId} className="ax-subpages-list">
         {children.map(child => {
           const title = formatForDisplay(child.title) || t('无标题页面', 'Untitled Page');
+          const studioKind = child.kind === 'notion' ? getStudioPageKind({ icon: child.icon }) : null;
+          const kindLabel = child.kind === 'notes'
+            ? t('笔记', 'Note')
+            : studioKind === 'html' ? 'HTML'
+            : studioKind === 'markdown' ? 'MD'
+            : studioKind === 'svg' ? 'SVG'
+            : studioKind === 'latex' ? 'LaTeX'
+            : studioKind === 'slides' ? t('幻灯片', 'Slides')
+            : studioKind === 'data' ? t('数据', 'Data')
+            : t('页面', 'Page');
           return <li key={child.kind + ':' + child.id}>
             <button type="button" className="ax-subpages-row" aria-label={title} onClick={() => onOpen(child.id, child.kind)}>
               <span className="ax-subpages-badge" aria-hidden="true"><PageBadge icon={child.isLocked ? 'lock.doc' : (child.icon.trim() || (child.kind === 'notes' ? 'note.text' : ''))} size={14} /></span>
               <span className="ax-subpages-name" style={{ fontSize: 12.5 * scale }}>{title}</span>
-              <span className="ax-subpages-kind">{child.kind === 'notes' ? t('笔记', 'Note') : t('页面', 'Page')}</span>
+              <span className="ax-subpages-kind">{kindLabel}</span>
               <ChevronRight size={11} strokeWidth={2.5} aria-hidden="true" />
             </button>
           </li>;

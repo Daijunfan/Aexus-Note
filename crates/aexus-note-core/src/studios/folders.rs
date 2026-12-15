@@ -58,7 +58,15 @@ pub(super) fn execute(conn:&Connection,topology:bool,action:&str,p:&Value)->Resu
         if let Some(value)=p.get(key){entity[key]=value.clone();}
     }
     let trimmed=entity["name"].as_str().unwrap_or("").trim();
-    entity["name"]=json!(if trimmed.is_empty(){"New Folder"}else{trimmed});
+    if trimmed.is_empty() {
+        if creating {
+            entity["name"]=json!("New Folder");
+        } else {
+            return Err(Error::Message("Folder name cannot be empty.".into()));
+        }
+    } else {
+        entity["name"]=json!(trimmed);
+    }
     let mut cursor=util::optional_str(&entity,"parentId").map(str::to_owned);
     let mut seen=HashSet::new();
     while let Some(parent)=cursor {

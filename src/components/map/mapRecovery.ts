@@ -1,9 +1,19 @@
 import { mapApi } from './mapApi';
+import { getTopicBinding, walkTopics } from './mindmapTypes';
 import type { DetachedNote, MapDocument } from './types';
 
 export interface MapSnapshot { map: MapDocument; notes: DetachedNote[] }
 export const snapshotMap = (map: MapDocument, notes: DetachedNote[]): MapSnapshot => {
-  const referenced = new Set(map.nodes.flatMap(node => node.noteBinding.kind === 'detachedMapNote' ? [node.noteBinding.mapNoteId] : []));
+  const referenced = new Set<string>();
+  for (const node of map.nodes) {
+    if (node.noteBinding.kind === 'detachedMapNote') referenced.add(node.noteBinding.mapNoteId);
+  }
+  const collectTopic = (topic: Parameters<typeof getTopicBinding>[0]) => {
+    const binding = getTopicBinding(topic);
+    if (binding.kind === 'detachedMapNote') referenced.add(binding.mapNoteId);
+  };
+  if (map.mindmap?.root) walkTopics(map.mindmap.root, collectTopic);
+  for (const floating of map.mindmap?.floating ?? []) walkTopics(floating, collectTopic);
   return structuredClone({ map, notes: notes.filter(note => referenced.has(note.id)) });
 };
 

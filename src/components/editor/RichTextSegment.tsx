@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { MouseEvent as ReactMouseEvent } from "react";
 import { EditorContent, useEditor } from "@tiptap/react";
 import { Extension } from "@tiptap/core";
@@ -265,6 +265,8 @@ export function RichTextSegment(props: RichTextSegmentProps) {
   const triggerRef = useRef<SmartTrigger | null>(null);
   const applyingExternalRef = useRef(false);
   const preDocSelection = useRef<{ from: number; to: number }>({ from: 1, to: 1 });
+  const lastLiveDocRef = useRef<ProseMirrorNode | null>(null);
+  const lastLiveEditableRef = useRef(false);
   const selectedRef = useRef(0);
   const itemsRef = useRef<SmartMenuItem[]>([]);
   const closeTrigger = () => { triggerRef.current = null; setTrigger(null); setAnchor(null); };
@@ -284,11 +286,16 @@ export function RichTextSegment(props: RichTextSegmentProps) {
     if (compositionTimer.current !== null) { window.clearTimeout(compositionTimer.current); compositionTimer.current = null; }
     pendingBeforeSel.current = null;
     typing.current = null;
+    lastLiveDocRef.current = null;
   };
   const emitDoc = (pmDoc: ProseMirrorNode, breakHistory: boolean, beforeSelection: { from: number; to: number }, historyGroup?: string): boolean => {
-    if (lastEmittedPmDoc.current === pmDoc) return false;
+    if (lastEmittedPmDoc.current === pmDoc) {
+      lastLiveDocRef.current = null;
+      return false;
+    }
     if (pendingEmitTimer.current !== null) { window.clearTimeout(pendingEmitTimer.current); pendingEmitTimer.current = null; }
     pendingBeforeSel.current = null;
+    lastLiveDocRef.current = null;
     const paragraphs = tipTapToParagraphs(pmDoc.toJSON());
     lastEmittedPmDoc.current = pmDoc;
     lastEmittedParagraphs.current = paragraphs;
@@ -298,8 +305,17 @@ export function RichTextSegment(props: RichTextSegmentProps) {
   };
   const flushPendingEmit = (target?: Editor | null): boolean => {
     const instance = target ?? editorRef.current;
-    if (!instance || instance.isDestroyed || instance.view.composing || !instance.isEditable) return false;
-    return emitDoc(instance.state.doc, false, pendingBeforeSel.current ?? preDocSelection.current);
+    if (instance && !instance.isDestroyed) {
+      if (instance.view.composing || !instance.isEditable) return false;
+      return emitDoc(instance.state.doc, false, pendingBeforeSel.current ?? preDocSelection.current);
+    }
+    if (lastLiveDocRef.current && lastLiveEditableRef.current) {
+      const emitted = emitDoc(lastLiveDocRef.current, false, pendingBeforeSel.current ?? preDocSelection.current);
+      // Clear lastEmittedPmDoc so a newly recreated editor instance does not treat the flushed prop update as its own echo.
+      lastEmittedPmDoc.current = null;
+      return emitted;
+    }
+    return false;
   };
   const endTyping = (instance: Editor) => {
     flushPendingEmit(instance);
@@ -346,6 +362,8 @@ export function RichTextSegment(props: RichTextSegmentProps) {
       return;
     }
     pendingBeforeSel.current ??= before;
+    lastLiveDocRef.current = editor.state.doc;
+    lastLiveEditableRef.current = editor.isEditable;
     if (pendingEmitTimer.current !== null) window.clearTimeout(pendingEmitTimer.current);
     pendingEmitTimer.current = window.setTimeout(() => {
       pendingEmitTimer.current = null;
@@ -617,6 +635,14 @@ export function RichTextSegment(props: RichTextSegmentProps) {
       editor.view.dispatch(editor.state.tr.setMeta(mathNotesKey, true));
     }
   }, [editor, mathContext, props.mathNotes, props.readOnly]);
+  useLayoutEffect(() => {
+    const captured = editor;
+    return () => {
+      flushPendingEmit(captured);
+      clearPendingEmit();
+      lastEmittedPmDoc.current = null;
+    };
+  }, [editor]);
   useEffect(() => {
     const captured = editor;
     const handle: SegmentFlushHandle = {

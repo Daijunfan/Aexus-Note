@@ -29,7 +29,7 @@
 .ax-omni-clear { color: var(--ax-text-tertiary); }
 .ax-omni-clear svg { fill: currentColor; }
 .ax-omni-clear path { stroke: var(--ax-editor-bg); }
-.ax-omni-results { max-height: min(360px, calc(var(--omni-height, 100vh) - 70px)); padding: 8px; overflow: auto; overscroll-behavior: contain; }
+.ax-omni-results { max-height: min(376px, calc(var(--omni-height, 100vh) - 70px)); padding: 8px 8px 14px; scroll-padding-bottom: 12px; overflow: auto; overscroll-behavior: contain; }
 .ax-omni-result {
   display: flex; align-items: center; gap: 10px; width: 100%; padding: 7px 12px; border: 0; border-radius: 8px;
   background: transparent; color: var(--ax-text); text-align: left; cursor: pointer; --hit-color: var(--ax-text-secondary);

@@ -10,7 +10,7 @@ export type OmniResult = { id: string; title: string } & (
   | { kind: 'note'; isLocked: boolean; snippet: string }
   | { kind: 'page'; icon: string }
   | { kind: 'canvas' }
-  | { kind: 'topology'; nodeCount: number; edgeCount: number }
+  | { kind: 'topology'; nodeCount: number; edgeCount: number; mapKind?: string }
   | { kind: 'attachment'; noteId: string; segmentId?: string; attachmentKind: string; snippet: string }
 );
 
@@ -20,7 +20,7 @@ function invalidResponse(): never {
 }
 
 function hit(value: unknown): OmniResult {
-  const { id, title, kind, snippet, isLocked, nodeCount, edgeCount, noteId, segmentId, icon, attachmentKind } = record(value);
+  const { id, title, kind, snippet, isLocked, nodeCount, edgeCount, mapKind, noteId, segmentId, icon, attachmentKind } = record(value);
   if (typeof id !== 'string' || !id || typeof title !== 'string' || typeof snippet !== 'string') return invalidResponse();
   switch (kind) {
     case 'note':
@@ -30,7 +30,7 @@ function hit(value: unknown): OmniResult {
     case 'canvas': return { kind, id, title };
     case 'topology':
       if (typeof nodeCount !== 'number' || typeof edgeCount !== 'number') return invalidResponse();
-      return { kind, id, title, nodeCount, edgeCount };
+      return { kind, id, title, nodeCount, edgeCount, mapKind: typeof mapKind === 'string' ? mapKind : undefined };
     case 'attachment':
       if (typeof noteId !== 'string' || !noteId) return invalidResponse();
       return { kind, id, title, noteId, segmentId: text(segmentId).trim() || undefined, attachmentKind: text(attachmentKind), snippet: snippet.trim() };

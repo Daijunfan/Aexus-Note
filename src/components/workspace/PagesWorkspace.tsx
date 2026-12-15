@@ -8,7 +8,7 @@ import { workspaceApi } from './api';
 import { DatabaseWorkspace, viewName } from './DatabaseWorkspace';
 import { BlockPageEditor } from './BlockPageEditor';
 import { StudioPageEditor } from './StudioPageEditor';
-import { createStudioPageInit, getStudioPageKind } from './studioPageCatalog';
+import { createStudioPageInit, getStudioPageKind, getStudioPageSpec } from './studioPageCatalog';
 import type { SubpageCreateOption } from './PageNavigation';
 import { makeRichText } from '../editor/model';
 import { preferences } from '../common/models';
@@ -182,7 +182,9 @@ function PagesWorkspaceOwner({ selectedId: controlledId, folderId: controlledFol
     if (onOpenNote) onOpenNote(id);
     else void writeBarrier(() => select('notes', id)).catch(onError);
   };
-  const openMap = () => onError(t('思维导图功能已移除', 'Mind Map is no longer available'));
+  const openMap = (id: string) => {
+    void writeBarrier(() => select('map', id)).catch(onError);
+  };
   const changed = () => refresh();
   const createPage = async (parent?: BlockPage) => {
     if (busy) return;
@@ -204,6 +206,7 @@ function PagesWorkspaceOwner({ selectedId: controlledId, folderId: controlledFol
     if (busy) return;
     setBusy(true);
     try {
+      let createdNoteId: string | null = null;
       await writeBarrier(async () => {
         if (option.kind === 'notes') {
           const document = {
@@ -217,7 +220,7 @@ function PagesWorkspaceOwner({ selectedId: controlledId, folderId: controlledFol
           });
           assertWorkspaceGeneration(owner.current);
           refresh();
-          openNote(created.id);
+          createdNoteId = created.id;
           return;
         }
         const isChinese = t('中文', 'EN') === '中文';
@@ -238,6 +241,7 @@ function PagesWorkspaceOwner({ selectedId: controlledId, folderId: controlledFol
         refresh();
         if (onSelect) onSelect(created.id); else select('pages', created.id);
       });
+      if (createdNoteId) openNote(createdNoteId);
     } catch (value) {
       onError(value);
     } finally {
@@ -452,8 +456,14 @@ function PagesWorkspaceOwner({ selectedId: controlledId, folderId: controlledFol
           {query && <button className="ax-text-button" onClick={() => setQuery('')}>{query}<X size={12}/></button>}
           <section><h2>{t('页面', 'Pages')}</h2>
             {childFolders.map(value => <PageLibraryRow key={value.id} title={value.name} icon={value.icon || 'folder'} onOpen={() => navigate(value.id)} />)}
-            {visiblePages.map(value => <PageLibraryRow key={value.kind + value.id} title={value.title} icon={value.icon}
-              detail={value.kind === 'notes' ? t('笔记', 'Notes') : t('块页面', 'Page')} onOpen={() => value.kind === 'notes' ? openNote(value.id) : navigate(value.id)} />)}
+            {visiblePages.map(value => {
+              const studioKind = value.kind === 'notion' ? getStudioPageKind({ icon: value.icon }) : null;
+              const detail = value.kind === 'notes'
+                ? t('笔记', 'Notes')
+                : studioKind ? t(getStudioPageSpec(studioKind).menuLabelZh, getStudioPageSpec(studioKind).menuLabelEn) : t('块页面', 'Page');
+              return <PageLibraryRow key={value.kind + value.id} title={value.title} icon={value.icon}
+                detail={detail} onOpen={() => value.kind === 'notes' ? openNote(value.id) : navigate(value.id)} />;
+            })}
             {visibleDatabases.map(value => <PageLibraryRow key={value.id} title={value.title} icon="tablecells"
               detail={viewName(value.advancedConfig.activeViewType)} onOpen={() => navigate(value.id)} />)}
             {!visiblePages.length && !visibleDatabases.length && !childFolders.length && <p>{query ? t('没有匹配的内容', 'No matching content') : t('此文件夹暂无页面。', 'No pages in this folder yet.')}</p>}
@@ -468,6 +478,8 @@ function PagesWorkspaceOwner({ selectedId: controlledId, folderId: controlledFol
               key={page.id + ':' + reloadPage}
               page={page}
               kind={studioKind}
+              navigation={{ catalog: { tree, folders, defaultFolderId }, onNavigate: navigate, onOpenNote: openNote,
+                onCreateChild: (option) => void createChild(page, option), creating: busy }}
               onSaved={saved}
               onDelete={deletePage}
               onDuplicate={duplicatePage}

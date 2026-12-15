@@ -1,5 +1,8 @@
 import type { LucideIcon } from 'lucide-react';
-import { BookOpen, Calendar, Compass, FileLock2, FileText, Folder, GraduationCap, Leaf, Lightbulb, Scale, Sparkles, Sun, Table2, Target } from 'lucide-react';
+import {
+  BookOpen, Braces, Calendar, Code2, Compass, FileCode, FileLock2, FileText, Folder,
+  GraduationCap, Leaf, Lightbulb, PenTool, Presentation, Scale, Sigma, Sparkles, Sun, Table2, Target,
+} from 'lucide-react';
 
 const symbolIcons = new Map<string, LucideIcon>([
   ['sun', Sun], ['cloudsun', Sun], ['sun.max.fill', Sun], ['calendardays', Calendar], ['calendar', Calendar],
@@ -9,6 +12,8 @@ const symbolIcons = new Map<string, LucideIcon>([
   ['graduationcap', GraduationCap], ['graduationcap.fill', GraduationCap], ['compass', Compass], ['safari', Compass],
   ['scale', Scale], ['scalemass.fill', Scale], ['sparkles', Lightbulb], ['lightbulb', Lightbulb],
   ['lightbulb.fill', Lightbulb], ['doc.text', FileText], ['lock.doc', FileLock2],
+  ['studio.html', Code2], ['studio.markdown', FileCode], ['studio.svg', PenTool],
+  ['studio.latex', Sigma], ['studio.slides', Presentation], ['studio.data', Braces],
 ]);
 
 export function PageBadge({ icon, size = 15 }: { icon?: string; size?: number }) {
@@ -18,9 +23,10 @@ export function PageBadge({ icon, size = 15 }: { icon?: string; size?: number })
   }
   const symbol = raw.startsWith('icon:') ? raw.split(':')[1].toLowerCase() : raw;
   const Icon = symbolIcons.get(symbol);
-  if (Icon) return <Icon size={size} strokeWidth={2.2} aria-hidden="true" />;
+  if (Icon) return <Icon size={size} strokeWidth={2.05} aria-hidden="true" />;
   return <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35"
-    strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"
+    style={symbol === 'note.text' ? { color: 'var(--ax-accent-ink, #9a6700)' } : undefined}>
     {symbol === 'note.text' ? <>
       <rect x="1.4" y="2" width="13.2" height="12" rx="1.8" />
       <path d="M2 3.3H14V4.5H2Z" fill="currentColor" />

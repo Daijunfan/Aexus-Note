@@ -261,7 +261,8 @@ export function RichBlockInput({ block, focused, focusTarget, readOnly = false, 
       flushComposing();
     };
   }, [beforeFlush, flushComposing]);
-  const [selection, setSelection] = useState(false), [linkOpen, setLinkOpen] = useState(false), [linkDraft, setLinkDraft] = useState(''), [formatOpen, setFormatOpen] = useState(false), [textColorOpen, setTextColorOpen] = useState(false);
+  const [selection, setSelection] = useState(false), [linkOpen, setLinkOpen] = useState(false), [linkDraft, setLinkDraft] = useState(''), [linkError, setLinkError] = useState(''), [formatOpen, setFormatOpen] = useState(false), [textColorOpen, setTextColorOpen] = useState(false);
+  const editorRef = useRef<import('@tiptap/core').Editor | null>(null);
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number } | null>(null);
   const [, bumpToolbar] = useState(0);
   const toolbarUiOpenRef = useRef(false);
@@ -331,6 +332,7 @@ export function RichBlockInput({ block, focused, focusTarget, readOnly = false, 
       handleTextInput: (view, from, to, inserted) => tryPrefixConvert(view, from, to, inserted),
       handleKeyDown: (view, event) => {
         if (readOnly || view.composing || event.isComposing || event.keyCode === 229) return false;
+        if (composingRef.current) flushComposing();
         if (latest.current.onSlashKey?.(event.key)) { event.preventDefault(); event.stopPropagation(); return true; }
         if (event.key === ' ' && !event.metaKey && !event.ctrlKey && !event.altKey && view.state.selection.empty) {
           if (tryPrefixConvert(view, view.state.selection.from, view.state.selection.to, ' ')) {
@@ -340,7 +342,7 @@ export function RichBlockInput({ block, focused, focusTarget, readOnly = false, 
         }
         if ((event.metaKey || event.ctrlKey) && event.shiftKey && event.key.toLowerCase() === 'x') {
           event.preventDefault();
-          editor?.chain().focus().toggleStrike().run();
+          editorRef.current?.chain().focus().toggleStrike().run();
           return true;
         }
         if (event.key === 'Enter' && !event.shiftKey) {
@@ -405,7 +407,7 @@ export function RichBlockInput({ block, focused, focusTarget, readOnly = false, 
         const href = anchor?.getAttribute('href');
         if (!href || (!event.metaKey && !event.ctrlKey)) return false;
         if (href.startsWith('aexus-note://')) { latest.current.onOpenNote?.(href.slice('aexus-note://'.length)); return true; }
-        if (/^https?:\/\//i.test(href)) { window.open(href, '_blank', 'noopener,noreferrer'); return true; }
+        if (/^(https?:\/\/|mailto:)/i.test(href)) { window.open(href, '_blank', 'noopener,noreferrer'); return true; }
         return false;
       },
     },
@@ -460,12 +462,13 @@ export function RichBlockInput({ block, focused, focusTarget, readOnly = false, 
     },
     onBlur: () => { typing.current = null; setSelection(false); },
   }, [block.id, readOnly]);
+  editorRef.current = editor;
   useEffect(() => {
     if (!editor || editor.isDestroyed) return;
     editor.view.dispatch(editor.state.tr.setMeta('placeholder', true).setMeta('addToHistory', false));
   }, [block.type, editor]);
   useLayoutEffect(() => {
-    if (!editor || editor.isDestroyed || editor.view.composing) return;
+    if (!editor || editor.isDestroyed || editor.view.composing || composingRef.current) return;
     const sig = JSON.stringify([block.text, block.richRuns]);
     if (sig === lastExternalSig.current) return;
     lastExternalSig.current = sig;
@@ -614,15 +617,25 @@ export function RichBlockInput({ block, focused, focusTarget, readOnly = false, 
             onPickColor={hex => { applyBlockHighlight(hex); close(); }}
             onOpenUniversalPicker={origin => { const r = targetRange(); close(); if (r) setColorPicker({ kind: 'highlight', origin, initialHex: activeHighlightColor, ...r }); }} />
         </div>}</Popover>
-      <Popover open={linkOpen} onOpenChange={open => { setLinkOpen(open); if (open) setLinkDraft(String(editor.getAttributes('link').href ?? '')); }}
+      <Popover open={linkOpen} onOpenChange={open => { setLinkOpen(open); setLinkError(''); if (open) setLinkDraft(String(editor.getAttributes('link').href ?? '')); }}
         title={t('链接', 'Link')} label={<Link2 size={14} />} width={300}>{close => <form className="ax-control-popover" onSubmit={event => {
-          event.preventDefault(); const href = linkDraft.trim();
-          if (href && !/^(https?:\/\/|mailto:|aexus-note:\/\/)/i.test(href)) return;
+          event.preventDefault();
+          const raw = linkDraft.trim();
+          let href = raw;
+          if (href && !/^(https?:\/\/|mailto:|aexus-note:\/\/)/i.test(href)) {
+            if (/^[a-z][a-z0-9+.-]*:/i.test(href)) {
+              setLinkError(t('仅支持 http(s)、mailto 或 aexus-note 链接', 'Only http(s), mailto, or aexus-note URLs are supported'));
+              return;
+            }
+            href = `https://${href}`;
+          }
+          setLinkError('');
           if (href) editor.chain().focus().extendMarkRange('link').setLink({ href }).run();
           else editor.chain().focus().extendMarkRange('link').unsetLink().run();
           close();
-        }}><input value={linkDraft} onChange={event => setLinkDraft(event.target.value)} placeholder="https://" aria-label={t('链接地址', 'Link URL')}
+        }}><input value={linkDraft} onChange={event => { setLinkDraft(event.target.value); if (linkError) setLinkError(''); }} placeholder="https://" aria-label={t('链接地址', 'Link URL')}
           onKeyDown={event => { if (event.key === 'Enter' && (event.nativeEvent.isComposing || event.keyCode === 229)) event.preventDefault(); }} />
+          {linkError && <p className="ax-inline-error" role="alert">{linkError}</p>}
           <button className="ax-primary-button">{t('应用', 'Apply')}</button></form>}</Popover>
     </div>}
     <EditorContent editor={editor} />

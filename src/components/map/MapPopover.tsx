@@ -33,6 +33,14 @@ export function MapPopover({ anchor, onClose, children, className = '', label }:
       if (event.target instanceof Node && !target.contains(event.target)
         && !(anchor instanceof HTMLElement && anchor.contains(event.target))) onCloseRef.current();
     };
+    const onWindowKey = (event: KeyboardEvent) => {
+      if (event.isComposing || event.keyCode === 229) return;
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        onCloseRef.current();
+      }
+    };
     const keys = (event: KeyboardEvent) => {
       if (event.isComposing || event.keyCode === 229) return;
       if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); onCloseRef.current(); return; }
@@ -54,6 +62,7 @@ export function MapPopover({ anchor, onClose, children, className = '', label }:
     reposition();
     const observer = new ResizeObserver(reposition); observer.observe(target);
     document.addEventListener('pointerdown', closeOutside, true);
+    window.addEventListener('keydown', onWindowKey, true);
     target.addEventListener('keydown', keys);
     window.addEventListener('resize', reposition);
     window.addEventListener('scroll', onScroll, true);
@@ -61,10 +70,14 @@ export function MapPopover({ anchor, onClose, children, className = '', label }:
     return () => {
       observer.disconnect();
       document.removeEventListener('pointerdown', closeOutside, true);
+      window.removeEventListener('keydown', onWindowKey, true);
       target.removeEventListener('keydown', keys);
       window.removeEventListener('resize', reposition);
       window.removeEventListener('scroll', onScroll, true);
-      if (previousFocus?.isConnected) previousFocus.focus({ preventScroll: true });
+      const activeEl = document.activeElement;
+      if (previousFocus?.isConnected && (!activeEl || activeEl === document.body || target.contains(activeEl))) {
+        previousFocus.focus({ preventScroll: true });
+      }
     };
   }, [anchor]);
   return createPortal(

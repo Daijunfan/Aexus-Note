@@ -153,18 +153,34 @@ fn current_platform_key() -> String {
 }
 
 fn manifest_override_url() -> Option<String> {
-    std::env::var("AEXUS_UPDATE_MANIFEST_URL")
-        .ok()
-        .map(|value| value.trim().to_owned())
-        .filter(|value| !value.is_empty())
+    #[cfg(any(test, debug_assertions))]
+    {
+        std::env::var("AEXUS_UPDATE_MANIFEST_URL")
+            .ok()
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty())
+    }
+    #[cfg(not(any(test, debug_assertions)))]
+    {
+        None
+    }
 }
 
-fn build_http_client(read_timeout_secs: u64) -> Result<reqwest::Client, String> {
+fn build_http_client(read_timeout_secs: u64, allow_local: bool) -> Result<reqwest::Client, String> {
+    let policy = reqwest::redirect::Policy::custom(move |attempt| {
+        if attempt.previous().len() >= 10 {
+            return attempt.error("Too many redirects while fetching update.");
+        }
+        match validate_url(attempt.url().as_str(), allow_local) {
+            Ok(_) => attempt.follow(),
+            Err(error) => attempt.error(error),
+        }
+    });
     reqwest::Client::builder()
         .user_agent(format!("Aexus-Note/{CURRENT_VERSION}"))
         .connect_timeout(Duration::from_secs(20))
         .read_timeout(Duration::from_secs(read_timeout_secs))
-        .redirect(reqwest::redirect::Policy::limited(10))
+        .redirect(policy)
         .build()
         .map_err(|error| format!("Could not initialize network client: {error}"))
 }
@@ -212,16 +228,39 @@ fn parse_sha256_hex(raw: &str) -> Option<String> {
 
 fn parse_semver(version: &str) -> Option<(u64, u64, u64, String)> {
     let stripped = version.trim().trim_start_matches(['v', 'V']);
-    let (core, pre) = match stripped.split_once('-') {
+    let without_build = stripped.split('+').next().unwrap_or(stripped);
+    let (core, pre) = match without_build.split_once('-') {
         Some((c, p)) => (c, p.to_owned()),
-        None => (stripped, String::new()),
+        None => (without_build, String::new()),
     };
-    let core = core.split('+').next().unwrap_or(core);
     let mut parts = core.split('.');
     let major = parts.next()?.parse::<u64>().ok()?;
     let minor = parts.next().unwrap_or("0").parse::<u64>().ok()?;
     let patch = parts.next().unwrap_or("0").parse::<u64>().ok()?;
     Some((major, minor, patch, pre))
+}
+
+fn compare_prerelease(a: &str, b: &str) -> Ordering {
+    let mut ai = a.split('.');
+    let mut bi = b.split('.');
+    loop {
+        match (ai.next(), bi.next()) {
+            (None, None) => return Ordering::Equal,
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+            (Some(sa), Some(sb)) => {
+                let ord = match (sa.parse::<u64>(), sb.parse::<u64>()) {
+                    (Ok(na), Ok(nb)) => na.cmp(&nb),
+                    (Ok(_), Err(_)) => Ordering::Less,
+                    (Err(_), Ok(_)) => Ordering::Greater,
+                    (Err(_), Err(_)) => sa.cmp(sb),
+                };
+                if ord != Ordering::Equal {
+                    return ord;
+                }
+            }
+        }
+    }
 }
 
 fn compare_versions(a: &str, b: &str) -> Ordering {
@@ -232,7 +271,7 @@ fn compare_versions(a: &str, b: &str) -> Ordering {
                     (true, true) => Ordering::Equal,
                     (true, false) => Ordering::Greater,
                     (false, true) => Ordering::Less,
-                    (false, false) => prea.cmp(&preb),
+                    (false, false) => compare_prerelease(&prea, &preb),
                 }
             })
         }
@@ -271,13 +310,22 @@ fn emit_progress(
 
 #[cfg(target_os = "macos")]
 fn resolve_install_target() -> (Option<PathBuf>, bool, Option<String>) {
-    let candidate = if let Ok(explicit) = std::env::var("AEXUS_UPDATE_TARGET_APP") {
-        let trimmed = explicit.trim();
-        if trimmed.is_empty() {
-            None
-        } else {
-            Some(PathBuf::from(trimmed))
+    let explicit_override: Option<PathBuf> = {
+        #[cfg(any(test, debug_assertions))]
+        {
+            std::env::var("AEXUS_UPDATE_TARGET_APP")
+                .ok()
+                .map(|v| v.trim().to_owned())
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
         }
+        #[cfg(not(any(test, debug_assertions)))]
+        {
+            None
+        }
+    };
+    let candidate = if let Some(explicit) = explicit_override {
+        Some(explicit)
     } else {
         let from_exe = std::env::current_exe().ok().and_then(|exe| {
             exe.ancestors()
@@ -324,12 +372,21 @@ fn resolve_install_target() -> (Option<PathBuf>, bool, Option<String>) {
 
 #[cfg(target_os = "windows")]
 fn resolve_install_target() -> (Option<PathBuf>, bool, Option<String>) {
-    let target = std::env::var("AEXUS_UPDATE_TARGET_EXE")
-        .ok()
-        .map(|value| value.trim().to_owned())
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| std::env::current_exe().ok());
+    let explicit_override: Option<PathBuf> = {
+        #[cfg(any(test, debug_assertions))]
+        {
+            std::env::var("AEXUS_UPDATE_TARGET_EXE")
+                .ok()
+                .map(|value| value.trim().to_owned())
+                .filter(|value| !value.is_empty())
+                .map(PathBuf::from)
+        }
+        #[cfg(not(any(test, debug_assertions)))]
+        {
+            None
+        }
+    };
+    let target = explicit_override.or_else(|| std::env::current_exe().ok());
     (target, true, None)
 }
 
@@ -364,7 +421,7 @@ async fn fetch_release_metadata() -> Result<UpdateCheckResult, String> {
         .as_deref()
         .unwrap_or(DEFAULT_MANIFEST_URL);
     let validated_manifest = validate_url(manifest_url, allow_local)?;
-    let client = build_http_client(30)?;
+    let client = build_http_client(30, allow_local)?;
     let platform = current_platform_key();
 
     let manifest_response = client
@@ -578,12 +635,16 @@ async fn download_and_verify(
     allow_local: bool,
 ) -> Result<(), String> {
     let valid_url = validate_url(url, allow_local)?;
-    let client = build_http_client(120)?;
+    let client = build_http_client(30, allow_local)?;
     let mut response = client
         .get(valid_url)
         .send()
         .await
         .map_err(|error| format!("Download failed: {error}"))?;
+    if cancel_flag.load(AtomicOrdering::Acquire) {
+        emit_progress(app, "cancelled", 0, None, None);
+        return Err("UPDATE_CANCELLED".to_owned());
+    }
     if !response.status().is_success() {
         return Err(format!(
             "Download server returned HTTP {}.",
@@ -623,6 +684,11 @@ async fn download_and_verify(
     file.flush()
         .map_err(|error| format!("Could not flush downloaded update: {error}"))?;
     drop(file);
+    if cancel_flag.load(AtomicOrdering::Acquire) {
+        let _ = fs::remove_file(destination);
+        emit_progress(app, "cancelled", downloaded, total_bytes, None);
+        return Err("UPDATE_CANCELLED".to_owned());
+    }
     emit_progress(app, "verifying", downloaded, total_bytes.or(Some(downloaded)), None);
 
     let actual_sha256 = format!("{:x}", hasher.finalize());
@@ -804,21 +870,28 @@ if [ -n "$OLD_PID" ] && [ "$OLD_PID" != "0" ]; then
     sleep 0.1
     i=$((i + 1))
   done
+  if kill -0 "$OLD_PID" 2>/dev/null; then
+    rm -rf "$STAGED" "$WORKDIR" || true
+    exit 1
+  fi
 fi
 
 BACKUP="${TARGET}.old.$$"
-rm -rf "$BACKUP"
+rm -rf "$BACKUP" || true
 if [ -e "$TARGET" ]; then
-  mv "$TARGET" "$BACKUP"
+  if ! mv "$TARGET" "$BACKUP"; then
+    rm -rf "$STAGED" "$WORKDIR" || true
+    exit 1
+  fi
 fi
 
 if mv "$STAGED" "$TARGET"; then
-  rm -rf "$BACKUP"
+  rm -rf "$BACKUP" || true
 else
   if [ -e "$BACKUP" ]; then
     mv "$BACKUP" "$TARGET" || true
   fi
-  rm -rf "$STAGED" "$WORKDIR"
+  rm -rf "$STAGED" "$WORKDIR" || true
   exit 1
 fi
 
@@ -895,6 +968,10 @@ if ($OldPid -gt 0) {
   for ($i = 0; $i -lt 200; $i++) {
     if (-not (Get-Process -Id $OldPid -ErrorAction SilentlyContinue)) { break }
     Start-Sleep -Milliseconds 100
+  }
+  if (Get-Process -Id $OldPid -ErrorAction SilentlyContinue) {
+    Remove-Item -LiteralPath $WorkDir -Recurse -Force -ErrorAction SilentlyContinue
+    exit 1
   }
 }
 $proc = Start-Process -FilePath $Installer -ArgumentList '/S' -Wait -PassThru
@@ -994,8 +1071,8 @@ pub(crate) fn updater_open_release_page(url: Option<String>) -> Result<(), Strin
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        Command::new("cmd")
-            .args(["/C", "start", "", validated.as_str()])
+        Command::new("rundll32.exe")
+            .args(["url.dll,FileProtocolHandler", validated.as_str()])
             .creation_flags(CREATE_NO_WINDOW)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -1024,6 +1101,15 @@ pub(crate) async fn updater_install(
 
     emit_progress(&app, "checking", 0, None, None);
     let check = fetch_release_metadata().await?;
+    if cancel_flag.load(AtomicOrdering::Acquire) {
+        emit_progress(&app, "cancelled", 0, None, None);
+        return Ok(UpdateInstallResult {
+            status: "cancelled".to_owned(),
+            version: check.latest_version,
+            backup_path: None,
+            target_path: check.install_target,
+        });
+    }
     if !check.has_update && !force.unwrap_or(false) {
         emit_progress(&app, "up_to_date", 0, None, None);
         return Ok(UpdateInstallResult {
@@ -1050,9 +1136,13 @@ pub(crate) async fn updater_install(
     let expected_sha256 = check
         .sha256
         .ok_or_else(|| "Release manifest is missing a SHA-256 checksum.".to_owned())?;
-    let asset_name = check
-        .asset_name
-        .unwrap_or_else(|| "aexus-note-update".to_owned());
+    let safe_installer_name = if cfg!(target_os = "macos") {
+        "installer.dmg"
+    } else if cfg!(target_os = "windows") {
+        "installer.exe"
+    } else {
+        "installer.bin"
+    };
 
     let work_dir = std::env::temp_dir().join(format!(
         "aexus-note-update-{}-{}",
@@ -1062,9 +1152,29 @@ pub(crate) async fn updater_install(
             .map(|d| d.as_millis())
             .unwrap_or(0)
     ));
+    struct StagingCleanup {
+        dirs: Vec<PathBuf>,
+        armed: bool,
+    }
+    impl StagingCleanup {
+        fn new(dir: PathBuf) -> Self { Self { dirs: vec![dir], armed: true } }
+        fn add(&mut self, dir: PathBuf) { self.dirs.push(dir); }
+        fn disarm(&mut self) { self.armed = false; }
+    }
+    impl Drop for StagingCleanup {
+        fn drop(&mut self) {
+            if self.armed {
+                for dir in self.dirs.iter().rev() {
+                    let _ = fs::remove_dir_all(dir);
+                }
+            }
+        }
+    }
+
     fs::create_dir_all(&work_dir)
         .map_err(|error| format!("Could not create update staging directory: {error}"))?;
-    let installer_path = work_dir.join(&asset_name);
+    let mut cleanup = StagingCleanup::new(work_dir.clone());
+    let installer_path = work_dir.join(safe_installer_name);
 
     if let Err(error) = download_and_verify(
         &app,
@@ -1077,7 +1187,6 @@ pub(crate) async fn updater_install(
     )
     .await
     {
-        let _ = fs::remove_dir_all(&work_dir);
         if error == "UPDATE_CANCELLED" {
             return Ok(UpdateInstallResult {
                 status: "cancelled".to_owned(),
@@ -1088,6 +1197,16 @@ pub(crate) async fn updater_install(
         }
         emit_progress(&app, "error", 0, None, Some(error.clone()));
         return Err(error);
+    }
+
+    if cancel_flag.load(AtomicOrdering::Acquire) {
+        emit_progress(&app, "cancelled", 0, None, None);
+        return Ok(UpdateInstallResult {
+            status: "cancelled".to_owned(),
+            version: check.latest_version,
+            backup_path: None,
+            target_path: check.install_target,
+        });
     }
 
     emit_progress(&app, "preparing", 100, Some(100), None);
@@ -1109,9 +1228,11 @@ pub(crate) async fn updater_install(
         .await
         .map_err(|error| format!("Staging task failed: {error}"))?;
         match staged_result {
-            Ok(staged) => (target_app, staged),
+            Ok(staged) => {
+                cleanup.add(staged.clone());
+                (target_app, staged)
+            }
             Err(error) => {
-                let _ = fs::remove_dir_all(&work_dir);
                 emit_progress(&app, "error", 0, None, Some(error.clone()));
                 return Err(error);
             }
@@ -1121,10 +1242,19 @@ pub(crate) async fn updater_install(
     #[cfg(target_os = "windows")]
     {
         if let Err(error) = verify_windows_installer(&installer_path) {
-            let _ = fs::remove_dir_all(&work_dir);
             emit_progress(&app, "error", 0, None, Some(error.clone()));
             return Err(error);
         }
+    }
+
+    if cancel_flag.load(AtomicOrdering::Acquire) {
+        emit_progress(&app, "cancelled", 0, None, None);
+        return Ok(UpdateInstallResult {
+            status: "cancelled".to_owned(),
+            version: check.latest_version,
+            backup_path: None,
+            target_path: check.install_target,
+        });
     }
 
     // Flush every other open window and write a standalone pre-update SQLite safety backup.
@@ -1132,9 +1262,6 @@ pub(crate) async fn updater_install(
     let permit = match crate::lifecycle::prepare_workspace_snapshot(&app, window.label()).await {
         Ok(permit) => permit,
         Err(error) => {
-            #[cfg(target_os = "macos")]
-            let _ = fs::remove_dir_all(&staged_app);
-            let _ = fs::remove_dir_all(&work_dir);
             emit_progress(&app, "error", 0, None, Some(error.clone()));
             return Err(error);
         }
@@ -1149,9 +1276,6 @@ pub(crate) async fn updater_install(
         Ok(path) => path,
         Err(error) => {
             drop(permit);
-            #[cfg(target_os = "macos")]
-            let _ = fs::remove_dir_all(&staged_app);
-            let _ = fs::remove_dir_all(&work_dir);
             emit_progress(&app, "error", 0, None, Some(error.clone()));
             return Err(error);
         }
@@ -1159,8 +1283,26 @@ pub(crate) async fn updater_install(
     let _ = permit.finish();
 
     emit_progress(&app, "installing", 100, Some(100), None);
-    let no_exit = std::env::var_os("AEXUS_UPDATE_NO_EXIT").is_some();
-    let relaunch = std::env::var_os("AEXUS_UPDATE_NO_RELAUNCH").is_none();
+    let no_exit = {
+        #[cfg(any(test, debug_assertions))]
+        {
+            std::env::var_os("AEXUS_UPDATE_NO_EXIT").is_some()
+        }
+        #[cfg(not(any(test, debug_assertions)))]
+        {
+            false
+        }
+    };
+    let relaunch = {
+        #[cfg(any(test, debug_assertions))]
+        {
+            std::env::var_os("AEXUS_UPDATE_NO_RELAUNCH").is_none()
+        }
+        #[cfg(not(any(test, debug_assertions)))]
+        {
+            true
+        }
+    };
     let wait_pid = if no_exit { None } else { Some(std::process::id()) };
 
     #[cfg(target_os = "macos")]
@@ -1168,8 +1310,6 @@ pub(crate) async fn updater_install(
         if let Err(error) =
             spawn_macos_swap_helper(&target_app, &staged_app, &work_dir, wait_pid, relaunch)
         {
-            let _ = fs::remove_dir_all(&staged_app);
-            let _ = fs::remove_dir_all(&work_dir);
             emit_progress(&app, "error", 0, None, Some(error.clone()));
             return Err(error);
         }
@@ -1185,11 +1325,12 @@ pub(crate) async fn updater_install(
             wait_pid,
             relaunch,
         ) {
-            let _ = fs::remove_dir_all(&work_dir);
             emit_progress(&app, "error", 0, None, Some(error.clone()));
             return Err(error);
         }
     }
+
+    cleanup.disarm();
 
     emit_progress(&app, "restarting", 100, Some(100), None);
     if !no_exit {
@@ -1434,7 +1575,7 @@ mod tests {
         fs::create_dir_all(&work_dir).unwrap();
         let bad_dest = work_dir.join("tampered.dmg");
         let bad_sha = "0".repeat(64);
-        let client = build_http_client(60).unwrap();
+        let client = build_http_client(60, true).unwrap();
         let downloaded_bytes = rt
             .block_on(async {
                 let resp = client.get(checked.download_url.as_deref().unwrap()).send().await.unwrap();

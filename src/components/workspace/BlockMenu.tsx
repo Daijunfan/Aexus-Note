@@ -87,8 +87,8 @@ export function SlashMenu({ anchor, commands, selected, category, onCategory, on
     const place = () => {
       if (!anchor.current || !ref.current) return;
       const rect = anchor.current.getBoundingClientRect();
-      const width = Math.max(0, Math.min(372, window.innerWidth - 16));
-      const menuHeight = 71.5 + Math.min(296, 14 + Math.max(1, commands.length) * 46 - 3);
+      const width = Math.max(0, Math.min(404, window.innerWidth - 16));
+      const menuHeight = 71.5 + Math.min(322, 14 + Math.max(1, commands.length) * 46 - 3);
       const below = window.innerHeight - rect.bottom - 14, above = rect.top - 14;
       const up = below < menuHeight && above > below;
       const height = Math.max(0, Math.min(menuHeight, Math.max(above, below, 128), window.innerHeight - 16));

@@ -21,7 +21,8 @@ export function usePadCommands(controller: PadController, active: boolean, onCre
     const ownsFrame = () => {
       const state = useWorkspaceStore.getState();
       const snap = controller.getSnapshot();
-      if (!active || !controller.options.isActive || state.section !== 'pad' || state.isComposing || !snap.visualReady || snap.loading || isFatalPadError(snap)) return false;
+      if (!active || !controller.options.isActive || state.section !== 'pad' || state.isComposing
+        || snap.diagram?.padKind === 'code' || !snap.engineReady || !snap.visualReady || snap.loading || isFatalPadError(snap)) return false;
       const focused = document.activeElement;
       return focused instanceof HTMLIFrameElement && focused.classList.contains('pad-drawio-frame')
         || state.focusContext === 'canvas' && !isTextEditingTarget(focused);
@@ -44,6 +45,7 @@ export function usePadCommands(controller: PadController, active: boolean, onCre
     }));
     releases.push(registerWorkspaceCommand('view.inspector', () => callbacksRef.current.onToggleSplit(), {
       priority: 70, when: () => active && useWorkspaceStore.getState().section === 'pad'
+        && controller.getSnapshot().diagram?.padKind !== 'code'
         && !document.querySelector('[role="dialog"][aria-modal="true"]:not(.ax-search-dialog, .ax-shortcut-dialog)'),
     }));
     releases.push(registerWorkspaceCommand('file.print', async () => {
@@ -60,6 +62,7 @@ export function usePadCommands(controller: PadController, active: boolean, onCre
       }
       return (await controller.run('performCommand', ['exportPdf'])) !== false;
     }, { priority: 70, when: () => isTauri() && active && useWorkspaceStore.getState().section === 'pad'
+      && controller.getSnapshot().diagram?.padKind !== 'code'
       && controller.getSnapshot().visualReady && !document.querySelector('[role="dialog"][aria-modal="true"]') }));
     return () => releases.forEach((release) => release());
   }, [controller, active]);

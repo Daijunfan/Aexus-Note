@@ -362,9 +362,11 @@ function MapWorkspaceOwner({ selectedId, onSelect, onOpenNote, onActionNoteChang
       if (editing) setEditing(null); else if (openNodeId) run(flush().then(() => setOpenNodeId(null))); else setSelection(null);
     } else if ((event.key === 'F2' || (event.key === 'Enter' && event.target === event.currentTarget)) && selection) { event.preventDefault(); event.stopPropagation(); editSelection(selection); }
   };
+  const isMindMapRef = useRef(false);
+  isMindMapRef.current = map?.mapKind === 'mindmap';
   actions.current = { undo: () => travelHistory('undo'), redo: () => travelHistory('redo'), create: addAtCenter, remove: () => run(removeSelection()) };
   useEffect(() => {
-    const when = () => !maskedRef.current && store.current() && useWorkspaceStore.getState().section === 'map' && !useWorkspaceStore.getState().isComposing
+    const when = () => !isMindMapRef.current && !maskedRef.current && store.current() && useWorkspaceStore.getState().section === 'map' && !useWorkspaceStore.getState().isComposing
       && useWorkspaceStore.getState().focusContext !== 'editor' && !isTextInput(document.activeElement) && !document.querySelector('[role="dialog"][aria-modal="true"]');
     const canvasFocused = () => when() && useWorkspaceStore.getState().focusContext === 'canvas';
     const registrations = [
@@ -406,6 +408,7 @@ function MapWorkspaceOwner({ selectedId, onSelect, onOpenNote, onActionNoteChang
         map={map}
         state={state}
         notes={projectedNotes}
+        catalogReady={catalogReady}
         onNotesChange={setNotes}
         revision={revision}
         visibility={visibility}
@@ -424,6 +427,16 @@ function MapWorkspaceOwner({ selectedId, onSelect, onOpenNote, onActionNoteChang
         onOpenNote={openNote}
         onActionNoteChange={onActionNoteChange}
         flush={flush}
+        onSaveRecoveryDraft={() => {
+          const draft = state.recovery;
+          if (!draft) return;
+          run(copyMapDraft({ ...draft, map: projectMap(draft.map, projectedNotes) }, draft.map.title + t(' 恢复副本', ' Recovered Copy')).then(async created => {
+            state.clearRecovered();
+            await flush();
+            selectMap(created.id);
+            useWorkspaceStore.getState().refresh();
+          }));
+        }}
       />
     </section>;
   }

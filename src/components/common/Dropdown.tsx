@@ -99,7 +99,7 @@ function bindMenuKeys(popup: HTMLElement, preserve: boolean, initial: 'first' | 
 
 export function Dropdown({
   label, trigger, items, className = '', align = 'start', placement = 'bottom', disabled = false,
-  width, minWidth = width ?? 180, maxWidth = width ?? 280, maxHeight = 560, resignFirstResponderOnOpen = true, help,
+  width, minWidth = width ?? 180, maxWidth = width ?? 280, maxHeight = 760, resignFirstResponderOnOpen = true, help,
 }: DropdownProps) {
   const [open, setOpen] = useState(false);
   const anchor = useRef<HTMLButtonElement>(null), menu = useRef<HTMLDivElement>(null);

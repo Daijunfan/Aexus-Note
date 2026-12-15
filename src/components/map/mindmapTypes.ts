@@ -335,6 +335,7 @@ export function getTopicBinding(topic: MindTopic | null | undefined): NoteBindin
 export function withTopicBinding(topic: MindTopic, binding: NoteBinding): MindTopic {
   return {
     ...topic,
+    isRedacted: undefined,
     extras: { ...(topic.extras ?? {}), noteBinding: binding },
   };
 }

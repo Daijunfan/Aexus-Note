@@ -96,6 +96,41 @@ export function useAppController() {
     window.addEventListener('aexus:toast', onToast);
     return () => window.removeEventListener('aexus:toast', onToast);
   }, []);
+  // Lightweight SQLite WAL PRAGMA data_version sync so external CLI writes reflect in the UI automatically.
+  // Both Tauri and rpc_bridge.py (rpc-stdio) hold a persistent SQLite connection, so PRAGMA data_version
+  // increments exclusively on external-process writes without triggering spurious refreshes on own-UI autosaves.
+  useEffect(() => {
+    let active = true;
+    let inFlight = false;
+    let lastDataVersion: number | null = null;
+    const poll = () => {
+      if (!active || inFlight || document.visibilityState !== 'visible' || useWorkspaceStore.getState().isComposing) return;
+      inFlight = true;
+      void request<{ dataVersion?: number }>('status', { lightweight: true })
+        .then((res) => {
+          if (!active || !res) return;
+          const v = typeof res.dataVersion === 'number' ? res.dataVersion : null;
+          if (v === null) return;
+          if (lastDataVersion !== null && v !== lastDataVersion) {
+            useWorkspaceStore.getState().refresh();
+          }
+          lastDataVersion = v;
+        })
+        .catch(() => undefined)
+        .finally(() => { inFlight = false; });
+    };
+    poll();
+    const timer = window.setInterval(poll, 1500);
+    const onWake = () => { if (document.visibilityState === 'visible') poll(); };
+    window.addEventListener('focus', onWake);
+    document.addEventListener('visibilitychange', onWake);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+      window.removeEventListener('focus', onWake);
+      document.removeEventListener('visibilitychange', onWake);
+    };
+  }, []);
   const setCreationDestination = useCallback((value: CreationDestination) => {
     const folderChanged = destination.current.folderId !== value.folderId;
     destination.current = value;

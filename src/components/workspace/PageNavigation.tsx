@@ -7,6 +7,7 @@ import { useWorkspaceStore, withWorkspaceWriteBarrier } from '../../store';
 import { buildPageCreationItems } from '../sidebar/pageMenuItems';
 import { anchorAt, SidebarMenu } from '../sidebar/ui';
 import type { MenuAnchor } from '../sidebar/ui';
+import { getStudioPageKind } from './studioPageCatalog';
 import type { StudioPageKind } from './studioPageCatalog';
 import type { BlockPage, PageBlock } from './domain';
 import { walkBlocks } from './blockTreeModel';
@@ -153,10 +154,22 @@ export function SubpageIndex({ entries, readOnly, onCreateChild, creating, ...ro
         ]}
       />}
     </header>
-    <div>{entries.map(entry => <button key={key(entry)} aria-label={title(entry)} onClick={() => follow(entry, routing)}>
-      <i><DestinationIcon entry={entry} /></i><span>{title(entry)}</span>
-      <small>{entry.kind === 'notes' ? t('笔记', 'Note') : t('页面', 'Page')}</small><ChevronRight size={11} strokeWidth={2.5} />
-    </button>)}</div>
+    <div>{entries.map(entry => {
+      const studioKind = entry.kind === 'notion' ? getStudioPageKind({ icon: entry.icon }) : null;
+      const badge = entry.kind === 'notes'
+        ? t('笔记', 'Note')
+        : studioKind === 'html' ? 'HTML'
+        : studioKind === 'markdown' ? 'MD'
+        : studioKind === 'svg' ? 'SVG'
+        : studioKind === 'latex' ? 'LaTeX'
+        : studioKind === 'slides' ? t('幻灯片', 'Slides')
+        : studioKind === 'data' ? t('数据', 'Data')
+        : t('页面', 'Page');
+      return <button key={key(entry)} aria-label={title(entry)} onClick={() => follow(entry, routing)}>
+        <i><DestinationIcon entry={entry} /></i><span>{title(entry)}</span>
+        <small>{badge}</small><ChevronRight size={11} strokeWidth={2.5} />
+      </button>;
+    })}</div>
   </section>;
 }
 export function PageOutline({ headings, activeId, pinned, onPin, onJump, metrics, hasCover }: {
@@ -166,8 +179,10 @@ export function PageOutline({ headings, activeId, pinned, onPin, onJump, metrics
   if (!headings.length) return null;
   const current = headings.find(item => item.id === activeId)?.id ?? headings[0].id;
   return <aside className={'ax-page-outline' + (hasCover ? ' has-cover' : '')}>
-    <button className="ax-outline-ticks" aria-label={t('展开目录大纲', 'Open Outline')} onClick={onPin}>
-      {headings.map(item => <i key={item.id} className={item.id === current ? 'is-active' : ''} style={{ width: item.level === 1 ? 18 : item.level === 2 ? 13 : 9 }} />)}
+    <button className="ax-outline-ticks" aria-label={t('展开目录大纲', 'Open Outline')} title={t('目录大纲', 'Outline')} onClick={onPin}>
+      {headings.length === 1
+        ? <ListTree size={13} aria-hidden="true" />
+        : headings.map(item => <i key={item.id} className={item.id === current ? 'is-active' : ''} style={{ width: item.level === 1 ? 18 : item.level === 2 ? 13 : 9 }} />)}
     </button>
     <div className="ax-outline-card">
       <header><ListTree size={14} />{t('目录大纲', 'Outline')}<IconButton icon={Pin} active={pinned}

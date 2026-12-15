@@ -66,12 +66,14 @@
 .ax-workspace .ax-page-outline.has-cover {top:236px}
 .ax-workspace .outline-pinned .ax-page-outline {display:block}
 @container (min-width:920px){.ax-workspace .ax-page-outline {display:block}}
-.ax-workspace .ax-outline-ticks {display:flex;flex-direction:column;align-items:flex-end;gap:7px;padding:10px 8px}
+.ax-workspace .ax-outline-ticks {display:flex;flex-direction:column;align-items:flex-end;justify-content:center;gap:7px;padding:8px 9px;border-radius:8px;color:var(--ws-muted)}
+.ax-workspace .ax-outline-ticks:hover {background:var(--page-hover);color:var(--ws-ink)}
 .ax-workspace .ax-outline-ticks > i {height:2px;border-radius:4px;background:color-mix(in srgb,var(--ws-muted) 38%,transparent)}
 .ax-workspace .ax-outline-ticks > i.is-active {height:2.5px;background:var(--ws-accent)}
-.ax-workspace .ax-outline-card {display:none;width:232px;border-radius:12px;overflow:hidden;background:color-mix(in srgb,var(--page-canvas) 88%,transparent);backdrop-filter:blur(22px);box-shadow:0 0 0 .75px var(--page-border),0 8px 28px #0001}
-.ax-workspace .outline-pinned .ax-outline-ticks,.ax-workspace .ax-page-outline:hover .ax-outline-ticks {display:none}
-.ax-workspace .outline-pinned .ax-outline-card,.ax-workspace .ax-page-outline:hover .ax-outline-card,.ax-workspace .ax-outline-card:focus-within {display:block}
+.ax-workspace .ax-outline-card {display:none;position:absolute;right:0;top:100%;width:232px;border-radius:12px;overflow:hidden;background:color-mix(in srgb,var(--page-canvas) 88%,transparent);backdrop-filter:blur(22px);box-shadow:0 0 0 .75px var(--page-border),0 8px 28px #0001}
+.ax-workspace .outline-pinned .ax-outline-ticks {display:none}
+.ax-workspace .outline-pinned .ax-outline-card {display:block;position:static}
+.ax-workspace .ax-page-outline:hover .ax-outline-card,.ax-workspace .ax-outline-card:focus-within {display:block}
 .ax-workspace .ax-outline-card > header {display:flex;align-items:center;gap:6px;font-weight:700;font-size:11.5px;padding:9px 12px;border-bottom:.75px solid var(--page-border)}
 .ax-workspace .ax-outline-card > header > svg,.ax-workspace .ax-outline-card > footer > span {color:var(--ws-accent)}
 .ax-workspace .ax-outline-card > header > button,.ax-workspace .ax-outline-card > footer > span {margin-left:auto}

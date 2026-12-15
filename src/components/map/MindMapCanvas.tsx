@@ -1,6 +1,6 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from 'react';
-import { walkTopics } from './mindmapTypes';
+import { isDescendantTopic, walkTopics } from './mindmapTypes';
 import type {
   MindLayoutEdge, MindLayoutNode, MindSheet, MindSheetLayout, MindTopic,
 } from './mindmapTypes';
@@ -11,6 +11,7 @@ export interface MindMapCanvasHandle {
   zoomBy: (factor: number) => void;
   resetZoom: () => void;
   focusCanvas: () => void;
+  commitEdit: () => void;
 }
 
 export interface MindMapCanvasProps {
@@ -33,6 +34,7 @@ export interface MindMapCanvasProps {
   onOpenNoteForTopic: (topicId: string) => void;
   onContextMenuTopic: (topicId: string, point: Point) => void;
   onCompleteLink?: (sourceId: string, targetId: string) => void;
+  onCancelLink?: () => void;
   onUndo: () => void;
   onRedo: () => void;
   onZoomChange?: (zoom: number) => void;
@@ -191,7 +193,7 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
   sheet, layout, selectedTopicId, editingTopicId, editingInitialText, noteTitlesByTopicId, linkingFromId,
   onSelectTopic, onStartEdit, onCommitEdit, onCancelEdit,
   onAddChild, onAddSibling, onDeleteTopic, onToggleCollapse, onReparent,
-  onOpenNoteForTopic, onContextMenuTopic, onCompleteLink, onUndo, onRedo, onZoomChange,
+  onOpenNoteForTopic, onContextMenuTopic, onCompleteLink, onCancelLink, onUndo, onRedo, onZoomChange,
 }, ref) {
   const hostRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -255,8 +257,7 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
       zoom,
     };
     setCamera(next);
-    onZoomChange?.(zoom);
-  }, [layout, viewport.width, viewport.height, onZoomChange]);
+  }, [layout, viewport.width, viewport.height]);
 
   const zoomBy = useCallback((factor: number, screenAnchor?: Point) => {
     setCamera(prev => {
@@ -265,11 +266,9 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
       const ay = screenAnchor?.y ?? viewport.height / 2;
       const wx = (ax - prev.x) / prev.zoom;
       const wy = (ay - prev.y) / prev.zoom;
-      const next = { x: ax - wx * nextZoom, y: ay - wy * nextZoom, zoom: nextZoom };
-      onZoomChange?.(nextZoom);
-      return next;
+      return { x: ax - wx * nextZoom, y: ay - wy * nextZoom, zoom: nextZoom };
     });
-  }, [viewport.width, viewport.height, onZoomChange]);
+  }, [viewport.width, viewport.height]);
 
   const resetZoom = useCallback(() => {
     setCamera(prev => {
@@ -277,18 +276,34 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
       const ay = viewport.height / 2;
       const wx = (ax - prev.x) / prev.zoom;
       const wy = (ay - prev.y) / prev.zoom;
-      const next = { x: ax - wx, y: ay - wy, zoom: 1 };
-      onZoomChange?.(1);
-      return next;
+      return { x: ax - wx, y: ay - wy, zoom: 1 };
     });
-  }, [viewport.width, viewport.height, onZoomChange]);
+  }, [viewport.width, viewport.height]);
+
+  useEffect(() => {
+    onZoomChange?.(camera.zoom);
+  }, [camera.zoom, onZoomChange]);
+
+  const editingNode = editingTopicId ? nodesById.get(editingTopicId) : null;
+  const focusedEditKeyRef = useRef<string | null>(null);
+  const editEndedRef = useRef(false);
+  const editStateRef = useRef({ editingTopicId, editingNode, editDraft, onCommitEdit });
+  editStateRef.current = { editingTopicId, editingNode, editDraft, onCommitEdit };
+
+  const commitActiveEdit = useCallback(() => {
+    const { editingTopicId: activeId, editingNode: activeNode, editDraft: draft, onCommitEdit: commit } = editStateRef.current;
+    if (!activeId || editEndedRef.current) return;
+    editEndedRef.current = true;
+    commit(activeId, draft.trim() || activeNode?.title || '');
+  }, []);
 
   useImperativeHandle(ref, () => ({
     fit,
     zoomBy: (f: number) => zoomBy(f),
     resetZoom,
     focusCanvas: () => hostRef.current?.focus({ preventScroll: true }),
-  }), [fit, zoomBy, resetZoom]);
+    commitEdit: commitActiveEdit,
+  }), [fit, zoomBy, resetZoom, commitActiveEdit]);
 
   // Measure host viewport
   useEffect(() => {
@@ -308,6 +323,8 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
   // Auto-fit when opening a sheet, when a newly computed skeleton layout lands, or when split-pane resizes the canvas
   useEffect(() => {
     if (!layout || !viewport.width || !viewport.height) return;
+    // Ignore stale layouts belonging to a previously open MindMap sheet
+    if (!layout.nodes.some(n => n.id === sheet.root.id)) return;
     const layoutSkeleton = layout.nodes[0]?.resolvedSkeleton ?? sheet.skeleton;
     const prev = lastFittedRef.current;
     const sheetChanged = !prev || prev.sheetId !== sheet.id;
@@ -324,11 +341,7 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
         viewportH: viewport.height,
       };
     }
-  }, [layout, sheet.id, sheet.skeleton, fit, viewport.width, viewport.height]);
-
-  const editingNode = editingTopicId ? nodesById.get(editingTopicId) : null;
-  const focusedEditKeyRef = useRef<string | null>(null);
-  const editEndedRef = useRef(false);
+  }, [layout, sheet.id, sheet.root.id, sheet.skeleton, fit, viewport.width, viewport.height]);
 
   // Sync inline editor text ONLY when editingTopicId activates (never wipe on background sheet refresh)
   useEffect(() => {
@@ -400,14 +413,19 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
     const el = hostRef.current;
     if (!el) return;
     const onWheel = (event: globalThis.WheelEvent) => {
+      if (event.target instanceof HTMLTextAreaElement) return;
       event.preventDefault();
+      const unitScale = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? 400 : 1;
+      const dx = event.deltaX * unitScale;
+      const dy = event.deltaY * unitScale;
       const rect = el.getBoundingClientRect();
       const anchor = { x: event.clientX - rect.left, y: event.clientY - rect.top };
       if (event.ctrlKey || event.metaKey) {
-        const factor = Math.exp(-event.deltaY * 0.008);
+        const clamped = Math.max(-0.5, Math.min(0.5, -dy * 0.008));
+        const factor = Math.exp(clamped);
         zoomBy(factor, anchor);
       } else {
-        setCamera(prev => ({ ...prev, x: prev.x - event.deltaX, y: prev.y - event.deltaY }));
+        setCamera(prev => ({ ...prev, x: prev.x - dx, y: prev.y - dy }));
       }
     };
     el.addEventListener('wheel', onWheel, { passive: false });
@@ -814,14 +832,14 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
     if (!layout) return null;
     for (let i = layout.nodes.length - 1; i >= 0; i -= 1) {
       const node = layout.nodes[i];
-      if (noteTitlesByTopicId.has(node.id) && hitRect(worldPt.x, worldPt.y, pillBadgeRect(node), 3)) {
+      if (!linkingFromId && noteTitlesByTopicId.has(node.id) && hitRect(worldPt.x, worldPt.y, pillBadgeRect(node), 3)) {
         return { kind: 'noteBadge' as const, node };
       }
-      if (node.childCount > 0 && (node.collapsed || node.id === hoveredId || node.id === selectedTopicId)
+      if (!linkingFromId && node.childCount > 0 && (node.collapsed || node.id === hoveredId || node.id === selectedTopicId)
         && hitRect(worldPt.x, worldPt.y, collapsePillRect(node), 3)) {
         return { kind: 'collapse' as const, node };
       }
-      if ((node.id === hoveredId || node.id === selectedTopicId)
+      if (!linkingFromId && !editingTopicId && (node.id === hoveredId || node.id === selectedTopicId)
         && hitRect(worldPt.x, worldPt.y, quickAddRect(node), 3)) {
         return { kind: 'quickAdd' as const, node };
       }
@@ -830,13 +848,13 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
       }
     }
     return null;
-  }, [layout, hoveredId, selectedTopicId, noteTitlesByTopicId]);
+  }, [layout, editingTopicId, linkingFromId, hoveredId, selectedTopicId, noteTitlesByTopicId]);
 
   const computeDropCue = useCallback((sourceId: string, worldPt: Point): DropCue | null => {
     if (!layout) return null;
     for (let i = layout.nodes.length - 1; i >= 0; i -= 1) {
       const node = layout.nodes[i];
-      if (node.id === sourceId) continue;
+      if (node.id === sourceId || isDescendantTopic(sheet.root, sourceId, node.id)) continue;
       if (hitRect(worldPt.x, worldPt.y, node, 12)) {
         if (node.id === sheet.root.id) return { targetId: node.id, placement: 'child', node };
         const ratio = (worldPt.y - node.y) / Math.max(1, node.height);
@@ -845,11 +863,12 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
       }
     }
     return null;
-  }, [layout, sheet.root.id]);
+  }, [layout, sheet.root]);
 
   const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (event.button === 2) return;
+    if (event.button !== 0) return;
     if (event.target instanceof HTMLTextAreaElement) return;
+    if (editingTopicId) commitActiveEdit();
     hostRef.current?.focus({ preventScroll: true });
     const worldPt = screenToWorld(event.clientX, event.clientY);
     const hit = hitTest(worldPt);
@@ -935,6 +954,11 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
     }
   };
 
+  const handlePointerCancel = () => {
+    panState.current = null;
+    setDragState(null);
+  };
+
   const handleDoubleClick = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.target instanceof HTMLTextAreaElement) return;
     const worldPt = screenToWorld(event.clientX, event.clientY);
@@ -986,28 +1010,43 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
     if (editingTopicId || event.target instanceof HTMLTextAreaElement || event.target instanceof HTMLInputElement) return;
     if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     const mod = event.metaKey || event.ctrlKey;
-    if (mod && event.key.toLowerCase() === 'z') {
+    const lower = event.key.toLowerCase();
+    if (mod && lower === 'z') {
       event.preventDefault();
+      event.stopPropagation();
       if (event.shiftKey) onRedo(); else onUndo();
       return;
     }
-    if (mod && event.key === '0') { event.preventDefault(); fit(); return; }
-    if (mod && (event.key === '=' || event.key === '+')) { event.preventDefault(); zoomBy(1.15); return; }
-    if (mod && event.key === '-') { event.preventDefault(); zoomBy(1 / 1.15); return; }
-    if (mod && event.key === '/' && selectedTopicId) { event.preventDefault(); onToggleCollapse(selectedTopicId); return; }
-    if (mod && event.key.toLowerCase() === 'o' && selectedTopicId) { event.preventDefault(); onOpenNoteForTopic(selectedTopicId); return; }
-    if (event.key === 'Tab' && selectedTopicId) { event.preventDefault(); onAddChild(selectedTopicId); return; }
-    if (event.key === 'Enter' && selectedTopicId) { event.preventDefault(); onAddSibling(selectedTopicId, event.shiftKey); return; }
-    if ((event.key === 'F2' || event.key === ' ') && selectedTopicId) { event.preventDefault(); onStartEdit(selectedTopicId); return; }
+    if (mod && lower === 'y') {
+      event.preventDefault();
+      event.stopPropagation();
+      onRedo();
+      return;
+    }
+    if (mod && event.key === '0') { event.preventDefault(); event.stopPropagation(); fit(); return; }
+    if (mod && (event.key === '=' || event.key === '+')) { event.preventDefault(); event.stopPropagation(); zoomBy(1.15); return; }
+    if (mod && event.key === '-') { event.preventDefault(); event.stopPropagation(); zoomBy(1 / 1.15); return; }
+    if (mod && event.key === '/' && selectedTopicId) { event.preventDefault(); event.stopPropagation(); onToggleCollapse(selectedTopicId); return; }
+    if (mod && lower === 'o' && selectedTopicId) { event.preventDefault(); event.stopPropagation(); onOpenNoteForTopic(selectedTopicId); return; }
+    if (event.key === 'Tab' && selectedTopicId) { event.preventDefault(); event.stopPropagation(); onAddChild(selectedTopicId); return; }
+    if (event.key === 'Enter' && selectedTopicId) { event.preventDefault(); event.stopPropagation(); onAddSibling(selectedTopicId, event.shiftKey); return; }
+    if ((event.key === 'F2' || event.key === ' ') && selectedTopicId) { event.preventDefault(); event.stopPropagation(); onStartEdit(selectedTopicId); return; }
     if ((event.key === 'Backspace' || event.key === 'Delete') && selectedTopicId && selectedTopicId !== sheet.root.id) {
-      event.preventDefault(); onDeleteTopic(selectedTopicId); return;
+      event.preventDefault(); event.stopPropagation(); onDeleteTopic(selectedTopicId); return;
     }
     if (event.key === 'ArrowUp' || event.key === 'ArrowDown' || event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
-      event.preventDefault(); navigateArrow(event.key); return;
+      event.preventDefault(); event.stopPropagation(); navigateArrow(event.key); return;
     }
-    if (event.key === 'Escape') { onSelectTopic(null); return; }
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      if (linkingFromId) onCancelLink?.();
+      else onSelectTopic(null);
+      return;
+    }
     if (!mod && !event.altKey && event.key.length === 1 && selectedTopicId) {
       event.preventDefault();
+      event.stopPropagation();
       onStartEdit(selectedTopicId, event.key);
     }
   };
@@ -1024,7 +1063,8 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
     onPointerDown={handlePointerDown}
     onPointerMove={handlePointerMove}
     onPointerUp={handlePointerUp}
-    onPointerCancel={handlePointerUp}
+    onPointerCancel={handlePointerCancel}
+    onLostPointerCapture={handlePointerCancel}
     onDoubleClick={handleDoubleClick}
     onContextMenu={handleContextMenu}
     onKeyDown={handleKeyDown}>

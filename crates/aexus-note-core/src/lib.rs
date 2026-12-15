@@ -360,7 +360,14 @@ impl AexusStore {
                 settings::set_metadata(&self.conn,"gui_reload_signal",Some(&serde_json::to_vec(&signal)?))?;
                 Ok(json!({"requested":true,"notified":true,"dbPath":self.path,"entity":entity}))
             },
-            "status" => catalog::status(&self.conn,&self.path,false,&self.maintenance_warnings),
+            "status" => {
+                if payload.get("lightweight").and_then(Value::as_bool) == Some(true) {
+                    let data_version: i64 = self.conn.query_row("PRAGMA data_version", [], |row| row.get(0))?;
+                    Ok(json!({ "dataVersion": data_version }))
+                } else {
+                    catalog::status(&self.conn, &self.path, false, &self.maintenance_warnings)
+                }
+            },
             "doctor" => catalog::doctor(&self.conn,&self.path,payload,&self.maintenance_warnings),
             "catalog.snapshot" => catalog::snapshot(&self.conn,payload,self.revision),
             "note.list" if self.client == Client::PublicCli => notes::list_rows(&self.conn,payload,true),

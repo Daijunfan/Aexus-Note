@@ -196,7 +196,7 @@ export interface MenuAnchor {
 }
 export function anchorAt(element: HTMLElement, side = false): MenuAnchor {
   const rect = element.getBoundingClientRect();
-  return { left: side ? rect.right + 4 : rect.left, top: rect.top, bottom: side ? rect.top : rect.bottom + 4, right: side ? rect.left - 4 : undefined };
+  return { left: side ? rect.right + 4 : rect.left, top: rect.top, bottom: side ? rect.top : rect.bottom + 4, right: side ? rect.left - 4 : undefined, trigger: element };
 }
 export type SidebarMenuItem =
   | { type: 'separator' }
@@ -236,7 +236,8 @@ function SidebarMenuPanel({
   onPointerEnterPanel?: () => void;
 }) {
   const menuRef = useRef<HTMLDivElement>(null);
-  const [openSub, setOpenSub] = useState<{ index: number; anchor: MenuAnchor; items: SidebarMenuItem[]; width: number; trigger: HTMLButtonElement } | null>(null);
+  const [openSub, setOpenSub] = useState<{ index: number; anchor: MenuAnchor; width: number; trigger: HTMLButtonElement; flippedLeft: boolean } | null>(null);
+  const [hasMoreBelow, setHasMoreBelow] = useState(false);
   const openTimerRef = useRef<number | null>(null);
   const closeTimerRef = useRef<number | null>(null);
 
@@ -246,21 +247,63 @@ function SidebarMenuPanel({
   };
   useEffect(() => () => clearTimers(), []);
 
+  const syncScrollCue = () => {
+    const el = menuRef.current;
+    if (!el) return;
+    setHasMoreBelow(el.scrollHeight - el.clientHeight - el.scrollTop > 4);
+  };
+
+  const closeSubmenu = () => {
+    setOpenSub(null);
+    requestAnimationFrame(() => {
+      const menu = menuRef.current;
+      if (!menu || !menu.isConnected) return;
+      const active = document.activeElement;
+      if (!active || active === document.body || !menu.contains(active)) {
+        const insideAnyPanel = Array.from(panelsRef.current).some(panel => panel.contains(active));
+        if (!insideAnyPanel) menu.focus({ preventScroll: true });
+      }
+    });
+  };
+
   useLayoutEffect(() => {
     const menu = menuRef.current;
     if (!menu) return;
     panelsRef.current.add(menu);
     const place = () => {
+      const vw = window.innerWidth, vh = window.innerHeight;
+      const availableBelow = Math.max(0, vh - anchor.bottom - 8);
+      const availableAbove = Math.max(0, anchor.top - 12);
+      const placeBelow = depth === 0 && !railLabel && (availableBelow >= 260 || availableBelow >= availableAbove);
+      const maxH = depth > 0
+        ? Math.max(180, Math.min(460, vh - 24))
+        : railLabel
+          ? Math.max(200, vh - 16)
+          : placeBelow
+            ? Math.max(160, availableBelow)
+            : Math.max(160, availableAbove);
+      menu.style.maxHeight = maxH + 'px';
       const bounds = menu.getBoundingClientRect();
-      const preferredLeft = anchor.right !== undefined && anchor.left + bounds.width > window.innerWidth - 8
-        ? anchor.right - bounds.width
-        : anchor.left;
-      const above = anchor.top - bounds.height - 4;
-      const preferredTop = depth > 0
-        ? anchor.top
-        : (!railLabel && anchor.bottom + bounds.height > window.innerHeight - 8 && above >= 8 ? above : anchor.bottom);
-      menu.style.left = Math.max(8, Math.min(preferredLeft, window.innerWidth - bounds.width - 8)) + 'px';
-      menu.style.top = Math.max(8, Math.min(preferredTop, window.innerHeight - bounds.height - 8)) + 'px';
+      const renderedH = Math.min(bounds.height, maxH);
+      const shouldFlipLeft = anchor.right !== undefined && anchor.left + bounds.width > vw - 8;
+      let preferredLeft = shouldFlipLeft ? anchor.right! - bounds.width : anchor.left;
+      if (depth > 0 && shouldFlipLeft && preferredLeft < 8) {
+        preferredLeft = Math.max(8, vw - bounds.width - 8);
+      }
+      let preferredTop: number;
+      if (depth > 0) {
+        preferredTop = anchor.top;
+      } else if (railLabel) {
+        preferredTop = anchor.bottom;
+      } else if (placeBelow) {
+        preferredTop = anchor.bottom;
+      } else {
+        preferredTop = anchor.top - renderedH - 4;
+      }
+      const bottomMargin = depth > 0 ? 12 : 8;
+      menu.style.left = Math.max(8, Math.min(preferredLeft, vw - bounds.width - 8)) + 'px';
+      menu.style.top = Math.max(8, Math.min(preferredTop, vh - renderedH - bottomMargin)) + 'px';
+      syncScrollCue();
     };
     place();
     const observer = new ResizeObserver(place);
@@ -293,11 +336,12 @@ function SidebarMenuPanel({
       window.addEventListener('resize', resize);
       window.addEventListener('blur', resize);
       return () => {
+        const activeInPanels = Array.from(panelsRef.current).some(panel => panel.contains(document.activeElement));
         document.removeEventListener('pointerdown', outside, true);
         document.removeEventListener('focusin', outside, true);
         window.removeEventListener('resize', resize);
         window.removeEventListener('blur', resize);
-        if (before?.isConnected && (document.activeElement === document.body || menu.contains(document.activeElement))) {
+        if (before?.isConnected && (document.activeElement === document.body || menu.contains(document.activeElement) || activeInPanels)) {
           before.focus({ preventScroll: true });
         }
       };
@@ -308,8 +352,10 @@ function SidebarMenuPanel({
     }
   }, [anchor, depth, onCloseAll, panelsRef]);
 
-  const openSubmenuFor = (index: number, button: HTMLButtonElement, subItems: SidebarMenuItem[], submenuWidth: number, focusFirst = false) => {
+  const openSubmenuFor = (index: number, button: HTMLButtonElement, submenuWidth: number, focusFirst = false) => {
     const rect = button.getBoundingClientRect();
+    const clampedW = Math.min(submenuWidth, window.innerWidth - 16);
+    const flippedLeft = rect.right + 2 + clampedW > window.innerWidth - 8 && rect.left - 2 - clampedW >= 8;
     const subAnchor: MenuAnchor = {
       left: rect.right + 2,
       right: rect.left - 2,
@@ -318,7 +364,7 @@ function SidebarMenuPanel({
       trigger: button,
       initialFocus: focusFirst ? 'first' : 'pointer',
     };
-    setOpenSub({ index, anchor: subAnchor, items: subItems, width: submenuWidth, trigger: button });
+    setOpenSub({ index, anchor: subAnchor, width: submenuWidth, trigger: button, flippedLeft });
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -350,7 +396,7 @@ function SidebarMenuPanel({
         event.preventDefault();
         event.stopPropagation();
         clearTimers();
-        openSubmenuFor(itemIndex, active, targetItem.children, targetItem.submenuWidth ?? 226, true);
+        openSubmenuFor(itemIndex, active, targetItem.submenuWidth ?? 226, true);
       }
       return;
     }
@@ -359,6 +405,7 @@ function SidebarMenuPanel({
     if (buttons.length === 0) return;
     event.preventDefault();
     event.stopPropagation();
+    if (openSub) { clearTimers(); setOpenSub(null); }
     const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
     const next = event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1
       : event.key === 'ArrowDown' ? (index + 1) % buttons.length : index <= 0 ? buttons.length - 1 : index - 1;
@@ -367,20 +414,28 @@ function SidebarMenuPanel({
 
   const style: CSSProperties = {
     width: Math.max(0, Math.min(width, window.innerWidth - 16)),
-    maxHeight: Math.max(0, Math.min(560, Math.max(240, window.innerHeight - 56), window.innerHeight - 16)),
+    maxHeight: Math.max(240, window.innerHeight - 16),
     zIndex: `calc(var(--z-popover, 1500) + ${depth})`,
   };
+
+  const liveSubItem = openSub ? items[openSub.index] : undefined;
+  const liveSubItems = liveSubItem && liveSubItem.type !== 'separator' && liveSubItem.type !== 'label' ? liveSubItem.children : undefined;
 
   return <>
     {createPortal(
       <div
         ref={menuRef}
         className={'ax-sidebar-menu' + (railLabel ? ' ax-rail-menu' : '') + (depth > 0 ? ' ax-sidebar-submenu' : '')}
+        data-has-more-below={hasMoreBelow || undefined}
         role="menu"
         aria-label={railLabel}
         tabIndex={-1}
         style={style}
         onKeyDown={onKeyDown}
+        onScroll={() => {
+          syncScrollCue();
+          if (openSub) { clearTimers(); closeSubmenu(); }
+        }}
         onPointerEnter={() => {
           clearTimers();
           onPointerEnterPanel?.();
@@ -395,10 +450,12 @@ function SidebarMenuPanel({
           }
           const hasSub = Boolean(item.children && item.children.length > 0);
           const isSubOpen = hasSub && openSub?.index === index;
+          const isSubFlipped = isSubOpen && openSub?.flippedLeft;
           const classes = [
             item.destructive ? 'is-destructive' : '',
             hasSub ? 'has-submenu' : '',
             isSubOpen ? 'is-submenu-open' : '',
+            isSubFlipped ? 'is-submenu-flipped' : '',
           ].filter(Boolean).join(' ') || undefined;
           return (
             <button
@@ -418,14 +475,14 @@ function SidebarMenuPanel({
                   const target = event.currentTarget;
                   if (openSub && openSub.index !== index) {
                     openTimerRef.current = window.setTimeout(() => {
-                      openSubmenuFor(index, target, item.children!, item.submenuWidth ?? 226, false);
+                      openSubmenuFor(index, target, item.submenuWidth ?? 226, false);
                     }, 45);
                   } else {
-                    openSubmenuFor(index, target, item.children, item.submenuWidth ?? 226, false);
+                    openSubmenuFor(index, target, item.submenuWidth ?? 226, false);
                   }
                 } else if (openSub) {
                   closeTimerRef.current = window.setTimeout(() => {
-                    setOpenSub(null);
+                    closeSubmenu();
                   }, 140);
                 }
               }}
@@ -433,7 +490,7 @@ function SidebarMenuPanel({
                 if (hasSub && item.children) {
                   event.stopPropagation();
                   clearTimers();
-                  openSubmenuFor(index, event.currentTarget, item.children, item.submenuWidth ?? 226, false);
+                  openSubmenuFor(index, event.currentTarget, item.submenuWidth ?? 226, event.detail === 0);
                   return;
                 }
                 onCloseAll();
@@ -451,11 +508,11 @@ function SidebarMenuPanel({
       </div>,
       document.body,
     )}
-    {openSub && (
+    {openSub && liveSubItems && liveSubItems.length > 0 && (
       <SidebarMenuPanel
         key={openSub.index}
         anchor={openSub.anchor}
-        items={openSub.items}
+        items={liveSubItems}
         onCloseAll={onCloseAll}
         onCloseSelf={() => setOpenSub(null)}
         width={openSub.width}

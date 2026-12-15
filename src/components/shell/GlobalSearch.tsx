@@ -9,6 +9,7 @@ import { useLanguage } from '../common/useLanguage';
 import { OmniSymbol, resultSymbol } from './OmniSymbol';
 import { useOmniResults } from './useOmniResults';
 import type { OmniCategory, OmniResult } from './useOmniResults';
+import { getStudioPageKind, getStudioPageSpec } from '../workspace/studioPageCatalog';
 import './global-search.css';
 
 interface Props {
@@ -101,12 +102,36 @@ export function GlobalSearch({ onClose, onOpen, onNew, onShortcuts, onInspector,
   const badges: Record<OmniResult['kind'], string> = {
     note: 'Note', page: 'Page', canvas: 'Pad', topology: 'Map', attachment: t('附件', 'File'),
   };
+  const studioShortBadge: Record<string, string> = {
+    html: 'HTML', markdown: 'MD', svg: 'SVG', latex: 'LaTeX', slides: 'Slides', data: 'Data',
+  };
+  const badgeFor = (item: OmniResult): string => {
+    if (item.kind === 'page') {
+      const studioKind = getStudioPageKind({ icon: item.icon });
+      if (studioKind) return studioShortBadge[studioKind] ?? 'Page';
+    }
+    if (item.kind === 'topology' && item.mapKind === 'mindmap') {
+      return t('脑图', 'MindMap');
+    }
+    return badges[item.kind];
+  };
   const subtitle = (item: OmniResult) => {
     switch (item.kind) {
       case 'note': return item.isLocked ? t('已加密', 'Locked') : item.snippet;
-      case 'page': return t('块页面', 'Block Page');
+      case 'page': {
+        const studioKind = getStudioPageKind({ icon: item.icon });
+        if (studioKind) {
+          const spec = getStudioPageSpec(studioKind);
+          return t(spec.menuLabelZh, spec.menuLabelEn);
+        }
+        return t('块页面', 'Block Page');
+      }
       case 'canvas': return t('Pad 节点流图', 'Pad Diagram');
-      case 'topology': return item.nodeCount + t(' 节点 · ', ' nodes · ') + item.edgeCount + t(' 连线', ' edges');
+      case 'topology':
+        if (item.mapKind === 'mindmap') {
+          return item.nodeCount + t(' 节点 · ', ' topics · ') + item.edgeCount + t(' 笔记', ' notes');
+        }
+        return item.nodeCount + t(' 节点 · ', ' nodes · ') + item.edgeCount + t(' 连线', ' edges');
       case 'attachment': return item.snippet;
     }
   };
@@ -161,7 +186,7 @@ export function GlobalSearch({ onClose, onOpen, onNew, onShortcuts, onInspector,
               data-kind={entry.kind} role="option" aria-selected={selected === index} disabled={!cmd && stale} aria-disabled={(!cmd && stale) || undefined} onPointerMove={() => { if (cmd || !stale) setSelected(index); }} onClick={() => activate(index)}>
               <span className="ax-omni-result-icon" aria-hidden="true"><OmniSymbol name={symbol} /></span>
               <span className="ax-omni-result-copy"><strong>{title}</strong>{detail && <small>{detail}</small>}</span>
-              <span className="ax-omni-kind">{cmd ? t('命令', 'Command') : badges[entry.kind]}</span>
+              <span className="ax-omni-kind">{cmd ? t('命令', 'Command') : badgeFor(entry)}</span>
             </button>;
           })}
       </div>

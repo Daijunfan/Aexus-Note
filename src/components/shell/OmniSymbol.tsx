@@ -1,6 +1,7 @@
 import {
-  AudioLines, Bookmark, BookOpen, CalendarDays, ListChecks, Clock3, File, Flag, Folder,
-  Globe, Heart, Image, House, Lightbulb, Link, List, PencilLine, Star, Table2, Tag, User,
+  AudioLines, Bookmark, BookOpen, Braces, CalendarDays, Code2, File, FileCode, Flag, Folder,
+  Globe, Heart, House, Image, Lightbulb, Link, List, ListChecks, Clock3, PencilLine, PenTool,
+  Presentation, Sigma, Star, Table2, Tag, User,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import type { OmniResult } from './useOmniResults';
@@ -10,6 +11,8 @@ const symbols: Record<string, LucideIcon> = {
   book: BookOpen, 'books.vertical': BookOpen, bookmark: Bookmark, calendar: CalendarDays, checklist: ListChecks,
   clock: Clock3, doc: File, flag: Flag, folder: Folder, globe: Globe, heart: Heart, house: House,
   lightbulb: Lightbulb, link: Link, 'list.bullet': List, person: User, star: Star, tablecells: Table2, tag: Tag,
+  'studio.html': Code2, 'studio.markdown': FileCode, 'studio.svg': PenTool,
+  'studio.latex': Sigma, 'studio.slides': Presentation, 'studio.data': Braces,
 };
 
 export function resultSymbol(hit: OmniResult): string {

@@ -28,7 +28,7 @@ export const FindHighlights = Extension.create({
 
 export function findRanges(editor: Editor, query: string): FindRange[] {
   if (!query || editor.isDestroyed) return [];
-  const escaped = query.replace(/[.*+?^$()|[\]\\]/g, "\\$&");
+  const escaped = query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const pattern = new RegExp(escaped, "giu");
   const results: FindRange[] = [];
   editor.state.doc.forEach((paragraph, start) => {
@@ -55,5 +55,5 @@ export function findRanges(editor: Editor, query: string): FindRange[] {
 }
 
 export function showFindRanges(editor: Editor, ranges: FindRange[], active = -1) {
-  if (!editor.isDestroyed) editor.view.dispatch(editor.state.tr.setMeta(findPluginKey, { ranges, active }).setMeta("addToHistory", false));
+  if (!editor.isDestroyed && !editor.view.composing) editor.view.dispatch(editor.state.tr.setMeta(findPluginKey, { ranges, active }).setMeta("addToHistory", false));
 }

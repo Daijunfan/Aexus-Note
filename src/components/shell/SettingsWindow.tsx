@@ -22,10 +22,23 @@ export function SettingsWindow() {
   const refresh = useWorkspaceStore(state => state.refresh);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
   const title = t('设置', 'Settings');
   const close = useCallback(() => {
+    if (busy) return;
     void getCurrentWindow().close().catch((failure: unknown) => setError(message(failure)));
-  }, []);
+  }, [busy]);
+  useEffect(() => {
+    if (!isTauri()) return;
+    let active = true;
+    const unlisten = getCurrentWindow().onCloseRequested((event) => {
+      if (busy) event.preventDefault();
+    });
+    return () => {
+      active = false;
+      void unlisten.then((release) => { if (!active) release(); else release(); }, () => undefined);
+    };
+  }, [busy]);
   const handlers = useMemo(() => {
     const map: Record<string, ShellCommand> = {
       'file.close': close,
@@ -60,7 +73,7 @@ export function SettingsWindow() {
     <SettingsPanel standalone authentication={authentication} value={preferences.value} error={error ?? preferences.error}
       onChange={preferences.update} onClose={close} onChanged={refresh} onNotice={setNotice} onBeforeMutation={flushWorkspaceChanges}
       onReload={async () => { setError(null); await preferences.reload(); }} onImportFiles={importFiles} onImportFolder={importNoteFolderSummary}
-      onOpenPassword={() => emitTo('main', 'aexus://open-in-main', { openPassword: true })} />
+      onOpenPassword={() => emitTo('main', 'aexus://open-in-main', { openPassword: true })} onBusyChange={setBusy} />
     {notice && createPortal(<div className="ax-settings-window-notice" role="status">{notice}</div>, document.body)}
   </>;
 }

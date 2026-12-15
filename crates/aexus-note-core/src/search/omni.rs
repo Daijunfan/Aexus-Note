@@ -39,7 +39,7 @@ impl Group {
                 ORDER BY p.sort_order,p.created_at,p.id", crate::catalog::VISIBLE_PAGE),
             Self::Pad => "SELECT id,title,'' FROM drawio_diagrams
                 WHERE (?1 IS NULL OR folder_id=?1) ORDER BY is_pinned DESC,sort_order,updated_at DESC".into(),
-            Self::Map => "SELECT id,title,'',json_array_length(nodes_json),json_array_length(edges_json)
+            Self::Map => "SELECT id,title,'',json_array_length(nodes_json),json_array_length(edges_json),coalesce(map_kind,'topology'),coalesce(mindmap_json,'')
                 FROM topology_maps WHERE (?1 IS NULL OR folder_id=?1) ORDER BY sort_order,updated_at DESC".into(),
             Self::Attachment => "SELECT a.id,a.filename,coalesce(a.ocr_text,''),a.note_id,a.kind
                 FROM attachments a CROSS JOIN notes n ON n.id=a.note_id
@@ -83,8 +83,17 @@ impl Group {
                 Self::Page => item["icon"] = json!(row.get::<_, String>(3)?),
                 Self::Pad => {}
                 Self::Map => {
-                    item["nodeCount"] = json!(row.get::<_, i64>(3)?);
-                    item["edgeCount"] = json!(row.get::<_, i64>(4)?);
+                    let map_kind: String = row.get(5)?;
+                    item["mapKind"] = json!(map_kind);
+                    if map_kind == "mindmap" {
+                        let mind_raw: String = row.get(6)?;
+                        let (topics, links) = count_mindmap_stats(&mind_raw);
+                        item["nodeCount"] = json!(topics);
+                        item["edgeCount"] = json!(links);
+                    } else {
+                        item["nodeCount"] = json!(row.get::<_, i64>(3)?);
+                        item["edgeCount"] = json!(row.get::<_, i64>(4)?);
+                    }
                 }
                 Self::Attachment => {
                     let note_id: String = row.get(3)?;
@@ -101,6 +110,37 @@ impl Group {
         }
         Ok(())
     }
+}
+
+fn count_mindmap_topics_and_bound(node: &Value) -> (i64, i64) {
+    let mut topics = 1;
+    let bound_kind = node
+        .get("extras")
+        .and_then(|e| e.get("noteBinding"))
+        .and_then(|b| b.get("kind"))
+        .and_then(Value::as_str);
+    let mut bound = i64::from(matches!(bound_kind, Some("linkedNote" | "detachedMapNote")));
+    if let Some(children) = node.get("children").and_then(Value::as_array) {
+        for child in children {
+            let (t, b) = count_mindmap_topics_and_bound(child);
+            topics += t;
+            bound += b;
+        }
+    }
+    (topics, bound)
+}
+
+fn count_mindmap_stats(raw: &str) -> (i64, i64) {
+    let Ok(parsed) = serde_json::from_str::<Value>(raw) else { return (0, 0); };
+    let (mut topics, mut bound) = parsed.get("root").map(count_mindmap_topics_and_bound).unwrap_or((0, 0));
+    if let Some(floating) = parsed.get("floating").and_then(Value::as_array) {
+        for node in floating {
+            let (t, b) = count_mindmap_topics_and_bound(node);
+            topics += t;
+            bound += b;
+        }
+    }
+    (topics, bound)
 }
 
 pub(crate) fn execute(conn: &Connection, payload: &Value) -> Result<Value> {

@@ -113,12 +113,13 @@ function PadWorkspaceSession({ selectedId, onSelect, onOpenNote, onSplitVisibili
     'note.list', { projection: 'sidebar' }, revision, needNotes && !state.privacyPending, active,
   );
   const visibleNotes = useMemo(() => (catalog ?? []).filter(note => !isPrivateNote(note)), [catalog]);
-  const splitVisible = noteVisible && Boolean(state.diagram) && !isPadUnavailable(state.diagram);
+  const isCodeDiagram = state.diagram?.padKind === 'code';
+  const splitVisible = !isCodeDiagram && noteVisible && Boolean(state.diagram) && !isPadUnavailable(state.diagram);
   controller.options.splitVisible = splitVisible;
   useEffect(() => { onSplitVisibilityChange?.(splitVisible); }, [onSplitVisibilityChange, splitVisible]);
   const toggleSplit = () => withWorkspaceWriteBarrier(() => {
     const snapshot = controller.getSnapshot();
-    if (!snapshot.diagram || isPadUnavailable(snapshot.diagram)) return false;
+    if (!snapshot.diagram || snapshot.diagram.padKind === 'code' || isPadUnavailable(snapshot.diagram)) return false;
     if (!noteVisible) {
       const nextNoteId = snapshot.selection.noteId ?? snapshot.floatingNote?.noteId ?? snapshot.noteId;
       controller.patch({
@@ -439,12 +440,30 @@ function PadWorkspaceSession({ selectedId, onSelect, onOpenNote, onSplitVisibili
     await controller.refreshNotes(); controller.patch({ noteId: note.id, noteDetached: false }); setNoteVisible(true);
     refresh();
   });
+  const codeDraftActionsRef = useRef<{ getDraft: () => Partial<PadDiagram>; clearDirty: (resetToDiagram?: boolean) => void } | null>(null);
   const importDiagram = async (file: File) => {
+    if (file.size > 10 * 1024 * 1024) {
+      throw new Error(t('画布文件超过 10 MB 大小限制。', 'Canvas file exceeds the 10 MB size limit.'));
+    }
     const content = await file.text();
     assertPadStore(storeVersion);
     await flushWorkspaceChanges();
     assertPadStore(storeVersion);
-    if (/\.aexuscanvas$/i.test(file.name)) { if (!state.diagram) { const created = await controller.create(file.name.replace(/\.[^.]+$/, '')); choose(created.id); } await controller.applySource(content); return; }
+    if (/\.aexuscanvas$/i.test(file.name)) {
+      const check = await padApi.validate(content);
+      if (check?.valid === false) {
+        const firstMsg = check.diagnostics?.[0]?.message;
+        throw new Error(firstMsg || t('无效的 .aexuscanvas 语法，已取消导入。', 'Invalid .aexuscanvas DSL; import cancelled.'));
+      }
+      assertPadStore(storeVersion);
+      const liveDiagram = controller.getSnapshot().diagram;
+      if (!liveDiagram || liveDiagram.padKind === 'code' || isPadUnavailable(liveDiagram)) {
+        const created = await controller.create(file.name.replace(/\.[^.]+$/, ''));
+        choose(created.id);
+      }
+      await controller.applySource(content);
+      return;
+    }
     await padApi.toDSL(content);
     const folderId = await getTemplateFolderId?.();
     assertPadStore(storeVersion);
@@ -505,16 +524,51 @@ function PadWorkspaceSession({ selectedId, onSelect, onOpenNote, onSplitVisibili
 
   const fatalError = isFatalPadError(state);
 
-  if (state.diagram?.padKind === 'code') {
+  if (isCodeDiagram && state.diagram) {
+    const saveCodeConflictCopy = async () => {
+      const override = codeDraftActionsRef.current?.getDraft();
+      const copy = await controller.saveConflictCopy(override, () => {
+        codeDraftActionsRef.current?.clearDirty();
+      });
+      choose(copy.id);
+    };
+    const discardCodeFailed = async () => {
+      const retryTarget = chosenId;
+      codeDraftActionsRef.current?.clearDirty(true);
+      const outcome = await controller.discardFailedWrite(retryTarget);
+      if (outcome === 'missing' && latestChoice.current === retryTarget) {
+        choose(controller.getSnapshot().catalog[0]?.id ?? null);
+      }
+    };
     return (
       <div ref={root} className={`pad-workspace ${narrow ? 'pad-narrow' : ''}`} style={{ '--pad-accent': state.diagram.accentHex || '#C68A12' } as CSSProperties} data-active={active} data-workspace-focus="canvas">
+        <input ref={importInput} type="file" accept=".drawio,.xml,.aexuscanvas" className="pad-file-input" aria-label={t('导入画布文件', 'Import canvas file')} onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ''; if (file) guard(() => importDiagram(file)); }}/>
+        {bannerError && <div className="pad-error-banner" data-fatal={fatalError || undefined} role="alert">
+          <span>{bannerError}</span>
+          {!isPadConflict(bannerFailure) && <button type="button" onClick={() => { const retryTarget = chosenId; guard(async () => { try { const outcome = await controller.retry(retryTarget); if (outcome === 'stale' || latestChoice.current !== retryTarget) return; if (outcome === 'missing') { choose(controller.getSnapshot().catalog[0]?.id ?? null); } } catch (reason) { if (latestChoice.current === retryTarget) throw reason; } }); }}><RefreshCw size={13}/>{t('重试', 'Retry')}</button>}
+          {isPadConflict(bannerFailure) && <button type="button" onClick={() => guard(saveCodeConflictCopy)}>{t('草稿另存为副本', 'Save draft as a copy')}</button>}
+          {Boolean(state.writeFailure) && <button type="button" onClick={() => guard(discardCodeFailed)}>{t('放弃草稿并重载', 'Discard & Reload')}</button>}
+          {!fatalError && !state.writeFailure && <button type="button" aria-label={t('关闭提示', 'Dismiss')} onClick={() => controller.patch({ error: '', failure: null })}><X size={13}/></button>}
+        </div>}
         <PadCodeDiagramWorkspace
           key={state.diagram.id}
           diagram={state.diagram}
           dark={dark}
           t={t}
+          draftActionsRef={codeDraftActionsRef}
           onUpdate={(targetId, patch) => controller.update(patch, targetId)}
+          onRetry={async () => {
+            const retryTarget = chosenId;
+            const outcome = await controller.retry(retryTarget);
+            if (outcome === 'missing' && latestChoice.current === retryTarget) {
+              choose(controller.getSnapshot().catalog[0]?.id ?? null);
+            }
+          }}
+          onSaveConflictCopy={saveCodeConflictCopy}
+          onDiscardAndReload={discardCodeFailed}
         />
+        {prompt && <PadTextDialog key={`${prompt.title}:${prompt.initialValue ?? ''}`} {...prompt} t={t}
+          onClose={target?.unbind ? closeBinding : () => setDialog(null)} onSubmit={prompt.submit}/>}
       </div>
     );
   }

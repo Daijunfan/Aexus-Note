@@ -460,24 +460,23 @@ export function PadLibrary({ selectedId, onSelect }: PadLibraryProps = {}) {
     }
   };
 
-  const buildTemplateSubmenu = (dest: { padFolderId: string | null; parentDiagramId: string | null }, expandRowKey?: string): SidebarMenuItem[] => {
-    const items: SidebarMenuItem[] = [
-      { type: 'label', label: t('从精选模板新建', 'New from Template') },
-      ...seedTemplates.filter(({ id }) => id !== 'blankCanvas').map(({ id, title, Icon }) => ({
-        label: t(title[0], title[1]),
-        icon: <Icon size={14} />,
-        onSelect: () => {
-          if (expandRowKey) expandBranch(expandRowKey);
-          createDiagram(dest, id);
-        },
-      })),
-    ];
-    const convert = convertCurrentNoteItem();
-    if (convert) items.push({ type: 'separator' }, convert);
-    return items;
-  };
+  const buildTemplateSubmenu = (dest: { padFolderId: string | null; parentDiagramId: string | null }, expandRowKey?: string): SidebarMenuItem[] => [
+    { type: 'label', label: t('从精选模板新建', 'New from Template') },
+    ...seedTemplates.filter(({ id }) => id !== 'blankCanvas').map(({ id, title, Icon }) => ({
+      label: t(title[0], title[1]),
+      icon: <Icon size={14} />,
+      onSelect: () => {
+        if (expandRowKey) expandBranch(expandRowKey);
+        createDiagram(dest, id);
+      },
+    })),
+  ];
 
-  const buildDiagramSubmenu = (dest: { padFolderId: string | null; parentDiagramId: string | null }, expandRowKey?: string): SidebarMenuItem[] => {
+  const buildDiagramSubmenu = (
+    dest: { padFolderId: string | null; parentDiagramId: string | null },
+    expandRowKey?: string,
+    includeTemplates = true,
+  ): SidebarMenuItem[] => {
     const items: SidebarMenuItem[] = [];
     PAD_DIAGRAM_CATEGORIES.forEach((cat, idx) => {
       if (idx > 0) items.push({ type: 'separator' });
@@ -493,15 +492,17 @@ export function PadLibrary({ selectedId, onSelect }: PadLibraryProps = {}) {
         });
       }
     });
-    items.push(
-      { type: 'separator' },
-      {
-        label: t('节点流图模板库', 'Node Flow Templates'),
-        icon: <WandSparkles size={14} />,
-        submenuWidth: 224,
-        children: buildTemplateSubmenu(dest, expandRowKey),
-      },
-    );
+    if (includeTemplates) {
+      items.push(
+        { type: 'separator' },
+        {
+          label: t('节点流图模板库', 'Node Flow Templates'),
+          icon: <WandSparkles size={14} />,
+          submenuWidth: 224,
+          children: buildTemplateSubmenu(dest, expandRowKey),
+        },
+      );
+    }
     return items;
   };
 
@@ -543,7 +544,7 @@ export function PadLibrary({ selectedId, onSelect }: PadLibraryProps = {}) {
       : { padFolderId: row.padFolderId, parentDiagramId: row.id };
     const additions: SidebarMenuItem[] = [
       { label: row.folder ? t('新建画板', 'New Pad') : t('新建子画板', 'New Sub-Pad'), icon: <PadFlowchartSymbol size={14} strokeWidth={1.5} />, onSelect: () => { expandBranch(row.key); createDiagram(childDest); } },
-      { label: row.folder ? t('新建代码绘图', 'New Code Diagram') : t('新建子代码绘图', 'New Sub-Diagram'), icon: <CodeDiagramSymbol size={14} strokeWidth={1.5} />, submenuWidth: 232, children: buildDiagramSubmenu(childDest, row.key) },
+      { label: row.folder ? t('新建代码绘图', 'New Code Diagram') : t('新建子代码绘图', 'New Sub-Diagram'), icon: <CodeDiagramSymbol size={14} strokeWidth={1.5} />, submenuWidth: 232, children: buildDiagramSubmenu(childDest, row.key, false) },
       { label: t('从模板新建', 'New from Template'), icon: <WandSparkles size={14} />, submenuWidth: 224, children: buildTemplateSubmenu(childDest, row.key) },
     ];
     if (menu.mode === 'quickAdd') {
@@ -560,8 +561,9 @@ export function PadLibrary({ selectedId, onSelect }: PadLibraryProps = {}) {
       }
       items.push(
         { type: 'separator' },
-        { label: t('新建子文件夹', 'New Subfolder'), icon: <FolderBadgePlusSymbol size={15} />, onSelect: () => createFolder(row.id) },
         ...additions,
+        { type: 'separator' },
+        { label: t('新建子文件夹', 'New Subfolder'), icon: <FolderBadgePlusSymbol size={15} />, onSelect: () => createFolder(row.id) },
       );
     } else {
       items.push(
@@ -611,7 +613,7 @@ export function PadLibrary({ selectedId, onSelect }: PadLibraryProps = {}) {
         <button type="button" className="ax-sidebar-icon-button" title={t('导入画板 (.drawio / .xml)…', 'Import Pad (.drawio / .xml)…')} aria-label={t('导入画板', 'Import Pad')}
           onClick={() => window.dispatchEvent(new Event('aexus:pad-import'))}><SquareAndArrowDownSymbol className="ax-hdr-home" /></button>
         <button type="button" className="ax-sidebar-icon-button" title={t('画板选项', 'Pad Options')} aria-label={t('画板选项', 'Pad Options')} aria-haspopup="menu"
-          onClick={(event) => setMenu({ anchor: anchorAt(event.currentTarget), row: null, mode: 'header' })}><EllipsisSymbol className="ax-hdr-ellipsis" /></button>
+          onClick={(event) => { const el = event.currentTarget; setMenu(prev => prev?.anchor.trigger === el ? null : { anchor: anchorAt(el), row: null, mode: 'header' }); }}><EllipsisSymbol className="ax-hdr-ellipsis" /></button>
       </div>
     </header>
     <div className="ax-sidebar-create-row">
@@ -619,7 +621,7 @@ export function PadLibrary({ selectedId, onSelect }: PadLibraryProps = {}) {
         <Plus className="ax-create-plus" strokeWidth={2.4} /><span>{t('新建画板', 'New Pad')}</span>
       </button>
       <button type="button" title={t('代码绘制时序图、架构图、流程图、用例图等', 'Code Diagrams (Sequence, Architecture, Flowchart, Use Case...)')} aria-haspopup="menu"
-        onClick={(event) => setMenu({ anchor: anchorAt(event.currentTarget), row: null, mode: 'diagrams' })}>
+        onClick={(event) => { const el = event.currentTarget; setMenu(prev => prev?.anchor.trigger === el ? null : { anchor: anchorAt(el), row: null, mode: 'diagrams' }); }}>
         <Plus className="ax-create-plus" strokeWidth={2.4} /><span>{t('代码绘图', 'Diagram')}</span><ChevronDown size={11} strokeWidth={2.2} style={{ opacity: 0.55, marginLeft: -2 }} />
       </button>
     </div>
@@ -635,12 +637,28 @@ export function PadLibrary({ selectedId, onSelect }: PadLibraryProps = {}) {
     </label>}
     {error && <div className="ax-sidebar-error" role="alert"><span>{error}</span><button type="button" onClick={() => act(async () => { await reload(); })}>{t('重试', 'Retry')}</button></div>}
     <div ref={tree} className="ax-sidebar-tree" role="tree" tabIndex={0} aria-label={t('画板与文件夹', 'Pads and Folders')}
+      aria-activedescendant={focusedKey && rows.some(r => r.key === focusedKey) ? treeId + focusedKey : undefined}
+      onContextMenu={(event) => {
+        if ((event.target as HTMLElement).closest('.ax-tree-row')) return;
+        event.preventDefault(); event.stopPropagation();
+        setMenu({ anchor: { left: event.clientX, top: event.clientY, bottom: event.clientY }, row: null, mode: 'rootArea' });
+      }}
       onKeyDown={(event) => handleLibraryTreeKeyDown({
         event, rows, focusedKey, expanded, isMac, renaming: Boolean(renaming),
         onOpenSearch: () => { setShowSearch(true); requestAnimationFrame(() => searchInput.current?.select()); },
-        onFocusKey: setFocusKey,
+        onFocusKey: key => { setFocusKey(key); if (key) document.getElementById(treeId + key)?.scrollIntoView({ block: 'nearest' }); },
         onToggle: toggle,
-        onActivate: row => { if (row.folder) toggle(row.key); else chooseRef.current(row.id); },
+        onActivate: row => {
+          if (row.folder) { toggle(row.key); return; }
+          const store = padStoreVersion();
+          act(async () => {
+            await withWorkspaceWriteBarrier(() => {
+              assertPadStore(store);
+              if (!alive.current) return;
+              chooseRef.current(row.id);
+            });
+          });
+        },
         onRename: beginRename,
         onDelete: requestDelete,
       })}>
@@ -686,7 +704,7 @@ export function PadLibrary({ selectedId, onSelect }: PadLibraryProps = {}) {
                     assertPadStore(store); if (!alive.current) return;
                     if (row.folder) toggle(row.key);
                     else {
-                      if (row.hasChildren && !expanded.has(row.key)) expandBranch(row.key);
+                      if (row.hasChildren) toggle(row.key);
                       chooseRef.current(row.id);
                     }
                   });
@@ -695,8 +713,8 @@ export function PadLibrary({ selectedId, onSelect }: PadLibraryProps = {}) {
               onDoubleClick={(event) => { event.stopPropagation(); beginRename(row); }}
               title={row.hasChildren ? title + t('（点击展开/折叠）', ' (Click to expand/collapse)') : title}>{iconNode}<span>{title}</span></button>}
           {!renaming && <span className="ax-tree-actions">
-            <button type="button" aria-label={t('更多操作：', 'More actions: ') + title} onClick={(event) => setMenu({ anchor: anchorAt(event.currentTarget, true), row, mode: 'row' })}><MoreHorizontal size={12} /></button>
-            <button type="button" aria-label={t('添加子画板：', 'Add sub-pad: ') + title} onClick={(event) => setMenu({ anchor: anchorAt(event.currentTarget, true), row, mode: 'quickAdd' })}><Plus size={12} /></button>
+            <button type="button" aria-label={t('更多操作：', 'More actions: ') + title} onClick={(event) => { const el = event.currentTarget; setMenu(prev => prev?.anchor.trigger === el ? null : { anchor: anchorAt(el, true), row, mode: 'row' }); }}><MoreHorizontal size={12} /></button>
+            <button type="button" aria-label={(row.folder ? t('添加到文件夹：', 'Add to folder: ') : t('添加子画板：', 'Add sub-pad: ')) + title} onClick={(event) => { const el = event.currentTarget; setMenu(prev => prev?.anchor.trigger === el ? null : { anchor: anchorAt(el, true), row, mode: 'quickAdd' }); }}><Plus size={12} /></button>
           </span>}
         </div>;
       })}
@@ -710,15 +728,16 @@ export function PadLibrary({ selectedId, onSelect }: PadLibraryProps = {}) {
         onDragOver={(event) => { if (dragSource.current) { event.preventDefault(); event.dataTransfer.dropEffect = 'move'; setDropTarget(null); } }}
         onDrop={(event) => handleDrop(event, null)} />
     </div>
-    {menu && <SidebarMenu anchor={menu.anchor} items={menuItems()} onClose={closeMenu} width={menu.mode === 'rootArea' ? 188 : menu.mode === 'quickAdd' ? 210 : 244} />}
+    {menu && <SidebarMenu anchor={menu.anchor} items={menuItems()} onClose={closeMenu} width={menu.mode === 'header' ? 276 : menu.mode === 'rootArea' ? 196 : menu.mode === 'quickAdd' ? 216 : 244} />}
     {deleting && <PadTextDialog title={deleting.folder ? t('删除文件夹？', 'Delete Folder?') : t('删除画板？', 'Delete Pad?')}
       description={deleting.folder ? t('子文件夹将被移除，其中的画板将移至上一级。', 'Nested folders will be removed and their pads moved up.') : t(`将永久删除「${deleting.title}」。此操作无法撤销。`, `“${deleting.title}” will be permanently deleted. This cannot be undone.`)}
       submitLabel={t('删除', 'Delete')} danger t={t} onClose={() => setDeleting(null)} onSubmit={async () => {
         const store = padStoreVersion();
         const target = deleting;
         const beforeIndex = rows.findIndex((r) => r.key === target.key);
-        const nextSibling = rows.slice(beforeIndex + 1).find((r) => r.key !== target.key)
-          ?? rows.slice(0, Math.max(0, beforeIndex)).reverse().find((r) => r.key !== target.key) ?? null;
+        const isRemoved = (r: Row) => r.key === target.key || (target.folder && r.folder && ancestorsOf(r.key).has(target.key));
+        const nextSibling = rows.slice(beforeIndex + 1).find((r) => !isRemoved(r))
+          ?? rows.slice(0, Math.max(0, beforeIndex)).reverse().find((r) => !isRemoved(r)) ?? null;
         if (target.folder) {
           await withWorkspaceWriteBarrier(async () => {
             assertPadStore(store);

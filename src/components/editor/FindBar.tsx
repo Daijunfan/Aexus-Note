@@ -20,8 +20,8 @@ export function FindBar({ editors, segments, focusRequest, readOnly, onReplace, 
   const input = useRef<HTMLInputElement>(null);
   useEffect(() => {
     if (!open) return;
-    const changed = ({ transaction }: { transaction: Transaction }) => {
-      if (transaction.docChanged) setEditorRevision(value => value + 1);
+    const changed = ({ editor: instance, transaction }: { editor: Editor; transaction: Transaction }) => {
+      if (transaction.docChanged && !instance.view.composing) setEditorRevision(value => value + 1);
     };
     for (const editor of editors.values()) editor.on("transaction", changed);
     return () => { for (const editor of editors.values()) editor.off("transaction", changed); };

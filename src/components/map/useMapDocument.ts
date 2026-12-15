@@ -17,12 +17,12 @@ interface History { undo: MapSnapshot[]; redo: MapSnapshot[] }
 const detachedIds = (map: MapDocument): Set<string> => {
   const ids = new Set(map.nodes.flatMap(node =>
     node.noteBinding.kind === 'detachedMapNote' ? [node.noteBinding.mapNoteId] : []));
-  if (map.mindmap?.root) {
-    walkTopics(map.mindmap.root, topic => {
-      const b = getTopicBinding(topic);
-      if (b.kind === 'detachedMapNote') ids.add(b.mapNoteId);
-    });
-  }
+  const collect = (topic: Parameters<typeof getTopicBinding>[0]) => {
+    const b = getTopicBinding(topic);
+    if (b.kind === 'detachedMapNote') ids.add(b.mapNoteId);
+  };
+  if (map.mindmap?.root) walkTopics(map.mindmap.root, collect);
+  for (const floating of map.mindmap?.floating ?? []) walkTopics(floating, collect);
   return ids;
 };
 function changedFields(before: MapDocument, next: MapDocument): MapPatch {

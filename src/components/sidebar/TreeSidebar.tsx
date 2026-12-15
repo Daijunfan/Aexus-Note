@@ -468,9 +468,9 @@ export function TreeSidebar({ library: data, onLibraryChange: setData, section, 
       ] : [{ label: l('新建文件夹', 'New Folder'), icon: <FolderBadgePlusSymbol size={15} />, onSelect: () => newFolder() }];
       return [...folderItems,
       { type: 'separator' }, { type: 'label', label: l('笔记筛选', 'Notes Filters') },
-      { label: l('全部笔记', 'All Notes'), icon: <FileText size={15} />, onSelect: () => setScopeAndClear('all') },
-      { label: l('快速笔记', 'Quick Notes'), icon: <Zap size={15} />, onSelect: () => setScopeAndClear('quick') },
-      { label: l('锁定笔记', 'Locked Notes'), icon: <LockKeyhole size={15} />, onSelect: () => setScopeAndClear('locked') },
+      { label: l('全部笔记', 'All Notes'), icon: <FileText size={15} />, selected: scope === 'all', onSelect: () => setScopeAndClear('all') },
+      { label: l('快速笔记', 'Quick Notes'), icon: <Zap size={15} />, selected: scope === 'quick', onSelect: () => setScopeAndClear('quick') },
+      { label: l('锁定笔记', 'Locked Notes'), icon: <LockKeyhole size={15} />, selected: scope === 'locked', onSelect: () => setScopeAndClear('locked') },
       { type: 'separator' },
       { label: l('数据库', 'Databases'), icon: <Table2 size={15} />, onSelect: () => onSelect('', 'database') },
       { label: l('最近删除', 'Recently Deleted'), icon: <Trash2 size={15} />, onSelect: () => onSectionChange('trash') },
@@ -506,7 +506,7 @@ export function TreeSidebar({ library: data, onLibraryChange: setData, section, 
       if (row.parentKey !== null) {
         items.push({ label: l('移至顶层', 'Move to Top Level'), icon: <ArrowUpToLine size={15} />, onSelect: () => { void run(() => sidebarApi.moveItem(row, { folderId: null })); } });
       }
-      items.push({ type: 'separator' }, { label: l('新建子文件夹', 'New Subfolder'), icon: <FolderBadgePlusSymbol size={15} />, onSelect: () => newFolder(row.id) }, ...additions);
+      items.push({ type: 'separator' }, ...additions, { type: 'separator' }, { label: l('新建子文件夹', 'New Subfolder'), icon: <FolderBadgePlusSymbol size={15} />, onSelect: () => newFolder(row.id) });
     } else {
       items.push({ type: 'separator' }, ...additions);
       items.push({ label: row.hasChildren ? l('复制页面及子页', 'Duplicate Page & Subpages') : l('复制页面', 'Duplicate Page'), icon: <Copy size={15} />, disabled: row.isLocked, onSelect: () => { void run(async () => { const ref = await sidebarApi.duplicateItem(row); if (isCurrent()) onSelect(ref.id, ref.kind); }); } });
@@ -566,16 +566,21 @@ export function TreeSidebar({ library: data, onLibraryChange: setData, section, 
     <header className="ax-sidebar-header"><h2>{scope === 'tree' ? l('笔记 / 页面', 'Notes & Pages') : l('笔记', 'Notes')}</h2><div className="ax-sidebar-header-actions">
       {scope === 'tree' ? <><button type="button" className="ax-sidebar-icon-button" title={l('新建文件夹', 'New Folder') + (isMacPlatform() ? '  ⇧⌘N' : '  Ctrl+Shift+N')} aria-label={l('新建文件夹', 'New Folder')} disabled={busy} onClick={() => newFolder()}><FolderBadgePlusSymbol className="ax-hdr-folder-plus" /></button>
         <button type="button" className="ax-sidebar-icon-button" title={l('页面主页', 'Pages Home')} aria-label={l('页面主页', 'Pages Home')} onClick={openPagesHome}><Home className="ax-hdr-home" strokeWidth={1.6} /></button>
-        <button type="button" className="ax-sidebar-icon-button" title={l('页面选项', 'Page Options')} aria-label={l('页面选项', 'Page Options')} aria-haspopup="menu" onClick={event => setMenu({ anchor: anchorAt(event.currentTarget), row: null })}><EllipsisSymbol className="ax-hdr-ellipsis" /></button></>
+        <button type="button" className="ax-sidebar-icon-button" title={l('页面选项', 'Page Options')} aria-label={l('页面选项', 'Page Options')} aria-haspopup="menu" onClick={event => { const el = event.currentTarget; setMenu(prev => prev?.anchor.trigger === el ? null : { anchor: anchorAt(el), row: null }); }}><EllipsisSymbol className="ax-hdr-ellipsis" /></button></>
         : <button type="button" className="ax-sidebar-icon-button" aria-label={l('新建笔记', 'New Note')} disabled={busy} onClick={() => create('notes')}><FilePlus2 size={16} strokeWidth={1.65} /></button>}
     </div></header>
-    {scope === 'tree' ? <div className="ax-sidebar-create-row"><button type="button" disabled={busy} title={l('新建笔记', 'New Note') + '  ' + primaryKey() + 'N'} onClick={() => create('notes')}><Plus className="ax-create-plus" strokeWidth={2.4} /><span>{l('新建笔记', 'New Note')}</span></button><button type="button" disabled={busy} aria-haspopup="menu" title={l('新建页面与渲染视图', 'New Page & Live Render')} onClick={event => setMenu({ anchor: anchorAt(event.currentTarget), row: null, newPageMenu: true })}><Plus className="ax-create-plus" strokeWidth={2.4} /><span>{l('新建页面', 'New Page')}</span><ChevronDown size={11} strokeWidth={2.2} style={{ opacity: 0.55, marginLeft: -2 }} /></button></div>
+    {scope === 'tree' ? <div className="ax-sidebar-create-row"><button type="button" disabled={busy} title={l('新建笔记', 'New Note') + '  ' + primaryKey() + 'N'} onClick={() => create('notes')}><Plus className="ax-create-plus" strokeWidth={2.4} /><span>{l('新建笔记', 'New Note')}</span></button><button type="button" disabled={busy} aria-haspopup="menu" title={l('新建页面与渲染视图', 'New Page & Live Render')} onClick={event => { const el = event.currentTarget; setMenu(prev => prev?.anchor.trigger === el ? null : { anchor: anchorAt(el), row: null, newPageMenu: true }); }}><Plus className="ax-create-plus" strokeWidth={2.4} /><span>{l('新建页面', 'New Page')}</span><ChevronDown size={11} strokeWidth={2.2} style={{ opacity: 0.55, marginLeft: -2 }} /></button></div>
       : <div className="ax-sidebar-scope"><span>{scope === 'all' ? l('全部笔记', 'All Notes') : scope === 'quick' ? l('快速笔记', 'Quick Notes') : l('已加密', 'Locked Notes')}</span><button type="button" onClick={() => setScopeAndClear('tree')}><ArrowLeft size={11} />{l('返回目录', 'Tree')}</button></div>}
     <div className="ax-sidebar-hairline" />
     {(scope !== 'tree' || showTreeSearch) && searchField}
     {displayError && <div className="ax-sidebar-error" role="alert"><span>{displayError}</span><button type="button" disabled={renameSession.saving} onClick={() => { if (renameSession.failed) { void renameSession.retry(); } else setEpoch(value => value + 1); }}>{renameSession.failed ? l('保留名称并重试', 'Retry Name Change') : l('重试', 'Retry')}</button>{renameSession.failed && <button type="button" onClick={() => { setRenaming(null); setError(null); setEpoch(value => value + 1); }}>{l('取消重命名', 'Cancel Rename')}</button>}</div>}
     {loading && data.entries.length === 0 && <div className="ax-sidebar-loading" role="status"><LoaderCircle size={16} />{l('正在读取…', 'Loading…')}</div>}
-    {scope === 'tree' ? <div ref={treeRef} className="ax-sidebar-tree" role="tree" aria-label={l('笔记与页面目录', 'Notes and Pages Tree')} tabIndex={0} aria-activedescendant={focusedRowId} onKeyDown={keyboard}>
+    {scope === 'tree' ? <div ref={treeRef} className="ax-sidebar-tree" role="tree" aria-label={l('笔记与页面目录', 'Notes and Pages Tree')} tabIndex={0} aria-activedescendant={focusedRowId} onKeyDown={keyboard}
+      onContextMenu={event => {
+        if ((event.target as HTMLElement).closest('.ax-tree-row')) return;
+        event.preventDefault(); event.stopPropagation();
+        setMenu({ anchor: { left: event.clientX, top: event.clientY, bottom: event.clientY }, row: null, rootArea: true });
+      }}>
       <SidebarRows rows={rows} active={focused} editing={renaming?.row.key}>{row => {
         const selected = renaming ? renaming.row.key === row.key : focused?.startsWith('folder:') ? focused === row.key : row.kind === (section === 'pages' ? 'notion' : 'notes') && row.id === selectedId;
         const target = dropTarget?.key === row.key ? dropTarget.placement : null;
@@ -591,7 +596,7 @@ export function TreeSidebar({ library: data, onLibraryChange: setData, section, 
           {renaming?.row.key === row.key ? <div className="ax-tree-rename"><RowIcon row={row} /><input autoFocus aria-label={l('名称', 'Name')} disabled={renameSession.saving} value={renaming.value} onFocus={event => event.currentTarget.select()} onChange={event => setRenaming({ row, value: event.currentTarget.value })} onBlur={commitRename}
             onKeyDown={event => { event.stopPropagation(); if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return; if (event.key === 'Enter') { event.preventDefault(); commitRename(); } else if (event.key === 'Escape' && !renameSession.saving) { event.preventDefault(); setRenaming(null); treeRef.current?.focus(); } }} /></div>
             : <button type="button" className="ax-tree-label" onClick={() => selectRow(row)} onDoubleClick={event => { event.stopPropagation(); if (!row.isLocked && !busy) setRenaming({ row, value: row.title }); }} title={row.hasChildren ? title + l('（点击展开/折叠）', ' (Click to expand/collapse)') : title}><RowIcon row={row} /><span>{title}</span></button>}
-          {!renaming && <span className="ax-tree-actions"><button type="button" aria-label={l('更多操作：', 'More actions: ') + title} onClick={event => setMenu({ anchor: anchorAt(event.currentTarget, true), row })}><MoreHorizontal size={12} /></button><button type="button" aria-label={l('添加子页面：', 'Add subpage: ') + title} onClick={event => setMenu({ anchor: anchorAt(event.currentTarget, true), row, quickAdd: true })}><Plus size={12} /></button></span>}
+          {!renaming && <span className="ax-tree-actions"><button type="button" aria-label={l('更多操作：', 'More actions: ') + title} onClick={event => { const el = event.currentTarget; setMenu(prev => prev?.anchor.trigger === el ? null : { anchor: anchorAt(el, true), row }); }}><MoreHorizontal size={12} /></button><button type="button" aria-label={(row.kind === 'folder' ? l('添加到文件夹：', 'Add to folder: ') : l('添加子页面：', 'Add subpage: ')) + title} onClick={event => { const el = event.currentTarget; setMenu(prev => prev?.anchor.trigger === el ? null : { anchor: anchorAt(el, true), row, quickAdd: true }); }}><Plus size={12} /></button></span>}
         </div>;
       }}</SidebarRows>
       {!loading && rows.length === 0 && !error && <div className="ax-sidebar-empty"><strong>{query ? l('没有匹配的页面', 'No Matching Pages') : l('从一张空白页开始', 'Start with a blank page')}</strong><span>{l('新建笔记或块页面。', 'Create a new Note or Block Page.')}</span></div>}

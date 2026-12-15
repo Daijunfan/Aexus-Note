@@ -63,7 +63,9 @@ export function buildLibraryTree<F extends LibraryFolderInput, I extends Library
   const sortedItems = [...items].sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0) || (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
 
   for (const folder of sortedFolders) {
-    const pKey = folder.parentId && folderIds.has(folder.parentId) ? folderKey(folder.parentId) : null;
+    const pKey = folder.parentId && folder.parentId !== folder.id && folderIds.has(folder.parentId)
+      ? folderKey(folder.parentId)
+      : null;
     const bucket = childFolders.get(pKey);
     if (bucket) bucket.push(folder); else childFolders.set(pKey, [folder]);
   }
@@ -108,6 +110,29 @@ export function buildLibraryTree<F extends LibraryFolderInput, I extends Library
     }
   };
   visit(null, 0);
+  // Rescue pass: if corrupt/cyclic parent pointers left any folders or items unvisited, surface them at root depth
+  for (const folder of sortedFolders) {
+    const key = folderKey(folder.id);
+    if (visited.has(key)) continue;
+    visited.add(key);
+    const hasChildren = (childFolders.get(key)?.length ?? 0) > 0 || (childItems.get(key)?.length ?? 0) > 0;
+    const row = makeFolderRow(folder, 0, null, hasChildren);
+    parentMap.set(key, null);
+    allByKey.set(key, row);
+    ordered.push(row);
+    visit(key, 1);
+  }
+  for (const item of sortedItems) {
+    const key = itemKey(item.id);
+    if (visited.has(key)) continue;
+    visited.add(key);
+    const hasChildren = (childItems.get(key)?.length ?? 0) > 0;
+    const row = makeItemRow(item, 0, null, hasChildren);
+    parentMap.set(key, null);
+    allByKey.set(key, row);
+    ordered.push(row);
+    visit(key, 1);
+  }
 
   const ancestorsOf = (key: string): Set<string> => {
     const set = new Set<string>();
@@ -293,10 +318,11 @@ export function useRestoreDeleteFocus(params: {
     const applyFocus = () => afterWorkspaceInert(() => {
       const container = treeRef.current;
       if (!isAlive() || !container || container.closest('[hidden], [inert]') || useWorkspaceStore.getState().section !== section) return;
-      const focusEl = targetId
+      const targetEl = targetId
         ? container.querySelector<HTMLElement>(itemSelector(targetId))
         : container.querySelector<HTMLElement>('[role="treeitem"]');
-      (focusEl ?? container).focus({ preventScroll: true });
+      targetEl?.scrollIntoView({ block: 'nearest' });
+      container.focus({ preventScroll: true });
       useWorkspaceStore.getState().setFocusContext('tree');
     });
     applyFocus();

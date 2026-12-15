@@ -108,7 +108,10 @@ fn update(conn: &Connection, p: &Value) -> Result<Value> {
     for key in ["name", "parentId", "icon", "colorHex", "sortOrder", "sortPreference"] {
         if let Some(value) = p.get(key) { folder[key] = value.clone(); }
     }
-    let name = folder["name"].as_str().ok_or_else(|| Error::Message("Folder name must be a string.".into()))?;
+    let name = folder["name"].as_str().ok_or_else(|| Error::Message("Folder name must be a string.".into()))?.trim();
+    if name.is_empty() {
+        return Err(Error::Message("Folder name cannot be empty.".into()));
+    }
     let icon = folder["icon"].as_str().ok_or_else(|| Error::Message("Folder icon must be a string.".into()))?;
     let parent = nullable_string(&folder, "parentId")?;
     let color = nullable_string(&folder, "colorHex")?;

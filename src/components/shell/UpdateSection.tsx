@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { isTauri } from '@tauri-apps/api/core';
 import { Download, ExternalLink, RefreshCw } from 'lucide-react';
 import {
@@ -37,6 +37,21 @@ export function UpdateSection({ disabled, onBusyChange, onBeforeMutation, onNoti
   const [updating, setUpdating] = useState(false);
   const [progress, setProgress] = useState<AppUpdateProgress | null>(null);
   const [error, setError] = useState('');
+  const updatingRef = useRef(false);
+  const restartingRef = useRef(false);
+  const restartWatchdogRef = useRef<number | null>(null);
+  const onBusyChangeRef = useRef(onBusyChange);
+  onBusyChangeRef.current = onBusyChange;
+
+  useEffect(() => () => {
+    if (restartWatchdogRef.current !== null) {
+      window.clearTimeout(restartWatchdogRef.current);
+      restartWatchdogRef.current = null;
+    }
+    if (updatingRef.current && !restartingRef.current) {
+      onBusyChangeRef.current(false);
+    }
+  }, []);
 
   const runCheck = useCallback(async (force: boolean) => {
     if (!desktop) return;
@@ -72,6 +87,8 @@ export function UpdateSection({ disabled, onBusyChange, onBeforeMutation, onNoti
   const startInstall = async (force: boolean) => {
     if (!desktop || updating || checking) return;
     setError('');
+    updatingRef.current = true;
+    restartingRef.current = false;
     setUpdating(true);
     onBusyChange(true);
     setProgress({ stage: 'checking', downloadedBytes: 0, totalBytes: null, percent: null, message: null });
@@ -79,19 +96,35 @@ export function UpdateSection({ disabled, onBusyChange, onBeforeMutation, onNoti
       await onBeforeMutation();
       const result = await installAppUpdate(force);
       if (result.status === 'cancelled') {
+        updatingRef.current = false;
         onNotice(t('已取消更新', 'Update cancelled'));
         setProgress(null);
         setUpdating(false);
         onBusyChange(false);
       } else if (result.status === 'up_to_date') {
+        updatingRef.current = false;
         onNotice(t('当前已是最新版本', 'Already up to date'));
         setProgress(null);
         setUpdating(false);
         onBusyChange(false);
         void runCheck(true);
+      } else if (result.status === 'restarting') {
+        restartingRef.current = true;
+        // Guard against any edge case where OS/window prevented process exit so Settings never traps the user.
+        if (restartWatchdogRef.current !== null) window.clearTimeout(restartWatchdogRef.current);
+        restartWatchdogRef.current = window.setTimeout(() => {
+          restartWatchdogRef.current = null;
+          updatingRef.current = false;
+          restartingRef.current = false;
+          setUpdating(false);
+          setProgress(null);
+          onBusyChangeRef.current(false);
+          setError(t('更新已准备就绪，请手动退出并重新打开应用以完成安装。', 'Update is ready. Please quit and reopen the app manually to finish installing.'));
+        }, 8000);
       }
       // When status === 'restarting', keep the busy state visible while the app exits and relaunches.
     } catch (failure) {
+      updatingRef.current = false;
       setError(message(failure));
       setProgress(null);
       setUpdating(false);

@@ -194,11 +194,14 @@ function MapLibraryOwner({ selectedId, onSelect }: MapWorkspaceProps) {
     return next;
   });
 
+  const busyRef = useRef(false);
   const perform = async (action: () => Promise<void>) => {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(true); setError(null);
     try { await flush(); await action(); await reload(); useWorkspaceStore.getState().refresh(); }
     catch (cause) { if (store.current()) setError(errorText(cause)); }
-    finally { if (store.current()) setBusy(false); }
+    finally { busyRef.current = false; if (store.current()) setBusy(false); }
   };
 
   const creationDestination = (row?: Row | null, inside = false): { folderId: string | null; parentMapId: string | null } => {
@@ -211,6 +214,8 @@ function MapLibraryOwner({ selectedId, onSelect }: MapWorkspaceProps) {
 
   const createFolder = (parentId: string | null = null) => {
     setMenu(null);
+    if (query) setQuery('');
+    if (kindFilter !== 'all') setKindFilter('all');
     void perform(async () => {
       if (parentId) expandBranch(folderKey(parentId));
       const created = await mapApi.createFolder(t('未命名文件夹', 'Untitled Folder'), parentId);
@@ -230,6 +235,8 @@ function MapLibraryOwner({ selectedId, onSelect }: MapWorkspaceProps) {
 
   const createMap = (mapKind: MapKind, dest = creationDestination()) => {
     setMenu(null);
+    if (query) setQuery('');
+    if (kindFilter !== 'all' && kindFilter !== mapKind) setKindFilter('all');
     void perform(async () => {
       if (dest.parentMapId) expandBranch(mapKey(dest.parentMapId));
       else if (dest.folderId) expandBranch(folderKey(dest.folderId));
@@ -366,27 +373,31 @@ function MapLibraryOwner({ selectedId, onSelect }: MapWorkspaceProps) {
     if (!deleting) return;
     const target = deleting;
     const before = rowsRef.current;
+    const isRemovedSubtree = (item: Row) => item.key === target.key || ancestorsOf(item.key).has(target.key);
     const idx = before.findIndex(item => item.key === target.key);
-    const nextSibling = before.slice(idx + 1).find(item => item.key !== target.key)
-      ?? before.slice(0, Math.max(0, idx)).reverse().find(item => item.key !== target.key) ?? null;
-    await perform(async () => {
-      if (target.kind === 'map') {
-        await mapApi.remove(target.id, mutationToken(target.id, target.expectedUpdatedAt));
-        useWorkspaceStore.getState().forgetEntity(target.id, 'map');
-        if (selected === target.id) {
-          const visibleMaps = before.filter(item => item.kind === 'map');
-          const mIdx = visibleMaps.findIndex(item => item.id === target.id);
-          select(visibleMaps[mIdx + 1]?.id ?? visibleMaps[mIdx - 1]?.id ?? null);
+    const nextSibling = before.slice(idx + 1).find(item => !isRemovedSubtree(item))
+      ?? before.slice(0, Math.max(0, idx)).reverse().find(item => !isRemovedSubtree(item)) ?? null;
+    try {
+      await perform(async () => {
+        if (target.kind === 'map') {
+          await mapApi.remove(target.id, mutationToken(target.id, target.expectedUpdatedAt));
+          useWorkspaceStore.getState().forgetEntity(target.id, 'map');
+          if (selected === target.id || (selected && ancestorsOf(mapKey(selected)).has(target.key))) {
+            const remainingMaps = before.filter(item => item.kind === 'map' && !isRemovedSubtree(item));
+            const fallbackAfter = before.slice(idx + 1).find(item => item.kind === 'map' && !isRemovedSubtree(item));
+            select(fallbackAfter?.id ?? remainingMaps.at(-1)?.id ?? null);
+          }
+          setFocusedKey(nextSibling?.key ?? null);
+        } else {
+          await mapApi.removeFolder(target.id, target.expectedUpdatedAt);
+          setFocusedKey(nextSibling?.key ?? null);
+          if (nextSibling?.kind === 'map') select(nextSibling.id);
         }
-        setFocusedKey(nextSibling?.key ?? null);
-      } else {
-        await mapApi.removeFolder(target.id, target.expectedUpdatedAt);
-        setFocusedKey(nextSibling?.key ?? null);
-        if (nextSibling?.kind === 'map') select(nextSibling.id);
-      }
-      pendingDeleteFocusId.current = nextSibling?.id ?? null;
-      setDeleting(null);
-    });
+        pendingDeleteFocusId.current = nextSibling?.id ?? null;
+      });
+    } finally {
+      if (store.current()) setDeleting(null);
+    }
   };
 
   useRestoreDeleteFocus({
@@ -394,7 +405,7 @@ function MapLibraryOwner({ selectedId, onSelect }: MapWorkspaceProps) {
     deleting,
     pendingTargetIdRef: pendingDeleteFocusId,
     treeRef,
-    isAlive: () => true,
+    isAlive: () => store.current(),
     itemSelector: id => `[role="treeitem"][data-map-id="${CSS.escape(id)}"]`,
     deps: [maps, folders],
   });
@@ -460,8 +471,9 @@ function MapLibraryOwner({ selectedId, onSelect }: MapWorkspaceProps) {
       }
       items.push(
         { type: 'separator' },
-        { label: t('新建子文件夹', 'New Subfolder'), icon: <FolderBadgePlusSymbol size={15} />, onSelect: () => createFolder(row.id) },
         ...additions,
+        { type: 'separator' },
+        { label: t('新建子文件夹', 'New Subfolder'), icon: <FolderBadgePlusSymbol size={15} />, onSelect: () => createFolder(row.id) },
       );
     } else {
       items.push(
@@ -517,7 +529,7 @@ function MapLibraryOwner({ selectedId, onSelect }: MapWorkspaceProps) {
         <button type="button" className="ax-sidebar-icon-button" disabled={busy} title={t('导入 .xmind 文件', 'Import .xmind')} aria-label={t('导入 .xmind 文件', 'Import .xmind')}
           onClick={() => xmindFileInput.current?.click()}><SquareAndArrowDownSymbol className="ax-hdr-home" /></button>
         <button type="button" className="ax-sidebar-icon-button" disabled={busy} title={t('图谱选项', 'Map Options')} aria-label={t('图谱选项', 'Map Options')} aria-haspopup="menu"
-          onClick={event => setMenu({ anchor: anchorAt(event.currentTarget), row: null, mode: 'header' })}><EllipsisSymbol className="ax-hdr-ellipsis" /></button>
+          onClick={event => { const el = event.currentTarget; setMenu(prev => prev?.anchor.trigger === el ? null : { anchor: anchorAt(el), row: null, mode: 'header' }); }}><EllipsisSymbol className="ax-hdr-ellipsis" /></button>
       </div>
     </header>
     <div className="ax-sidebar-create-row">
@@ -540,10 +552,16 @@ function MapLibraryOwner({ selectedId, onSelect }: MapWorkspaceProps) {
     </label>}
     {error && <div className="ax-sidebar-error" role="alert"><span>{error}</span><button type="button" onClick={() => { void reload().then(() => setError(null)).catch((cause: unknown) => setError(errorText(cause))); }}>{t('重试', 'Retry')}</button></div>}
     <div ref={treeRef} className="ax-sidebar-tree" role="tree" tabIndex={0} aria-label={t('图谱与脑图目录', 'Maps and Mind Maps Tree')}
+      aria-activedescendant={focusedKey && rows.some(r => r.key === focusedKey) ? treeId + focusedKey : undefined}
+      onContextMenu={event => {
+        if ((event.target as HTMLElement).closest('.ax-tree-row')) return;
+        event.preventDefault(); event.stopPropagation();
+        setMenu({ anchor: { left: event.clientX, top: event.clientY, bottom: event.clientY }, row: null, mode: 'rootArea' });
+      }}
       onKeyDown={event => handleLibraryTreeKeyDown({
         event, rows, focusedKey, expanded, isMac: isMac(), renaming: Boolean(renaming),
         onOpenSearch: () => { setShowSearch(true); requestAnimationFrame(() => searchInput.current?.select()); },
-        onFocusKey: setFocusedKey,
+        onFocusKey: key => { setFocusedKey(key); if (key) document.getElementById(treeId + key)?.scrollIntoView({ block: 'nearest' }); },
         onToggle: toggle,
         onActivate: row => {
           if (row.kind === 'folder') toggle(row.key);
@@ -591,15 +609,15 @@ function MapLibraryOwner({ selectedId, onSelect }: MapWorkspaceProps) {
                 useWorkspaceStore.getState().setFocusContext('tree');
                 if (row.kind === 'folder') toggle(row.key);
                 else {
-                  if (row.hasChildren && !expanded.has(row.key)) expandBranch(row.key);
+                  if (row.hasChildren) toggle(row.key);
                   void flush().then(() => select(row.id)).catch((cause: unknown) => setError(errorText(cause)));
                 }
               }}
               onDoubleClick={event => { event.stopPropagation(); if (!busy) setRenaming({ row, value: row.name }); }}
               title={row.hasChildren ? title + t('（点击展开/折叠）', ' (Click to expand/collapse)') : title}>{iconNode}<span>{title}</span></button>}
           {!renaming && <span className="ax-tree-actions">
-            <button type="button" aria-label={t('更多操作：', 'More actions: ') + title} onClick={event => setMenu({ anchor: anchorAt(event.currentTarget, true), row, mode: 'row' })}><MoreHorizontal size={12} /></button>
-            <button type="button" aria-label={t('添加子项：', 'Add child: ') + title} onClick={event => setMenu({ anchor: anchorAt(event.currentTarget, true), row, mode: 'quickAdd' })}><Plus size={12} /></button>
+            <button type="button" aria-label={t('更多操作：', 'More actions: ') + title} onClick={event => { const el = event.currentTarget; setMenu(prev => prev?.anchor.trigger === el ? null : { anchor: anchorAt(el, true), row, mode: 'row' }); }}><MoreHorizontal size={12} /></button>
+            <button type="button" aria-label={(row.kind === 'folder' ? t('添加到文件夹：', 'Add to folder: ') : t('添加子项：', 'Add child: ')) + title} onClick={event => { const el = event.currentTarget; setMenu(prev => prev?.anchor.trigger === el ? null : { anchor: anchorAt(el, true), row, mode: 'quickAdd' }); }}><Plus size={12} /></button>
           </span>}
         </div>;
       })}

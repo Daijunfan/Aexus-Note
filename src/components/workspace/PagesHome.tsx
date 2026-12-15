@@ -6,6 +6,7 @@ import { workspaceApi } from './api';
 import type { PageTodoSummary } from './api';
 import type { BlockPage } from './domain';
 import { PageBadge } from './PageNavigation';
+import { getStudioPageKind, getStudioPageSpec } from './studioPageCatalog';
 import { MenuRow, Popover, t } from './ui';
 
 interface RecentNote { id: string; title: string; updatedAt: number }
@@ -100,9 +101,15 @@ export function PagesHome({ pages, notes, onCreatePage, onCreateDatabase, busy, 
       </header>
       <section aria-label={t('最近编辑', 'Recently Edited')}>
         <h2>{t('最近编辑', 'Recently Edited')}</h2>
-        {recent.length ? recent.map(entry => <PageLibraryRow key={entry.kind + ':' + entry.id} icon={entry.icon} title={entry.title}
-          detail={(entry.kind === 'note' ? t('笔记', 'Notes') : t('块页面', 'Page')) + ' · ' + relativeEdited(entry.updatedAt, now)}
-          onOpen={() => entry.kind === 'note' ? onOpenNote(entry.id) : onOpenPage(entry.id)} />) : <p>{t('新建笔记或块页面后会显示在这里。', 'New notes or block pages will appear here.')}</p>}
+        {recent.length ? recent.map(entry => {
+          const studioKind = entry.kind === 'page' ? getStudioPageKind(entry) : null;
+          const kindLabel = entry.kind === 'note'
+            ? t('笔记', 'Notes')
+            : studioKind ? t(getStudioPageSpec(studioKind).menuLabelZh, getStudioPageSpec(studioKind).menuLabelEn) : t('块页面', 'Page');
+          return <PageLibraryRow key={entry.kind + ':' + entry.id} icon={entry.icon} title={entry.title}
+            detail={kindLabel + ' · ' + relativeEdited(entry.updatedAt, now)}
+            onOpen={() => entry.kind === 'note' ? onOpenNote(entry.id) : onOpenPage(entry.id)} />;
+        }) : <p>{t('新建笔记或块页面后会显示在这里。', 'New notes or block pages will appear here.')}</p>}
       </section>
       {showsTasks && <section aria-label={t('页面待办', 'Page To-dos')}>
         <h2>{t('页面待办', 'Page To-dos')}</h2>

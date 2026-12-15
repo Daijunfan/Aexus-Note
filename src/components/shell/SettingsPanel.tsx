@@ -39,6 +39,7 @@ interface Props {
   onImportFiles: () => Promise<string[]>;
   onImportFolder: () => Promise<string | null>;
   onOpenPassword?: () => Promise<void>;
+  onBusyChange?: (busy: boolean) => void;
 }
 
 function Row({ title, children }: { title: string; children: ReactNode }) {
@@ -77,7 +78,7 @@ function Segmented({ label, value, options, onChange }: {
   </div>;
 }
 
-export function SettingsPanel({ standalone = false, authentication, value, error, onChange, onClose, onChanged, onNotice, onBeforeMutation, onReload, onImportFiles, onImportFolder, onOpenPassword }: Props) {
+export function SettingsPanel({ standalone = false, authentication, value, error, onChange, onClose, onChanged, onNotice, onBeforeMutation, onReload, onImportFiles, onImportFolder, onOpenPassword, onBusyChange }: Props) {
   const t = useLanguage();
   const panelId = useId();
   const [tab, setTab] = useState(0);
@@ -87,7 +88,8 @@ export function SettingsPanel({ standalone = false, authentication, value, error
   const [busy, setBusy] = useState(false);
   const [updating, setUpdating] = useState(false);
   const effectiveBusy = busy || updating;
-  const databaseCopy = useDatabaseCopy({ active: tab === 3, busy, setBusy, onError: setActionError });
+  useEffect(() => { onBusyChange?.(effectiveBusy); }, [effectiveBusy, onBusyChange]);
+  const databaseCopy = useDatabaseCopy({ active: tab === 3, busy: effectiveBusy, setBusy, onError: setActionError });
   const master = useMasterPassword();
   useEffect(() => {
     const replaced = () => { setPasswordMode(null); setRestore(false); setActionError(''); };
@@ -96,6 +98,7 @@ export function SettingsPanel({ standalone = false, authentication, value, error
   }, []);
   useEffect(() => {
     const select = (index: number) => {
+      if (updating) return false;
       const dialogs = Array.from(document.querySelectorAll('[role="dialog"][aria-modal="true"]'));
       if (standalone ? dialogs.length > 0 : !dialogs.at(-1)?.classList.contains('ax-settings-dialog')) return false;
       if (!Number.isInteger(index) || index < 0 || index > 3) return false;
@@ -114,7 +117,7 @@ export function SettingsPanel({ standalone = false, authentication, value, error
       window.removeEventListener('keydown', key);
       void unlisten?.then(release => release(), () => undefined);
     };
-  }, [standalone, panelId]);
+  }, [standalone, panelId, updating]);
   const change = (patch: Record<string, unknown>) => {
     setActionError('');
     void onChange(patch).catch((failure: unknown) => setActionError(message(failure)));
@@ -156,6 +159,7 @@ export function SettingsPanel({ standalone = false, authentication, value, error
     { value: 'dashedList', label: t('短横线列表', 'Dashed List') }, { value: 'numberedList', label: t('编号列表', 'Numbered List') },
   ];
   const selectTabByKey = (event: ReactKeyboardEvent<HTMLButtonElement>, index: number) => {
+    if (updating) return;
     let next: number;
     if (event.key === 'ArrowRight') next = (index + 1) % tabs.length;
     else if (event.key === 'ArrowLeft') next = (index + tabs.length - 1) % tabs.length;
@@ -192,7 +196,8 @@ export function SettingsPanel({ standalone = false, authentication, value, error
           {tabs.map(({ label, title, Icon }, index) => <button type="button" key={index} role="tab"
             id={panelId + '-tab-' + index} aria-controls={panelId + '-page'} aria-selected={tab === index}
             aria-label={title} tabIndex={tab === index ? 0 : -1} data-autofocus={tab === index || undefined}
-            onClick={() => setTab(index)} onKeyDown={(event) => selectTabByKey(event, index)}>
+            disabled={updating && tab !== index}
+            onClick={() => { if (!updating) setTab(index); }} onKeyDown={(event) => selectTabByKey(event, index)}>
             <Icon size={11} aria-hidden="true" />{label}
           </button>)}
         </div>
@@ -292,7 +297,7 @@ export function SettingsPanel({ standalone = false, authentication, value, error
               </div>
             </div> : master.configured !== null && <div className="ax-setting-row">
               <div className="ax-setting-control">
-                <button type="button" className="ax-button" disabled={busy}
+                <button type="button" className="ax-button" disabled={effectiveBusy}
                   onClick={() => {
                     if (onOpenPassword) void onOpenPassword().catch((failure: unknown) => setActionError(message(failure)));
                     else setPasswordMode(master.configured ? 'change' : 'set');
@@ -318,7 +323,7 @@ export function SettingsPanel({ standalone = false, authentication, value, error
               </SettingsPicker>
             </Row>
             {master.configured === true && <Row title={t('立即锁定所有笔记', 'Lock All Notes Now')}>
-              <button type="button" className="ax-button" disabled={busy}
+              <button type="button" className="ax-button" disabled={effectiveBusy}
                 onClick={() => void run(() => request('note.close'), t('所有笔记已锁定', 'All notes locked'))}>{t('锁定', 'Lock')}</button>
             </Row>}
           </Section>
@@ -326,27 +331,27 @@ export function SettingsPanel({ standalone = false, authentication, value, error
         {tab === 3 && <>
           <Section title={t('导入与导出', 'Import & Export')}>
             <Row title={t('Markdown、纯文本或富文本', 'Markdown, Plain Text, or Rich Text')}>
-              <button type="button" className="ax-button" disabled={busy}
+              <button type="button" className="ax-button" disabled={effectiveBusy}
                 title={isTauri() ? t('Markdown、纯文本、RTF/RTFD、HTML 与 JSON', 'Markdown, plain text, RTF/RTFD, HTML and JSON')
                   : t('Markdown、纯文本、HTML 与文档 JSON', 'Markdown, plain text, HTML and document JSON')}
                 onClick={() => void run(onImportFiles, t('笔记已导入', 'Notes imported'))}>{t('导入文件…', 'Import Files…')}</button>
             </Row>
             <Row title={t('保留原有目录层级', 'Preserve folder hierarchy')}>
-              <button type="button" className="ax-button" disabled={busy}
+              <button type="button" className="ax-button" disabled={effectiveBusy}
                 onClick={() => void run(onImportFolder, t('文件夹已导入', 'Folder imported'))}>{t('导入文件夹…', 'Import Folder…')}</button>
             </Row>
             <Row title={t('导出为 Markdown', 'Export all notes as Markdown')}>
-              <button type="button" className="ax-button" disabled={busy}
+              <button type="button" className="ax-button" disabled={effectiveBusy}
                 onClick={() => void run(() => exportAllNotes(), t('笔记已导出', 'Notes exported'))}>{t('导出笔记…', 'Export Notes…')}</button>
             </Row>
           </Section>
           <Section title={t('工作区备份', 'Workspace Backup')}>
             <Row title={t('保存完整工作区', 'Save full workspace snapshot')}>
-              <button type="button" className="ax-button" disabled={busy}
+              <button type="button" className="ax-button" disabled={effectiveBusy}
                 onClick={() => void run(() => backupWorkspace(false), t('备份已创建', 'Backup created'))}>{t('创建备份…', 'Create Backup…')}</button>
             </Row>
             <Row title={t('从已有备份恢复', 'Restore from an existing backup')}>
-              <button type="button" className="ax-button" disabled={busy} onClick={() => setRestore(true)}>{t('恢复备份…', 'Restore Backup…')}</button>
+              <button type="button" className="ax-button" disabled={effectiveBusy} onClick={() => setRestore(true)}>{t('恢复备份…', 'Restore Backup…')}</button>
             </Row>
           </Section>
           <Section title={t('工作区导入', 'Workspace Import')}>{databaseCopy.entry}</Section>

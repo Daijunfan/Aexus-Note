@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { KeyboardEvent, PointerEvent } from 'react';
+import type { KeyboardEvent, MutableRefObject, PointerEvent } from 'react';
 import { createPortal } from 'react-dom';
 import {
   AlertCircle, Check, ChevronDown, Code2, Columns2, Copy, Download,
-  Eye, Maximize, Minus, Palette, Plus, RefreshCw,
+  Eye, Maximize, Minus, Palette, Plus, RefreshCw, WrapText, X,
 } from 'lucide-react';
 import { registerWorkspaceFlush } from '../../store/transitions';
+import { writeClipboardText } from '../common/clipboard';
 import {
   downloadTextFile, exportSvgMarkupToPng, handleCodeTextareaKeyDown, useWheelZoom,
 } from '../common/studioUtils';
@@ -25,22 +26,40 @@ export interface PadCodeDiagramWorkspaceProps {
   diagram: PadDiagram;
   dark: boolean;
   t: Translate;
+  draftActionsRef?: MutableRefObject<{ getDraft: () => Partial<PadDiagram>; clearDirty: (resetToDiagram?: boolean) => void } | null>;
   onUpdate: (diagramId: string, patch: Partial<PadDiagram>) => Promise<void>;
+  onRetry?: () => Promise<void>;
+  onSaveConflictCopy?: () => Promise<void>;
+  onDiscardAndReload?: () => Promise<void>;
 }
 
 let mermaidModulePromise: Promise<typeof import('mermaid')['default']> | null = null;
 let initializedMermaidTheme: DiagramTheme | null = null;
+let mermaidRenderChain: Promise<void> = Promise.resolve();
 
 function loadMermaid() {
   if (!mermaidModulePromise) {
-    mermaidModulePromise = import('mermaid').then(mod => mod.default);
+    mermaidModulePromise = import('mermaid')
+      .then(mod => mod.default)
+      .catch(err => {
+        mermaidModulePromise = null;
+        throw err;
+      });
   }
   return mermaidModulePromise;
 }
 
+function enqueueMermaidTask<T>(task: () => Promise<T>): Promise<T> {
+  const next = mermaidRenderChain.catch(() => undefined).then(task);
+  mermaidRenderChain = next.then(() => undefined, () => undefined);
+  return next;
+}
+
 let renderSeq = 0;
 
-export function PadCodeDiagramWorkspace({ diagram, dark, t, onUpdate }: PadCodeDiagramWorkspaceProps) {
+export function PadCodeDiagramWorkspace({
+  diagram, dark, t, draftActionsRef, onUpdate, onRetry, onSaveConflictCopy, onDiscardAndReload,
+}: PadCodeDiagramWorkspaceProps) {
   const isChinese = t('中文', 'EN') === '中文';
   const diagramId = diagram.id;
   const initialType = (diagram.diagramType as PadCodeDiagramType | undefined) ?? 'sequence';
@@ -49,36 +68,102 @@ export function PadCodeDiagramWorkspace({ diagram, dark, t, onUpdate }: PadCodeD
   const [source, setSource] = useState(() => diagram.codeSource ?? starterPadDiagramCode(initialType, isChinese));
   const [debouncedSource, setDebouncedSource] = useState(source);
   const [viewMode, setViewMode] = useState<ViewMode>('split');
+  const [wordWrap, setWordWrap] = useState(true);
   const [theme, setTheme] = useState<DiagramTheme>(() => (dark ? 'dark' : 'warm'));
-  const [rendered, setRendered] = useState<{ svg: string; key: string }>({ svg: '', key: '' });
+  const [rendered, setRendered] = useState<{ svg: string; key: string; source: string }>({ svg: '', key: '', source: '' });
   const [renderError, setRenderError] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [saveState, setSaveState] = useState<'saved' | 'saving' | 'dirty'>('saved');
   const [copied, setCopied] = useState(false);
   const [typeMenuAnchor, setTypeMenuAnchor] = useState<DOMRect | null>(null);
+  const [pendingConfirm, setPendingConfirm] = useState<{ kind: 'switch'; nextType: PadCodeDiagramType } | { kind: 'reset' } | null>(null);
 
   const [cam, setCam] = useState({ x: 0, y: 0, zoom: 1 });
+  const userTransformedRef = useRef(false);
   const panRef = useRef<{ x: number; y: number; sx: number; sy: number } | null>(null);
   const viewportRef = useRef<HTMLDivElement>(null);
   const svgWrapRef = useRef<HTMLDivElement>(null);
+  const confirmCancelRef = useRef<HTMLButtonElement>(null);
 
   const aliveRef = useRef(true);
   const editSeqRef = useRef(0);
   const dirtyRef = useRef(false);
+  const titleDirtyRef = useRef(false);
   const saveTimerRef = useRef<number | null>(null);
-  const latestDraftRef = useRef({ title, source, diagramType, svgMarkup: rendered.svg });
-  latestDraftRef.current = { title, source, diagramType, svgMarkup: rendered.svg };
+  const saveChainRef = useRef<Promise<void>>(Promise.resolve());
+  const latestDraftRef = useRef({ title, source, diagramType, svgMarkup: rendered.svg, svgSource: rendered.source });
+  latestDraftRef.current = { title, source, diagramType, svgMarkup: rendered.svg, svgSource: rendered.source };
   const onUpdateRef = useRef(onUpdate);
   onUpdateRef.current = onUpdate;
+  const onRetryRef = useRef(onRetry);
+  onRetryRef.current = onRetry;
   const diagramTitleRef = useRef(diagram.title);
   diagramTitleRef.current = diagram.title;
 
-  // Sync external title changes (e.g., sidebar rename) when the user is not mid-edit
+  const diagramPropRef = useRef(diagram);
+  diagramPropRef.current = diagram;
+
+  const clearDirtyDraft = useCallback((resetToDiagram = false) => {
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    editSeqRef.current += 1;
+    dirtyRef.current = false;
+    titleDirtyRef.current = false;
+    if (aliveRef.current) {
+      if (resetToDiagram) {
+        const cur = diagramPropRef.current;
+        const nextType = (cur.diagramType as PadCodeDiagramType | undefined) ?? 'sequence';
+        const nextCode = cur.codeSource ?? starterPadDiagramCode(nextType, isChinese);
+        setDiagramType(nextType);
+        setTitle(cur.title);
+        setSource(nextCode);
+        setDebouncedSource(nextCode);
+        if (nextType !== latestDraftRef.current.diagramType || nextCode.trim() !== latestDraftRef.current.svgSource) {
+          setRendered({ svg: '', key: '', source: '' });
+        }
+      }
+      setSaveError(null);
+      setSaveState('saved');
+    }
+  }, [isChinese]);
+
   useEffect(() => {
-    if (!dirtyRef.current && diagram.title !== latestDraftRef.current.title) {
+    if (!draftActionsRef) return;
+    draftActionsRef.current = {
+      getDraft: () => {
+        const { title: nextTitle, source: nextSource, diagramType: nextType, svgMarkup, svgSource } = latestDraftRef.current;
+        return {
+          padKind: 'code',
+          title: nextTitle.trim() || diagramTitleRef.current,
+          diagramType: nextType,
+          codeSource: nextSource,
+          svgPreview: svgSource === nextSource.trim() ? (svgMarkup || null) : null,
+        };
+      },
+      clearDirty: clearDirtyDraft,
+    };
+    return () => { draftActionsRef.current = null; };
+  }, [draftActionsRef, clearDirtyDraft]);
+
+  // Sync external reloads (e.g., Discard & Reload, sidebar rename, or external CLI updates) when not mid-edit
+  useEffect(() => {
+    if (!titleDirtyRef.current && diagram.title !== latestDraftRef.current.title) {
       setTitle(diagram.title);
     }
-  }, [diagram.title]);
+    if (!dirtyRef.current) {
+      const nextType = (diagram.diagramType as PadCodeDiagramType | undefined) ?? 'sequence';
+      const nextCode = diagram.codeSource ?? starterPadDiagramCode(nextType, isChinese);
+      if (nextType !== latestDraftRef.current.diagramType || nextCode !== latestDraftRef.current.source) {
+        setDiagramType(nextType);
+        setSource(nextCode);
+        setDebouncedSource(nextCode);
+        setRendered({ svg: '', key: '', source: '' });
+      }
+    }
+  }, [diagram.id, diagram.updatedAt, diagram.title, diagram.codeSource, diagram.diagramType, isChinese]);
 
   // Follow app light/dark toggle unless user explicitly chose a custom non-default palette
   useEffect(() => {
@@ -91,36 +176,46 @@ export function PadCodeDiagramWorkspace({ diagram, dark, t, onUpdate }: PadCodeD
     return () => window.clearTimeout(timer);
   }, [source]);
 
-  const persistNow = useCallback(async () => {
+  const persistNow = useCallback((rethrow = false): Promise<void> => {
     if (saveTimerRef.current !== null) {
       window.clearTimeout(saveTimerRef.current);
       saveTimerRef.current = null;
     }
-    if (!dirtyRef.current) return;
-    const saveSeq = editSeqRef.current;
-    const { title: nextTitle, source: nextSource, diagramType: nextType, svgMarkup: nextSvg } = latestDraftRef.current;
-    if (aliveRef.current) {
-      setSaveState('saving');
-      setSaveError(null);
-    }
-    try {
-      await onUpdateRef.current(diagramId, {
-        title: nextTitle.trim() || diagramTitleRef.current,
-        padKind: 'code',
-        diagramType: nextType,
-        codeSource: nextSource,
-        svgPreview: nextSvg || null,
-      });
-      if (editSeqRef.current === saveSeq) {
-        dirtyRef.current = false;
-        if (aliveRef.current) setSaveState('saved');
-      }
-    } catch (cause) {
+    const task = saveChainRef.current.catch(() => undefined).then(async () => {
+      if (!dirtyRef.current) return;
+      const saveSeq = editSeqRef.current;
+      const includeTitle = titleDirtyRef.current;
+      const { title: nextTitle, source: nextSource, diagramType: nextType, svgMarkup: nextSvg, svgSource } = latestDraftRef.current;
       if (aliveRef.current) {
-        setSaveState('dirty');
-        setSaveError(cause instanceof Error ? cause.message : String(cause));
+        setSaveState('saving');
+        setSaveError(null);
       }
-    }
+      try {
+        const patch: Partial<PadDiagram> = {
+          padKind: 'code',
+          diagramType: nextType,
+          codeSource: nextSource,
+          svgPreview: svgSource === nextSource.trim() ? (nextSvg || null) : null,
+        };
+        if (includeTitle) {
+          patch.title = nextTitle.trim() || diagramTitleRef.current;
+        }
+        await onUpdateRef.current(diagramId, patch);
+        if (editSeqRef.current === saveSeq) {
+          dirtyRef.current = false;
+          titleDirtyRef.current = false;
+          if (aliveRef.current) setSaveState('saved');
+        }
+      } catch (cause) {
+        if (aliveRef.current && editSeqRef.current === saveSeq) {
+          setSaveState('dirty');
+          setSaveError(cause instanceof Error ? cause.message : String(cause));
+        }
+        if (rethrow) throw cause;
+      }
+    });
+    saveChainRef.current = task.catch(() => undefined);
+    return task;
   }, [diagramId]);
 
   const persistNowRef = useRef(persistNow);
@@ -132,7 +227,7 @@ export function PadCodeDiagramWorkspace({ diagram, dark, t, onUpdate }: PadCodeD
     setSaveState('dirty');
     if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current);
     saveTimerRef.current = window.setTimeout(() => {
-      void persistNowRef.current();
+      void persistNowRef.current(false);
     }, 550);
   }, []);
 
@@ -140,7 +235,7 @@ export function PadCodeDiagramWorkspace({ diagram, dark, t, onUpdate }: PadCodeD
   useEffect(() => {
     aliveRef.current = true;
     const unregister = registerWorkspaceFlush(() => {
-      if (dirtyRef.current) return persistNowRef.current();
+      if (dirtyRef.current) return persistNowRef.current(true);
     }, { priority: 95 });
     return () => {
       aliveRef.current = false;
@@ -149,7 +244,7 @@ export function PadCodeDiagramWorkspace({ diagram, dark, t, onUpdate }: PadCodeD
         window.clearTimeout(saveTimerRef.current);
         saveTimerRef.current = null;
       }
-      if (dirtyRef.current) void persistNowRef.current();
+      if (dirtyRef.current) void persistNowRef.current(false);
     };
   }, [diagramId]);
 
@@ -159,87 +254,132 @@ export function PadCodeDiagramWorkspace({ diagram, dark, t, onUpdate }: PadCodeD
     const code = debouncedSource.trim();
     const renderKey = `${diagramId}:${diagramType}`;
     if (!code) {
-      setRendered({ svg: '', key: renderKey });
+      setRendered({ svg: '', key: renderKey, source: '' });
       setRenderError(null);
       return;
     }
 
     const doRender = async () => {
-      let mmdId: string | null = null;
       try {
         if (isUseCaseDsl(code)) {
           const svg = renderUseCaseDiagramSvg(code, theme === 'dark');
           if (active) {
-            setRendered({ svg, key: renderKey });
+            setRendered({ svg, key: renderKey, source: code });
             setRenderError(null);
           }
           return;
         }
 
-        const mermaid = await loadMermaid();
-        if (initializedMermaidTheme !== theme) {
-          const isWarm = theme === 'warm';
-          mermaid.initialize({
-            startOnLoad: false,
-            securityLevel: 'strict',
-            theme: isWarm ? 'base' : theme,
-            fontFamily: '-apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif',
-            ...(isWarm
-              ? {
-                  themeVariables: {
-                    background: '#FAF8F4',
-                    primaryColor: '#FFFDF7',
-                    primaryTextColor: '#1F1D19',
-                    primaryBorderColor: '#C68A12',
-                    lineColor: '#6B665E',
-                    secondaryColor: '#F3EFE6',
-                    tertiaryColor: '#FEF3C7',
-                    clusterBkg: '#FFFFFF',
-                    clusterBorder: '#D6CEBE',
-                    actorBkg: '#FFFDF7',
-                    actorBorder: '#C68A12',
-                    actorTextColor: '#1F1D19',
-                    signalColor: '#57534E',
-                    signalTextColor: '#1F1D19',
-                    noteBkgColor: '#FEF3C7',
-                    noteBorderColor: '#D97706',
-                  },
-                }
-              : {}),
-          });
-          initializedMermaidTheme = theme;
-        }
-        mmdId = `aexus-pad-mmd-${++renderSeq}`;
-        const result = await mermaid.render(mmdId, code);
-        if (active) {
-          let normalized = result.svg;
-          const vbMatch = normalized.match(/viewBox="[\s\d.eE+-]+\s+[\s\d.eE+-]+\s+([\d.eE+-]+)\s+([\d.eE+-]+)"/);
-          if (vbMatch) {
-            const vbW = Math.ceil(Number(vbMatch[1]));
-            const vbH = Math.ceil(Number(vbMatch[2]));
-            if (Number.isFinite(vbW) && Number.isFinite(vbH) && vbW > 0 && vbH > 0) {
-              normalized = normalized.replace(/<svg\b([^>]*)>/, (_m, attrs: string) => {
-                const cleaned = attrs
-                  .replace(/\s+width="[^"]*"/g, '')
-                  .replace(/\s+height="[^"]*"/g, '')
-                  .replace(/\s+style="[^"]*"/g, '');
-                return `<svg${cleaned} width="${vbW}" height="${vbH}">`;
+        const svgResult = await enqueueMermaidTask(async () => {
+          if (!active) return null;
+          const mermaid = await loadMermaid();
+          if (!active) return null;
+          let mmdId: string | null = null;
+          try {
+            if (initializedMermaidTheme !== theme) {
+              const isWarm = theme === 'warm';
+              mermaid.initialize({
+                startOnLoad: false,
+                securityLevel: 'strict',
+                theme: isWarm ? 'base' : theme,
+                fontFamily: '-apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif',
+                gantt: {
+                  barHeight: 28,
+                  barGap: 10,
+                  fontSize: 13,
+                  leftPadding: 96,
+                  rightPadding: 32,
+                  useMaxWidth: true,
+                },
+                flowchart: {
+                  padding: 16,
+                  subGraphTitleMargin: { top: 10, bottom: 14 },
+                },
+                ...(isWarm
+                  ? {
+                      themeVariables: {
+                        background: '#FAF8F4',
+                        primaryColor: '#FFFDF7',
+                        primaryTextColor: '#1F1D19',
+                        primaryBorderColor: '#C68A12',
+                        lineColor: '#6B665E',
+                        secondaryColor: '#F3EFE6',
+                        tertiaryColor: '#FEF3C7',
+                        clusterBkg: '#FFFFFF',
+                        clusterBorder: '#D6CEBE',
+                        actorBkg: '#FFFDF7',
+                        actorBorder: '#C68A12',
+                        actorTextColor: '#1F1D19',
+                        signalColor: '#57534E',
+                        signalTextColor: '#1F1D19',
+                        sequenceNumberColor: '#FFFFFF',
+                        noteBkgColor: '#FEF3C7',
+                        noteBorderColor: '#D97706',
+                        sectionBkgColor: '#FAF8F4',
+                        altSectionBkgColor: '#F3EFE6',
+                        gridColor: '#D6CEBE',
+                        taskBkgColor: '#FEF3C7',
+                        taskBorderColor: '#C68A12',
+                        activeTaskBkgColor: '#FDE68A',
+                        activeTaskBorderColor: '#B45309',
+                        doneTaskBkgColor: '#E7E2D6',
+                        doneTaskBorderColor: '#78716C',
+                        critBkgColor: '#FECACA',
+                        critBorderColor: '#B91C1C',
+                        taskTextColor: '#1F1D19',
+                        taskTextDarkColor: '#1F1D19',
+                        taskTextOutsideColor: '#1F1D19',
+                        taskTextClickableColor: '#1F1D19',
+                      },
+                    }
+                  : theme === 'dark'
+                    ? {
+                        themeVariables: {
+                          sequenceNumberColor: '#171614',
+                        },
+                      }
+                    : {
+                        themeVariables: {
+                          sequenceNumberColor: '#FFFFFF',
+                        },
+                      }),
               });
+              initializedMermaidTheme = theme;
+            }
+            mmdId = `aexus-pad-mmd-${++renderSeq}`;
+            const result = await mermaid.render(mmdId, code);
+            let normalized = result.svg;
+            const vbMatch = normalized.match(/viewBox="[\s\d.eE+-]+\s+[\s\d.eE+-]+\s+([\d.eE+-]+)\s+([\d.eE+-]+)"/);
+            if (vbMatch) {
+              const vbW = Math.ceil(Number(vbMatch[1]));
+              const vbH = Math.ceil(Number(vbMatch[2]));
+              if (Number.isFinite(vbW) && Number.isFinite(vbH) && vbW > 0 && vbH > 0) {
+                normalized = normalized.replace(/<svg\b([^>]*)>/, (_m, attrs: string) => {
+                  const cleaned = attrs
+                    .replace(/\s+width="[^"]*"/g, '')
+                    .replace(/\s+height="[^"]*"/g, '')
+                    .replace(/\s+style="[^"]*"/g, '');
+                  return `<svg${cleaned} width="${vbW}" height="${vbH}">`;
+                });
+              }
+            }
+            return normalized;
+          } finally {
+            // Mermaid appends temporary #d<id> error containers directly to document.body on parse failure.
+            if (mmdId) {
+              document.getElementById(`d${mmdId}`)?.remove();
+              document.getElementById(mmdId)?.remove();
             }
           }
-          setRendered({ svg: normalized, key: renderKey });
+        });
+        if (active && svgResult !== null) {
+          setRendered({ svg: svgResult, key: renderKey, source: code });
           setRenderError(null);
         }
       } catch (err) {
         if (active) {
           const msg = err instanceof Error ? err.message : String(err);
           setRenderError(msg);
-        }
-      } finally {
-        // Mermaid appends temporary #d<id> error containers directly to document.body on parse failure.
-        if (mmdId) {
-          document.getElementById(`d${mmdId}`)?.remove();
-          document.getElementById(mmdId)?.remove();
         }
       }
     };
@@ -276,6 +416,7 @@ export function PadCodeDiagramWorkspace({ diagram, dark, t, onUpdate }: PadCodeD
     const availW = Math.max(180, vp.clientWidth - 48);
     const availH = Math.max(180, vp.clientHeight - 86);
     const nextZoom = Math.max(0.2, Math.min(1.35, Math.min(availW / sw, availH / sh)));
+    userTransformedRef.current = false;
     setCam({ x: 0, y: -14, zoom: Number(nextZoom.toFixed(2)) });
   }, []);
 
@@ -285,15 +426,36 @@ export function PadCodeDiagramWorkspace({ diagram, dark, t, onUpdate }: PadCodeD
     if (!rendered.svg || !rendered.key) return;
     if (lastFittedKeyRef.current !== rendered.key) {
       lastFittedKeyRef.current = rendered.key;
+      userTransformedRef.current = false;
       requestAnimationFrame(() => fitView());
     }
   }, [rendered, fitView]);
+
+  // Re-fit when viewport resizes (e.g. toggling Split <-> Preview or resizing window) unless user manually zoomed/panned
+  useEffect(() => {
+    const vp = viewportRef.current;
+    if (!vp || viewMode === 'code' || typeof ResizeObserver === 'undefined') return;
+    let raf = 0;
+    const observer = new ResizeObserver(() => {
+      if (userTransformedRef.current) return;
+      if (raf) cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(() => fitView());
+    });
+    observer.observe(vp);
+    return () => {
+      if (raf) cancelAnimationFrame(raf);
+      observer.disconnect();
+    };
+  }, [viewMode, fitView, rendered.svg]);
 
   // Native non-passive wheel listener so zoom never triggers browser scroll warnings
   useWheelZoom(
     viewportRef,
     true,
-    factor => setCam(c => ({ ...c, zoom: Math.max(0.2, Math.min(5, Number((c.zoom * factor).toFixed(3)))) })),
+    factor => {
+      userTransformedRef.current = true;
+      setCam(c => ({ ...c, zoom: Math.max(0.2, Math.min(5, Number((c.zoom * factor).toFixed(3)))) }));
+    },
     [viewMode],
   );
 
@@ -317,35 +479,120 @@ export function PadCodeDiagramWorkspace({ diagram, dark, t, onUpdate }: PadCodeD
     };
   }, [typeMenuAnchor]);
 
+  // Keyboard & focus handling for replace-code confirmation dialog
+  useEffect(() => {
+    if (!pendingConfirm) return;
+    confirmCancelRef.current?.focus();
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setPendingConfirm(null);
+      }
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [pendingConfirm]);
+
   const spec = useMemo(() => getPadDiagramSpec(diagramType), [diagramType]);
 
-  const switchDiagramType = (nextType: PadCodeDiagramType) => {
-    setTypeMenuAnchor(null);
+  const isSourceStarter = (text: string, type: PadCodeDiagramType) => {
+    const trimmed = text.trim();
+    return !trimmed
+      || trimmed === starterPadDiagramCode(type, true).trim()
+      || trimmed === starterPadDiagramCode(type, false).trim();
+  };
+
+  const applySwitchDiagramType = (nextType: PadCodeDiagramType) => {
+    setPendingConfirm(null);
     setDiagramType(nextType);
     const nextCode = starterPadDiagramCode(nextType, isChinese);
+    setRendered({ svg: '', key: '', source: '' });
     setSource(nextCode);
     setDebouncedSource(nextCode);
     scheduleSave();
   };
 
+  const applyResetTemplate = () => {
+    setPendingConfirm(null);
+    const next = starterPadDiagramCode(diagramType, isChinese);
+    setRendered({ svg: '', key: '', source: '' });
+    setSource(next);
+    setDebouncedSource(next);
+    scheduleSave();
+  };
+
+  const switchDiagramType = (nextType: PadCodeDiagramType) => {
+    setTypeMenuAnchor(null);
+    if (nextType === diagramType) return;
+    if (!isSourceStarter(source, diagramType)) {
+      setPendingConfirm({ kind: 'switch', nextType });
+      return;
+    }
+    applySwitchDiagramType(nextType);
+  };
+
+  const requestResetTemplate = () => {
+    if (!isSourceStarter(source, diagramType)) {
+      setPendingConfirm({ kind: 'reset' });
+      return;
+    }
+    applyResetTemplate();
+  };
+
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    handleCodeTextareaKeyDown(event, source, setSource, () => { void persistNowRef.current(); }, scheduleSave);
+    handleCodeTextareaKeyDown(event, source, setSource, () => { void persistNowRef.current(false); }, scheduleSave);
   };
 
   const handleCopyCode = async () => {
-    await navigator.clipboard.writeText(source).catch(() => undefined);
-    setCopied(true);
-    window.setTimeout(() => setCopied(false), 1400);
+    try {
+      setActionError(null);
+      await writeClipboardText(source);
+      setCopied(true);
+      window.setTimeout(() => { if (aliveRef.current) setCopied(false); }, 1400);
+    } catch (cause) {
+      setActionError(cause instanceof Error ? cause.message : String(cause));
+    }
   };
 
-  const handleExportSvg = () => {
+  const handleExportSvg = async () => {
     if (!rendered.svg) return;
-    downloadTextFile(`${title.trim() || spec.defaultTitleEn}.svg`, rendered.svg, 'image/svg+xml;charset=utf-8');
+    try {
+      setActionError(null);
+      await downloadTextFile(`${title.trim() || spec.defaultTitleEn}.svg`, rendered.svg, 'image/svg+xml;charset=utf-8');
+    } catch (cause) {
+      setActionError(cause instanceof Error ? cause.message : String(cause));
+    }
   };
 
-  const handleExportPng = () => {
+  const handleExportPng = async () => {
     if (!rendered.svg) return;
-    exportSvgMarkupToPng(rendered.svg, title.trim() || spec.defaultTitleEn, theme === 'dark' ? '#171614' : '#FAF8F4');
+    try {
+      setActionError(null);
+      await exportSvgMarkupToPng(rendered.svg, title.trim() || spec.defaultTitleEn, theme === 'dark' ? '#171614' : '#FAF8F4');
+    } catch (cause) {
+      setActionError(cause instanceof Error ? cause.message : String(cause));
+    }
+  };
+
+  const handleRetrySave = async () => {
+    setSaveError(null);
+    try {
+      if (onRetryRef.current) {
+        await onRetryRef.current();
+      }
+      if (dirtyRef.current) {
+        await persistNowRef.current(true);
+      }
+      if (aliveRef.current) {
+        setSaveError(null);
+        setSaveState(dirtyRef.current ? 'dirty' : 'saved');
+      }
+    } catch (cause) {
+      if (aliveRef.current) {
+        setSaveState('dirty');
+        setSaveError(cause instanceof Error ? cause.message : String(cause));
+      }
+    }
   };
 
   const onPointerDown = (e: PointerEvent<HTMLDivElement>) => {
@@ -356,6 +603,7 @@ export function PadCodeDiagramWorkspace({ diagram, dark, t, onUpdate }: PadCodeD
   const onPointerMove = (e: PointerEvent<HTMLDivElement>) => {
     const pan = panRef.current;
     if (!pan) return;
+    userTransformedRef.current = true;
     setCam(c => ({ ...c, x: pan.x + (e.clientX - pan.sx), y: pan.y + (e.clientY - pan.sy) }));
   };
   const onPointerUp = () => { panRef.current = null; };
@@ -397,11 +645,15 @@ export function PadCodeDiagramWorkspace({ diagram, dark, t, onUpdate }: PadCodeD
             value={title}
             aria-label={t('图表标题', 'Diagram Title')}
             onChange={e => {
+              titleDirtyRef.current = true;
               setTitle(e.currentTarget.value);
               scheduleSave();
             }}
-            onBlur={() => { if (dirtyRef.current) void persistNow(); }}
-            onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur(); }}
+            onBlur={() => { if (dirtyRef.current) void persistNow(false); }}
+            onKeyDown={e => {
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+              if (e.key === 'Enter') e.currentTarget.blur();
+            }}
           />
           <span className="pad-code-save-state" title={saveError ?? undefined}>
             {saveError
@@ -433,10 +685,10 @@ export function PadCodeDiagramWorkspace({ diagram, dark, t, onUpdate }: PadCodeD
             <span>{copied ? t('已复制', 'Copied') : t('代码', 'Copy')}</span>
           </button>
 
-          <button type="button" className="pad-code-btn" onClick={handleExportSvg} title={t('导出 SVG 矢量图', 'Export SVG')}>
+          <button type="button" className="pad-code-btn" onClick={() => void handleExportSvg()} title={t('导出 SVG 矢量图', 'Export SVG')}>
             <Download size={13} /><span>SVG</span>
           </button>
-          <button type="button" className="pad-code-btn" onClick={handleExportPng} title={t('导出高清 PNG', 'Export PNG (2x)')}>
+          <button type="button" className="pad-code-btn" onClick={() => void handleExportPng()} title={t('导出高清 PNG', 'Export PNG (2x)')}>
             <span>PNG</span>
           </button>
         </div>
@@ -446,8 +698,37 @@ export function PadCodeDiagramWorkspace({ diagram, dark, t, onUpdate }: PadCodeD
         <div className="pad-code-error-bar" role="alert">
           <AlertCircle size={13} />
           <span>{t('保存失败：', 'Save failed: ')}{saveError}</span>
-          <button type="button" className="pad-code-mini-btn" onClick={() => { void persistNowRef.current(); }}>
+          <button type="button" className="pad-code-mini-btn" onClick={() => { void handleRetrySave(); }}>
             {t('重试', 'Retry')}
+          </button>
+          {onSaveConflictCopy && (
+            <button type="button" className="pad-code-mini-btn" onClick={() => {
+              void onSaveConflictCopy().catch((cause: unknown) => {
+                if (aliveRef.current) setActionError(cause instanceof Error ? cause.message : String(cause));
+              });
+            }}>
+              {t('另存为副本', 'Save Copy')}
+            </button>
+          )}
+          {onDiscardAndReload && (
+            <button type="button" className="pad-code-mini-btn" onClick={() => {
+              clearDirtyDraft(true);
+              void onDiscardAndReload().catch((cause: unknown) => {
+                if (aliveRef.current) setActionError(cause instanceof Error ? cause.message : String(cause));
+              });
+            }}>
+              {t('放弃并重载', 'Discard')}
+            </button>
+          )}
+        </div>
+      )}
+
+      {actionError && (
+        <div className="pad-code-error-bar" role="alert">
+          <AlertCircle size={13} />
+          <span>{actionError}</span>
+          <button type="button" className="pad-code-mini-btn" aria-label={t('关闭提示', 'Dismiss')} onClick={() => setActionError(null)}>
+            <X size={12} />
           </button>
         </div>
       )}
@@ -457,19 +738,24 @@ export function PadCodeDiagramWorkspace({ diagram, dark, t, onUpdate }: PadCodeD
           <div className={'pad-code-editor-pane' + (viewMode === 'code' ? ' is-solo' : '')}>
             <div className="pad-code-subbar">
               <span>{spec.engine === 'usecase' ? 'UML Use Case DSL / Mermaid' : 'Mermaid DSL'} · {source.split('\n').length} {t('行', 'lines')}</span>
-              <button
-                type="button"
-                className="pad-code-mini-btn"
-                onClick={() => {
-                  const next = starterPadDiagramCode(diagramType, isChinese);
-                  setSource(next);
-                  setDebouncedSource(next);
-                  scheduleSave();
-                }}
-                title={t('重置为示例模板', 'Reset to Starter Template')}
-              >
-                <RefreshCw size={11} /><span>{t('示例模板', 'Template')}</span>
-              </button>
+              <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                <button
+                  type="button"
+                  className={'pad-code-mini-btn' + (wordWrap ? ' is-active' : '')}
+                  onClick={() => setWordWrap(w => !w)}
+                  title={t('自动换行', 'Toggle Word Wrap')}
+                >
+                  <WrapText size={11} /><span>{t('换行', 'Wrap')}</span>
+                </button>
+                <button
+                  type="button"
+                  className="pad-code-mini-btn"
+                  onClick={requestResetTemplate}
+                  title={t('重置为示例模板', 'Reset to Starter Template')}
+                >
+                  <RefreshCw size={11} /><span>{t('示例模板', 'Template')}</span>
+                </button>
+              </div>
             </div>
             {spec.snippets.length > 0 && (
               <div className="pad-code-snippets">
@@ -489,7 +775,7 @@ export function PadCodeDiagramWorkspace({ diagram, dark, t, onUpdate }: PadCodeD
               </div>
             )}
             <textarea
-              className="pad-code-textarea"
+              className={'pad-code-textarea' + (wordWrap ? ' is-wrapped' : '')}
               spellCheck={false}
               value={source}
               aria-label={t('图表代码编辑器', 'Diagram Code Editor')}
@@ -510,6 +796,8 @@ export function PadCodeDiagramWorkspace({ diagram, dark, t, onUpdate }: PadCodeD
               onPointerDown={onPointerDown}
               onPointerMove={onPointerMove}
               onPointerUp={onPointerUp}
+              onPointerCancel={onPointerUp}
+              onLostPointerCapture={onPointerUp}
             >
               <div
                 ref={svgWrapRef}
@@ -527,13 +815,13 @@ export function PadCodeDiagramWorkspace({ diagram, dark, t, onUpdate }: PadCodeD
             )}
 
             <div className="pad-code-hud">
-              <button type="button" onClick={() => setCam(c => ({ ...c, zoom: Math.max(0.2, Number((c.zoom / 1.15).toFixed(2))) }))} title={t('缩小', 'Zoom Out')}>
+              <button type="button" onClick={() => { userTransformedRef.current = true; setCam(c => ({ ...c, zoom: Math.max(0.2, Number((c.zoom / 1.15).toFixed(2))) })); }} title={t('缩小', 'Zoom Out')}>
                 <Minus size={13} />
               </button>
-              <button type="button" onClick={() => setCam({ x: 0, y: 0, zoom: 1 })} title={t('重置为 100%', 'Reset to 100%')}>
+              <button type="button" onClick={() => { userTransformedRef.current = true; setCam({ x: 0, y: 0, zoom: 1 }); }} title={t('重置为 100%', 'Reset to 100%')}>
                 {Math.round(cam.zoom * 100)}%
               </button>
-              <button type="button" onClick={() => setCam(c => ({ ...c, zoom: Math.min(5, Number((c.zoom * 1.15).toFixed(2))) }))} title={t('放大', 'Zoom In')}>
+              <button type="button" onClick={() => { userTransformedRef.current = true; setCam(c => ({ ...c, zoom: Math.min(5, Number((c.zoom * 1.15).toFixed(2))) })); }} title={t('放大', 'Zoom In')}>
                 <Plus size={13} />
               </button>
               <div className="pad-code-hud-sep" />
@@ -550,7 +838,7 @@ export function PadCodeDiagramWorkspace({ diagram, dark, t, onUpdate }: PadCodeD
           className="pad-code-type-popover"
           style={{
             left: Math.max(8, Math.min(typeMenuAnchor.left, window.innerWidth - 284)),
-            top: Math.min(typeMenuAnchor.bottom + 6, window.innerHeight - 468),
+            top: Math.max(8, Math.min(typeMenuAnchor.bottom + 6, window.innerHeight - Math.min(460, window.innerHeight - 16) - 8)),
           }}
         >
           {PAD_DIAGRAM_CATEGORIES.map(cat => (
@@ -569,6 +857,39 @@ export function PadCodeDiagramWorkspace({ diagram, dark, t, onUpdate }: PadCodeD
               ))}
             </div>
           ))}
+        </div>,
+        document.body,
+      )}
+
+      {pendingConfirm && createPortal(
+        <div className="pad-code-confirm-backdrop" role="presentation" onClick={() => setPendingConfirm(null)}>
+          <div
+            className="pad-code-confirm-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-label={pendingConfirm.kind === 'switch' ? t('切换图表类型', 'Switch Diagram Type') : t('重置示例模板', 'Reset Starter Template')}
+            onClick={e => e.stopPropagation()}
+          >
+            <h3>{t('替换当前图表代码？', 'Replace current diagram code?')}</h3>
+            <p>
+              {pendingConfirm.kind === 'switch'
+                ? t('切换图表类型将用新模板覆盖当前编辑的代码，是否继续？', 'Switching diagram type will replace your edited source with the new template. Continue?')
+                : t('重置示例模板将覆盖当前编辑的代码，是否继续？', 'Resetting to the starter template will overwrite your edited source. Continue?')}
+            </p>
+            <div className="pad-code-confirm-actions">
+              <button ref={confirmCancelRef} type="button" className="pad-code-btn" onClick={() => setPendingConfirm(null)}>{t('取消', 'Cancel')}</button>
+              <button
+                type="button"
+                className="pad-code-btn is-primary"
+                onClick={() => {
+                  if (pendingConfirm.kind === 'switch') applySwitchDiagramType(pendingConfirm.nextType);
+                  else applyResetTemplate();
+                }}
+              >
+                {pendingConfirm.kind === 'switch' ? t('切换并替换', 'Switch & Replace') : t('重置并替换', 'Reset & Replace')}
+              </button>
+            </div>
+          </div>
         </div>,
         document.body,
       )}

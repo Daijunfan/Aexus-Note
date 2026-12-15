@@ -189,6 +189,9 @@ pub(super) fn save_for(conn:&Connection,p:&Value,creating:bool,client:Client)->R
     if let Some(xml)=util::optional_str(p,"xml"){value["xmlContent"]=json!(xml);}
     let skip_xml_pipeline = pad_kind == "code" && !xml_changed;
     let (mut inspection, reindex) = if skip_xml_pipeline {
+        if !studio {
+            let _ = cli_options(conn, &mut value, p, creating)?;
+        }
         (json!({"bindings": [], "directedEdges": [], "nodeCount": 0, "edgeCount": 0, "pageCount": 1}), false)
     } else {
         let(xml,changed)=super::privacy::protect_canvas(conn,util::required_str(&value,"xmlContent")?)?;

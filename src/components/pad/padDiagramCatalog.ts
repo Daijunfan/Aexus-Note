@@ -369,7 +369,7 @@ export function starterPadDiagramCode(type: PadCodeDiagramType, isChinese: boole
 
     case 'architecture':
       return isChinese
-        ? `flowchart TB
+        ? `flowchart LR
   subgraph Client["客户端展示层"]
     Desktop["桌面端 (Tauri + React)"]
     CLI["aexus CLI 工具"]
@@ -387,8 +387,8 @@ export function starterPadDiagramCode(type: PadCodeDiagramType, isChinese: boole
   end
 
   subgraph Storage["本地持久化层"]
-    SQLite[("SQLite WAL 数据库")]
     FTS[("FTS5 全文检索索引")]
+    SQLite[("SQLite WAL 数据库")]
     Files[("附件与资源存储")]
   end
 
@@ -397,13 +397,13 @@ export function starterPadDiagramCode(type: PadCodeDiagramType, isChinese: boole
   Gateway --> NotesCore
   Gateway --> CanvasCore
   Gateway --> MindCore
-  Scheduler --> NotesCore
-  NotesCore --> SQLite
+  Scheduler --> MindCore
   NotesCore --> FTS
+  NotesCore --> SQLite
   CanvasCore --> SQLite
   MindCore --> SQLite
-  NotesCore --> Files`
-        : `flowchart TB
+  MindCore --> Files`
+        : `flowchart LR
   subgraph Client["Presentation Layer"]
     Desktop["Desktop App (Tauri + React)"]
     CLI["aexus CLI"]
@@ -421,8 +421,8 @@ export function starterPadDiagramCode(type: PadCodeDiagramType, isChinese: boole
   end
 
   subgraph Storage["Local Persistence"]
-    SQLite[("SQLite WAL")]
     FTS[("FTS5 Search Index")]
+    SQLite[("SQLite WAL")]
     Files[("Attachment Store")]
   end
 
@@ -431,12 +431,12 @@ export function starterPadDiagramCode(type: PadCodeDiagramType, isChinese: boole
   Gateway --> NotesCore
   Gateway --> CanvasCore
   Gateway --> MindCore
-  Scheduler --> NotesCore
-  NotesCore --> SQLite
+  Scheduler --> MindCore
   NotesCore --> FTS
+  NotesCore --> SQLite
   CanvasCore --> SQLite
   MindCore --> SQLite
-  NotesCore --> Files`;
+  MindCore --> Files`;
 
     case 'flowchart':
       return isChinese
@@ -634,6 +634,8 @@ export function starterPadDiagramCode(type: PadCodeDiagramType, isChinese: boole
         ? `gantt
   title 版本研发排期计划
   dateFormat YYYY-MM-DD
+  axisFormat %m-%d
+  tickInterval 3day
   section 架构设计
   数据模型与迁移      :done, a1, 2026-12-01, 3d
   统一侧栏交互规范    :done, a2, after a1, 2d
@@ -646,6 +648,8 @@ export function starterPadDiagramCode(type: PadCodeDiagramType, isChinese: boole
         : `gantt
   title Release Delivery Schedule
   dateFormat YYYY-MM-DD
+  axisFormat %m-%d
+  tickInterval 3day
   section Architecture
   Schema & Migrations   :done, a1, 2026-12-01, 3d
   Unified Sidebar Spec  :done, a2, after a1, 2d
