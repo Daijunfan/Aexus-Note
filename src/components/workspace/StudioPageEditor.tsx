@@ -60,20 +60,21 @@ function renderKatex(tex: string, displayMode: boolean): string {
 }
 
 function renderInlineMarkdown(line: string): string {
-  const mathTokens: string[] = [];
-  let s = line.replace(/\$([^$\n]+?)\$/g, (_, expr: string) => {
-    const idx = mathTokens.length;
-    mathTokens.push(renderKatex(expr, false));
-    return `\u0000MATH${idx}\u0000`;
-  });
+  const stash: string[] = [];
+  const pushToken = (html: string) => {
+    const idx = stash.length;
+    stash.push(html);
+    return `\u0000TOK${idx}\u0000`;
+  };
+  let s = line.replace(/`([^`\n]+)`/g, (_, code: string) => pushToken(`<code>${escapeHtml(code)}</code>`));
+  s = s.replace(/\$([^$\n]+?)\$/g, (_, expr: string) => pushToken(renderKatex(expr, false)));
   s = escapeHtml(s);
-  s = s.replace(/`([^`]+)`/g, '<code>$1</code>');
   s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
   s = s.replace(/__([^_]+)__/g, '<strong>$1</strong>');
   s = s.replace(/\*([^*]+)\*/g, '<em>$1</em>');
   s = s.replace(/~~([^~]+)~~/g, '<del>$1</del>');
   s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noreferrer">$1</a>');
-  s = s.replace(/\u0000MATH(\d+)\u0000/g, (_, idx: string) => mathTokens[Number(idx)] ?? '');
+  s = s.replace(/\u0000TOK(\d+)\u0000/g, (_, idx: string) => stash[Number(idx)] ?? '');
   return s;
 }
 
@@ -421,6 +422,7 @@ export function StudioPageEditor({
   const dirtyRef = useRef(false);
   const saveTimerRef = useRef<number | null>(null);
   const saveChainRef = useRef<Promise<void>>(Promise.resolve());
+  const studioSectionRef = useRef<HTMLElement>(null);
 
   const updateTitle = useCallback((nextTitle: string) => {
     latestDraftRef.current = { ...latestDraftRef.current, title: nextTitle };
@@ -566,8 +568,11 @@ export function StudioPageEditor({
         window.clearTimeout(saveTimerRef.current);
         saveTimerRef.current = null;
       }
-      if (dirtyRef.current && !deletingRef.current) void persistNowRef.current(false);
-      endDirtyDraft('page', targetId, owner);
+      if (dirtyRef.current && !deletingRef.current) {
+        void persistNowRef.current(false).finally(() => endDirtyDraft('page', targetId, owner));
+      } else {
+        endDirtyDraft('page', targetId, owner);
+      }
     };
   }, [page.id]);
 
@@ -583,8 +588,15 @@ export function StudioPageEditor({
   );
 
   const handleEditorKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    handleCodeTextareaKeyDown(event, source, updateSource, () => { void persistNowRef.current(false); }, scheduleSave);
+    handleCodeTextareaKeyDown(event, latestDraftRef.current.source, updateSource, () => { void persistNowRef.current(false); }, scheduleSave);
   };
+  const lineCount = useMemo(() => {
+    let count = 1;
+    for (let i = 0; i < source.length; i += 1) {
+      if (source.charCodeAt(i) === 10) count += 1;
+    }
+    return count;
+  }, [source]);
 
   const handleCopy = async () => {
     try {
@@ -609,7 +621,7 @@ export function StudioPageEditor({
   };
 
   const handleExportSvgPng = () => {
-    const clean = DOMPurify.sanitize(source, { USE_PROFILES: { svg: true, svgFilters: true } });
+    const clean = DOMPurify.sanitize(source, { USE_PROFILES: { svg: true, svgFilters: true }, FORBID_TAGS: ['script', 'foreignObject'] });
     void exportSvgMarkupToPng(clean, title.trim() || 'graphic', svgBg === 'dark' ? '#1c1b18' : '#ffffff')
       .then(outcome => {
         if (outcome === 'png') onNotice?.(t('已导出高清 PNG', 'Exported PNG (2x)'));
@@ -653,9 +665,11 @@ export function StudioPageEditor({
   useEffect(() => {
     if (kind !== 'slides' || viewMode === 'code') return;
     const onKey = (event: globalThis.KeyboardEvent) => {
-      if (event.isComposing || event.keyCode === 229) return;
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+      if (document.querySelector('[aria-modal="true"], [role="menu"]')) return;
       const target = event.target as HTMLElement | null;
       if (target && (target.tagName === 'TEXTAREA' || target.tagName === 'INPUT' || target.isContentEditable)) return;
+      if (!slideFullscreen && (!target || !studioSectionRef.current?.contains(target))) return;
       if (event.key === 'ArrowRight' || event.key === 'PageDown' || (slideFullscreen && event.key === ' ')) {
         event.preventDefault();
         setSlideIndex(i => Math.min(Math.max(0, renderedSlides.length - 1), i + 1));
@@ -785,7 +799,7 @@ export function StudioPageEditor({
   const exportExt = kind === 'data' && parsedData?.mode === 'csv' ? 'csv' : spec.fileExt;
 
   return (
-    <section className="ax-studio-page" aria-label={t(spec.titleZh, spec.titleEn)}>
+    <section ref={studioSectionRef} className="ax-studio-page" aria-label={t(spec.titleZh, spec.titleEn)}>
       {navigation && (
         <div className="ax-studio-breadcrumb-bar">
           <PageBreadcrumbs
@@ -910,7 +924,7 @@ export function StudioPageEditor({
                 >
                   <WrapText size={12} /><span>{t('换行', 'Wrap')}</span>
                 </button>
-                <span>{source.split('\n').length} {t('行', 'lines')}</span>
+                <span className="ax-studio-line-count">{lineCount} {t('行', 'lines')}</span>
               </div>
             </div>
             <div className="ax-studio-editor-wrap">

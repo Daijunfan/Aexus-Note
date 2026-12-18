@@ -82,8 +82,7 @@
 .ax-workspace .ax-page-properties input {flex:1;border:0;background:transparent;padding:3px 5px}
 .ax-workspace .ax-page-properties .ax-icon-button {opacity:0}
 .ax-workspace .ax-page-properties > div:hover .ax-icon-button,.ax-workspace .ax-page-properties > div:focus-within .ax-icon-button {opacity:1}
-.ax-workspace .ax-add-page-property {color:var(--page-muted);font-size:11px;opacity:0;padding:3px 5px}
-.ax-workspace .ax-page-hero:hover .ax-add-page-property,.ax-workspace .ax-page-hero:focus-within .ax-add-page-property {opacity:1}
+.ax-workspace .ax-add-page-property {color:var(--page-muted);font-size:12.5px;padding:3px 6px}
 .ax-workspace .ax-cover-picker {display:grid;grid-template-columns:1fr 1fr;gap:8px;padding:8px}
 .ax-workspace .ax-cover-preset {height:54px;border-radius:7px;font-size:11px;color:var(--page-ink);text-shadow:0 1px 4px #fff2}
 .ax-workspace .ax-cover-picker > .ax-text-button {grid-column:span 2}
@@ -162,7 +161,7 @@
 .ax-workspace .ink-orange > .ax-block-content {color:var(--ink-orange)}.ax-workspace .ink-yellow > .ax-block-content {color:var(--ink-yellow)}
 .ax-workspace .ink-green > .ax-block-content {color:var(--ink-green)}.ax-workspace .ink-blue > .ax-block-content {color:var(--ink-blue)}
 .ax-workspace .ink-purple > .ax-block-content {color:var(--ink-purple)}.ax-workspace .ink-pink > .ax-block-content {color:var(--ink-pink)}.ax-workspace .ink-red > .ax-block-content {color:var(--ink-red)}
-.ax-workspace .ax-block-type-list {max-height:240px;overflow:auto}
+.ax-workspace .ax-block-type-list {max-height:224px;overflow:auto;scroll-padding-block:4px}
 /* App shell also uses .ax-workspace for a horizontal flex container. Isolate this portal. */
 .ax-workspace.ax-floating-menu.ax-slash-menu {
   --slash-panel:#f8f8f8; --slash-key:#f0f0f2; --slash-tile:#ffffffc0;

@@ -4,7 +4,7 @@ import { assertWorkspaceGeneration, workspaceGeneration } from './lifecycle';
 import { writeClipboardText } from '../common/clipboard';
 import { save as saveDialog } from '@tauri-apps/plugin-dialog';
 import { writeTextFile } from '@tauri-apps/plugin-fs';
-import { ArrowUpDown, Check, Copy, FolderTree, ListFilter, PanelsTopLeft, MoreHorizontal, Plus, Search, Settings2, Sigma, Sparkles, Trash2, X } from 'lucide-react';
+import { ArrowUpDown, Check, Copy, Download, FolderTree, ListFilter, PanelsTopLeft, MoreHorizontal, Plus, Search, Settings2, Sigma, Sparkles, Trash2, X } from 'lucide-react';
 import type { DatabaseConfig, FilterGroup, FilterRule, WorkspaceDatabase } from './domain';
 import { activeView, emptyFilter, emptyGroup, newId } from './domain';
 import { fieldOptions, priorityName, stageName } from './query';
@@ -170,8 +170,8 @@ export function QueryControls({ database, config, query: initialQuery, onQuery, 
           <MenuRow icon={Check} selected={config.wrapTableCells} onClick={() => save({ wrapTableCells: !config.wrapTableCells })}>{t('表格单元格换行', 'Wrap Table Cells')}</MenuRow>
           <div className="ax-menu-divider" />
           <MenuRow icon={Copy} onClick={() => { close(); void exportView('markdown', true); }}>{t('复制为 Markdown 表格', 'Copy as Markdown Table')}</MenuRow>
-          <MenuRow onClick={() => { close(); void exportView('csv'); }}>{t('导出 CSV…', 'Export CSV…')}</MenuRow>
-          <MenuRow onClick={() => { close(); void exportView('markdown'); }}>{t('导出 Markdown…', 'Export Markdown…')}</MenuRow>
+          <MenuRow icon={Download} onClick={() => { close(); void exportView('csv'); }}>{t('导出 CSV…', 'Export CSV…')}</MenuRow>
+          <MenuRow icon={Download} onClick={() => { close(); void exportView('markdown'); }}>{t('导出 Markdown…', 'Export Markdown…')}</MenuRow>
         </>}
       </Popover>
       {(filterCount > 0 || query) && <button className="ax-text-button is-danger" onClick={() => {

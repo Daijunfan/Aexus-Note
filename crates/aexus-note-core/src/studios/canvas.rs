@@ -76,6 +76,11 @@ fn propagate_pad_folder(conn: &Connection, root_id: &str, folder_id: Option<&str
 pub(super) fn get(conn:&Connection,id:&str)->Result<Value>{
     let mut value=conn.query_row(&format!("SELECT {COLUMNS} FROM drawio_diagrams WHERE id=?1"),[id],row)
         .optional()?.ok_or_else(||util::not_found("Diagram",id))?;
+    if value["padKind"].as_str()==Some("code"){
+        value["bindings"]=json!([]);
+        value["directedEdges"]=json!([]);
+        return Ok(value);
+    }
     let raw=value["xmlContent"].as_str().unwrap_or("").to_owned();
     let inspected=super::canvas_bindings::inspect(&raw);
     value["bindings"]=super::canvas_bindings::list(conn,&json!({"diagramId":id}))?;
@@ -284,13 +289,14 @@ fn reorder(conn:&Connection,p:&Value)->Result<Value>{
     drop(statement);
     let by_id:std::collections::HashMap<&str,(i64,f64)>=rows.iter().map(|(id,ord,upd)|(id.as_str(),(*ord,*upd))).collect();
     let mut ordered:Vec<&str>=Vec::with_capacity(rows.len());
+    let mut seen:std::collections::HashSet<&str>=std::collections::HashSet::with_capacity(rows.len());
     for value in ids{
         let id=value.as_str().ok_or_else(||Error::Message("orderedIds must contain diagram ID strings".into()))?;
         if !by_id.contains_key(id){return Err(util::not_found("Diagram",id));}
-        if !ordered.contains(&id){ordered.push(id);}
+        if seen.insert(id){ordered.push(id);}
     }
     for(id,_,_)in &rows{
-        if !ordered.contains(&id.as_str()){ordered.push(id.as_str());}
+        if seen.insert(id.as_str()){ordered.push(id.as_str());}
     }
     if p.get("expectedUpdatedAt").is_some(){
         if ordered.len()!=1{return Err(Error::Message("A multi-diagram reorder uses expectedUpdatedAts keyed by diagram ID".into()));}

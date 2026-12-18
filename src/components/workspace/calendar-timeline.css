@@ -193,10 +193,11 @@
 .ax-workspace .ax-timeline-columns { position: absolute; inset: 0; display: flex; pointer-events: none; }
 .ax-workspace .ax-timeline-column { flex: none; height: 100%; box-shadow: inset -.5px 0 color-mix(in srgb, var(--workspace-hairline, var(--ws-border)) 75%, transparent); }
 .ax-workspace .ax-timeline-column.is-weekend { background: color-mix(in srgb, var(--ws-subtle) 45%, transparent); }
-.ax-workspace .ax-timeline-date-heading { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; height: 46px; background: var(--ws-panel); border-bottom: .75px solid var(--ws-border); overflow: hidden; }
+.ax-workspace .ax-timeline-date-heading { display: flex; flex-direction: column; align-items: center; justify-content: flex-start; gap: 3px; height: 46px; padding-top: 7px; background: var(--ws-panel); border-bottom: .75px solid var(--ws-border); overflow: visible; }
+.ax-workspace .ax-timeline-column:first-child .ax-timeline-date-heading { align-items: flex-start; padding-left: 4px; }
 .ax-workspace .ax-timeline-column.is-weekend .ax-timeline-date-heading { background: color-mix(in srgb, var(--ws-subtle) 60%, var(--ws-panel)); }
 .ax-workspace .ax-timeline-date-heading > span { min-height: 11px; max-width: 100%; overflow: hidden; white-space: nowrap; color: var(--ws-muted); opacity: .65; font-size: 9px; line-height: 11px; font-weight: 500; }
-.ax-workspace .ax-timeline-date-heading > span.is-month { color: var(--ws-accent); opacity: 1; font-size: 9.5px; font-weight: 700; text-transform: uppercase; }
+.ax-workspace .ax-timeline-date-heading > span.is-month { max-width: none; overflow: visible; position: relative; z-index: 2; color: var(--ws-accent); opacity: 1; font-size: 9.5px; font-weight: 700; text-transform: uppercase; }
 .ax-workspace .ax-timeline-date-heading > b { color: var(--ws-ink); font-size: 10.5px; line-height: 14px; font-weight: 500; font-variant-numeric: tabular-nums; }
 .ax-workspace .ax-timeline-column.is-weekend .ax-timeline-date-heading > b { color: var(--ws-muted); }
 .ax-workspace .ax-timeline-date-heading > b.is-today { padding: 1px 4.5px; border-radius: 999px; background: var(--ws-danger); color: white !important; font-weight: 700; }
@@ -215,6 +216,12 @@
 }
 .ax-workspace .ax-timeline-bar > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ax-workspace .ax-timeline-bar > b { flex: none; color: rgba(255, 255, 255, .92); font-size: 10px; font-weight: 700; }
+.ax-workspace .ax-timeline-bar-wrap.is-compact-bar .ax-timeline-bar { padding: 0 4px; }
+.ax-workspace .ax-timeline-external-label {
+  position: absolute; left: calc(100% + 7px); top: 50%; transform: translateY(-50%);
+  max-width: 190px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 11.5px; font-weight: 500; color: var(--ws-ink); pointer-events: none;
+}
 .ax-workspace .ax-timeline-bar-wrap.is-dragging { z-index: 8; }
 .ax-workspace .ax-timeline-bar-wrap.is-dragging .ax-timeline-bar { border: 1.5px solid white; box-shadow: 0 1px 5px rgba(0, 0, 0, .22); cursor: grabbing; }
 .ax-workspace .ax-timeline-resize { position: absolute; top: 0; right: 0; display: grid; place-items: center; width: 12px; height: 100%; padding: 0; border: 0; border-radius: 4px; background: transparent; touch-action: none; cursor: ew-resize !important; }

@@ -128,8 +128,9 @@ const GalleryCard = memo(function GalleryCard({ note, folder, selected, current,
   }, [visible, key, visibilityEpoch, note.id, note.isLocked, note.isDeleted, note.title, note.thumbnailId]);
   const currentPreview = !note.isLocked && preview?.key === key ? preview : null;
   const cardLocked = note.isLocked || currentPreview?.redacted === true;
+  const rawTitle = formatForDisplay(note.title.trim());
   const title = currentPreview?.redacted ? t('已锁定笔记', 'Locked Note')
-    : formatForDisplay(note.title.trim()) || t('新建笔记', 'New Note');
+    : !rawTitle || rawTitle === 'New Note' ? t('无标题笔记', 'New Note') : rawTitle;
   return <button ref={host} type="button" role="option" aria-selected={selected} data-gallery-id={note.id}
     className={`ax-gallery-card${selected ? ' is-selected' : ''}`} tabIndex={current ? 0 : -1}
     onClick={event => onSelectNote(note, event)} onDoubleClick={() => onOpenNote(note)} onContextMenu={event => onContextNote(note, event)} title={title}>

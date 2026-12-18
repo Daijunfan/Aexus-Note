@@ -50,15 +50,15 @@
 .ax-workspace:where(:not(.ax-shell-client)) .ax-control-popover {display:flex;flex-direction:column;gap:10px;padding:9px}
 .ax-workspace:where(:not(.ax-shell-client)) .ax-control-popover > label:not(.ax-check-line) {display:flex;flex-direction:column;gap:5px}
 .ax-workspace.ax-floating-menu {display:block;flex:none;box-sizing:border-box;min-width:0;min-height:0;position:fixed;z-index:var(--z-popover, 1500);overflow:auto;padding:5px;background:var(--ws-card);border:0;border-radius:10px;box-shadow:0 7px 28px #00000025,0 1px 4px #00000015;backdrop-filter:blur(24px);font-size:12px;animation:ax-menu-in .1s ease-out}
-.ax-workspace:where(:not(.ax-shell-client)) .ax-menu-row {width:100%;min-height:28px;display:flex;align-items:center;gap:8px;text-align:start;padding:5px 8px;border-radius:5px}
+.ax-workspace:where(:not(.ax-shell-client)) .ax-menu-row {width:100%;min-height:28px;display:flex;align-items:center;justify-content:flex-start;gap:8px;text-align:start;padding:5px 8px;border-radius:5px}
 .ax-workspace:where(:not(.ax-shell-client)) .ax-menu-row > span {flex:1;min-width:0;display:flex;align-items:center;gap:5px}
 .ax-workspace:where(:not(.ax-shell-client)) .ax-menu-row:hover {background:var(--ws-hover)}
 .ax-workspace:where(:not(.ax-shell-client)) .ax-menu-row:focus-visible {outline:0;background:var(--ws-selection)}
 .ax-workspace:where(:not(.ax-shell-client)) .ax-menu-row[disabled]:hover {background:transparent}
 .ax-workspace:where(:not(.ax-shell-client)) .ax-menu-heading {display:flex;align-items:center;gap:5px;padding:7px 8px 4px;color:var(--ws-muted);font-size:11px;font-weight:600}
 .ax-workspace:where(:not(.ax-shell-client)) .ax-menu-divider {height:1px;background:var(--ws-border);margin:4px 5px}
-.ax-workspace:where(:not(.ax-shell-client)) .ax-swatch-row {display:flex;align-items:center;flex-wrap:wrap;gap:7px;padding:6px 2px}
-.ax-workspace:where(:not(.ax-shell-client)) .ax-swatch-row > button {display:grid;place-items:center;width:20px;height:20px;border-radius:50%;box-shadow:inset 0 0 0 .75px #8884;color:var(--ws-ink);font-size:11px;font-weight:700}
+.ax-workspace:where(:not(.ax-shell-client)) .ax-swatch-row {display:flex;align-items:center;flex-wrap:wrap;gap:5px;padding:5px 4px}
+.ax-workspace:where(:not(.ax-shell-client)) .ax-swatch-row > button {display:grid;place-items:center;width:19px;height:19px;border-radius:50%;box-shadow:inset 0 0 0 .75px #8884;color:var(--ws-ink);font-size:10.5px;font-weight:700}
 .ax-workspace:where(:not(.ax-shell-client)) .ax-swatch-row > button.ax-ink-swatch {background:var(--ws-subtle)}
 .ax-workspace:where(:not(.ax-shell-client)) .ax-swatch-row > button:is(:hover, .is-selected) {outline:2px solid var(--ws-accent);outline-offset:2px}
 .ax-workspace:where(:not(.ax-shell-client)) .ax-loading {display:grid;place-items:center;flex:1;min-height:140px;color:var(--ws-muted);font-size:13px}
@@ -110,6 +110,7 @@
 .ax-workspace .ax-item-properties > label,.ax-workspace .ax-property-pair > label {color:var(--ws-muted)}
 .ax-workspace .ax-property-pair {display:contents}
 .ax-workspace .ax-item-properties > .ax-select {justify-self:start;min-width:150px}
+.ax-workspace .ax-item-properties > button.ax-text-button {justify-self:start;justify-content:flex-start;padding-inline:0}
 .ax-workspace .ax-tag-editor {display:flex;align-items:center;flex-wrap:wrap;gap:5px}
 .ax-workspace .ax-tag-editor > input {width:90px;flex:1;border:0;padding:4px 0;background:transparent}
 .ax-workspace .ax-tag {display:inline-flex;align-items:center;gap:5px;padding:2px 5px;background:var(--ws-subtle);border-radius:4px;font-size:11px}

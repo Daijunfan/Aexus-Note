@@ -106,7 +106,11 @@ export function PagesHome({ pages, notes, onCreatePage, onCreateDatabase, busy, 
           const kindLabel = entry.kind === 'note'
             ? t('笔记', 'Notes')
             : studioKind ? t(getStudioPageSpec(studioKind).menuLabelZh, getStudioPageSpec(studioKind).menuLabelEn) : t('块页面', 'Page');
-          return <PageLibraryRow key={entry.kind + ':' + entry.id} icon={entry.icon} title={entry.title}
+          const rawTitle = entry.title.trim();
+          const entryTitle = entry.kind === 'note' && (!rawTitle || rawTitle === 'New Note')
+            ? t('无标题笔记', 'New Note')
+            : entry.title;
+          return <PageLibraryRow key={entry.kind + ':' + entry.id} icon={entry.icon} title={entryTitle}
             detail={kindLabel + ' · ' + relativeEdited(entry.updatedAt, now)}
             onOpen={() => entry.kind === 'note' ? onOpenNote(entry.id) : onOpenPage(entry.id)} />;
         }) : <p>{t('新建笔记或块页面后会显示在这里。', 'New notes or block pages will appear here.')}</p>}

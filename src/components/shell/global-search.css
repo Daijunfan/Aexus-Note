@@ -8,7 +8,11 @@
 [data-resolved-theme="dark"] .ax-dialog.ax-search-dialog { --omni-material: #242426; }
 .ax-search-dialog > .ax-dialog-header { display: none; }
 .ax-search-dialog > .ax-dialog-content { padding: 0; }
-.ax-dialog-backdrop:has(> .ax-search-dialog) { animation: ax-overlay-opacity-in var(--duration-panel) var(--ease-panel); }
+.ax-dialog-backdrop:has(> .ax-search-dialog) {
+  align-items: flex-start;
+  padding-top: clamp(56px, 14vh, 140px);
+  animation: ax-overlay-opacity-in var(--duration-panel) var(--ease-panel);
+}
 .ax-search-dialog { animation: ax-search-in var(--duration-panel) var(--ease-panel); }
 .ax-dialog-backdrop[data-closing]:has(> .ax-search-dialog) { animation: ax-overlay-opacity-out var(--duration-snappy) var(--ease-snappy) both; }
 .ax-dialog-backdrop[data-closing] > .ax-search-dialog { animation: ax-search-out var(--duration-snappy) var(--ease-snappy) both; }
@@ -29,9 +33,9 @@
 .ax-omni-clear { color: var(--ax-text-tertiary); }
 .ax-omni-clear svg { fill: currentColor; }
 .ax-omni-clear path { stroke: var(--ax-editor-bg); }
-.ax-omni-results { max-height: min(376px, calc(var(--omni-height, 100vh) - 70px)); padding: 8px 8px 14px; scroll-padding-bottom: 12px; overflow: auto; overscroll-behavior: contain; }
+.ax-omni-results { max-height: min(375px, calc(var(--omni-height, 100vh) - 70px)); padding: 8px; scroll-padding-block: 8px; overflow: auto; overscroll-behavior: contain; }
 .ax-omni-result {
-  display: flex; align-items: center; gap: 10px; width: 100%; padding: 7px 12px; border: 0; border-radius: 8px;
+  display: flex; align-items: center; gap: 10px; width: 100%; min-height: 44px; box-sizing: border-box; padding: 7px 12px; border: 0; border-radius: 8px;
   background: transparent; color: var(--ax-text); text-align: left; cursor: pointer; --hit-color: var(--ax-text-secondary);
 }
 .ax-omni-result + .ax-omni-result { margin-top: 2px; }
@@ -55,6 +59,7 @@
 .ax-omni-result-copy strong, .ax-omni-result-copy small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ax-omni-result-copy strong { font-size: 13px; line-height: 16px; font-weight: 500; }
 .ax-omni-result-copy small { font-size: 11px; line-height: 13px; color: var(--ax-text-secondary); }
+.ax-omni-hit { background: color-mix(in srgb, var(--ax-accent, #e5a900) 26%, transparent); color: inherit; border-radius: 2.5px; padding: 0 1px; font-weight: 600; }
 .ax-omni-kind {
   flex: none; padding: 2px 7px; font-size: 10.5px; font-weight: 500; line-height: 13px;
   color: var(--ax-text-tertiary); background: var(--surface-secondary); border: 0; border-radius: 999px;

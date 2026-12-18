@@ -40,9 +40,7 @@ pub(super) fn protect_topology_nodes(conn:&Connection,nodes:&mut Value)->Result<
         if node["noteBinding"]["kind"].as_str()!=Some("linkedNote"){continue;}
         if let Some(id)=node["noteBinding"]["noteId"].as_str(){
             if let Some(label)=private_note_label(conn,id)?{
-                let before=node.clone();
-                redact_fields(node,label);
-                changed|=*node!=before;
+                changed|=redact_fields(node,label);
             }
         }
     }
@@ -54,9 +52,7 @@ pub(super) fn protect_mindmap_nodes(conn:&Connection,nodes:&mut Value)->Result<b
     for node in nodes.as_array_mut().into_iter().flatten(){
         if let Some(id)=node["linkedNoteId"].as_str(){
             if let Some(label)=private_note_label(conn,id)?{
-                let before=node.clone();
-                redact_fields(node,label);
-                changed|=*node!=before;
+                changed|=redact_fields(node,label);
             }
         }
     }
@@ -105,11 +101,32 @@ fn redact_diagrams(conn:&Connection,id:&str,remove_binding:bool)->Result<()>{
 }
 
 pub(super) fn protect_mindmap_sheet_topics(conn:&Connection,sheet:&mut Value)->Result<bool>{
-    // Batch-load all note visibility states once to eliminate N+1 queries and O(N^2) subtree clones.
-    let mut stmt=conn.prepare_cached("SELECT UPPER(id),is_locked,is_deleted FROM notes")?;
-    let states:std::collections::HashMap<String,(bool,bool)>=stmt
-        .query_map([],|r|Ok((r.get::<_,String>(0)?,(r.get::<_,bool>(1)?,r.get::<_,bool>(2)?))))?
-        .collect::<std::result::Result<_,_>>()?;
+    // First collect distinct linked note IDs; skip SQL completely when none are linked.
+    fn collect_ids(topic:&Value,out:&mut std::collections::HashSet<String>){
+        if let Some(id)=topic.get("extras").and_then(|e|e.get("noteBinding"))
+            .filter(|b|b["kind"].as_str()==Some("linkedNote"))
+            .and_then(|b|b["noteId"].as_str())
+        {
+            out.insert(id.to_ascii_uppercase());
+        }
+        if let Some(children)=topic.get("children").and_then(Value::as_array){
+            for child in children{collect_ids(child,out);}
+        }
+    }
+    let mut linked_ids=std::collections::HashSet::new();
+    if let Some(root)=sheet.get("root"){collect_ids(root,&mut linked_ids);}
+    if let Some(floating)=sheet.get("floating").and_then(Value::as_array){
+        for item in floating{collect_ids(item,&mut linked_ids);}
+    }
+    if linked_ids.is_empty(){return Ok(false);}
+
+    let mut stmt=conn.prepare_cached("SELECT is_locked,is_deleted FROM notes WHERE UPPER(id)=?1")?;
+    let mut states=std::collections::HashMap::with_capacity(linked_ids.len());
+    for id in linked_ids{
+        if let Some(state)=stmt.query_row([&id],|r|Ok((r.get::<_,bool>(0)?,r.get::<_,bool>(1)?))).optional()?{
+            states.insert(id,state);
+        }
+    }
     fn visit(states:&std::collections::HashMap<String,(bool,bool)>,topic:&mut Value)->bool{
         let mut changed=false;
         if let Some(id)=topic.get("extras").and_then(|e|e.get("noteBinding"))

@@ -112,6 +112,7 @@ async fn open_scene(
         .inner_size(width, height)
         .min_inner_size(minimum_width, minimum_height)
         .decorations(true)
+        .disable_drag_drop_handler()
         .center()
         .visible(false)
         .focused(false)

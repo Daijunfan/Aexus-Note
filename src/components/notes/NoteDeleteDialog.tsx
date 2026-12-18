@@ -1,6 +1,7 @@
 import { request } from '../../api';
 import { withWorkspaceWriteBarrier } from '../../store';
 import { ConfirmDialog } from '../common/Dialog';
+import { formatForDisplay } from '../common/formulaDisplay';
 import { useLanguage } from '../common/useLanguage';
 
 interface Props {
@@ -11,7 +12,8 @@ interface Props {
 
 export function NoteDeleteDialog({ note, onClose, onDeleted }: Props) {
   const t = useLanguage();
-  const name = note.title || t('无标题笔记', 'Untitled Note');
+  const raw = formatForDisplay(note.title);
+  const name = !raw || raw === 'New Note' ? t('无标题笔记', 'New Note') : raw;
   return <ConfirmDialog
     title={note.permanent ? t('永久删除笔记？', 'Permanently Delete This Note?') : t('移到最近删除？', 'Move to Recently Deleted?')}
     description={note.permanent ? t(`“${name}”将永久删除，无法撤销。`, `“${name}” will be permanently deleted. This cannot be undone.`) : t(`“${name}”及其子页面将移到最近删除。`, `“${name}” and its subpages will move to Recently Deleted.`)}

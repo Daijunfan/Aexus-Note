@@ -140,7 +140,7 @@ function MapWorkspaceOwner({ selectedId, onSelect, onOpenNote, onActionNoteChang
   }, []);
   useEffect(() => {
     let active = true;
-    if (!isMapActive || masked || state.loading || (id && map?.id !== id)) return;
+    if (!isMapActive || masked || state.loading || (id && map?.id !== id) || map?.mapKind === 'mindmap') return;
     const unsubscribe = subscribeMapFocus(noteId => {
       const targetKey = noteId.toUpperCase();
       const node = map?.nodes.find(item => bindingId(item.noteBinding)?.toUpperCase() === targetKey);

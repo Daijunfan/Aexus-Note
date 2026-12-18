@@ -532,10 +532,11 @@ export function MindMapWorkspace({
 
   const toggleBoundary = (topicId: string) => {
     run(mutateSheet(prev => {
-      const exists = (prev.boundaries ?? []).some(b => b.topicIds.includes(topicId));
+      const idsOf = (b: { topics?: string[]; topicIds?: string[] }) => b.topics ?? b.topicIds ?? [];
+      const exists = (prev.boundaries ?? []).some(b => idsOf(b).includes(topicId));
       const boundaries = exists
-        ? prev.boundaries.filter(b => !b.topicIds.includes(topicId))
-        : [...(prev.boundaries ?? []), { id: crypto.randomUUID().toUpperCase(), title: '', topicIds: [topicId], shape: 'rounded', lineStyle: 'dashed' }];
+        ? (prev.boundaries ?? []).filter(b => !idsOf(b).includes(topicId))
+        : [...(prev.boundaries ?? []), { id: crypto.randomUUID().toUpperCase(), title: '', topics: [topicId], shape: 'rounded', lineStyle: 'dashed' }];
       return { ...prev, boundaries };
     }));
   };
@@ -546,7 +547,7 @@ export function MindMapWorkspace({
       summaries: [...(prev.summaries ?? []), {
         id: crypto.randomUUID().toUpperCase(),
         title: t('概要', 'Summary'),
-        topicIds: [topicId],
+        topics: [topicId],
         braceShape: 'curly',
       }],
     })));
@@ -559,8 +560,8 @@ export function MindMapWorkspace({
       ...prev,
       relationships: [...(prev.relationships ?? []), {
         id: crypto.randomUUID().toUpperCase(),
-        sourceId,
-        targetId,
+        source: sourceId,
+        target: targetId,
         title: '',
         lineStyle: 'dashed',
         endArrow: 'arrow',
@@ -656,7 +657,10 @@ export function MindMapWorkspace({
             onCancel={() => setRenamingMap(false)} />
           : <span className="mind-header-title" onDoubleClick={() => setRenamingMap(true)} onClick={() => setRenamingMap(true)} title={t('点击重命名', 'Click to rename')}>{map.title}</span>}
         <span className="mind-header-stats">
-          {t(`${stats.topics} 节点 · ${stats.bound} 笔记`, `${stats.topics} topics · ${stats.bound} notes`)}
+          {t(
+            `${stats.topics} 节点 · ${stats.bound} 笔记`,
+            `${stats.topics} ${stats.topics === 1 ? 'topic' : 'topics'} · ${stats.bound} ${stats.bound === 1 ? 'note' : 'notes'}`,
+          )}
         </span>
       </div>
       <div className="mind-header-actions">
@@ -801,7 +805,7 @@ export function MindMapWorkspace({
                 aria-expanded={popover?.kind === 'color' && popover.topicId === selectedTopic.id}
                 onClick={e => togglePopover({ kind: 'color', anchor: e.currentTarget, topicId: selectedTopic.id })}
                 title={t('节点颜色', 'Topic Color')}>
-                <span style={{ width: 12, height: 12, borderRadius: '50%', background: selectedTopic.style?.fill || '#E5A900', border: '1px solid rgba(0,0,0,0.2)' }} />
+                <span className="mind-hud-color-dot" style={{ width: 12, height: 12, borderRadius: '50%', background: selectedTopic.style?.fill || '#E5A900', border: '1px solid rgba(0,0,0,0.2)' }} />
               </button>
               {(selectedTopic.children?.length ?? 0) > 0 && (
                 <button type="button" className="mind-hud-btn" onClick={() => handleToggleCollapse(selectedTopic.id)} title={t('折叠/展开分支 (⌘/)', 'Fold/Unfold Branch')}>
@@ -907,11 +911,11 @@ export function MindMapWorkspace({
         </label>
         <label className="mind-toggle-row">
           <span>{t('彩虹分支配色', 'Rainbow Branches')}</span>
-          <input type="checkbox" checked={Boolean(sheet.options?.rainbowBranches)}
-            onChange={e => run(mutateSheet(prev => ({
-              ...prev,
-              options: { ...prev.options, rainbowBranches: e.target.checked },
-            })))} />
+          <input type="checkbox" checked={Boolean(sheet.options?.rainbow ?? sheet.options?.rainbowBranches ?? true)}
+            onChange={e => run(mutateSheet(prev => {
+              const { rainbowBranches: _legacy, ...rest } = prev.options ?? {};
+              return { ...prev, options: { ...rest, rainbow: e.target.checked } };
+            }))} />
         </label>
       </MapPopover>
     )}

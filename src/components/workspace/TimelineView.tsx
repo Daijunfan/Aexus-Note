@@ -335,32 +335,37 @@ export function TimelineView(props: DatabaseViewProps) {
                   const index = Math.floor((event.clientX - event.currentTarget.getBoundingClientRect().left) / dayWidth);
                   if (index >= 0 && index < dayCount) schedule(row.item, days[index]);
                 }} title={!readOnly && !span ? t('双击空白行即可排期', 'Double-click an empty lane to schedule') : undefined}>
-                {layout && span && (box || dragging) && <div className={`ax-timeline-bar-wrap${dragging ? ' is-dragging' : ''}${row.item.isCompleted ? ' is-complete' : ''}`}
-                  style={{ left: box?.left ?? 0, width: box?.width ?? 18, height: barHeight, visibility: box ? undefined : 'hidden',
-                    '--ax-task-color': color } as CSSProperties}>
-                  <button type="button" className="ax-timeline-bar" disabled={busy || readOnly}
-                    onPointerDown={event => beginDrag(event, row.item, span, 'move')} onPointerMove={moveDrag}
-                    onPointerUp={event => finishDrag(event)} onPointerCancel={event => finishDrag(event, true)}
-                    onLostPointerCapture={event => finishDrag(event, true)}
-                    onClick={event => { if (!readOnly && (event.detail === 0 || Date.now() >= suppressClickUntil.current)) onOpen(row.item); }}
-                    onContextMenu={event => openContext(row.item, event)} onKeyDown={event => keyboardContext(row.item, event)}
-                    aria-label={row.item.title + ', ' + layout.startLabel + ' – ' + layout.endLabel}>
-                    {row.item.priority > 0 && <b>{'!'.repeat(Math.max(1, Math.min(3, row.item.priority)))}</b>}
-                    <span>{row.item.title}</span>
-                  </button>
-                  {!readOnly && <button type="button" className="ax-timeline-resize" disabled={busy}
-                    aria-label={t('调整截止日期', 'Adjust end date') + ': ' + layout.endLabel}
-                    title={t('拖动或使用方向键调整截止日期', 'Drag or use arrow keys to adjust end date')}
-                    onPointerDown={event => beginDrag(event, row.item, span, 'resizeEnd')} onPointerMove={moveDrag}
-                    onPointerUp={event => finishDrag(event)} onPointerCancel={event => finishDrag(event, true)}
-                    onLostPointerCapture={event => finishDrag(event, true)}
-                    onKeyDown={event => {
-                      if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
-                        event.preventDefault(); event.stopPropagation(); shiftSpan(row.item, span, 0, event.key === 'ArrowLeft' ? -1 : 1);
-                      }
-                    }}><span /></button>}
-                  {dragging && <span className="ax-timeline-drag-label">{layout.startLabel} → {layout.endLabel} · {layout.duration}</span>}
-                </div>}
+                {layout && span && (box || dragging) && (() => {
+                  const barWidth = box?.width ?? 18;
+                  const externalLabel = barWidth < 68;
+                  return <div className={`ax-timeline-bar-wrap${dragging ? ' is-dragging' : ''}${row.item.isCompleted ? ' is-complete' : ''}${externalLabel ? ' is-compact-bar' : ''}`}
+                    style={{ left: box?.left ?? 0, width: barWidth, height: barHeight, visibility: box ? undefined : 'hidden',
+                      '--ax-task-color': color } as CSSProperties}>
+                    <button type="button" className="ax-timeline-bar" disabled={busy || readOnly}
+                      onPointerDown={event => beginDrag(event, row.item, span, 'move')} onPointerMove={moveDrag}
+                      onPointerUp={event => finishDrag(event)} onPointerCancel={event => finishDrag(event, true)}
+                      onLostPointerCapture={event => finishDrag(event, true)}
+                      onClick={event => { if (!readOnly && (event.detail === 0 || Date.now() >= suppressClickUntil.current)) onOpen(row.item); }}
+                      onContextMenu={event => openContext(row.item, event)} onKeyDown={event => keyboardContext(row.item, event)}
+                      aria-label={row.item.title + ', ' + layout.startLabel + ' – ' + layout.endLabel}>
+                      {!externalLabel && row.item.priority > 0 && <b>{'!'.repeat(Math.max(1, Math.min(3, row.item.priority)))}</b>}
+                      {!externalLabel && <span>{row.item.title}</span>}
+                    </button>
+                    {externalLabel && <span className="ax-timeline-external-label" aria-hidden="true">{row.item.title}</span>}
+                    {!readOnly && <button type="button" className="ax-timeline-resize" disabled={busy}
+                      aria-label={t('调整截止日期', 'Adjust end date') + ': ' + layout.endLabel}
+                      title={t('拖动或使用方向键调整截止日期', 'Drag or use arrow keys to adjust end date')}
+                      onPointerDown={event => beginDrag(event, row.item, span, 'resizeEnd')} onPointerMove={moveDrag}
+                      onPointerUp={event => finishDrag(event)} onPointerCancel={event => finishDrag(event, true)}
+                      onLostPointerCapture={event => finishDrag(event, true)}
+                      onKeyDown={event => {
+                        if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+                          event.preventDefault(); event.stopPropagation(); shiftSpan(row.item, span, 0, event.key === 'ArrowLeft' ? -1 : 1);
+                        }
+                      }}><span /></button>}
+                    {dragging && <span className="ax-timeline-drag-label">{layout.startLabel} → {layout.endLabel} · {layout.duration}</span>}
+                  </div>;
+                })()}
               </div>;
             })}
             <svg className="ax-timeline-dependencies" width={gridWidth} height={timelineHeight} aria-hidden="true">

@@ -230,6 +230,7 @@ export function useMapDocument(id: string | null, revision: number) {
     store.assert();
     const before = mapRef.current;
     if (!before || before.id !== next.id) return Promise.reject(new Error(isEnglishDocument() ? 'Map changed while editing.' : '编辑期间图谱已切换。'));
+    if (next === before) return Promise.resolve();
     if (recordHistory) {
       const stack = history.current.get(next.id) ?? { undo: [], redo: [] };
       stack.undo = [...stack.undo, snapshotMap(before, notesRef.current)].slice(-40); stack.redo = [];

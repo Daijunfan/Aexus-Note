@@ -187,7 +187,13 @@ export function DatabaseWorkspace({ id, compact = false, readOnly = false, onOpe
       {config.viewTabs.map(tab => { const Icon = viewIcons[tab.viewType] ?? Table2; return <div key={tab.id}
         onContextMenu={event => { if (!readOnly) { event.preventDefault(); event.stopPropagation(); setMenuTab(tab.id); } }}
         className={`ax-view-tab ${current?.id === tab.id ? 'is-selected' : ''}`}>
-        <button aria-current={current?.id === tab.id ? 'page' : undefined} onClick={() => saveConfig(selectView(config, tab.id))}><Icon size={12.5} strokeWidth={current?.id === tab.id ? 2.1 : 1.75} />{tabLabel(tab)}</button>
+        <button aria-current={current?.id === tab.id ? 'page' : undefined} onClick={() => {
+          if (current?.id === tab.id && !readOnly) {
+            setMenuTab(prev => (prev === tab.id ? null : tab.id));
+          } else {
+            saveConfig(selectView(config, tab.id));
+          }
+        }}><Icon size={12.5} strokeWidth={current?.id === tab.id ? 2.1 : 1.75} />{tabLabel(tab)}</button>
         <Popover open={menuTab === tab.id} onOpenChange={open => setMenuTab(open ? tab.id : null)}
           disabled={readOnly} label={<ChevronDown size={10} />} title={t('视图选项', 'View Options')} width={230}>{close => <>
           <MenuRow icon={Pencil} onClick={() => { setRenaming(tab); setTabName(tabLabel(tab)); close(); }}>{t('重命名视图', 'Rename View')}</MenuRow>

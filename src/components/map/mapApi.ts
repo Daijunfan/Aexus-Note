@@ -78,6 +78,8 @@ export const mapApi = {
     request('topology.folder.update', { id, name, expectedUpdatedAt: requireEntityToken(expectedUpdatedAt) }),
   moveFolder: (id: string, parentId: string | null, expectedUpdatedAt: number): Promise<MapFolder> =>
     request('topology.folder.update', { id, parentId, expectedUpdatedAt: requireEntityToken(expectedUpdatedAt) }),
+  reorderFolder: (id: string, parentId: string | null, sortOrder: number, expectedUpdatedAt: number): Promise<MapFolder> =>
+    request('topology.folder.update', { id, parentId, sortOrder, expectedUpdatedAt: requireEntityToken(expectedUpdatedAt) }),
   removeFolder: (id: string, expectedUpdatedAt: number): Promise<unknown> =>
     request('topology.folder.delete', { id, expectedUpdatedAt: requireEntityToken(expectedUpdatedAt) }),
   notes: (): Promise<NoteSummary[]> => request('note.list', { projection: 'sidebar' }),

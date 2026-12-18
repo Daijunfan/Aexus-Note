@@ -39,7 +39,7 @@ impl Group {
                 ORDER BY p.sort_order,p.created_at,p.id", crate::catalog::VISIBLE_PAGE),
             Self::Pad => "SELECT id,title,'' FROM drawio_diagrams
                 WHERE (?1 IS NULL OR folder_id=?1) ORDER BY is_pinned DESC,sort_order,updated_at DESC".into(),
-            Self::Map => "SELECT id,title,'',json_array_length(nodes_json),json_array_length(edges_json),coalesce(map_kind,'topology'),coalesce(mindmap_json,'')
+            Self::Map => "SELECT id,title,'',json_array_length(nodes_json),json_array_length(edges_json),coalesce(map_kind,'topology')
                 FROM topology_maps WHERE (?1 IS NULL OR folder_id=?1) ORDER BY sort_order,updated_at DESC".into(),
             Self::Attachment => "SELECT a.id,a.filename,coalesce(a.ocr_text,''),a.note_id,a.kind
                 FROM attachments a CROSS JOIN notes n ON n.id=a.note_id
@@ -86,7 +86,10 @@ impl Group {
                     let map_kind: String = row.get(5)?;
                     item["mapKind"] = json!(map_kind);
                     if map_kind == "mindmap" {
-                        let mind_raw: String = row.get(6)?;
+                        let mind_raw: String = conn
+                            .prepare_cached("SELECT coalesce(mindmap_json,'') FROM topology_maps WHERE id=?1")?
+                            .query_row([&id], |r| r.get(0))
+                            .unwrap_or_default();
                         let (topics, links) = count_mindmap_stats(&mind_raw);
                         item["nodeCount"] = json!(topics);
                         item["edgeCount"] = json!(links);

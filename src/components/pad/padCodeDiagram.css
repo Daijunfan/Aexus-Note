@@ -27,7 +27,8 @@
   align-items: center;
   gap: 8px;
   min-width: 0;
-  flex: 1 1 auto;
+  flex: 1 1 0;
+  overflow: hidden;
 }
 
 .pad-code-type-select {
@@ -57,9 +58,12 @@
 }
 
 .pad-code-title-input {
-  flex: 1 1 auto;
-  min-width: 80px;
+  flex: 1 1 0;
+  min-width: 0;
+  width: 0;
   max-width: 320px;
+  overflow: hidden;
+  text-overflow: ellipsis;
   border: 1px solid transparent;
   background: transparent;
   color: var(--ax-text, #1f1d19);
@@ -68,6 +72,42 @@
   padding: 3px 6px;
   border-radius: 6px;
   outline: none;
+}
+
+.pad-narrow .pad-code-studio > .pad-code-header {
+  gap: 6px;
+  padding: 6px 10px;
+}
+
+.pad-narrow .pad-code-save-state {
+  display: none;
+}
+
+.pad-narrow .pad-code-type-select {
+  max-width: 132px;
+}
+
+.pad-narrow .pad-code-type-select > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pad-narrow .pad-code-segmented button {
+  padding: 4px 7px;
+  font-size: 11.5px;
+}
+
+.pad-narrow .pad-code-btn {
+  padding: 0 7px;
+  font-size: 11.5px;
+}
+
+.pad-code-subbar > span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
 }
 
 .pad-code-title-input:hover {

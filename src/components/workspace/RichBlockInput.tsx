@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { registerWorkspaceFlush } from '../../store';
 import { Extension } from '@tiptap/core';
@@ -295,34 +295,35 @@ export function RichBlockInput({ block, focused, focusTarget, readOnly = false, 
     }
     return true;
   };
-  const editor = useEditor({
-    extensions: [
-      StarterKit.configure({ heading: false, bulletList: false, orderedList: false, listItem: false, listKeymap: false,
-        undoRedo: false, blockquote: false, codeBlock: false, horizontalRule: false, trailingNode: false,
-        link: { openOnClick: false, protocols: ['aexus-note'] } }),
-      RunMetadata, TextStyle, AdaptiveColor, FontSize, AdaptiveHighlight.configure({ multicolor: true }),
-      Placeholder.configure({ placeholder: () => latest.current.readOnly ? '' : placeholderForBlockType(latest.current.block.type) }),
-      Extension.create({
-        name: 'aexusBlockPreSelection',
-        addProseMirrorPlugins() {
-          return [new Plugin({
-            state: {
-              init: (_, state) => {
-                preDocSelection.current = { from: docOffset(state.doc, state.selection.from), to: docOffset(state.doc, state.selection.to) };
-                return null;
-              },
-              apply: (tr, _prev, oldState) => {
-                if (tr.docChanged && !tr.getMeta('appendedTransaction') && !composingRef.current) {
-                  preDocSelection.current = { from: docOffset(oldState.doc, oldState.selection.from), to: docOffset(oldState.doc, oldState.selection.to) };
-                }
-                return null;
-              },
+  const extensions = useMemo(() => [
+    StarterKit.configure({ heading: false, bulletList: false, orderedList: false, listItem: false, listKeymap: false,
+      undoRedo: false, blockquote: false, codeBlock: false, horizontalRule: false, trailingNode: false,
+      link: { openOnClick: false, protocols: ['aexus-note'] } }),
+    RunMetadata, TextStyle, AdaptiveColor, FontSize, AdaptiveHighlight.configure({ multicolor: true }),
+    Placeholder.configure({ placeholder: () => latest.current.readOnly ? '' : placeholderForBlockType(latest.current.block.type) }),
+    Extension.create({
+      name: 'aexusBlockPreSelection',
+      addProseMirrorPlugins() {
+        return [new Plugin({
+          state: {
+            init: (_, state) => {
+              preDocSelection.current = { from: docOffset(state.doc, state.selection.from), to: docOffset(state.doc, state.selection.to) };
+              return null;
             },
-          })];
-        },
-      }),
-    ],
-    content: toDocument(block), editable: !readOnly, immediatelyRender: true, shouldRerenderOnTransaction: false,
+            apply: (tr, _prev, oldState) => {
+              if (tr.docChanged && !tr.getMeta('appendedTransaction') && !composingRef.current) {
+                preDocSelection.current = { from: docOffset(oldState.doc, oldState.selection.from), to: docOffset(oldState.doc, oldState.selection.to) };
+              }
+              return null;
+            },
+          },
+        })];
+      },
+    }),
+  ], []);
+  const editor = useEditor({
+    extensions,
+    get content() { return toDocument(latest.current.block); }, editable: !readOnly, immediatelyRender: true, shouldRerenderOnTransaction: false,
     onTransaction: ({ editor: instance, transaction }) => {
       if (transaction.storedMarksSet && !transaction.docChanged) typing.current = null;
       if (!instance.state.selection.empty || toolbarUiOpenRef.current) bumpToolbar(value => value + 1);
@@ -382,6 +383,7 @@ export function RichBlockInput({ block, focused, focusTarget, readOnly = false, 
           typing.current = null;
           pendingCompositionView.current = view;
           if (compositionTimer.current !== null) { window.clearTimeout(compositionTimer.current); compositionTimer.current = null; }
+          let retries = 0;
           const flushComposed = () => {
             compositionTimer.current = null;
             if (view.isDestroyed || convertingRef.current || latest.current.readOnly) {
@@ -389,8 +391,9 @@ export function RichBlockInput({ block, focused, focusTarget, readOnly = false, 
               pendingCompositionView.current = null;
               return;
             }
-            // ProseMirror keeps view.composing true briefly across Safari/WKWebView's grace period.
-            if (view.composing) {
+            // ProseMirror keeps view.composing true briefly across Safari/WKWebView's grace period; cap retries to prevent timer leaks.
+            if (view.composing && retries < 20) {
+              retries += 1;
               compositionTimer.current = window.setTimeout(flushComposed, 25);
               return;
             }

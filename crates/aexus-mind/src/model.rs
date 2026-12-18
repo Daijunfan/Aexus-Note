@@ -493,7 +493,9 @@ impl Topic {
 #[serde(rename_all = "camelCase")]
 pub struct Relationship {
     pub id: String,
+    #[serde(alias = "sourceId")]
     pub source: String,
+    #[serde(alias = "targetId")]
     pub target: String,
     #[serde(default)]
     pub title: String,
@@ -545,7 +547,7 @@ impl Relationship {
 #[serde(rename_all = "camelCase")]
 pub struct Boundary {
     pub id: String,
-    #[serde(default)]
+    #[serde(default, alias = "topicIds")]
     pub topics: Vec<String>,
     #[serde(default)]
     pub title: String,
@@ -591,7 +593,7 @@ impl Boundary {
 #[serde(rename_all = "camelCase")]
 pub struct Summary {
     pub id: String,
-    #[serde(default)]
+    #[serde(default, alias = "topicIds")]
     pub topics: Vec<String>,
     #[serde(default)]
     pub title: String,
@@ -624,13 +626,13 @@ impl Summary {
 pub struct MapOptions {
     #[serde(default)]
     pub background: Option<String>,
-    #[serde(default = "default_true")]
+    #[serde(default = "default_true", alias = "rainbowBranches")]
     pub rainbow: bool,
     #[serde(default = "default_true")]
     pub auto_balance: bool,
     #[serde(default = "default_true")]
     pub free_position: bool,
-    #[serde(default)]
+    #[serde(default, alias = "compactLayout")]
     pub compact: bool,
     #[serde(default)]
     pub numbering: bool,

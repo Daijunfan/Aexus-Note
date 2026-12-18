@@ -541,7 +541,11 @@ function PadWorkspaceSession({ selectedId, onSelect, onOpenNote, onSplitVisibili
       }
     };
     return (
-      <div ref={root} className={`pad-workspace ${narrow ? 'pad-narrow' : ''}`} style={{ '--pad-accent': state.diagram.accentHex || '#C68A12' } as CSSProperties} data-active={active} data-workspace-focus="canvas">
+      <div ref={root} className={`pad-workspace ${narrow ? 'pad-narrow' : ''}`} style={{ '--pad-accent': state.diagram.accentHex || '#C68A12' } as CSSProperties} data-active={active} data-workspace-focus="canvas" onKeyDown={(event) => {
+        if (!active || event.nativeEvent.isComposing || event.keyCode === 229 || event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement || (event.target instanceof HTMLElement && event.target.isContentEditable)) return;
+        const primary = environment.isMac ? event.metaKey : event.ctrlKey;
+        if (primary && event.key.toLowerCase() === 's') { event.preventDefault(); guard(flushWorkspaceChanges); }
+      }}>
         <input ref={importInput} type="file" accept=".drawio,.xml,.aexuscanvas" className="pad-file-input" aria-label={t('导入画布文件', 'Import canvas file')} onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ''; if (file) guard(() => importDiagram(file)); }}/>
         {bannerError && <div className="pad-error-banner" data-fatal={fatalError || undefined} role="alert">
           <span>{bannerError}</span>

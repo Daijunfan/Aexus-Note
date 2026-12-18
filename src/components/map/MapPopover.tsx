@@ -26,7 +26,11 @@ export function MapPopover({ anchor, onClose, children, className = '', label }:
       const width = target.offsetWidth, height = target.offsetHeight, gap = 6, inset = 12;
       const left = Math.max(inset, Math.min(rect.left, window.innerWidth - width - inset));
       const below = rect.bottom + gap;
-      const top = below + height <= window.innerHeight - inset ? below : Math.max(inset, rect.top - height - gap);
+      const above = rect.top - height - gap;
+      const preferAbove = anchor instanceof HTMLElement && Boolean(anchor.closest('.map-canvas-bottom, .mind-bottom-hud'));
+      const top = preferAbove
+        ? (above >= inset ? above : Math.max(inset, Math.min(below, window.innerHeight - height - inset)))
+        : (below + height <= window.innerHeight - inset ? below : Math.max(inset, above));
       setPosition(current => (current.left === left && current.top === top ? current : { left, top }));
     };
     const closeOutside = (event: PointerEvent) => {

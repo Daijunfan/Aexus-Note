@@ -39,11 +39,11 @@ button:disabled { cursor: default; opacity: .45; }
   font: 13px/1.25 var(--ax-font-family, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
 }
 [data-resolved-theme="dark"] .ax-dropdown { --ax-menu-selected: 10%; }
-.ax-bounded-menu { display: flex; flex-direction: column; gap: 2px; width: max-content; outline: none; scroll-padding-block: 5px; user-select: none; -webkit-user-select: none; }
+.ax-bounded-menu { display: flex; flex-direction: column; gap: 1px; width: max-content; outline: none; scroll-padding-block: 5px; user-select: none; -webkit-user-select: none; }
 .ax-bounded-menu > * { flex: none; }
 .ax-dropdown .ax-menu-item {
-  display: flex; align-items: center; width: 100%; min-height: 30px; gap: 8px;
-  padding: 5px 9px; border: 0; border-radius: 7px; text-align: start;
+  display: flex; align-items: center; width: 100%; min-height: 26px; gap: 8px;
+  padding: 3.5px 9px; border: 0; border-radius: 7px; text-align: start;
   font: inherit; font-weight: 500; background: none; color: inherit;
 }
 .ax-dropdown .ax-menu-item:disabled { opacity: .45; }
@@ -67,8 +67,8 @@ button:disabled { cursor: default; opacity: .45; }
 .ax-dropdown:not([aria-activedescendant]) .ax-menu-item:hover:not(:disabled),
 .ax-dropdown:not(.ax-bounded-menu) .ax-menu-item:focus-visible,
 .ax-dropdown .ax-menu-item[data-highlighted]:not(:disabled) { background: var(--ax-menu-hover, var(--workspace-hover)); }
-.ax-dropdown .ax-menu-section { padding: 5px 9px 2px; color: var(--ax-text-secondary); font-size: 10.5px; font-weight: 600; letter-spacing: .5px; text-transform: uppercase; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.ax-dropdown .ax-menu-divider { height: .75px; margin: 4px 6px; background: var(--menu-border, var(--ax-divider)); opacity: .75; }
+.ax-dropdown .ax-menu-section { padding: 4px 9px 1px; color: var(--ax-text-secondary); font-size: 10.5px; font-weight: 600; letter-spacing: .5px; text-transform: uppercase; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.ax-dropdown .ax-menu-divider { height: .75px; margin: 3px 6px; background: var(--menu-border, var(--ax-divider)); opacity: .75; }
 @media (prefers-reduced-motion: no-preference) { .ax-dropdown .ax-menu-item { transition: background-color 120ms ease-out; } }
 @media (forced-colors: active) {
   .ax-dropdown { outline: 1px solid CanvasText; }

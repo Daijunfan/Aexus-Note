@@ -109,7 +109,9 @@
 .aexus-map-theme .map-actions .map-pill:not(.is-accent) { color: var(--map-text); }
 @container map-controls (width < 520px) {
   .map-zoom-pill { position: absolute; left: 14px; bottom: 16px; }
-  .map-actions { margin-bottom: 38px; }
+  .map-actions { margin-bottom: 38px; flex-wrap: nowrap; gap: 4px; padding: 5px 8px; }
+  .aexus-map-theme .map-actions .map-pill { padding-inline: 7px; }
+  .aexus-map-theme .map-actions .map-pill:not(.is-accent) > span { display: none; }
 }
 .map-zoom-pill > button > svg { stroke-width: 2.5; }
 .aexus-map-theme .map-header .map-button { min-height: 26px; padding: 5px 9px; }

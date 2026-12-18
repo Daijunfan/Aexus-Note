@@ -23,6 +23,7 @@ import type { ShellCommand } from './useShellCommands';
 import type { EditorCommandName } from '../editor/types';
 import { assignEditorCommandHandlers } from './commandMaps';
 import { makeRichText } from '../editor/model';
+import { requestNewNoteFocus } from '../editor/NoteEditor';
 import { backupWorkspace, exportAllNotes, importNoteFiles, importNoteFolderSummary, importNotePath } from '../common/files';
 import { isTextInput, message, record, text } from '../common/models';
 import { isEnglishDocument } from '../common/useLanguage';
@@ -229,8 +230,7 @@ export function useAppController() {
     const originSelectedId = origin.selectedId;
     const sameSection = () => useWorkspaceStore.getState().section === originSection;
     if (kind === 'none') { await navigate(originSection, null, false, undefined, () => sameSection() && useWorkspaceStore.getState().selectedId === originSelectedId); return; }
-    const normalized = ({ note: 'notes', page: 'notion', blockPage: 'notion', workspaceDatabase: 'database', workspaceItem: 'item', drawioDiagram: 'drawio', canvas: 'drawio', topologyMap: 'map', topology: 'map' } as Record<string, string>)[kind] ?? kind;
-    if (normalized === 'mindMap' || normalized === 'mindmap' || normalized === 'mindMapNode') throw new Error(isEnglishDocument() ? 'The mind map feature has been removed.' : '思维导图功能已移除。');
+    const normalized = ({ note: 'notes', page: 'notion', blockPage: 'notion', workspaceDatabase: 'database', workspaceItem: 'item', drawioDiagram: 'drawio', canvas: 'drawio', topologyMap: 'map', topology: 'map', mindMap: 'map', mindmap: 'map', mindMapNode: 'map' } as Record<string, string>)[kind] ?? kind;
     let targetId = id || null;
     if (normalized === 'database' && !targetId) {
       const databases = await request<Array<{ id: string; parentPageId?: string | null }>>('workspace.database.list');
@@ -339,6 +339,7 @@ export function useAppController() {
       } else entity = record(await request('topology.create', {}));
       const id = text(entity.id);
       if (!id) throw new Error(isEnglishDocument() ? 'The creation response is missing a valid ID.' : '创建响应缺少有效 ID。');
+      if (kind === 'notes') requestNewNoteFocus(id);
       setViewMode('list'); useWorkspaceStore.getState().navigateTo(kind, id); state.refresh();
     });
   };

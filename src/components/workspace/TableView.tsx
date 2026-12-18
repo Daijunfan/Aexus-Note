@@ -136,6 +136,7 @@ function TableProperty({ schema, value, disabled = false, onChange }: {
 export function TableView(props: DatabaseViewProps & { summaries?: Record<string, unknown>; allItems?: WorkspaceItem[] }) {
   const { database, config, items, allItems, compact, readOnly = false, onOpen, onSave, onCreate, onMove, onConfig, onError, summaries = {} } = props;
   const workspaceRevision = useWorkspaceStore(state => state.revision);
+  const activeSection = useWorkspaceStore(state => state.section);
   const today = useLocalToday();
   const hidden = activeView(config)?.hiddenPropertyKeys ?? [];
   const properties = database.properties.filter(value => value.isVisibleInTable && !hidden.includes('prop:' + value.id));
@@ -146,6 +147,7 @@ export function TableView(props: DatabaseViewProps & { summaries?: Record<string
   const [externalPools, setExternalPools] = useState<Record<string, WorkspaceItem[]>>({});
   useEffect(() => {
     if (!externalTargetsKey) { setExternalPools({}); return; }
+    if (scrollRef.current?.closest('[hidden]')) return;
     let cancelled = false;
     const targets = externalTargetsKey.split(',').filter(Boolean);
     void Promise.allSettled(targets.map(async (targetId) => [targetId.toUpperCase(), await workspaceApi.items(targetId)] as const))
@@ -158,7 +160,7 @@ export function TableView(props: DatabaseViewProps & { summaries?: Record<string
         setExternalPools(Object.fromEntries(entries));
       });
     return () => { cancelled = true; };
-  }, [externalTargetsKey, workspaceRevision]);
+  }, [externalTargetsKey, workspaceRevision, activeSection]);
   const selfPool = allItems ?? items;
   const relationPools = useMemo<Record<string, WorkspaceItem[]>>(() => ({
     ...externalPools,

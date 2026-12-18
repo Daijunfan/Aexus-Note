@@ -9,8 +9,10 @@ import { AddMarkStep, RemoveMarkStep } from "@tiptap/pm/transform";
 import { CalendarClock, CheckCheck, Clipboard, Columns3, Copy, Link2, ListChecks, Mic, Minus, Paperclip, PenTool, Plus, Scissors, Sigma, Square, Table2, Trash2 } from "lucide-react";
 import { withWorkspaceWriteBarrier } from "../../store";
 import { canonicalEditorTextColor } from "../../styles/theme";
-import { InlineFormatColorMenu } from "../common/InlineFormatColorMenu";
+import { InlineFormatColorMenu, SelectionFormatBar } from "../common/InlineFormatColorMenu";
 import type { ContextMenuEntry, InlineFormatAction } from "../common/InlineFormatColorMenu";
+import { extractCopiedBundle } from "./noteClipboard";
+import type { CopiedNoteBundle } from "./noteClipboard";
 import { isMac, modifierLabel } from "../common/models";
 import { activeNoteHighlightHex, recordColorUsage, resolveNoteHighlightPatch } from "../common/smartColorPalette";
 import type { SmartColorPaletteKind } from "../common/smartColorPalette";
@@ -74,6 +76,10 @@ export interface RichTextSegmentProps {
   onSelectTag: (tag: string) => void;
   onFiles: (files: File[]) => void;
   onPasteSegments: (segments: unknown[], editor: Editor) => void;
+  onPasteBundle?: (bundle: CopiedNoteBundle, editor: Editor) => void;
+  onNavigateEdge?: (direction: "up" | "down") => boolean;
+  onSelectAllNote?: () => boolean;
+  suppressSelectionBar?: boolean;
   onCreateNote?: NoteEditorProps["onCreateNote"];
   onCreateTaskCategory?: NoteEditorProps["onCreateTaskCategory"];
   onError: (message: string) => void;
@@ -262,6 +268,88 @@ export function RichTextSegment(props: RichTextSegmentProps) {
     from: number;
     to: number;
   } | null>(null);
+  const [selBar, setSelBar] = useState<{
+    rect: { left: number; right: number; top: number; bottom: number };
+    from: number;
+    to: number;
+    formats: Set<InlineFormatAction>;
+    textColor: string | null;
+    highlightColor: string | null;
+  } | null>(null);
+  const pointerDownRef = useRef(false);
+  const selBarRafRef = useRef<number | null>(null);
+  const ctxMenuOpenRef = useRef(false);
+  ctxMenuOpenRef.current = Boolean(ctxMenu);
+  const colorPickerOpenRef = useRef(false);
+  colorPickerOpenRef.current = Boolean(colorPicker);
+
+  const readSelectionSnapshot = (instance: Editor) => {
+    const { from, to, empty } = instance.state.selection;
+    if (empty || instance.isDestroyed || !instance.isEditable || instance.view.composing) return null;
+    let rect: { left: number; right: number; top: number; bottom: number } | null = null;
+    const domSel = window.getSelection();
+    if (domSel && domSel.rangeCount > 0 && !domSel.isCollapsed) {
+      const range = domSel.getRangeAt(0);
+      if (instance.view.dom.contains(range.commonAncestorContainer)) {
+        const box = range.getBoundingClientRect();
+        if (box.width > 0 || box.height > 0) {
+          rect = { left: box.left, right: box.right, top: box.top, bottom: box.bottom };
+        }
+      }
+    }
+    if (!rect) {
+      try {
+        const start = instance.view.coordsAtPos(from);
+        const end = instance.view.coordsAtPos(to);
+        rect = {
+          left: Math.min(start.left, end.left),
+          right: Math.max(start.right, end.right),
+          top: Math.min(start.top, end.top),
+          bottom: Math.max(start.bottom, end.bottom),
+        };
+      } catch {
+        return null;
+      }
+    }
+    const formats = new Set<InlineFormatAction>();
+    if (instance.isActive("bold")) formats.add("bold");
+    if (instance.isActive("italic")) formats.add("italic");
+    if (instance.isActive("underline")) formats.add("underline");
+    if (instance.isActive("strike")) formats.add("strike");
+    if (instance.isActive("code")) formats.add("inlineCode");
+    const styleAttrs = instance.getAttributes("aexusStyle");
+    return {
+      rect,
+      from,
+      to,
+      formats,
+      textColor: canonicalEditorTextColor(styleAttrs.textColorHex) ?? (typeof styleAttrs.textColorHex === "string" ? styleAttrs.textColorHex : null),
+      highlightColor: activeNoteHighlightHex(styleAttrs.highlight, styleAttrs.highlightHex),
+    };
+  };
+
+  const syncSelBar = (instance: Editor | null) => {
+    if (selBarRafRef.current !== null) {
+      cancelAnimationFrame(selBarRafRef.current);
+      selBarRafRef.current = null;
+    }
+    if (!instance || instance.isDestroyed || latest.current.readOnly || latest.current.suppressSelectionBar
+      || ctxMenuOpenRef.current || colorPickerOpenRef.current || triggerRef.current) {
+      setSelBar(null);
+      return;
+    }
+    if (instance.state.selection.empty || instance.view.composing) {
+      setSelBar(null);
+      return;
+    }
+    if (pointerDownRef.current) return;
+    selBarRafRef.current = requestAnimationFrame(() => {
+      selBarRafRef.current = null;
+      if (pointerDownRef.current || ctxMenuOpenRef.current || colorPickerOpenRef.current || latest.current.suppressSelectionBar) return;
+      const snap = readSelectionSnapshot(instance);
+      setSelBar(snap);
+    });
+  };
   const triggerRef = useRef<SmartTrigger | null>(null);
   const applyingExternalRef = useRef(false);
   const preDocSelection = useRef<{ from: number; to: number }>({ from: 1, to: 1 });
@@ -450,7 +538,7 @@ export function RichTextSegment(props: RichTextSegmentProps) {
       preDocSelection.current = { from: instance.state.selection.from, to: instance.state.selection.to };
     },
     onFocus: () => latest.current.onFocus(latest.current.segmentId),
-    onBlur: () => { flushPendingEmit(); },
+    onBlur: () => { flushPendingEmit(); setSelBar(null); },
     onTransaction: ({ editor: instance, transaction }) => {
       // A format shortcut at a caret changes stored marks without moving it.
       if (!transaction.docChanged && transaction.storedMarksSet && !applyingExternalRef.current && !instance.view.composing) {
@@ -460,6 +548,8 @@ export function RichTextSegment(props: RichTextSegmentProps) {
     onUpdate: ({ editor: instance, transaction }) => {
       scheduleEmit(instance, transaction);
       updateTrigger(instance, true);
+      if (instance.state.selection.empty) setSelBar(null);
+      else syncSelBar(instance);
     },
     onSelectionUpdate: ({ editor: instance, transaction }) => {
       // Moving the caret or selecting text starts a new typing group. Otherwise
@@ -468,11 +558,32 @@ export function RichTextSegment(props: RichTextSegmentProps) {
         endTyping(instance);
       }
       updateTrigger(instance, false);
+      syncSelBar(instance);
     },
     editorProps: {
       attributes: { class: "ax-editor-prosemirror", role: "textbox", "aria-label": editorText("笔记正文", "Note Body"), "aria-multiline": "true", spellcheck: "false" },
       handleKeyDown: (view, event) => {
-        if (view.composing || event.isComposing || event.keyCode === 229 || !triggerRef.current) return false;
+        if (view.composing || event.isComposing || event.keyCode === 229) return false;
+        if (!triggerRef.current) {
+          if (event.key === "ArrowUp" && !event.shiftKey && !event.altKey && !event.metaKey && !event.ctrlKey && view.state.selection.empty) {
+            const { $from } = view.state.selection;
+            if ($from.depth >= 1 && $from.index(0) === 0 && $from.parentOffset === 0) {
+              if (latest.current.onNavigateEdge?.("up")) {
+                event.preventDefault();
+                return true;
+              }
+            }
+          } else if (event.key === "ArrowDown" && !event.shiftKey && !event.altKey && !event.metaKey && !event.ctrlKey && view.state.selection.empty) {
+            const { $from } = view.state.selection;
+            if ($from.pos === view.state.doc.content.size - 1) {
+              if (latest.current.onNavigateEdge?.("down")) {
+                event.preventDefault();
+                return true;
+              }
+            }
+          }
+          return false;
+        }
         const items = itemsRef.current;
         if (event.key === "Escape") { event.preventDefault(); closeTrigger(); return true; }
         if ((event.key === "ArrowDown" || event.key === "ArrowUp") && items.length) {
@@ -480,7 +591,13 @@ export function RichTextSegment(props: RichTextSegmentProps) {
           selectedRef.current = index; setSelected(index); event.preventDefault(); return true;
         }
         if (event.key === "Enter" || event.key === "Tab") {
-          if (items.length) { event.preventDefault(); items[Math.min(selectedRef.current, items.length - 1)].activate(); return true; }
+          const onlyNewTagFallback = event.key === "Enter" && triggerRef.current.kind === "tag"
+            && items.length === 1 && Boolean(items[0].badge);
+          if (items.length && !onlyNewTagFallback) {
+            event.preventDefault();
+            items[Math.min(selectedRef.current, items.length - 1)].activate();
+            return true;
+          }
           closeTrigger();
         }
         return false;
@@ -488,12 +605,14 @@ export function RichTextSegment(props: RichTextSegmentProps) {
       handleDOMEvents: {
         compositionend: () => {
           if (compositionTimer.current !== null) { window.clearTimeout(compositionTimer.current); compositionTimer.current = null; }
+          let retries = 0;
           const finish = () => {
             compositionTimer.current = null;
             const instance = editorRef.current;
             if (!instance || instance.isDestroyed) return;
-            // ProseMirror keeps view.composing true briefly across its Safari/WKWebView grace period.
-            if (instance.view.composing) {
+            // ProseMirror keeps view.composing true briefly across its Safari/WKWebView grace period; cap retries so a stuck state never leaks a timer.
+            if (instance.view.composing && retries < 20) {
+              retries += 1;
               compositionTimer.current = window.setTimeout(finish, 25);
               return;
             }
@@ -529,6 +648,12 @@ export function RichTextSegment(props: RichTextSegmentProps) {
         if (!view.editable || view.composing) return false;
         const instance = editorRef.current, clipboard = event.clipboardData;
         if (!instance || !clipboard) return false;
+        const noteBundle = extractCopiedBundle(clipboard);
+        if (noteBundle && latest.current.onPasteBundle) {
+          latest.current.onPasteBundle(noteBundle, instance);
+          event.preventDefault();
+          return true;
+        }
         const internal = clipboard.getData(CLIPBOARD_TYPE);
         if (internal) {
           try {
@@ -620,6 +745,39 @@ export function RichTextSegment(props: RichTextSegmentProps) {
       if (editorRef.current === editor) editorRef.current = null;
     };
   }, [editor, props.segmentId, props.onReady]);
+  useEffect(() => {
+    if (props.suppressSelectionBar || props.readOnly) setSelBar(null);
+  }, [props.suppressSelectionBar, props.readOnly]);
+  useEffect(() => {
+    const onPointerDown = (event: PointerEvent) => {
+      if (event.button !== 0) return;
+      if (event.target instanceof Node && (event.target as Element).closest?.(".ax-selection-bar-shell")) return;
+      pointerDownRef.current = true;
+    };
+    const onPointerUp = () => {
+      if (!pointerDownRef.current) return;
+      pointerDownRef.current = false;
+      const instance = editorRef.current;
+      if (instance && !instance.isDestroyed && instance.isFocused && !instance.state.selection.empty) {
+        syncSelBar(instance);
+      }
+    };
+    const onScroll = () => {
+      const instance = editorRef.current;
+      if (instance && !instance.isDestroyed && !instance.state.selection.empty && !pointerDownRef.current) {
+        syncSelBar(instance);
+      }
+    };
+    window.addEventListener("pointerdown", onPointerDown, true);
+    window.addEventListener("pointerup", onPointerUp, true);
+    window.addEventListener("scroll", onScroll, true);
+    return () => {
+      if (selBarRafRef.current !== null) cancelAnimationFrame(selBarRafRef.current);
+      window.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("pointerup", onPointerUp, true);
+      window.removeEventListener("scroll", onScroll, true);
+    };
+  }, []);
   useEffect(() => {
     if (editor && !editor.isDestroyed && editor.isEditable !== !props.readOnly) editor.setEditable(!props.readOnly, false);
   }, [editor, props.readOnly]);
@@ -796,6 +954,7 @@ export function RichTextSegment(props: RichTextSegmentProps) {
     const styleAttrs = editor.getAttributes("aexusStyle");
     const { from, to } = editor.state.selection;
     setColorPicker(null);
+    setSelBar(null);
     setCtxMenu({
       x: event.clientX,
       y: event.clientY,
@@ -891,7 +1050,7 @@ export function RichTextSegment(props: RichTextSegmentProps) {
     { id: "paste", label: t("粘贴", "Paste"), icon: <Clipboard size={13} />, shortcut: `${mod}V`, onSelect: pasteClipboard },
     { id: "paste-plain", label: t("粘贴并匹配样式", "Paste and Match Style"), shortcut: isMac() ? `${shiftOpt}${mod}V` : `${shiftOpt}V`, onSelect: pastePlain },
     { type: "separator" },
-    { id: "select-all", label: t("全选", "Select All"), shortcut: `${mod}A`, onSelect: () => { editor.chain().focus().selectAll().run(); } },
+    { id: "select-all", label: t("全选", "Select All"), shortcut: `${mod}A`, onSelect: () => { if (!latest.current.onSelectAllNote?.()) editor.chain().focus().selectAll().run(); } },
   ] : [];
   itemsRef.current = items;
   return <div className="ax-editor-rich-segment" data-segment-id={props.segmentId}
@@ -907,6 +1066,68 @@ export function RichTextSegment(props: RichTextSegmentProps) {
     {trigger && editor && !editor.isDestroyed && !props.readOnly && <SmartMenu anchor={anchor}
       contextElement={editor.view.dom} getCaret={() => caretBounds(editor, trigger.to)} kind={trigger.kind} query={trigger.query} items={items} selected={selected}
       onSelect={index => { selectedRef.current = index; setSelected(index); }} onClose={closeTrigger} />}
+    {selBar && !ctxMenu && !colorPicker && !trigger && editor && !editor.isDestroyed && !props.readOnly && !props.suppressSelectionBar && <SelectionFormatBar
+      rect={selBar.rect}
+      boundsElement={editor.view.dom.closest<HTMLElement>(".ax-note-editor") ?? editor.view.dom}
+      activeFormats={selBar.formats}
+      activeTextColor={selBar.textColor}
+      activeHighlightColor={selBar.highlightColor}
+      onFormat={action => {
+        latest.current.onCommand(action, undefined, editor);
+        requestAnimationFrame(() => syncSelBar(editor));
+      }}
+      onTextColor={hex => {
+        latest.current.onCommand("textColor", hex, editor);
+        requestAnimationFrame(() => syncSelBar(editor));
+      }}
+      onHighlightColor={hex => {
+        latest.current.onCommand("highlight", hex, editor);
+        requestAnimationFrame(() => syncSelBar(editor));
+      }}
+      onOpenCustomColor={(kind, origin) => {
+        setSelBar(null);
+        setColorPicker({ kind, origin, initialHex: kind === "textColor" ? selBar.textColor : selBar.highlightColor, from: selBar.from, to: selBar.to });
+      }}
+      onToggleChecklist={() => {
+        latest.current.onCommand("checklist", undefined, editor);
+        requestAnimationFrame(() => syncSelBar(editor));
+      }}
+      onLink={() => {
+        setSelBar(null);
+        latest.current.onCommand("link", undefined, editor);
+      }}
+      onCopy={() => {
+        copySelection(false);
+        setSelBar(null);
+      }}
+      onCut={() => {
+        copySelection(true);
+        setSelBar(null);
+      }}
+      onOpenMore={point => {
+        setSelBar(null);
+        const formats = new Set<InlineFormatAction>();
+        if (editor.isActive("bold")) formats.add("bold");
+        if (editor.isActive("italic")) formats.add("italic");
+        if (editor.isActive("underline")) formats.add("underline");
+        if (editor.isActive("strike")) formats.add("strike");
+        if (editor.isActive("code")) formats.add("inlineCode");
+        const styleAttrs = editor.getAttributes("aexusStyle");
+        const { from, to } = editor.state.selection;
+        setCtxMenu({
+          x: point.x,
+          y: point.y,
+          from,
+          to,
+          checklistTarget: null,
+          formats,
+          textColor: canonicalEditorTextColor(styleAttrs.textColorHex) ?? (typeof styleAttrs.textColorHex === "string" ? styleAttrs.textColorHex : null),
+          highlightColor: activeNoteHighlightHex(styleAttrs.highlight, styleAttrs.highlightHex),
+          hasSelection: !editor.state.selection.empty,
+        });
+      }}
+      onClose={() => setSelBar(null)}
+    />}
     {ctxMenu && editor && !editor.isDestroyed && !props.readOnly && <InlineFormatColorMenu
       point={{ x: ctxMenu.x, y: ctxMenu.y }}
       activeFormats={ctxMenu.formats}

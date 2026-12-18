@@ -85,10 +85,12 @@ pub(super) fn synchronize_edges(conn:&Connection,id:&str,previous:&Value,next:&V
     }
     let removed:HashSet<_>=previous.difference(&next).cloned().collect();
     if removed.is_empty(){return Ok(());}
-    let mut statement=conn.prepare("SELECT xml_content FROM drawio_diagrams WHERE id<>?1 AND sync_edges_to_links=1")?;
+    let mut statement=conn.prepare("SELECT xml_content FROM drawio_diagrams WHERE id<>?1 AND sync_edges_to_links=1 AND coalesce(pad_kind,'drawio')<>'code' AND edge_count>0")?;
     let other_xml=statement.query_map([id],|r|r.get::<_,String>(0))?.collect::<std::result::Result<Vec<_>,_>>()?;
     let mut elsewhere=HashSet::new();
-    for xml in other_xml{elsewhere.extend(pairs(&inspect(&xml)?["directedEdges"])?);}
+    for xml in other_xml{
+        if let Ok(inspected)=inspect(&xml){elsewhere.extend(pairs(&inspected["directedEdges"])?);}
+    }
     for(source,target)in removed.difference(&elsewhere){
         super::note_projection::update_link(conn,source,target,false)?;
     }

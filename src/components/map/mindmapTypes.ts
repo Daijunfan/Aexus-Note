@@ -57,7 +57,8 @@ export interface MindTopic {
 export interface MindBoundary {
   id: string;
   title: string;
-  topicIds: string[];
+  topics: string[];
+  topicIds?: string[];
   shape?: string;
   lineStyle?: string;
   fillColor?: string | null;
@@ -68,15 +69,18 @@ export interface MindBoundary {
 export interface MindSummary {
   id: string;
   title: string;
-  topicIds: string[];
+  topics: string[];
+  topicIds?: string[];
   braceShape?: string;
   lineColor?: string | null;
 }
 
 export interface MindRelationship {
   id: string;
-  sourceId: string;
-  targetId: string;
+  source: string;
+  target: string;
+  sourceId?: string;
+  targetId?: string;
   title: string;
   lineStyle?: string;
   lineColor?: string | null;
@@ -88,10 +92,12 @@ export interface MindRelationship {
 }
 
 export interface MindMapOptions {
+  rainbow?: boolean;
   rainbowBranches?: boolean;
   branchLineWidth?: number;
   branchLineStyle?: string;
   autoBalance?: boolean;
+  compact?: boolean;
   compactLayout?: boolean;
   background?: string | null;
   taperedBranches?: boolean;
@@ -303,11 +309,11 @@ export function createDefaultMindSheet(title: string, isChinese: boolean): MindS
     skeleton: 'mindmap',
     theme: 'warm',
     options: {
-      rainbowBranches: true,
+      rainbow: true,
       branchLineWidth: 2,
       branchLineStyle: 'bezier',
       autoBalance: true,
-      compactLayout: false,
+      compact: false,
       taperedBranches: true,
     },
     root: createTopic(rootTitle, [
@@ -422,9 +428,15 @@ export function removeTopicFromSheet(sheet: MindSheet, targetId: string): { shee
     sheet: {
       ...sheet,
       root: nextRoot,
-      relationships: (sheet.relationships ?? []).filter(r => !removedIds.has(r.sourceId) && !removedIds.has(r.targetId)),
-      boundaries: (sheet.boundaries ?? []).map(b => ({ ...b, topicIds: b.topicIds.filter(id => !removedIds.has(id)) })).filter(b => b.topicIds.length > 0),
-      summaries: (sheet.summaries ?? []).map(s => ({ ...s, topicIds: s.topicIds.filter(id => !removedIds.has(id)) })).filter(s => s.topicIds.length > 0),
+      relationships: (sheet.relationships ?? [])
+        .map(({ sourceId, targetId, ...r }) => ({ ...r, source: r.source ?? sourceId ?? '', target: r.target ?? targetId ?? '' }))
+        .filter(r => r.source && r.target && !removedIds.has(r.source) && !removedIds.has(r.target)),
+      boundaries: (sheet.boundaries ?? [])
+        .map(({ topicIds, ...b }) => ({ ...b, topics: (b.topics ?? topicIds ?? []).filter(id => !removedIds.has(id)) }))
+        .filter(b => b.topics.length > 0),
+      summaries: (sheet.summaries ?? [])
+        .map(({ topicIds, ...s }) => ({ ...s, topics: (s.topics ?? topicIds ?? []).filter(id => !removedIds.has(id)) }))
+        .filter(s => s.topics.length > 0),
     },
     fallbackId,
   };

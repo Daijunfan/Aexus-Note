@@ -95,6 +95,43 @@
 .ax-tree-row.drop-before::after, .ax-tree-row.drop-after::before { content: ""; position: absolute; left: calc(var(--ax-tree-depth, 0) * var(--tree-indent-step, 14px) + 16px); width: 6px; height: 6px; border-radius: 50%; border: 1.6px solid var(--sb-accent); background: var(--sb-bg); pointer-events: none; z-index: 2; }
 .ax-tree-row.drop-before::before { top: -1px; } .ax-tree-row.drop-before::after { top: -3px; }
 .ax-tree-row.drop-after::after { bottom: -1px; } .ax-tree-row.drop-after::before { bottom: -3px; }
+.ax-tree-row.is-dragging { opacity: .38; }
+body.ax-is-tree-dragging, body.ax-is-tree-dragging * { cursor: grabbing !important; user-select: none !important; -webkit-user-select: none !important; }
+.ax-tree-root-dropzone {
+  display: flex; align-items: center; justify-content: center; gap: 6px;
+  min-height: 28px; margin: 0 0 6px; padding: 4px 10px; border-radius: 7px;
+  font-size: 11.5px; font-weight: 600; color: var(--sb-secondary);
+  border: 1.25px dashed color-mix(in srgb, var(--sb-accent) 45%, var(--sb-divider));
+  background: color-mix(in srgb, var(--sb-accent) 6%, transparent);
+  transition: background-color 110ms ease-out, border-color 110ms ease-out, color 110ms ease-out;
+}
+.ax-tree-root-dropzone.is-active {
+  color: var(--sb-accent-ink);
+  border-color: var(--sb-accent);
+  background: color-mix(in srgb, var(--sb-accent) 18%, transparent);
+}
+.ax-sidebar-tree-bottom.is-root-drop-active {
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--sb-accent) 10%, transparent);
+  box-shadow: inset 0 0 0 1.25px color-mix(in srgb, var(--sb-accent) 65%, transparent);
+}
+.ax-tree-drag-ghost {
+  position: fixed; top: 0; left: 0; z-index: calc(var(--z-popover, 1500) + 120);
+  pointer-events: none; display: inline-flex; align-items: center; gap: 7px;
+  max-width: 260px; padding: 5px 10px; border-radius: 8px;
+  font-family: var(--font-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
+  font-size: 12.5px; font-weight: 600; color: var(--text, #252525);
+  background: var(--workspace-card, var(--editor-bg, #fff));
+  border: 1px solid color-mix(in srgb, var(--accent, #e5a900) 55%, var(--divider, rgb(0 0 0 / 12%)));
+  box-shadow: 0 10px 26px rgb(0 0 0 / 18%), 0 2px 6px rgb(0 0 0 / 8%);
+}
+.ax-tree-drag-ghost-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 148px; }
+.ax-tree-drag-ghost-hint {
+  flex-shrink: 0; padding: 1.5px 6px; border-radius: 999px;
+  font-size: 10.5px; font-weight: 600;
+  color: var(--accent-ink, #855b00);
+  background: color-mix(in srgb, var(--accent, #e5a900) 16%, transparent);
+}
 .ax-sidebar-tree-bottom { flex: 1 0 110px; min-height: 110px; width: 100%; }
 .ax-sidebar-empty { display: flex; flex-direction: column; align-items: flex-start; gap: 5px; padding: 16px 7px; font-size: 12px; color: var(--sb-secondary); }
 .ax-sidebar-empty strong { color: var(--sb-text); font-size: 13px; font-weight: 600; }
@@ -117,6 +154,8 @@
   display: flex; position: relative; flex-direction: column; gap: var(--ax-rail-gap); padding-top: 12px;
 }
 .ax-rail-entry { width: 100%; height: var(--rail-row-height, 52px); display: flex; align-items: center; justify-content: center; position: relative; }
+.ax-rail-entry:focus-visible { outline: none; }
+.ax-rail-entry:focus-visible .ax-rail-entry-pill { outline: 2px solid var(--sb-accent); outline-offset: -1px; }
 .ax-rail-entry-pill { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: calc(3px * var(--rail-scale, 1)); width: var(--rail-item-width, 50px); height: var(--rail-item-height, 48px); border-radius: 10px; color: var(--sb-secondary); border: .85px solid transparent; }
 .ax-rail-entry-pill, .ax-rail-utility > span { transition: background-color var(--duration-hover) ease-out, border-color var(--duration-hover) ease-out, color var(--duration-hover) ease-out, transform var(--duration-press) var(--ease-press); }
 .ax-rail-entry:active .ax-rail-entry-pill, .ax-rail-utility:active > span { transform: scale(.96); }
@@ -137,6 +176,8 @@
 .ax-rail-entry.is-collapsed-selection .ax-rail-entry-pill { color: var(--sb-text); }
 .ax-rail-utilities { margin-top: auto; display: flex; flex-direction: column; gap: calc(8px * var(--rail-scale, 1)); padding-top: 14px; padding-bottom: 12px; }
 .ax-rail-utility { position: relative; display: flex; align-items: center; justify-content: center; width: 100%; height: calc(42px * var(--rail-scale, 1)); }
+.ax-rail-utility:focus-visible { outline: none; }
+.ax-rail-utility:focus-visible > span { outline: 2px solid var(--sb-accent); outline-offset: -1px; }
 .ax-workspace:has(.ax-tags-sidebar[data-tag-filter]) .ax-rail-utility[aria-haspopup]::after,
 .ax-rail-utility.has-update-badge::after {
   content: ""; position: absolute; top: 4px; right: 9px; width: 7.5px; height: 7.5px;

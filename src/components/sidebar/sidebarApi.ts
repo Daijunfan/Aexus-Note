@@ -153,6 +153,25 @@ export async function reorderItem(data: LibraryData, source: TreeRow, sibling: T
   // Resolve the sibling list inside the write transaction, after pending edits have flushed.
   await request('tree.reorder', { source: placement(origin), sibling: placement(target), position });
 }
+export async function reorderFolder(data: LibraryData, source: TreeRow, sibling: TreeRow, position: 'before' | 'after'): Promise<void> {
+  const origin = data.folders.find(folder => folder.id === source.id);
+  const target = data.folders.find(folder => folder.id === sibling.id);
+  if (!origin || !target) throw new Error(errMsg('只能将文件夹排序到另一文件夹旁边。', 'Only folders can be reordered beside another folder.'));
+  const nextParentId = target.parentId ?? null;
+  const siblings = data.folders
+    .filter(folder => folder.id !== data.defaultFolderId && (folder.parentId ?? null) === nextParentId && folder.id !== origin.id)
+    .sort((a, b) => a.sortOrder - b.sortOrder);
+  const targetIdx = siblings.findIndex(folder => folder.id === target.id);
+  const insertAt = targetIdx < 0 ? siblings.length : (position === 'before' ? targetIdx : targetIdx + 1);
+  siblings.splice(insertAt, 0, { ...origin, parentId: nextParentId });
+  for (let i = 0; i < siblings.length; i += 1) {
+    const folder = siblings[i];
+    const parentChanged = folder.id === origin.id && (origin.parentId ?? null) !== nextParentId;
+    if (parentChanged || folder.sortOrder !== i) {
+      await request('folder.update', { id: folder.id, parentId: nextParentId, sortOrder: i });
+    }
+  }
+}
 export async function renameTag(oldTag: string, newTag: string): Promise<void> { await request('tag.rename', { oldName: oldTag, newName: newTag }); }
 export async function deleteTag(tag: string): Promise<void> { await request('tag.delete', { name: tag }); }
 export async function createSmartFolder(name: string, tag: string): Promise<void> {

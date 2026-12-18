@@ -188,10 +188,19 @@ fn referenced(conn:&Connection,topology:bool,id:&str)->Result<bool>{
         }
         return Ok(false);
     }
-    let mut statement=conn.prepare("SELECT xml_content FROM drawio_diagrams")?;
-    let rows=statement.query_map([],|row|row.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut statement=conn.prepare(
+        "SELECT xml_content FROM drawio_diagrams
+         WHERE coalesce(pad_kind,'drawio')<>'code'
+           AND (
+             instr(upper(xml_content),upper(?1))>0
+             OR id IN (SELECT diagram_id FROM drawio_node_bindings WHERE upper(note_id)=upper(?1))
+             OR (length(xml_content) - length(replace(xml_content, '<diagram', ''))) / 8
+              > (length(xml_content) - length(replace(xml_content, '<mxGraphModel', ''))) / 13
+           )",
+    )?;
+    let rows=statement.query_map([id],|row|row.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
     for raw in rows{
-        let inspected=super::canvas_bindings::inspect(&raw)?;
+        let Ok(inspected)=super::canvas_bindings::inspect(&raw) else { continue; };
         if inspected["bindings"].as_array().into_iter().flatten().any(|binding|binding["noteId"].as_str().is_some_and(|value|value.eq_ignore_ascii_case(id))){
             return Ok(true);
         }

@@ -118,9 +118,9 @@ export function TableBlock({ data, readOnly, onChange }: { data: JsonRecord; rea
               }} />
             {!readOnly && rowIndex === 0 && columns > 1 && <button type="button" className="ax-editor-cell-remove"
               aria-label={t("删除第" + (column + 1) + "列", "Delete Column " + (column + 1))} title={t("删除列", "Delete Column")} onClick={() => removeColumn(column)}><Trash2 size={10} /></button>}
+            {!readOnly && column === columns - 1 && rows.length > 1 && <button type="button" className="ax-editor-row-remove"
+              aria-label={t("删除第" + (rowIndex + 1) + "行", "Delete Row " + (rowIndex + 1))} title={t("删除行", "Delete Row")} onClick={() => removeRow(rowIndex)}><Trash2 size={11} /></button>}
           </td>)}
-          {!readOnly && <td className="ax-editor-row-tools"><button type="button" aria-label={t("删除第" + (rowIndex + 1) + "行", "Delete Row " + (rowIndex + 1))}
-            disabled={rows.length <= 1} onClick={() => removeRow(rowIndex)}><Trash2 size={12} /></button></td>}
         </tr>)}</tbody>
       </table>
       {!rows.length && <button type="button" className="ax-editor-add-row" disabled={readOnly} onClick={() => addRow()}>{t("添加第一行", "Add First Row")}</button>}

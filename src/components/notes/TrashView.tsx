@@ -130,7 +130,11 @@ function TrashSession({ revision, kind = null, onChanged, onOpen, onBeforeMutati
 
   const title = kind === 'notes' ? t('已删除的笔记', 'Deleted Notes') : kind === 'notion'
     ? t('已删除的块页面', 'Deleted Block Pages') : t('最近删除', 'Recently Deleted');
-  const displayTitle = (row: TreeItem) => formatForDisplay(row.title) || t('未命名', 'Untitled');
+  const displayTitle = (row: TreeItem) => {
+    const raw = formatForDisplay(row.title);
+    if (row.kind === 'notes' && (!raw || raw === 'New Note')) return t('无标题笔记', 'New Note');
+    return raw || t('未命名', 'Untitled');
+  };
   const originalLocation = (row: DeletedEntry) => {
     const parent = row.originalParent ?? row.parent;
     if (parent) {
@@ -155,11 +159,13 @@ function TrashSession({ revision, kind = null, onChanged, onOpen, onBeforeMutati
     {restored && <div className="ax-restored-notice" role="status">
       <CircleCheck size={14} aria-hidden="true" />
       <span>{t(`已恢复“${displayTitle(restored)}”`, `Restored "${displayTitle(restored)}"`)}</span>
-      <button type="button" onClick={() => onOpen(restored.id, restored.kind)}>{t('打开页面', 'Open Page')}</button>
+      <button type="button" onClick={() => onOpen(restored.id, restored.kind)}>
+        {restored.kind === 'notes' ? t('打开笔记', 'Open Note') : t('打开页面', 'Open Page')}
+      </button>
     </div>}
     {error && <ErrorState error={error} />}
     {loadError ? <ErrorState error={loadError} onRetry={reload} /> : loading && !data ? <LoadingState /> : rows.length === 0
-      ? <EmptyState title={t('没有已删除的页面', 'No Recently Deleted Pages')} icon={<Trash2 size={38} strokeWidth={1.2} />} />
+      ? <EmptyState title={kind === 'notes' ? t('没有已删除的笔记', 'No Recently Deleted Notes') : kind === 'notion' ? t('没有已删除的页面', 'No Recently Deleted Pages') : t('最近删除为空', 'No Recently Deleted Items')} icon={<Trash2 size={38} strokeWidth={1.2} />} />
       : <div className="ax-trash-scroll">
         {(['notes', 'notion'] as const).map((group) => {
           const entries = inScope(rows, group);

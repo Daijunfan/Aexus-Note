@@ -266,6 +266,9 @@ function SidebarMenuPanel({
     });
   };
 
+  const onCloseAllRef = useRef(onCloseAll);
+  onCloseAllRef.current = onCloseAll;
+
   useLayoutEffect(() => {
     const menu = menuRef.current;
     if (!menu) return;
@@ -284,11 +287,15 @@ function SidebarMenuPanel({
             : Math.max(160, availableAbove);
       menu.style.maxHeight = maxH + 'px';
       const bounds = menu.getBoundingClientRect();
-      const renderedH = Math.min(bounds.height, maxH);
-      const shouldFlipLeft = anchor.right !== undefined && anchor.left + bounds.width > vw - 8;
-      let preferredLeft = shouldFlipLeft ? anchor.right! - bounds.width : anchor.left;
+      const width = Math.max(menu.offsetWidth, bounds.width);
+      const height = Math.max(menu.offsetHeight, bounds.height);
+      const renderedH = Math.min(height, maxH);
+      const shouldFlipLeft = anchor.right !== undefined
+        && anchor.left + width > vw - 8
+        && anchor.right - width >= 8;
+      let preferredLeft = shouldFlipLeft ? anchor.right! - width : anchor.left;
       if (depth > 0 && shouldFlipLeft && preferredLeft < 8) {
-        preferredLeft = Math.max(8, vw - bounds.width - 8);
+        preferredLeft = Math.max(8, vw - width - 8);
       }
       let preferredTop: number;
       if (depth > 0) {
@@ -301,7 +308,7 @@ function SidebarMenuPanel({
         preferredTop = anchor.top - renderedH - 4;
       }
       const bottomMargin = depth > 0 ? 12 : 8;
-      menu.style.left = Math.max(8, Math.min(preferredLeft, vw - bounds.width - 8)) + 'px';
+      menu.style.left = Math.max(8, Math.min(preferredLeft, vw - width - 8)) + 'px';
       menu.style.top = Math.max(8, Math.min(preferredTop, vh - renderedH - bottomMargin)) + 'px';
       syncScrollCue();
     };
@@ -328,17 +335,27 @@ function SidebarMenuPanel({
           if (panel.contains(event.target)) return;
         }
         if (anchor.trigger?.contains(event.target)) return;
-        onCloseAll();
+        onCloseAllRef.current();
       };
-      const resize = () => onCloseAll();
+      const onExternalScroll = (event: Event) => {
+        if (event.target instanceof Node) {
+          for (const panel of panelsRef.current) {
+            if (panel === event.target || panel.contains(event.target)) return;
+          }
+        }
+        onCloseAllRef.current();
+      };
+      const resize = () => onCloseAllRef.current();
       document.addEventListener('pointerdown', outside, true);
       document.addEventListener('focusin', outside, true);
+      document.addEventListener('scroll', onExternalScroll, true);
       window.addEventListener('resize', resize);
       window.addEventListener('blur', resize);
       return () => {
         const activeInPanels = Array.from(panelsRef.current).some(panel => panel.contains(document.activeElement));
         document.removeEventListener('pointerdown', outside, true);
         document.removeEventListener('focusin', outside, true);
+        document.removeEventListener('scroll', onExternalScroll, true);
         window.removeEventListener('resize', resize);
         window.removeEventListener('blur', resize);
         if (before?.isConnected && (document.activeElement === document.body || menu.contains(document.activeElement) || activeInPanels)) {
@@ -350,7 +367,7 @@ function SidebarMenuPanel({
       const firstBtn = menu.querySelector<HTMLButtonElement>(':scope > button:not(:disabled)');
       firstBtn?.focus({ preventScroll: true });
     }
-  }, [anchor, depth, onCloseAll, panelsRef]);
+  }, [anchor, depth, panelsRef]);
 
   const openSubmenuFor = (index: number, button: HTMLButtonElement, submenuWidth: number, focusFirst = false) => {
     const rect = button.getBoundingClientRect();

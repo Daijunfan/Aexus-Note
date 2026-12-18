@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import type { PointerEvent as ReactPointerEvent } from "react";
 import { isTauri } from "@tauri-apps/api/core";
-import { Check, Copy, Database, ExternalLink, File, Link2, Maximize2, Minimize2, Sigma, SlidersHorizontal, Trash2, Workflow } from "lucide-react";
+import { Check, Copy, Database, ExternalLink, File, Link2, Maximize2, Minimize2, RotateCcw, Sigma, SlidersHorizontal, Trash2, Workflow, ZoomIn, ZoomOut } from "lucide-react";
 import { revealAttachment } from "../../api/attachment-output";
 import { AudioBlock } from "./AudioBlock";
 import { MathPreview } from "./MathView";
@@ -62,12 +63,104 @@ function MediaBlock(props: BlockSegmentProps) {
   const { kind, data } = readSegment(props.segment);
   const id = text(data.attachmentId);
   const { source, loading, failure } = useAttachment(id, props.resolveAttachment, props.onError);
+  const containerRef = useRef<HTMLDivElement>(null);
+  const imgRef = useRef<HTMLImageElement>(null);
+  const [dragWidth, setDragWidth] = useState<number | null>(null);
+  const resizeRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    startWidth: number;
+    startHeight: number;
+    maxWidth: number;
+  } | null>(null);
+
   if (kind === "audio") return <AudioBlock noteId={props.noteId} data={data} source={source} sourceLoading={loading} sourceError={failure} readOnly={props.readOnly}
     onChange={props.onChange} onCreateAttachment={props.onCreateAttachment} onError={props.onError}
     autoRequest={props.autoTranscription} onAutoTranscribe={props.onAutoTranscribe} onAutoConsumed={props.onAutoConsumed} />;
   const small = data.displaySize === "small";
+  const savedWidth = typeof data.displayWidth === "number" && Number.isFinite(data.displayWidth) && data.displayWidth >= 96
+    ? Math.round(data.displayWidth)
+    : null;
+  const activeWidth = dragWidth ?? savedWidth;
   const isImage = source?.mimeType?.startsWith("image/") || /\.(png|jpe?g|gif|webp|svg|avif|heic)$/i.test(source?.name ?? "");
   const isVideo = source?.mimeType?.startsWith("video/");
+
+  const getBounds = () => {
+    const containerWidth = Math.max(240, Math.floor((containerRef.current?.clientWidth ?? 720) - 4));
+    const renderedWidth = Math.round(imgRef.current?.getBoundingClientRect().width ?? savedWidth ?? Math.min(containerWidth, 420));
+    const renderedHeight = Math.max(40, Math.round(imgRef.current?.getBoundingClientRect().height ?? 240));
+    return { minWidth: 96, maxWidth: containerWidth, renderedWidth, renderedHeight };
+  };
+
+  const commitWidth = (nextWidth: number | null) => {
+    if (nextWidth === null) {
+      props.onChange({ displayWidth: null, displaySize: "large" });
+      return;
+    }
+    const { minWidth, maxWidth } = getBounds();
+    const clamped = Math.max(minWidth, Math.min(maxWidth, Math.round(nextWidth)));
+    props.onChange({ displayWidth: clamped, displaySize: clamped <= 260 ? "small" : "large" });
+  };
+
+  const stepZoom = (direction: 1 | -1) => {
+    const { minWidth, maxWidth, renderedWidth } = getBounds();
+    const base = activeWidth ?? renderedWidth;
+    const step = Math.max(48, Math.round(base * 0.18));
+    const next = Math.max(minWidth, Math.min(maxWidth, base + direction * step));
+    commitWidth(next);
+  };
+
+  const onResizePointerDown = (event: ReactPointerEvent<HTMLButtonElement>) => {
+    if (props.readOnly || event.button !== 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const { renderedWidth, renderedHeight, maxWidth } = getBounds();
+    resizeRef.current = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      startWidth: activeWidth ?? renderedWidth,
+      startHeight: renderedHeight,
+      maxWidth,
+    };
+    setDragWidth(activeWidth ?? renderedWidth);
+    event.currentTarget.setPointerCapture(event.pointerId);
+  };
+
+  const onResizePointerMove = (event: ReactPointerEvent<HTMLButtonElement>) => {
+    const state = resizeRef.current;
+    if (!state || event.pointerId !== state.pointerId) return;
+    event.preventDefault();
+    const dx = event.clientX - state.startX;
+    const dy = event.clientY - state.startY;
+    const aspect = state.startWidth / Math.max(1, state.startHeight);
+    const delta = Math.abs(dx) >= Math.abs(dy) ? dx : dy * aspect;
+    const next = Math.max(96, Math.min(state.maxWidth, Math.round(state.startWidth + delta)));
+    setDragWidth(next);
+  };
+
+  const onResizePointerUp = (event: ReactPointerEvent<HTMLButtonElement>) => {
+    const state = resizeRef.current;
+    if (!state || event.pointerId !== state.pointerId) return;
+    resizeRef.current = null;
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+    const dx = event.clientX - state.startX;
+    const dy = event.clientY - state.startY;
+    const aspect = state.startWidth / Math.max(1, state.startHeight);
+    const delta = Math.abs(dx) >= Math.abs(dy) ? dx : dy * aspect;
+    const finalWidth = Math.max(96, Math.min(state.maxWidth, Math.round(state.startWidth + delta)));
+    setDragWidth(null);
+    commitWidth(finalWidth);
+  };
+
+  const onResizePointerCancel = () => {
+    resizeRef.current = null;
+    setDragWidth(null);
+  };
+
   const openAttachment = async () => {
     if (!source) return;
     if (id && isTauri()) {
@@ -92,12 +185,77 @@ function MediaBlock(props: BlockSegmentProps) {
     }
     window.open(source.url, "_blank", "noopener,noreferrer");
   };
-  return <div className={"ax-editor-attachment" + (small ? " is-small" : "")}>
-    {source && isImage && <button type="button" className="ax-editor-attachment-preview-trigger" tabIndex={-1} onClick={() => void openAttachment()}><img src={source.url} alt={source.name || t("图片附件", "Image Attachment")} loading="lazy" /></button>}
+
+  return <div ref={containerRef} className={"ax-editor-attachment" + (isImage ? " is-image" : "") + (small && !activeWidth ? " is-small" : "") + (dragWidth !== null ? " is-resizing" : "")}>
+    {source && isImage && (
+      <div className="ax-editor-image-stage">
+        <div
+          className="ax-editor-image-frame"
+          style={activeWidth ? { width: `${activeWidth}px` } : undefined}
+          onClick={event => {
+            const block = event.currentTarget.closest<HTMLElement>(".ax-editor-block-segment");
+            block?.focus({ preventScroll: true });
+          }}
+          onDoubleClick={() => void openAttachment()}
+        >
+          <img
+            ref={imgRef}
+            src={source.url}
+            alt={source.name || t("图片附件", "Image Attachment")}
+            loading="lazy"
+            draggable={false}
+          />
+          {dragWidth !== null && (
+            <span className="ax-image-size-badge" aria-live="polite">{dragWidth}px</span>
+          )}
+          {!props.readOnly && (
+            <div className="ax-image-corner-controls" onClick={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}>
+              <button
+                type="button"
+                className="ax-image-corner-btn"
+                title={t("缩小图片", "Zoom Out Image")}
+                aria-label={t("缩小图片", "Zoom Out Image")}
+                onMouseDown={event => event.preventDefault()}
+                onClick={() => stepZoom(-1)}
+              >
+                <ZoomOut size={13} />
+              </button>
+              <button
+                type="button"
+                className="ax-image-corner-btn"
+                title={t("放大图片", "Zoom In Image")}
+                aria-label={t("放大图片", "Zoom In Image")}
+                onMouseDown={event => event.preventDefault()}
+                onClick={() => stepZoom(1)}
+              >
+                <ZoomIn size={13} />
+              </button>
+              <button
+                type="button"
+                className="ax-image-resize-handle"
+                title={t("拖拽自由调整大小（双击恢复默认）", "Drag to resize freely (double-click to reset)")}
+                aria-label={t("拖拽调整图片大小", "Drag to resize image")}
+                onPointerDown={onResizePointerDown}
+                onPointerMove={onResizePointerMove}
+                onPointerUp={onResizePointerUp}
+                onPointerCancel={onResizePointerCancel}
+                onDoubleClick={event => { event.stopPropagation(); commitWidth(null); }}
+              >
+                <span className="ax-image-resize-grip" aria-hidden="true" />
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+    )}
     {source && isVideo && <video src={source.url} controls preload="metadata" />}
     <div className="ax-editor-media-heading"><File size={17} /><strong>{source?.name || t("附件", "Attachment")}</strong>
       {source && <button type="button" className="ax-editor-icon-button" onClick={() => void openAttachment()} aria-label={t("打开附件", "Open Attachment")} title={t("打开附件", "Open Attachment")}><ExternalLink size={14} /></button>}
-      {!props.readOnly && <button type="button" title={small ? t("以大图显示", "View as Large") : t("以小图显示", "View as Small")} aria-label={small ? t("以大图显示", "View as Large") : t("以小图显示", "View as Small")}
+      {!props.readOnly && isImage && savedWidth !== null && (
+        <button type="button" title={t("恢复原始大小", "Reset Image Size")} aria-label={t("恢复原始大小", "Reset Image Size")}
+          onClick={() => commitWidth(null)}><RotateCcw size={13} /></button>
+      )}
+      {!props.readOnly && !isImage && <button type="button" title={small ? t("以大图显示", "View as Large") : t("以小图显示", "View as Small")} aria-label={small ? t("以大图显示", "View as Large") : t("以小图显示", "View as Small")}
         onClick={() => props.onChange({ displaySize: small ? "large" : "small" })}>{small ? <Maximize2 size={13} /> : <Minimize2 size={13} />}</button>}
     </div>
     {!source && <p className="ax-editor-muted">{loading ? t("正在载入附件…", "Loading attachment…") : failure || t("附件暂不可预览", "Attachment preview unavailable")}</p>}

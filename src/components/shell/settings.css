@@ -7,7 +7,7 @@
   --form-knob: #fff;
   position: relative;
   width: min(620px, calc(100vw - 32px));
-  height: auto;
+  height: min(624px, calc(100vh - 40px));
   min-height: 440px;
   max-height: min(680px, calc(100vh - 40px));
   background: var(--aexus-backdrop);
@@ -142,13 +142,13 @@
 .ax-settings-dialog .ax-settings-page {
   flex: 1;
   min-height: 0;
-  padding: 20px 20px 38px;
+  padding: 18px 20px 26px;
   overflow: auto;
   background: var(--aexus-backdrop);
   overscroll-behavior: contain;
 }
-.ax-settings-dialog .ax-settings-section + .ax-settings-section { margin-top: 29.5px; }
-.ax-settings-dialog .ax-settings-section:last-child { margin-bottom: 18px; }
+.ax-settings-dialog .ax-settings-section + .ax-settings-section { margin-top: 22px; }
+.ax-settings-dialog .ax-settings-section:last-child { margin-bottom: 12px; }
 .ax-settings-dialog .ax-settings-section > h3 {
   margin: 0 0 9.5px;
   padding: 0 10px;

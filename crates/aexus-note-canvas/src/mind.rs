@@ -20,15 +20,48 @@ pub(crate) fn execute(operation: &str, payload: Value) -> Result<Value, String> 
     }
 }
 
+fn strip_redundant_alias(obj: &mut Map<String, Value>, canonical: &str, alias: &str) {
+    if obj.contains_key(canonical) {
+        obj.remove(alias);
+    }
+}
+
+fn normalize_legacy_sheet_aliases(sheet: &mut Value) {
+    let Some(root) = sheet.as_object_mut() else { return };
+    if let Some(options) = root.get_mut("options").and_then(Value::as_object_mut) {
+        strip_redundant_alias(options, "rainbow", "rainbowBranches");
+        strip_redundant_alias(options, "compact", "compactLayout");
+    }
+    for key in ["boundaries", "summaries"] {
+        if let Some(items) = root.get_mut(key).and_then(Value::as_array_mut) {
+            for item in items {
+                if let Some(obj) = item.as_object_mut() {
+                    strip_redundant_alias(obj, "topics", "topicIds");
+                }
+            }
+        }
+    }
+    if let Some(rels) = root.get_mut("relationships").and_then(Value::as_array_mut) {
+        for rel in rels {
+            if let Some(obj) = rel.as_object_mut() {
+                strip_redundant_alias(obj, "source", "sourceId");
+                strip_redundant_alias(obj, "target", "targetId");
+            }
+        }
+    }
+}
+
 fn take_sheet(mut payload: Value) -> Result<(Sheet, Map<String, Value>), String> {
     if let Value::Object(mut map) = payload {
-        if let Some(sheet_val) = map.remove("sheet") {
+        if let Some(mut sheet_val) = map.remove("sheet") {
+            normalize_legacy_sheet_aliases(&mut sheet_val);
             let sheet: Sheet = serde_json::from_value(sheet_val)
                 .map_err(|error| format!("Invalid mindmap sheet: {error}"))?;
             return Ok((sheet, map));
         }
         payload = Value::Object(map);
     }
+    normalize_legacy_sheet_aliases(&mut payload);
     let sheet: Sheet = serde_json::from_value(payload)
         .map_err(|error| format!("Invalid mindmap sheet: {error}"))?;
     Ok((sheet, Map::new()))
@@ -122,9 +155,15 @@ fn export_xmind(payload: Value) -> Result<Value, String> {
     let Value::Object(mut map) = payload else {
         return Err("workbook or sheet is required".to_owned());
     };
-    let workbook: Workbook = if let Some(wb) = map.remove("workbook") {
+    let workbook: Workbook = if let Some(mut wb) = map.remove("workbook") {
+        if let Some(sheets) = wb.get_mut("sheets").and_then(Value::as_array_mut) {
+            for sheet in sheets {
+                normalize_legacy_sheet_aliases(sheet);
+            }
+        }
         serde_json::from_value(wb).map_err(|error| format!("Invalid workbook: {error}"))?
-    } else if let Some(sheet_val) = map.remove("sheet") {
+    } else if let Some(mut sheet_val) = map.remove("sheet") {
+        normalize_legacy_sheet_aliases(&mut sheet_val);
         let sheet: Sheet = serde_json::from_value(sheet_val)
             .map_err(|error| format!("Invalid sheet: {error}"))?;
         Workbook::single_sheet(sheet)
@@ -154,7 +193,10 @@ fn parse_code(payload: Value) -> Result<Value, String> {
         .ok_or_else(|| "text is required".to_owned())?;
     let existing: Option<Sheet> = map
         .remove("existingSheet")
-        .and_then(|v| serde_json::from_value(v).ok());
+        .and_then(|mut v| {
+            normalize_legacy_sheet_aliases(&mut v);
+            serde_json::from_value(v).ok()
+        });
     let parsed = parse_live_code(&text, format, existing.as_ref());
     serde_json::to_value(parsed).map_err(|error| format!("Failed to serialize parse result: {error}"))
 }

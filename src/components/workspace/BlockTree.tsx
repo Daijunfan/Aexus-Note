@@ -336,8 +336,8 @@ const BlockRow = memo(function BlockRow(props: RowProps) {
       onCategory={switchCategory} onHighlight={setSlashIndex} choose={command => convert(command.type, command)} onDismiss={dismiss} />}
   </div>;
 }, (prev, next) => (
-  // An acknowledged save returns fresh JSON for every row. Keep unchanged text editors mounted without rerendering their toolbars.
-  (prev.block === next.block || (textTypes.includes(next.block.type) && JSON.stringify(prev.block) === JSON.stringify(next.block)))
+  // An acknowledged save returns fresh JSON for every row. Keep unchanged leaf text editors mounted without recursively stringifying toggle subtrees.
+  (prev.block === next.block || (next.block.type !== 'toggle' && textTypes.includes(next.block.type) && JSON.stringify(prev.block) === JSON.stringify(next.block)))
   && prev.index === next.index
   && prev.number === next.number
   && prev.blockCount === next.blockCount

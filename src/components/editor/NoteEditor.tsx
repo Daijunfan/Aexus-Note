@@ -1,5 +1,5 @@
 import { startTransition, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { CSSProperties } from "react";
+import type { ClipboardEvent as ReactClipboardEvent, CSSProperties, KeyboardEvent as ReactKeyboardEvent } from "react";
 import { resolveTypography } from "../../styles/theme";
 import type { Editor } from "@tiptap/core";
 import { TextSelection } from "@tiptap/pm/state";
@@ -15,7 +15,17 @@ import { RichTextSegment } from "./RichTextSegment";
 import type { SegmentFlushHandle } from "./RichTextSegment";
 import { array, changeSegment, jsonKey, makeRichText, makeSegment, newId, paragraphText, readDocument, readSegment, text } from "./model";
 import { useLanguage } from "../common/useLanguage";
+import { isMac, modifierLabel } from "../common/models";
 import { editorText } from "./localization";
+import {
+  collectDomImageAttachments,
+  extractCopiedBundle,
+  materializeCopiedBundle,
+  NOTE_SEGMENTS_CLIPBOARD_TYPE,
+  preloadAttachmentsForSegments,
+  serializeNoteSegmentsForClipboard,
+} from "./noteClipboard";
+import type { CopiedNoteBundle, EmbeddedAttachmentData } from "./noteClipboard";
 import { useAudioRequests } from "./useAudioRequests";
 import { useEditorRegistry } from "./useEditorRegistry";
 import type { DecodedDocument } from "./model";
@@ -42,6 +52,15 @@ let nextEditorFocusOrder = 0;
 function isVisibleEditorHost(element: HTMLElement): boolean {
   return !element.closest("[hidden], [inert]") && element.getClientRects().length > 0;
 }
+let pendingNewNoteFocusId: string | null = null;
+if (typeof window !== 'undefined') {
+  window.addEventListener('aexus:store-replaced', () => { pendingNewNoteFocusId = null; });
+}
+export function requestNewNoteFocus(noteId: string): void {
+  pendingNewNoteFocusId = noteId;
+  window.dispatchEvent(new CustomEvent('aexus:focus-new-note', { detail: { id: noteId } }));
+}
+
 function commandOwner(noteId: string, ownerDocument: Document): HTMLElement | null {
   const candidates = Array.from(ownerDocument.querySelectorAll<HTMLElement>(".ax-note-editor[data-note-id]"))
     .filter(element => element.dataset.noteId === noteId && isVisibleEditorHost(element));
@@ -107,6 +126,13 @@ function NoteEditorSession(props: NoteEditorProps) {
   };
   const [panel, setPanel] = useState<Panel | null>(null), [task, setTask] = useState<TaskTarget | null>(null);
   const [findFocusRequest, setFindFocusRequest] = useState(0), [importing, setImporting] = useState(false);
+  const [allSelected, setAllSelected] = useState(false);
+  const allSelectedRef = useRef(false);
+  const updateAllSelected = useCallback((next: boolean) => {
+    allSelectedRef.current = next;
+    setAllSelected(next);
+  }, []);
+  const attachmentCacheRef = useRef<Map<string, EmbeddedAttachmentData>>(new Map());
   const { registry, editors } = useEditorRegistry(findFocusRequest !== 0 || !!props.scrollTargetId);
   const [audioDraft, setAudioDraft] = useState<AudioDraft | null>(null);
   const audioDraftRef = useRef<AudioDraft | null>(null);
@@ -256,6 +282,59 @@ function NoteEditorSession(props: NoteEditorProps) {
     } catch (failure) { report(failure instanceof Error ? failure.message : String(failure)); }
     finally { target?.dispose(); }
   };
+  const pasteCopiedBundle = async (bundle: CopiedNoteBundle, editor: Editor | null, replaceAll = false) => {
+    if (latest.current.readOnly) return;
+    const target = !replaceAll && editor ? rememberInsertion(editor) : null;
+    try {
+      await withWorkspaceWriteBarrier(async () => {
+        pendingImports.current += 1; setImporting(true);
+        try {
+          const materialized = await materializeCopiedBundle(bundle, latest.current.onCreateAttachment);
+          await waitForComposition();
+          if (!mounted.current || !materialized.length) return;
+          if (replaceAll) {
+            flushAllSegments();
+            updateAllSelected(false);
+            const merged = mergeAdjacentRichText(materialized);
+            const lastIdx = merged.length - 1;
+            const lastSeg = readSegment(merged[lastIdx]);
+            if (lastSeg.kind === "richText") {
+              focusAfterMount.current = { segmentId: segmentKey(merged[lastIdx], lastIdx), paragraphIndex: Math.max(0, array(lastSeg.data.paragraphs).length - 1), edge: "end" };
+            }
+            apply({ ...current.current, segments: merged });
+          } else {
+            const restored = target?.restore() ? target.editor : editor;
+            insert(materialized, restored, true, true);
+          }
+        } finally {
+          pendingImports.current -= 1; if (mounted.current) setImporting(pendingImports.current > 0);
+        }
+      });
+    } catch (failure) { report(failure instanceof Error ? failure.message : String(failure)); }
+    finally { target?.dispose(); }
+  };
+  const selectAllSegments = useCallback((): boolean => {
+    const segs = current.current.segments;
+    const isMultiOrBlock = segs.length > 1 || (segs.length === 1 && readSegment(segs[0]).kind !== "richText");
+    if (!isMultiOrBlock) return false;
+    flushAllSegments();
+    window.getSelection()?.removeAllRanges();
+    updateAllSelected(true);
+    host.current?.focus({ preventScroll: true });
+    void preloadAttachmentsForSegments(segs, latest.current.resolveAttachment, attachmentCacheRef.current)
+      .then(updated => { if (mounted.current) attachmentCacheRef.current = updated; });
+    return true;
+  }, [flushAllSegments, updateAllSelected]);
+  const clearAllSegments = useCallback((initialText = "") => {
+    if (latest.current.readOnly) return;
+    flushAllSegments();
+    updateAllSelected(false);
+    const fresh = makeRichText(initialText);
+    const freshId = readSegment(fresh).id;
+    focusAfterMount.current = { segmentId: freshId, paragraphIndex: 0, edge: "end" };
+    activeId.current = freshId;
+    apply({ ...current.current, segments: [fresh] });
+  }, [flushAllSegments, updateAllSelected]);
   const execute = (name: EditorCommandName, value?: unknown, supplied?: Editor): boolean => {
     if (!visible() || !current.current.valid || composing.current || isAnySegmentComposing()) return false;
     const editor = supplied ?? activeEditor();
@@ -397,9 +476,35 @@ function NoteEditorSession(props: NoteEditorProps) {
       const target = focusAfterMount.current;
       focusAfterMount.current = null; activeId.current = id;
       requestAnimationFrame(() => focusSegmentTarget(id, editor, target.paragraphIndex, target.edge));
+    } else if (pendingNewNoteFocusId && pendingNewNoteFocusId === latest.current.noteId && !latest.current.readOnly && visible()) {
+      pendingNewNoteFocusId = null;
+      activeId.current = id;
+      requestAnimationFrame(() => {
+        if (!editor.isDestroyed && visible()) editor.commands.focus('start');
+      });
     }
     return unregister;
-  }, [registry, focusSegmentTarget, restoreSelection]);
+  }, [registry, focusSegmentTarget, restoreSelection, visible]);
+  useEffect(() => {
+    const onFocusNewNote = (event: Event) => {
+      const targetId = (event as CustomEvent<{ id?: string }>).detail?.id;
+      if (!targetId || targetId !== props.noteId || props.readOnly || !visible()) return;
+      const first = registry.current.values().next().value as Editor | undefined;
+      if (first && !first.isDestroyed) {
+        pendingNewNoteFocusId = null;
+        requestAnimationFrame(() => { if (!first.isDestroyed && visible()) first.commands.focus('start'); });
+      }
+    };
+    window.addEventListener('aexus:focus-new-note', onFocusNewNote);
+    if (pendingNewNoteFocusId && pendingNewNoteFocusId === props.noteId && !props.readOnly && visible()) {
+      const first = registry.current.values().next().value as Editor | undefined;
+      if (first && !first.isDestroyed) {
+        pendingNewNoteFocusId = null;
+        requestAnimationFrame(() => { if (!first.isDestroyed && visible()) first.commands.focus('start'); });
+      }
+    }
+    return () => window.removeEventListener('aexus:focus-new-note', onFocusNewNote);
+  }, [props.noteId, props.readOnly, registry, visible]);
   const scrollToTarget = useCallback((targetId: string): boolean => {
     if (!targetId || !visible()) return false;
     const segment = Array.from(host.current?.querySelectorAll<HTMLElement>("[data-segment-id]") ?? []).find(element => element.dataset.segmentId === targetId);
@@ -441,6 +546,26 @@ function NoteEditorSession(props: NoteEditorProps) {
     if (target && !lastScrollTarget.current.resolved) lastScrollTarget.current.resolved = scrollToTarget(target);
   }, [props.scrollTargetId, editors, document.segments, scrollToTarget]);
   useEffect(() => {
+    if (!document.segments.length) return;
+    const hasMedia = document.segments.some(seg => {
+      const kind = readSegment(seg).kind;
+      return kind === "attachment" || kind === "audio";
+    });
+    if (!hasMedia) return;
+    let active = true;
+    void preloadAttachmentsForSegments(document.segments, latest.current.resolveAttachment, attachmentCacheRef.current)
+      .then(updated => { if (active && mounted.current) attachmentCacheRef.current = updated; });
+    return () => { active = false; };
+  }, [document.segments]);
+  useEffect(() => {
+    if (!allSelected) return;
+    const onOutsidePointer = (event: PointerEvent) => {
+      if (event.target instanceof Node && !host.current?.contains(event.target)) updateAllSelected(false);
+    };
+    window.addEventListener("pointerdown", onOutsidePointer, true);
+    return () => window.removeEventListener("pointerdown", onOutsidePointer, true);
+  }, [allSelected, updateAllSelected]);
+  useEffect(() => {
     const onCommand = (event: Event) => {
       const detail = (event as CustomEvent<EditorCommandDetail>).detail;
       const element = host.current;
@@ -467,8 +592,14 @@ function NoteEditorSession(props: NoteEditorProps) {
     stop.push(registerWorkspaceCommand("edit.link", () => {
       const editor = activeEditor(); if (!editor || editor.state.selection.empty || !editor.isEditable || latest.current.readOnly) return false; return executeRef.current("link", undefined, editor);
     }, { priority: 40, when }));
+    stop.push(registerWorkspaceCommand("edit.selectAll", () => {
+      if (!visible() || window.document.activeElement?.closest(".ax-note-editor") !== host.current) return false;
+      const target = window.document.activeElement;
+      if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) return false;
+      return selectAllSegments();
+    }, { priority: 50, when: () => visible() && window.document.activeElement?.closest(".ax-note-editor") === host.current }));
     return () => { window.removeEventListener("aexus:editor-command", onCommand); window.removeEventListener("aexus:editor-scroll", onScroll); stop.forEach(dispose => dispose()); };
-  }, [scrollToTarget]);
+  }, [scrollToTarget, selectAllSegments]);
   const linesBefore = useMemo(() => {
     const all: string[] = [], result = new Map<string, string[]>();
     if (props.enableMathNotes === false) return result;
@@ -538,19 +669,250 @@ function NoteEditorSession(props: NoteEditorProps) {
   };
   const append = () => {
     flushAllSegments();
+    updateAllSelected(false);
     const tail = current.current.segments[current.current.segments.length - 1];
     if (readSegment(tail).kind === "richText") { registry.current.get(segmentKey(tail, current.current.segments.length - 1))?.commands.focus("end"); return; }
     const segment = makeRichText(); focusAfterMount.current = { segmentId: readSegment(segment).id, paragraphIndex: 0, edge: "start" };
     apply({ ...current.current, segments: [...current.current.segments, segment] });
   };
-  return <div ref={host} className={"ax-note-editor " + (props.className ?? "")} style={style} data-note-id={props.noteId} data-readonly={props.readOnly === true} data-workspace-focus="editor"
+  const focusBlockElement = (id: string): boolean => {
+    const el = host.current?.querySelector<HTMLElement>(`.ax-editor-block-segment[data-segment-id="${CSS.escape(id)}"]`);
+    if (!el) return false;
+    el.focus({ preventScroll: true });
+    el.scrollIntoView({ block: "nearest" });
+    return true;
+  };
+  const prependParagraph = (initialText = "") => {
+    if (latest.current.readOnly) return;
+    flushAllSegments();
+    updateAllSelected(false);
+    const first = current.current.segments[0];
+    if (first && readSegment(first).kind === "richText" && !initialText) {
+      registry.current.get(segmentKey(first, 0))?.commands.focus("start");
+      return;
+    }
+    const segment = makeRichText(initialText);
+    const segId = readSegment(segment).id;
+    focusAfterMount.current = { segmentId: segId, paragraphIndex: 0, edge: "end" };
+    activeId.current = segId;
+    apply({ ...current.current, segments: [segment, ...current.current.segments] });
+  };
+  const insertRichBeforeBlock = (blockId: string, initialText = "") => {
+    if (latest.current.readOnly) return;
+    flushAllSegments();
+    updateAllSelected(false);
+    const segments = [...current.current.segments];
+    const index = segments.findIndex((seg, idx) => segmentKey(seg, idx) === blockId);
+    if (index < 0) return;
+    if (index > 0 && readSegment(segments[index - 1]).kind === "richText" && !initialText) {
+      const prevId = segmentKey(segments[index - 1], index - 1);
+      const prevEditor = registry.current.get(prevId);
+      if (prevEditor && !prevEditor.isDestroyed) {
+        activeId.current = prevId;
+        prevEditor.commands.focus("end");
+        return;
+      }
+    }
+    const segment = makeRichText(initialText);
+    const segId = readSegment(segment).id;
+    segments.splice(index, 0, segment);
+    focusAfterMount.current = { segmentId: segId, paragraphIndex: 0, edge: "end" };
+    activeId.current = segId;
+    apply({ ...current.current, segments });
+  };
+  const focusAfterBlock = (blockId: string) => {
+    const segments = current.current.segments;
+    const index = segments.findIndex((seg, idx) => segmentKey(seg, idx) === blockId);
+    if (index < 0) return;
+    if (index + 1 < segments.length) {
+      const nextSeg = segments[index + 1];
+      const nextId = segmentKey(nextSeg, index + 1);
+      if (readSegment(nextSeg).kind === "richText") {
+        const nextEditor = registry.current.get(nextId);
+        if (nextEditor && !nextEditor.isDestroyed) {
+          activeId.current = nextId;
+          nextEditor.commands.focus("start");
+          return;
+        }
+      } else {
+        focusBlockElement(nextId);
+        return;
+      }
+    }
+    append();
+  };
+  const handleRichEdgeNavigation = (richId: string, direction: "up" | "down"): boolean => {
+    const segments = current.current.segments;
+    const index = segments.findIndex((seg, idx) => segmentKey(seg, idx) === richId);
+    if (index < 0) return false;
+    const neighborIdx = direction === "up" ? index - 1 : index + 1;
+    if (neighborIdx < 0 || neighborIdx >= segments.length) return false;
+    const neighbor = segments[neighborIdx];
+    const neighborId = segmentKey(neighbor, neighborIdx);
+    if (readSegment(neighbor).kind === "richText") {
+      const neighborEditor = registry.current.get(neighborId);
+      if (neighborEditor && !neighborEditor.isDestroyed) {
+        activeId.current = neighborId;
+        neighborEditor.commands.focus(direction === "up" ? "end" : "start");
+        return true;
+      }
+      return false;
+    }
+    return focusBlockElement(neighborId);
+  };
+  const handleHostKeyDownCapture = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.nativeEvent.isComposing || event.keyCode === 229 || isAnySegmentComposing()) return;
+    const target = event.target as HTMLElement | null;
+    if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) return;
+    const modPressed = isMac() ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
+    if (modPressed && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "a") {
+      if (selectAllSegments()) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+      return;
+    }
+    if (!allSelectedRef.current) return;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      updateAllSelected(false);
+      return;
+    }
+    if (event.key === "ArrowUp" || event.key === "ArrowDown" || event.key === "ArrowLeft" || event.key === "ArrowRight") {
+      updateAllSelected(false);
+      return;
+    }
+    if ((event.key === "Backspace" || event.key === "Delete") && !props.readOnly) {
+      event.preventDefault();
+      event.stopPropagation();
+      clearAllSegments();
+      return;
+    }
+    if (!event.metaKey && !event.ctrlKey && !event.altKey && event.key.length === 1 && !props.readOnly) {
+      event.preventDefault();
+      event.stopPropagation();
+      clearAllSegments(event.key);
+    }
+  };
+  const writeAllToClipboard = (clipboardData: DataTransfer): boolean => {
+    const attachments = collectDomImageAttachments(host.current, current.current.segments, attachmentCacheRef.current);
+    const { json, html, plain } = serializeNoteSegmentsForClipboard(current.current.segments, attachments);
+    clipboardData.setData(NOTE_SEGMENTS_CLIPBOARD_TYPE, json);
+    clipboardData.setData("text/html", html);
+    clipboardData.setData("text/plain", plain);
+    return true;
+  };
+  const handleHostCopy = (event: ReactClipboardEvent<HTMLDivElement>) => {
+    if (!allSelectedRef.current || !event.clipboardData) return;
+    writeAllToClipboard(event.clipboardData);
+    event.preventDefault();
+    event.stopPropagation();
+  };
+  const handleHostCut = (event: ReactClipboardEvent<HTMLDivElement>) => {
+    if (!allSelectedRef.current || !event.clipboardData || props.readOnly) return;
+    writeAllToClipboard(event.clipboardData);
+    event.preventDefault();
+    event.stopPropagation();
+    clearAllSegments();
+  };
+  const handleHostPaste = (event: ReactClipboardEvent<HTMLDivElement>) => {
+    if (props.readOnly || !event.clipboardData) return;
+    const target = event.target as HTMLElement | null;
+    if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) return;
+    const inRich = Boolean(target?.closest(".ProseMirror"));
+    if (!allSelectedRef.current && inRich) return;
+    const bundle = extractCopiedBundle(event.clipboardData);
+    if (bundle) {
+      event.preventDefault();
+      event.stopPropagation();
+      void pasteCopiedBundle(bundle, null, allSelectedRef.current);
+      return;
+    }
+    if (event.clipboardData.files.length) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (allSelectedRef.current) clearAllSegments();
+      void importFiles(Array.from(event.clipboardData.files));
+      return;
+    }
+    if (allSelectedRef.current) {
+      const plain = event.clipboardData.getData("text/plain").replace(/\r\n?/g, "\n").replace(/\uFFFC/g, "");
+      if (plain) {
+        event.preventDefault();
+        event.stopPropagation();
+        clearAllSegments(plain);
+      }
+    }
+  };
+  const handleBlockKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>, blockId: string, index: number) => {
+    if (props.readOnly || event.target !== event.currentTarget || event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (event.key === "Enter") {
+      event.preventDefault();
+      event.stopPropagation();
+      insertRichBeforeBlock(blockId);
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      event.stopPropagation();
+      if (index === 0 || readSegment(current.current.segments[index - 1]).kind !== "richText") {
+        insertRichBeforeBlock(blockId);
+      } else {
+        const prevId = segmentKey(current.current.segments[index - 1], index - 1);
+        const prevEditor = registry.current.get(prevId);
+        if (prevEditor && !prevEditor.isDestroyed) {
+          activeId.current = prevId;
+          prevEditor.commands.focus("end");
+        }
+      }
+    } else if (event.key === "ArrowDown") {
+      event.preventDefault();
+      event.stopPropagation();
+      focusAfterBlock(blockId);
+    } else if (event.key === "Backspace" || event.key === "Delete") {
+      event.preventDefault();
+      event.stopPropagation();
+      remove(blockId);
+    } else if (!event.metaKey && !event.ctrlKey && !event.altKey && event.key.length === 1) {
+      event.preventDefault();
+      event.stopPropagation();
+      insertRichBeforeBlock(blockId, event.key);
+    }
+  };
+  const hasLeadingBlock = document.valid && document.segments.length > 0 && readSegment(document.segments[0]).kind !== "richText";
+  const mod = modifierLabel();
+  return <div ref={host} tabIndex={-1} className={"ax-note-editor " + (allSelected ? "is-all-selected " : "") + (props.className ?? "")} style={style} data-note-id={props.noteId} data-readonly={props.readOnly === true} data-workspace-focus="editor"
+    onKeyDownCapture={handleHostKeyDownCapture}
+    onCopy={handleHostCopy}
+    onCut={handleHostCut}
+    onPaste={handleHostPaste}
+    onMouseDown={event => {
+      if (allSelectedRef.current && !(event.target as HTMLElement | null)?.closest(".ax-editor-all-selected-bar")) {
+        updateAllSelected(false);
+      }
+    }}
     onFocusCapture={event => { editorFocusOrder.set(event.currentTarget, ++nextEditorFocusOrder); }}
     onCompositionStart={() => { composing.current = true; useWorkspaceStore.getState().setComposing(true); }}
     onCompositionEnd={() => { composing.current = false; useWorkspaceStore.getState().setComposing(false); requestAnimationFrame(() => handleCompositionSettled(false)); }}>
     <input ref={fileInput} type="file" multiple hidden onChange={event => { const files = Array.from(event.target.files ?? []); event.target.value = ""; void importFiles(files); }} />
     <FindBar editors={editors} segments={document.segments} focusRequest={findFocusRequest} readOnly={props.readOnly === true} onReplace={replaceMatches}
       onClose={() => { setFindFocusRequest(0); activeEditor()?.commands.focus(); }} />
+    {allSelected && (
+      <div className="ax-editor-all-selected-bar" role="status">
+        <span>{t(`已全选全部内容（含图片与附件）· ${mod}C 拷贝 · ${mod}X 剪切`, `All content selected (including images) · ${mod}C Copy · ${mod}X Cut`)}</span>
+        <button type="button" onClick={() => updateAllSelected(false)}>{t("取消", "Done")}</button>
+      </div>
+    )}
     {!document.valid ? <div className="ax-editor-invalid" role="alert">{document.error}</div> : <div className="ax-editor-segments">
+      {hasLeadingBlock && !props.readOnly && (
+        <div
+          className="ax-editor-leading-space"
+          role="button"
+          tabIndex={-1}
+          aria-label={t("在图片上方输入文字", "Click to type above")}
+          onMouseDown={event => { event.preventDefault(); prependParagraph(); }}
+        >
+          <span>{t("点击此处在上方输入文字…", "Click here to type above…")}</span>
+        </div>
+      )}
       {document.segments.map((value, index) => {
         const segment = readSegment(value), id = segmentKey(value, index);
         if (segment.kind === "richText") return <RichTextSegment key={id} noteId={props.noteId} segmentId={id} paragraphs={segment.data.paragraphs} syncVersion={syncVersion}
@@ -558,11 +920,15 @@ function NoteEditorSession(props: NoteEditorProps) {
           onHistoryBoundary={() => { history.current.group = ""; }}
           readOnly={props.readOnly === true} markdown={props.enableMarkdownShortcuts !== false} mathNotes={props.enableMathNotes !== false} sortChecked={props.sortCheckedItemsToBottom === true}
           linesBefore={linesBefore.get(id) ?? []} notes={props.availableNotes ?? EMPTY_NOTES} tags={props.availableTags ?? EMPTY_TAGS} categories={props.taskCategories ?? EMPTY_CATEGORIES}
-          onChange={(paragraphs, options) => patch(id, { paragraphs }, options?.historyGroup ?? (options?.breakHistory ? "" : "text:" + id), options?.beforeSelection ? { segmentId: id, ...options.beforeSelection } : undefined)} onReady={ready} onFlushRegister={registerFlusher} onCompositionSettled={handleCompositionSettled} onFocus={id => { activeId.current = id; }}
+          onChange={(paragraphs, options) => patch(id, { paragraphs }, options?.historyGroup ?? (options?.breakHistory ? "" : "text:" + id), options?.beforeSelection ? { segmentId: id, ...options.beforeSelection } : undefined)} onReady={ready} onFlushRegister={registerFlusher} onCompositionSettled={handleCompositionSettled} onFocus={id => { activeId.current = id; if (allSelectedRef.current) updateAllSelected(false); }}
           onCommand={execute} onTask={target => { setPanel(null); setTask(target); }} onOpenNote={(id, subId) => latest.current.onOpenNote?.(id, subId)}
           onSelectTag={tag => latest.current.onSelectTag?.(tag)} onFiles={files => void importFiles(files)} onPasteSegments={(segments, editor) => { insert(segments, editor, true, true); }}
+          onPasteBundle={(bundle, editor) => { void pasteCopiedBundle(bundle, editor, false); }}
+          onNavigateEdge={direction => handleRichEdgeNavigation(id, direction)}
+          onSelectAllNote={selectAllSegments}
+          suppressSelectionBar={allSelected}
           onCreateNote={props.onCreateNote} onCreateTaskCategory={props.onCreateTaskCategory} onError={report} />;
-        return <div className="ax-editor-block-segment" data-segment-id={id} key={id}>
+        return <div className="ax-editor-block-segment" data-segment-id={id} key={id} tabIndex={props.readOnly ? undefined : 0} onKeyDown={event => handleBlockKeyDown(event, id, index)}>
           {!props.readOnly && segment.kind !== "latex" && <div className="ax-editor-segment-actions">
             <button type="button" title={t("上移", "Move Up")} aria-label={t("上移内容块", "Move Block Up")} disabled={index === 0} onClick={() => reorder(id, -1)}><ArrowUp size={12} /></button>
             <button type="button" title={t("下移", "Move Down")} aria-label={t("下移内容块", "Move Block Down")} disabled={index === document.segments.length - 1} onClick={() => reorder(id, 1)}><ArrowDown size={12} /></button>

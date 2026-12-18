@@ -433,6 +433,7 @@ fn reorder(conn: &Connection, p: &Value) -> Result<Value> {
     drop(statement);
     let by_id: HashMap<&str, (i64, f64)> = rows.iter().map(|(id, ord, upd)| (id.as_str(), (*ord, *upd))).collect();
     let mut ordered: Vec<&str> = Vec::with_capacity(rows.len());
+    let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::with_capacity(rows.len());
     for value in ids {
         let id = value
             .as_str()
@@ -440,12 +441,12 @@ fn reorder(conn: &Connection, p: &Value) -> Result<Value> {
         if !by_id.contains_key(id) {
             return Err(util::not_found("Topology map", id));
         }
-        if !ordered.contains(&id) {
+        if seen.insert(id) {
             ordered.push(id);
         }
     }
     for (id, _, _) in &rows {
-        if !ordered.contains(&id.as_str()) {
+        if seen.insert(id.as_str()) {
             ordered.push(id.as_str());
         }
     }

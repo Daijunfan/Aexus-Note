@@ -457,11 +457,11 @@ export class PadController {
   }
 
   async update(patch: Partial<PadDiagram>, expectedDiagramId?: string): Promise<void> {
-    this.assertEditable();
+    this.assertActive();
     if (this.state.privacyPending) throw new Error(this.options.language === 'zh' ? '请等待画布权限确认完成。' : 'Wait for the canvas access check.');
     const id = expectedDiagramId ?? this.state.diagram?.id;
     if (!id) return;
-    if (expectedDiagramId && this.state.diagram?.id && this.state.diagram.id !== expectedDiagramId) {
+    if (expectedDiagramId && this.state.diagram?.id !== expectedDiagramId) {
       // Explicit target ID no longer active: still persist safely against that target's own token without clobbering the newly active diagram.
       await this.writes.enqueue(async () => {
         const saved = await padApi.update(expectedDiagramId, patch, this.tokenFor(expectedDiagramId));
@@ -470,6 +470,7 @@ export class PadController {
       if ('title' in patch) this.options.onChanged();
       return;
     }
+    this.assertEditable(id);
     await this.writes.enqueue(async () => { this.assertEditable(id); const saved = await padApi.update(id, patch, this.tokenFor(id)); this.acceptSaved(saved); });
     if ('title' in patch) this.options.onChanged();
     if ('autoBindNewNodes' in patch || 'syncEdgesToNoteLinks' in patch) await this.applyPreferences();

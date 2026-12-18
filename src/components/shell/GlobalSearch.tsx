@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import type { AnimationEventHandler } from 'react';
+import type { AnimationEventHandler, ReactNode } from 'react';
 import { CircleX, Search } from 'lucide-react';
 import { shortcutLabel } from '../../api';
 import { Dialog } from '../common/Dialog';
@@ -31,11 +31,12 @@ function useWorkspaceBounds() {
     if (!backdrop || !workspace) return;
     const align = () => {
       const rect = workspace.getBoundingClientRect();
+      const topPad = Math.round(Math.min(140, Math.max(40, rect.height * 0.14)));
       Object.assign(backdrop.style, {
         top: rect.top + 'px', left: rect.left + 'px', width: rect.width + 'px', height: rect.height + 'px',
-        padding: '0', paddingBottom: Math.min(80, Math.max(0, rect.height - 440)) + 'px',
+        padding: `${topPad}px 0 12px`,
       });
-      backdrop.style.setProperty('--omni-height', rect.height + 'px');
+      backdrop.style.setProperty('--omni-height', Math.max(200, rect.height - topPad) + 'px');
     };
     const observer = new ResizeObserver(align);
     observer.observe(workspace);
@@ -44,6 +45,24 @@ function useWorkspaceBounds() {
     return () => { observer.disconnect(); window.removeEventListener('resize', align); };
   }, []);
   return ref;
+}
+
+function HighlightText({ value, query }: { value: string; query: string }) {
+  const needle = query.trim();
+  if (!needle) return <>{value}</>;
+  const lower = value.toLowerCase();
+  const target = needle.toLowerCase();
+  const parts: ReactNode[] = [];
+  let start = 0;
+  let idx = lower.indexOf(target, start);
+  while (idx >= 0) {
+    if (idx > start) parts.push(value.slice(start, idx));
+    parts.push(<mark key={idx} className="ax-omni-hit">{value.slice(idx, idx + needle.length)}</mark>);
+    start = idx + needle.length;
+    idx = lower.indexOf(target, start);
+  }
+  if (start < value.length) parts.push(value.slice(start));
+  return <>{parts}</>;
 }
 
 export function GlobalSearch({ onClose, onOpen, onNew, onShortcuts, onInspector, folderId, initialQuery, closing, onExit }: Props) {
@@ -100,7 +119,7 @@ export function GlobalSearch({ onClose, onOpen, onNew, onShortcuts, onInspector,
     ['attachments', t('附件', 'Attachments')], ['commands', t('命令', 'Commands')],
   ];
   const badges: Record<OmniResult['kind'], string> = {
-    note: 'Note', page: 'Page', canvas: 'Pad', topology: 'Map', attachment: t('附件', 'File'),
+    note: t('笔记', 'Note'), page: t('页面', 'Page'), canvas: 'Pad', topology: 'Map', attachment: t('附件', 'File'),
   };
   const studioShortBadge: Record<string, string> = {
     html: 'HTML', markdown: 'MD', svg: 'SVG', latex: 'LaTeX', slides: 'Slides', data: 'Data',
@@ -129,9 +148,11 @@ export function GlobalSearch({ onClose, onOpen, onNew, onShortcuts, onInspector,
       case 'canvas': return t('Pad 节点流图', 'Pad Diagram');
       case 'topology':
         if (item.mapKind === 'mindmap') {
-          return item.nodeCount + t(' 节点 · ', ' topics · ') + item.edgeCount + t(' 笔记', ' notes');
+          return item.nodeCount + t(' 节点 · ', item.nodeCount === 1 ? ' topic · ' : ' topics · ')
+            + item.edgeCount + t(' 笔记', item.edgeCount === 1 ? ' note' : ' notes');
         }
-        return item.nodeCount + t(' 节点 · ', ' nodes · ') + item.edgeCount + t(' 连线', ' edges');
+        return item.nodeCount + t(' 节点 · ', item.nodeCount === 1 ? ' node · ' : ' nodes · ')
+          + item.edgeCount + t(' 连线', item.edgeCount === 1 ? ' edge' : ' edges');
       case 'attachment': return item.snippet;
     }
   };
@@ -180,12 +201,16 @@ export function GlobalSearch({ onClose, onOpen, onNew, onShortcuts, onInspector,
             const cmd = 'run' in entry;
             const symbol = cmd ? entry.symbol : resultSymbol(entry);
             const detail = cmd ? entry.subtitle : subtitle(entry);
-            const title = entry.title || (entry.kind === 'page' ? t('无标题页面', 'Untitled Page')
-              : entry.kind === 'note' ? t('无标题笔记', 'Untitled Note') : t('无标题', 'Untitled'));
+            const title = entry.kind === 'note' && (!entry.title || entry.title === 'New Note')
+              ? t('无标题笔记', 'New Note')
+              : entry.title || (entry.kind === 'page' ? t('无标题页面', 'Untitled Page') : t('无标题', 'Untitled'));
             return <button type="button" className="ax-omni-result" id={'ax-search-option-' + index} key={entry.kind + ':' + entry.id}
               data-kind={entry.kind} role="option" aria-selected={selected === index} disabled={!cmd && stale} aria-disabled={(!cmd && stale) || undefined} onPointerMove={() => { if (cmd || !stale) setSelected(index); }} onClick={() => activate(index)}>
               <span className="ax-omni-result-icon" aria-hidden="true"><OmniSymbol name={symbol} /></span>
-              <span className="ax-omni-result-copy"><strong>{title}</strong>{detail && <small>{detail}</small>}</span>
+              <span className="ax-omni-result-copy">
+                <strong><HighlightText value={title} query={commandMode ? query.replace(/^\s*>\s*/, '') : query} /></strong>
+                {detail && <small><HighlightText value={detail} query={commandMode ? query.replace(/^\s*>\s*/, '') : query} /></small>}
+              </span>
               <span className="ax-omni-kind">{cmd ? t('命令', 'Command') : badgeFor(entry)}</span>
             </button>;
           })}

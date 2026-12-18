@@ -1,0 +1,327 @@
+import { array, isRecord, makeRichText, newId, paragraphText, readSegment, record, text } from "./model";
+import type { AttachmentReference, NoteEditorProps } from "./types";
+
+export const NOTE_SEGMENTS_CLIPBOARD_TYPE = "application/x-aexus-note-segments";
+
+export interface EmbeddedAttachmentData {
+  name: string;
+  mimeType: string;
+  dataUrl: string;
+}
+
+export interface CopiedNoteBundle {
+  version: 1;
+  bundleId: string;
+  segments: unknown[];
+  attachments: Record<string, EmbeddedAttachmentData>;
+  plainText: string;
+}
+
+const BUNDLE_MARKER_RE = /<!--\s*aexus-note-bundle:([A-Z0-9-]+)\s*-->/i;
+const inMemoryBundles = new Map<string, CopiedNoteBundle>();
+const MAX_IN_MEMORY_BUNDLES = 6;
+
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function cloneParagraphsWithFreshIds(paragraphs: unknown[]): unknown[] {
+  return paragraphs.map(value => {
+    if (!isRecord(value)) return value;
+    return {
+      ...value,
+      id: newId(),
+      runs: array(value.runs).map(run => {
+        if (!isRecord(run)) return run;
+        const copy: Record<string, unknown> = { ...run, id: newId() };
+        delete copy.mathResult;
+        return copy;
+      }),
+    };
+  });
+}
+
+export function cloneSegmentWithFreshIds(segment: unknown): unknown {
+  const decoded = readSegment(segment);
+  const clonedData: Record<string, unknown> = { ...decoded.data, id: newId() };
+  if (decoded.kind === "richText") {
+    clonedData.paragraphs = cloneParagraphsWithFreshIds(array(decoded.data.paragraphs));
+  } else if (decoded.kind === "table" && isRecord(decoded.data.data)) {
+    const table = decoded.data.data;
+    clonedData.data = {
+      ...table,
+      rows: array(table.rows).map(row => (Array.isArray(row) ? [...row] : row)),
+    };
+  }
+  return { ...decoded.wrapper, [decoded.kind]: clonedData };
+}
+
+async function urlToDataUrl(url: string, mimeType?: string): Promise<string | null> {
+  if (!url) return null;
+  if (url.startsWith("data:")) return url;
+  try {
+    const response = await fetch(url);
+    if (!response.ok) return null;
+    const blob = await response.blob();
+    const typed = mimeType && !blob.type ? new Blob([blob], { type: mimeType }) : blob;
+    return await new Promise<string | null>(resolve => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(typeof reader.result === "string" ? reader.result : null);
+      reader.onerror = () => resolve(null);
+      reader.readAsDataURL(typed);
+    });
+  } catch {
+    return null;
+  }
+}
+
+export async function preloadAttachmentsForSegments(
+  segments: readonly unknown[],
+  resolveAttachment?: NoteEditorProps["resolveAttachment"],
+  existingCache?: Map<string, EmbeddedAttachmentData>,
+): Promise<Map<string, EmbeddedAttachmentData>> {
+  const map = new Map<string, EmbeddedAttachmentData>(existingCache);
+  if (!resolveAttachment) return map;
+  const ids = new Set<string>();
+  for (const seg of segments) {
+    const { kind, data } = readSegment(seg);
+    if (kind === "attachment" || kind === "audio") {
+      const id = text(data.attachmentId);
+      if (id && !map.has(id)) ids.add(id);
+    }
+  }
+  await Promise.all(Array.from(ids).map(async id => {
+    try {
+      const resolved: AttachmentReference | null = await resolveAttachment(id);
+      if (!resolved?.url) return;
+      const dataUrl = await urlToDataUrl(resolved.url, resolved.mimeType);
+      if (!dataUrl) return;
+      map.set(id, {
+        name: resolved.name || "attachment",
+        mimeType: resolved.mimeType || "application/octet-stream",
+        dataUrl,
+      });
+    } catch { /* Best-effort preload; fallback keeps attachmentId intact. */ }
+  }));
+  return map;
+}
+
+export function collectDomImageAttachments(
+  host: HTMLElement | null,
+  segments: readonly unknown[],
+  cache: Map<string, EmbeddedAttachmentData>,
+): Record<string, EmbeddedAttachmentData> {
+  const result: Record<string, EmbeddedAttachmentData> = {};
+  for (const seg of segments) {
+    const { kind, data } = readSegment(seg);
+    if (kind !== "attachment" && kind !== "audio") continue;
+    const id = text(data.attachmentId);
+    if (!id) continue;
+    const cached = cache.get(id);
+    if (cached) {
+      result[id] = cached;
+      continue;
+    }
+    if (!host) continue;
+    const segId = text(data.id);
+    const block = segId
+      ? host.querySelector<HTMLElement>(`.ax-editor-block-segment[data-segment-id="${CSS.escape(segId)}"]`)
+      : null;
+    const img = block?.querySelector<HTMLImageElement>("img");
+    if (img?.src && img.src.startsWith("data:")) {
+      const semi = img.src.indexOf(";");
+      const mime = semi > 5 ? img.src.slice(5, semi) : "image/png";
+      result[id] = {
+        name: img.alt || "image.png",
+        mimeType: mime,
+        dataUrl: img.src,
+      };
+    }
+  }
+  return result;
+}
+
+function paragraphToHtml(paragraph: unknown): string {
+  const p = record(paragraph);
+  const style = text(p.style, "body");
+  const runsHtml = array(p.runs).map(runVal => {
+    const r = record(runVal);
+    let out = escapeHtml(text(r.text));
+    if (!out) return "";
+    if (r.isInlineCode) out = `<code>${out}</code>`;
+    if (r.isBold) out = `<strong>${out}</strong>`;
+    if (r.isItalic) out = `<em>${out}</em>`;
+    if (r.isUnderline) out = `<u>${out}</u>`;
+    if (r.isStrikethrough) out = `<s>${out}</s>`;
+    return out;
+  }).join("") || "<br>";
+  if (style === "title") return `<h1>${runsHtml}</h1>`;
+  if (style === "heading") return `<h2>${runsHtml}</h2>`;
+  if (style === "subheading") return `<h3>${runsHtml}</h3>`;
+  if (style === "blockQuote") return `<blockquote>${runsHtml}</blockquote>`;
+  if (style === "monostyled") return `<pre><code>${runsHtml}</code></pre>`;
+  if (style === "checklist") return `<p>${p.isChecked ? "[x] " : "[ ] "}${runsHtml}</p>`;
+  return `<p>${runsHtml}</p>`;
+}
+
+export function serializeNoteSegmentsForClipboard(
+  segments: readonly unknown[],
+  attachments: Record<string, EmbeddedAttachmentData>,
+): { bundle: CopiedNoteBundle; json: string; html: string; plain: string } {
+  const plainParts: string[] = [];
+  const htmlParts: string[] = [];
+  const bundleId = newId();
+
+  for (const seg of segments) {
+    const { kind, data } = readSegment(seg);
+    if (kind === "richText") {
+      const paragraphs = array(data.paragraphs);
+      const lines = paragraphs.map(paragraphText);
+      plainParts.push(lines.join("\n"));
+      for (const p of paragraphs) htmlParts.push(paragraphToHtml(p));
+    } else if (kind === "attachment") {
+      const id = text(data.attachmentId);
+      const info = attachments[id];
+      const name = info?.name || "Image";
+      const width = typeof data.displayWidth === "number" && Number.isFinite(data.displayWidth)
+        ? Math.round(data.displayWidth)
+        : undefined;
+      if (info?.dataUrl && info.mimeType.startsWith("image/")) {
+        htmlParts.push(`<p><img src="${info.dataUrl}" alt="${escapeHtml(name)}"${width ? ` width="${width}"` : ""} /></p>`);
+        plainParts.push(`[${name}]`);
+      } else {
+        htmlParts.push(`<p>[${escapeHtml(name)}]</p>`);
+        plainParts.push(`[${name}]`);
+      }
+    } else if (kind === "table") {
+      const rows = array(record(data.data).rows);
+      const tablePlain = rows.map(r => (Array.isArray(r) ? r.map(c => text(c)).join("\t") : "")).join("\n");
+      if (tablePlain) plainParts.push(tablePlain);
+      const tableHtml = rows
+        .map(r => `<tr>${(Array.isArray(r) ? r : []).map(c => `<td>${escapeHtml(text(c))}</td>`).join("")}</tr>`)
+        .join("");
+      htmlParts.push(`<table><tbody>${tableHtml}</tbody></table>`);
+    } else if (kind === "latex") {
+      const expr = text(data.expression);
+      if (expr) {
+        plainParts.push(`$$${expr}$$`);
+        htmlParts.push(`<p>$$${escapeHtml(expr)}$$</p>`);
+      }
+    } else if (kind === "divider") {
+      plainParts.push("---");
+      htmlParts.push("<hr>");
+    } else if (kind === "bookmark") {
+      const title = text(data.title);
+      const url = text(data.url);
+      if (url) {
+        plainParts.push(title ? `${title} (${url})` : url);
+        htmlParts.push(`<p><a href="${escapeHtml(url)}">${escapeHtml(title || url)}</a></p>`);
+      }
+    }
+  }
+
+  const plain = plainParts.join("\n");
+  const bundle: CopiedNoteBundle = {
+    version: 1,
+    bundleId,
+    segments: segments.map(seg => cloneSegmentWithFreshIds(seg)),
+    attachments,
+    plainText: plain,
+  };
+  inMemoryBundles.set(bundleId, bundle);
+  while (inMemoryBundles.size > MAX_IN_MEMORY_BUNDLES) {
+    const oldest = inMemoryBundles.keys().next().value;
+    if (oldest) inMemoryBundles.delete(oldest);
+    else break;
+  }
+  const html = `<!--aexus-note-bundle:${bundleId}-->${htmlParts.join("")}`;
+  const json = JSON.stringify(bundle);
+  return { bundle, json, html, plain };
+}
+
+export function extractCopiedBundle(clipboard: DataTransfer): CopiedNoteBundle | null {
+  const raw = clipboard.getData(NOTE_SEGMENTS_CLIPBOARD_TYPE);
+  if (raw) {
+    try {
+      const parsed = JSON.parse(raw) as Partial<CopiedNoteBundle>;
+      if (parsed && parsed.version === 1 && Array.isArray(parsed.segments) && parsed.segments.length > 0) {
+        return {
+          version: 1,
+          bundleId: typeof parsed.bundleId === "string" ? parsed.bundleId : newId(),
+          segments: parsed.segments,
+          attachments: isRecord(parsed.attachments) ? parsed.attachments as Record<string, EmbeddedAttachmentData> : {},
+          plainText: typeof parsed.plainText === "string" ? parsed.plainText : "",
+        };
+      }
+    } catch { /* fall through */ }
+  }
+  const html = clipboard.getData("text/html");
+  if (html) {
+    const match = BUNDLE_MARKER_RE.exec(html);
+    if (match) {
+      const cached = inMemoryBundles.get(match[1].toUpperCase()) ?? inMemoryBundles.get(match[1]);
+      if (cached) return cached;
+    }
+  }
+  // Last-resort same-app fallback when WKWebView strips both custom MIME & HTML comment
+  const plain = clipboard.getData("text/plain");
+  if (plain && !clipboard.files.length) {
+    const normalized = plain.replace(/\r\n?/g, "\n");
+    for (const candidate of Array.from(inMemoryBundles.values()).reverse()) {
+      if (candidate.plainText && candidate.plainText === normalized) {
+        return candidate;
+      }
+    }
+  }
+  return null;
+}
+
+function dataUrlToFile(dataUrl: string, name: string, fallbackMime: string): File | null {
+  const comma = dataUrl.indexOf(",");
+  if (comma < 0) return null;
+  const meta = dataUrl.slice(5, comma);
+  const body = dataUrl.slice(comma + 1);
+  const mime = meta.split(";")[0] || fallbackMime || "application/octet-stream";
+  try {
+    const bytes = meta.split(";").includes("base64")
+      ? Uint8Array.from(atob(body.replace(/\s+/g, "")), ch => ch.charCodeAt(0))
+      : new TextEncoder().encode(decodeURIComponent(body));
+    return new File([bytes], name || "image.png", { type: mime });
+  } catch {
+    return null;
+  }
+}
+
+export async function materializeCopiedBundle(
+  bundle: CopiedNoteBundle,
+  onCreateAttachment?: NoteEditorProps["onCreateAttachment"],
+): Promise<unknown[]> {
+  const idMap = new Map<string, string>();
+  if (onCreateAttachment) {
+    for (const [oldId, embedded] of Object.entries(bundle.attachments)) {
+      if (!embedded?.dataUrl) continue;
+      const file = dataUrlToFile(embedded.dataUrl, embedded.name, embedded.mimeType);
+      if (!file) continue;
+      try {
+        const created = await onCreateAttachment(file);
+        if (created?.id) idMap.set(oldId, created.id);
+      } catch { /* Keep old attachmentId if re-import fails */ }
+    }
+  }
+  const cloned = bundle.segments.map(seg => {
+    const fresh = cloneSegmentWithFreshIds(seg);
+    const decoded = readSegment(fresh);
+    if ((decoded.kind === "attachment" || decoded.kind === "audio") && typeof decoded.data.attachmentId === "string") {
+      const mapped = idMap.get(decoded.data.attachmentId);
+      if (mapped) {
+        return { ...decoded.wrapper, [decoded.kind]: { ...decoded.data, attachmentId: mapped } };
+      }
+    }
+    return fresh;
+  });
+  return cloned.length ? cloned : [makeRichText()];
+}

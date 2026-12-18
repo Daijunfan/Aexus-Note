@@ -35,7 +35,7 @@ export function SmartFolderEditor({ folder, initialTag, onClose, onSave }: Props
   const [matchMode, setMatchMode] = useState<'all' | 'any'>(folder?.matchMode ?? 'all');
   const [rules, setRules] = useState<Rule[]>(folder?.rules ?? (initialTag ? [makeRule('tag', initialTag)] : [makeRule('tag', '')]));
   const [folders, setFolders] = useState<SidebarFolder[]>([]);
-  const [menu, setMenu] = useState<{ anchor: MenuAnchor; items: SidebarMenuItem[] } | null>(null);
+  const [menu, setMenu] = useState<{ anchor: MenuAnchor; items: SidebarMenuItem[]; width?: number } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const formRef = useRef<HTMLFormElement>(null);
@@ -93,8 +93,8 @@ export function SmartFolderEditor({ folder, initialTag, onClose, onSave }: Props
         else if (kind === 'hasAttachments') options = [{ label: l('任何附件', 'Any Attachment'), value: null }, { label: l('图像', 'Images'), value: 'image' }, { label: 'PDF', value: 'pdf' }, { label: l('录音', 'Audio'), value: 'audio' }, { label: l('手绘', 'Sketches'), value: 'sketch' }, { label: l('文件', 'Files'), value: 'file' }];
         else if (kind === 'inFolder') options = folders.map(item => ({ label: item.name, value: item.id }));
         return <div className="ax-smart-rule" key={index}>
-          <button type="button" className="ax-smart-select" disabled={busy} onClick={event => setMenu({ anchor: anchorAt(event.currentTarget), items: ruleNames.map(key => ({ label: labels[key], selected: kind === key, onSelect: () => update(index, makeRule(key, initialValue(key))) })) })}>{labels[kind as RuleName] ?? kind}<ChevronDown size={12} /></button>
-          {options ? <button type="button" className="ax-smart-select ax-smart-value" disabled={busy || options.length === 0} onClick={event => setMenu({ anchor: anchorAt(event.currentTarget), items: options!.map(option => ({ label: option.label, selected: value === option.value, onSelect: () => setValue(option.value) })) })}>{options.length === 0 ? l('暂无文件夹', 'No folders') : (options.find(option => option.value === value)?.label ?? l('选择…', 'Choose…'))}<ChevronDown size={12} /></button>
+          <button type="button" className="ax-smart-select" disabled={busy} onClick={event => { const el = event.currentTarget; setMenu({ anchor: anchorAt(el), width: Math.max(200, Math.round(el.getBoundingClientRect().width)), items: ruleNames.map(key => ({ label: labels[key], selected: kind === key, onSelect: () => update(index, makeRule(key, initialValue(key))) })) }); }}>{labels[kind as RuleName] ?? kind}<ChevronDown size={12} /></button>
+          {options ? <button type="button" className="ax-smart-select ax-smart-value" disabled={busy || options.length === 0} onClick={event => { const el = event.currentTarget; setMenu({ anchor: anchorAt(el), width: Math.max(220, Math.round(el.getBoundingClientRect().width)), items: options!.map(option => ({ label: option.label, selected: value === option.value, onSelect: () => setValue(option.value) })) }); }}>{options.length === 0 ? l('暂无文件夹', 'No folders') : (options.find(option => option.value === value)?.label ?? l('选择…', 'Choose…'))}<ChevronDown size={12} /></button>
             : <input type={kind === 'createdWithinDays' || kind === 'editedWithinDays' ? 'number' : 'text'} min={1} step={1} aria-label={labels[kind as RuleName] ?? kind} value={typeof value === 'string' || typeof value === 'number' ? value : ''} disabled={busy}
               onChange={event => {
                 const raw = event.currentTarget.value;
@@ -117,6 +117,6 @@ export function SmartFolderEditor({ folder, initialTag, onClose, onSave }: Props
       {error && <p className="ax-sidebar-error" role="alert">{error}</p>}
       <footer><button type="button" disabled={busy} onClick={onClose}>{l('取消', 'Cancel')}</button><button type="submit" className="is-primary" disabled={busy || invalid}>{l('保存', 'Save')}</button></footer>
     </form>
-    {menu && <SidebarMenu anchor={menu.anchor} items={menu.items} onClose={closeMenu} />}
+    {menu && <SidebarMenu anchor={menu.anchor} items={menu.items} width={menu.width} onClose={closeMenu} />}
   </div>, document.body);
 }

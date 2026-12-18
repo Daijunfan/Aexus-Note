@@ -460,7 +460,7 @@ export function BlockPageEditor({ page, pages, databases, navigation, onOpenPage
           setBlocks([...draft.blocks, block]);
           focusBlock(block.id, 'start');
         }} />}
-        <footer className="ax-page-stats"><span>{metrics.blocks} {t('个块', 'blocks')}</span><span>{new Date(draft.updatedAt * 1000).toLocaleString()}</span></footer>
+        <footer className="ax-page-stats"><span>{metrics.blocks} {t('个块', metrics.blocks === 1 ? 'block' : 'blocks')}</span><span>{new Date(draft.updatedAt * 1000).toLocaleString()}</span></footer>
       </div>
     </div>
     <PageOutline headings={headings} activeId={activeHeading} metrics={metrics} hasCover={!!draft.coverStyle}

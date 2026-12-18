@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
-import type { CSSProperties, DragEvent } from 'react';
+import type { CSSProperties } from 'react';
 import {
   Activity, ArrowUpToLine, BarChart3, Blocks, Box, ChevronDown, Clock, Cpu,
   Database, GitBranch, GitCommitHorizontal, Grid2X2, Layers3, ListChecks,
@@ -17,7 +17,7 @@ import {
 import type { PadCodeDiagramType } from './padDiagramCatalog';
 import type { MenuAnchor, SidebarMenuItem } from '../sidebar/ui';
 import {
-  buildLibraryTree, canDropLibraryRow, handleLibraryTreeKeyDown, useLibraryDrag, useRestoreDeleteFocus,
+  buildLibraryTree, canDropLibraryRow, handleLibraryTreeKeyDown, useFastDoubleClick, usePointerTreeDrag, useRestoreDeleteFocus,
 } from '../sidebar/libraryTree';
 import type { LibraryTreeRow } from '../sidebar/libraryTree';
 import { afterWorkspaceInert, isTextEditingTarget, isWorkspaceInert, registerWorkspaceCommand, useWorkspaceStore } from '../../store';
@@ -137,11 +137,21 @@ export function PadLibrary({ selectedId, onSelect }: PadLibraryProps = {}) {
   const isPadActive = useWorkspaceStore((store) => store.section === 'pad');
   const dirtyRef = useRef(true);
   const lastRevisionRef = useRef<number | null>(null);
+  const skipRevisionRef = useRef<number | null>(null);
+  const refreshAndSkip = useCallback(() => {
+    refresh();
+    skipRevisionRef.current = useWorkspaceStore.getState().revision;
+  }, [refresh]);
   useEffect(() => { if (!isPadActive) setMenu(null); }, [isPadActive]);
   useEffect(() => {
     if (lastRevisionRef.current !== revision) {
       lastRevisionRef.current = revision;
-      dirtyRef.current = true;
+      if (skipRevisionRef.current !== null && revision === skipRevisionRef.current) {
+        skipRevisionRef.current = null;
+      } else {
+        skipRevisionRef.current = null;
+        dirtyRef.current = true;
+      }
     }
     if (!isPadActive || !dirtyRef.current) return;
     let active = true;
@@ -154,13 +164,16 @@ export function PadLibrary({ selectedId, onSelect }: PadLibraryProps = {}) {
     return () => { active = false; };
   }, [reload, revision, isPadActive]);
 
-  // Auto-expand ancestor folders and parent diagrams when selection changes
+  // Auto-expand ancestor folders and parent diagrams only when selection changes
+  const lastRevealedIdRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!currentId) return;
+    if (!currentId) { lastRevealedIdRef.current = null; return; }
+    if (lastRevealedIdRef.current === currentId) return;
     const diagramById = new Map(diagrams.map((d) => [d.id, d]));
     const folderById = new Map(folders.map((f) => [f.id, f]));
     const diagram = diagramById.get(currentId);
     if (!diagram) return;
+    lastRevealedIdRef.current = currentId;
     const ancestors: string[] = [];
     const seen = new Set<string>();
     let parentDiag = diagram.parentDiagramId ?? null;
@@ -175,7 +188,14 @@ export function PadLibrary({ selectedId, onSelect }: PadLibraryProps = {}) {
       seen.add(k); ancestors.push(k);
       parentFolder = folderById.get(parentFolder)?.parentId ?? null;
     }
-    if (ancestors.length) setExpanded((current) => new Set([...current, ...ancestors]));
+    if (ancestors.length) {
+      setExpanded((current) => {
+        for (const k of ancestors) {
+          if (!current.has(k)) return new Set([...current, ...ancestors]);
+        }
+        return current;
+      });
+    }
   }, [currentId, diagrams, folders]);
 
   const { rows, allRowsByKey, ancestorsOf } = useMemo(() => {
@@ -204,9 +224,8 @@ export function PadLibrary({ selectedId, onSelect }: PadLibraryProps = {}) {
     canDropLibraryRow(source, target, ancestorsOf)
   ), [ancestorsOf]);
 
-  const { dragSource, dropTarget, setDropTarget, clearDrag, hoverDrop, leaveDrop } = useLibraryDrag(canDrop, expanded, setExpanded);
-  const clearDragRef = useRef(clearDrag);
-  clearDragRef.current = clearDrag;
+  const { checkDoubleClick, resetDoubleClick } = useFastDoubleClick(190);
+  const clearDragRef = useRef<() => void>(() => undefined);
 
   const act = (action: () => Promise<void>) => {
     const store = padStoreVersion();
@@ -248,7 +267,7 @@ export function PadLibrary({ selectedId, onSelect }: PadLibraryProps = {}) {
         await reload();
         assertPadStore(store);
         if (!alive.current) return;
-        refresh();
+        refreshAndSkip();
       }
     })();
     const pending: Promise<void> = operation.finally(() => { if (pendingRename.current === pending) pendingRename.current = null; });
@@ -298,7 +317,7 @@ export function PadLibrary({ selectedId, onSelect }: PadLibraryProps = {}) {
       expandBranch(key);
       if (parentId) expandBranch(folderKey(parentId));
       installRename({ key, id: value.id, folder: true, value: value.name, original: value.name, acknowledged: { updatedAt: padVersion(value) } });
-      await reload(); assertPadStore(store); if (alive.current) refresh();
+      await reload(); assertPadStore(store); if (alive.current) refreshAndSkip();
     });
   });
 
@@ -326,7 +345,7 @@ export function PadLibrary({ selectedId, onSelect }: PadLibraryProps = {}) {
       if (!template) {
         installRename({ key: diagramKey(value.id), id: value.id, folder: false, value: value.title, original: value.title, acknowledged: { updatedAt: padVersion(value) } });
       }
-      await reload(); assertPadStore(store); if (alive.current) refresh();
+      await reload(); assertPadStore(store); if (alive.current) refreshAndSkip();
     });
   });
 
@@ -348,7 +367,7 @@ export function PadLibrary({ selectedId, onSelect }: PadLibraryProps = {}) {
       else if (dest.padFolderId) expandBranch(folderKey(dest.padFolderId));
       chooseRef.current(value.id);
       setFocusKey(diagramKey(value.id));
-      await reload(); assertPadStore(store); if (alive.current) refresh();
+      await reload(); assertPadStore(store); if (alive.current) refreshAndSkip();
     });
   });
 
@@ -356,14 +375,41 @@ export function PadLibrary({ selectedId, onSelect }: PadLibraryProps = {}) {
     if (!canDrop(source, target)) return;
     const store = padStoreVersion();
     if (source.folder) {
-      const nextParentId = target && target.folder ? target.id : null;
-      if (source.padFolderId === nextParentId) return;
-      const expectedUpdatedAt = acknowledge(source).updatedAt;
-      await withWorkspaceWriteBarrier(async () => {
-        assertPadStore(store);
-        await request('canvas.folder.update', { id: source.id, parentId: nextParentId, expectedUpdatedAt });
-      });
-      if (nextParentId) expandBranch(folderKey(nextParentId));
+      if (target && target.folder && placement !== 'inside') {
+        const nextParentId = target.padFolderId ?? null;
+        const siblings = catalog.current.folders
+          .filter((f) => (f.parentId ?? null) === nextParentId && f.id !== source.id)
+          .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0) || a.name.localeCompare(b.name));
+        const targetIdx = siblings.findIndex((f) => f.id === target.id);
+        const srcFolder = catalog.current.folders.find((f) => f.id === source.id);
+        if (!srcFolder) return;
+        const insertAt = targetIdx < 0 ? siblings.length : (placement === 'before' ? targetIdx : targetIdx + 1);
+        siblings.splice(insertAt, 0, { ...srcFolder, parentId: nextParentId });
+        await withWorkspaceWriteBarrier(async () => {
+          assertPadStore(store);
+          for (let i = 0; i < siblings.length; i += 1) {
+            const folder = siblings[i];
+            const parentChanged = folder.id === source.id && (srcFolder.parentId ?? null) !== nextParentId;
+            if (parentChanged || (folder.sortOrder ?? 0) !== i) {
+              await request('canvas.folder.update', {
+                id: folder.id,
+                parentId: nextParentId,
+                sortOrder: i,
+                expectedUpdatedAt: padVersion(folder),
+              });
+            }
+          }
+        });
+      } else {
+        const nextParentId = target && target.folder ? target.id : null;
+        if (source.padFolderId === nextParentId) return;
+        const expectedUpdatedAt = acknowledge(source).updatedAt;
+        await withWorkspaceWriteBarrier(async () => {
+          assertPadStore(store);
+          await request('canvas.folder.update', { id: source.id, parentId: nextParentId, expectedUpdatedAt });
+        });
+        if (nextParentId) expandBranch(folderKey(nextParentId));
+      }
     } else if (target && placement !== 'inside' && !target.folder) {
       // Sibling reorder + adopt target's parent if moving across parents
       const sameParent = source.parentDiagramId === target.parentDiagramId && source.padFolderId === target.padFolderId;
@@ -393,17 +439,27 @@ export function PadLibrary({ selectedId, onSelect }: PadLibraryProps = {}) {
       if (target) expandBranch(target.key);
     }
     assertPadStore(store); if (!alive.current) return;
-    await reload(); assertPadStore(store); if (alive.current) refresh();
+    await reload(); assertPadStore(store); if (alive.current) refreshAndSkip();
   });
 
-  const handleDrop = (event: DragEvent, row: Row | null) => {
-    event.preventDefault(); event.stopPropagation();
-    const source = dragSource.current;
-    const placement = dropTarget?.key === row?.key ? dropTarget?.placement : 'inside';
-    clearDrag();
-    if (!source || !canDrop(source, row)) return;
-    moveRow(source, row, placement);
-  };
+  const drag = usePointerTreeDrag<Row>({
+    treeRef: tree,
+    rows,
+    canDrop,
+    expanded,
+    onExpand: expandBranch,
+    onDrop: (source, target, placement) => moveRow(source, target, placement),
+    getLabel: row => row.title.trim() || (row.folder ? t('未命名文件夹', 'Untitled Folder') : t('未命名画板', 'Untitled Pad')),
+    formatHint: active => {
+      if (active.rootDrop) return t('移至顶层', 'Move to Top');
+      if (!active.target || !active.placement) return '';
+      if (active.placement === 'before') return t('移到上方', 'Move Before');
+      if (active.placement === 'after') return t('移到下方', 'Move After');
+      return active.target.folder ? t('放入文件夹', 'Into Folder') : t('嵌套为子画板', 'Nest Inside');
+    },
+    disabled: Boolean(renaming),
+  });
+  clearDragRef.current = drag.cancelDrag;
 
   const createRef = useRef(() => createDiagram(creationDestination()));
   createRef.current = () => createDiagram(creationDestination());
@@ -477,20 +533,24 @@ export function PadLibrary({ selectedId, onSelect }: PadLibraryProps = {}) {
     expandRowKey?: string,
     includeTemplates = true,
   ): SidebarMenuItem[] => {
-    const items: SidebarMenuItem[] = [];
-    PAD_DIAGRAM_CATEGORIES.forEach((cat, idx) => {
-      if (idx > 0) items.push({ type: 'separator' });
-      items.push({ type: 'label', label: t(cat.labelZh, cat.labelEn) });
-      for (const spec of PAD_CODE_DIAGRAM_SPECS.filter(s => s.category === cat.id)) {
-        items.push({
+    // Group the 19 diagram types into clean category cascading submenus so the
+    // menu fits comfortably above the floating dock even on 720p viewports.
+    const items: SidebarMenuItem[] = PAD_DIAGRAM_CATEGORIES.map((cat) => {
+      const specs = PAD_CODE_DIAGRAM_SPECS.filter(s => s.category === cat.id);
+      const firstIcon = specs[0] ? diagramTypeIcon(specs[0].type) : <CodeDiagramSymbol size={14} strokeWidth={1.5} />;
+      return {
+        label: t(cat.labelZh, cat.labelEn),
+        icon: firstIcon,
+        submenuWidth: 224,
+        children: specs.map((spec) => ({
           label: t(spec.labelZh, spec.labelEn),
           icon: diagramTypeIcon(spec.type),
           onSelect: () => {
             if (expandRowKey) expandBranch(expandRowKey);
             createCodeDiagram(dest, spec.type);
           },
-        });
-      }
+        })),
+      };
     });
     if (includeTemplates) {
       items.push(
@@ -603,9 +663,7 @@ export function PadLibrary({ selectedId, onSelect }: PadLibraryProps = {}) {
   };
 
   return <section className="ax-sidebar-panel ax-tree-sidebar" data-sidebar-section="pad" data-workspace-focus="tree" aria-label={t('画板', 'Pads')}>
-    <header className="ax-sidebar-header"
-      onDragOver={(event) => { if (dragSource.current) { event.preventDefault(); event.dataTransfer.dropEffect = 'move'; } }}
-      onDrop={(event) => handleDrop(event, null)}>
+    <header className="ax-sidebar-header" data-tree-root-drop={drag.showRootDropZone ? 'true' : undefined}>
       <h2>{t('画板', 'Pads')}</h2>
       <div className="ax-sidebar-header-actions">
         <button type="button" className="ax-sidebar-icon-button" title={t('新建文件夹', 'New Folder')} aria-label={t('新建文件夹', 'New Folder')}
@@ -662,30 +720,31 @@ export function PadLibrary({ selectedId, onSelect }: PadLibraryProps = {}) {
         onRename: beginRename,
         onDelete: requestDelete,
       })}>
+      {drag.showRootDropZone && (
+        <div className={'ax-tree-root-dropzone' + (drag.rootDropTopActive ? ' is-active' : '')} data-tree-root-drop="true">
+          <ArrowUpToLine size={12} aria-hidden="true" />
+          <span>{t('拖放至此移出到顶层', 'Drop here to move to top level')}</span>
+        </div>
+      )}
       {rows.map((row) => {
         const selected = renaming ? renaming.key === row.key : focusedKey?.startsWith('folder:') ? focusedKey === row.key : !row.folder && row.id === currentId;
-        const target = dropTarget?.key === row.key ? dropTarget.placement : null;
+        const target = drag.dropTarget?.key === row.key ? drag.dropTarget.placement : null;
         const title = row.title.trim() || (row.folder ? t('未命名文件夹', 'Untitled Folder') : t('未命名画板', 'Untitled Pad'));
         const iconNode = <span className="ax-sidebar-row-icon-box" aria-hidden="true">
           {row.folder ? <FolderSymbol />
             : row.padKind === 'code' ? <CodeDiagramSymbol className="ax-sidebar-row-icon is-note" strokeWidth={1.45} />
               : <PadFlowchartSymbol className="ax-sidebar-row-icon is-note" strokeWidth={1.36} />}
         </span>;
-        return <div id={treeId + row.key} key={row.key} role="treeitem" data-pad-id={row.id} data-pad-key={row.key} data-pad-kind={row.folder ? 'folder' : 'diagram'}
+        return <div id={treeId + row.key} key={row.key} data-tree-row-key={row.key} role="treeitem" data-pad-id={row.id} data-pad-key={row.key} data-pad-kind={row.folder ? 'folder' : 'diagram'}
           aria-level={row.depth + 1} aria-selected={selected} aria-expanded={row.hasChildren ? expanded.has(row.key) : undefined}
-          className={'ax-tree-row' + (selected ? ' is-selected' : '') + (focusedKey === row.key ? ' is-focused' : '') + (target ? ' drop-' + target : '') + (menu?.row?.key === row.key ? ' is-menu-open' : '')}
+          className={'ax-tree-row' + (selected ? ' is-selected' : '') + (focusedKey === row.key ? ' is-focused' : '') + (drag.draggingKey === row.key ? ' is-dragging' : '') + (target ? ' drop-' + target : '') + (menu?.row?.key === row.key ? ' is-menu-open' : '')}
           style={{ '--ax-tree-depth': Math.min(row.depth, 8) } as CSSProperties}
-          draggable={!renaming}
-          onContextMenu={(event) => { event.preventDefault(); event.stopPropagation(); setFocusKey(row.key); setMenu({ anchor: { left: event.clientX, top: event.clientY, bottom: event.clientY }, row, mode: 'row' }); }}
-          onDragStart={(event) => { dragSource.current = row; event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData('text/plain', `${row.folder ? 'pad-folder:' : 'pad-diagram:'}${row.id}`); }}
-          onDragOver={(event) => hoverDrop(event, row)}
-          onDragLeave={leaveDrop}
-          onDrop={(event) => handleDrop(event, row)}
-          onDragEnd={clearDrag}>
+          onPointerDown={(event) => drag.onRowPointerDown(event, row)}
+          onContextMenu={(event) => { event.preventDefault(); event.stopPropagation(); setFocusKey(row.key); setMenu({ anchor: { left: event.clientX, top: event.clientY, bottom: event.clientY }, row, mode: 'row' }); }}>
           <span className="ax-tree-indent" />
           {row.hasChildren
             ? <button type="button" className="ax-tree-chevron" aria-label={(expanded.has(row.key) ? t('折叠 ', 'Collapse ') : t('展开 ', 'Expand ')) + title}
-              onClick={() => { toggle(row.key); tree.current?.focus({ preventScroll: true }); }}><DisclosureChevronSymbol expanded={expanded.has(row.key)} /></button>
+              onClick={() => { resetDoubleClick(); toggle(row.key); tree.current?.focus({ preventScroll: true }); }}><DisclosureChevronSymbol expanded={expanded.has(row.key)} /></button>
             : <span className="ax-tree-chevron-placeholder" />}
           {renaming?.key === row.key
             ? <div className="ax-tree-rename">{iconNode}<input ref={focusRename} value={renaming.value} aria-label={t('名称', 'Name')}
@@ -694,7 +753,14 @@ export function PadLibrary({ selectedId, onSelect }: PadLibraryProps = {}) {
               onBlur={() => { if (!isWorkspaceInert()) act(commitRename); }}
               onKeyDown={(event) => { event.stopPropagation(); if (event.nativeEvent.isComposing || event.keyCode === 229) return; if (event.key === 'Enter') { event.preventDefault(); act(commitRename); } else if (event.key === 'Escape') { event.preventDefault(); installRename(null); } }} /></div>
             : <button type="button" className="ax-tree-label"
-              onClick={() => {
+              onClick={(event) => {
+                if (drag.consumeSuppressedClick()) return;
+                if (checkDoubleClick(row.key, event)) {
+                  event.stopPropagation();
+                  if (row.folder || row.hasChildren) toggle(row.key);
+                  beginRename(row);
+                  return;
+                }
                 setFocusKey(row.key);
                 tree.current?.focus({ preventScroll: true });
                 useWorkspaceStore.getState().setFocusContext('tree');
@@ -710,7 +776,6 @@ export function PadLibrary({ selectedId, onSelect }: PadLibraryProps = {}) {
                   });
                 });
               }}
-              onDoubleClick={(event) => { event.stopPropagation(); beginRename(row); }}
               title={row.hasChildren ? title + t('（点击展开/折叠）', ' (Click to expand/collapse)') : title}>{iconNode}<span>{title}</span></button>}
           {!renaming && <span className="ax-tree-actions">
             <button type="button" aria-label={t('更多操作：', 'More actions: ') + title} onClick={(event) => { const el = event.currentTarget; setMenu(prev => prev?.anchor.trigger === el ? null : { anchor: anchorAt(el, true), row, mode: 'row' }); }}><MoreHorizontal size={12} /></button>
@@ -722,13 +787,11 @@ export function PadLibrary({ selectedId, onSelect }: PadLibraryProps = {}) {
         <strong>{showSearch && query.trim() ? t('没有匹配的画板', 'No Matching Pads') : t('从一张空白画板开始', 'Start with a blank pad')}</strong>
         <span>{t('新建画板或从模板创建图表。', 'Create a new Pad or start from a template.')}</span>
       </div>}
-      <div className="ax-sidebar-tree-bottom"
+      <div className={'ax-sidebar-tree-bottom' + (drag.rootDropBottomActive ? ' is-root-drop-active' : '')} data-tree-root-drop="true"
         onClick={() => { setFocusKey(null); tree.current?.focus(); }}
-        onContextMenu={(event) => { event.preventDefault(); event.stopPropagation(); setMenu({ anchor: { left: event.clientX, top: event.clientY, bottom: event.clientY }, row: null, mode: 'rootArea' }); }}
-        onDragOver={(event) => { if (dragSource.current) { event.preventDefault(); event.dataTransfer.dropEffect = 'move'; setDropTarget(null); } }}
-        onDrop={(event) => handleDrop(event, null)} />
+        onContextMenu={(event) => { event.preventDefault(); event.stopPropagation(); setMenu({ anchor: { left: event.clientX, top: event.clientY, bottom: event.clientY }, row: null, mode: 'rootArea' }); }} />
     </div>
-    {menu && <SidebarMenu anchor={menu.anchor} items={menuItems()} onClose={closeMenu} width={menu.mode === 'header' ? 276 : menu.mode === 'rootArea' ? 196 : menu.mode === 'quickAdd' ? 216 : 244} />}
+    {menu && <SidebarMenu anchor={menu.anchor} items={menuItems()} onClose={closeMenu} width={menu.mode === 'header' ? 276 : menu.mode === 'diagrams' ? 268 : menu.mode === 'rootArea' ? 196 : menu.mode === 'quickAdd' ? 216 : 244} />}
     {deleting && <PadTextDialog title={deleting.folder ? t('删除文件夹？', 'Delete Folder?') : t('删除画板？', 'Delete Pad?')}
       description={deleting.folder ? t('子文件夹将被移除，其中的画板将移至上一级。', 'Nested folders will be removed and their pads moved up.') : t(`将永久删除「${deleting.title}」。此操作无法撤销。`, `“${deleting.title}” will be permanently deleted. This cannot be undone.`)}
       submitLabel={t('删除', 'Delete')} danger t={t} onClose={() => setDeleting(null)} onSubmit={async () => {
@@ -758,7 +821,8 @@ export function PadLibrary({ selectedId, onSelect }: PadLibraryProps = {}) {
         }
         pendingDeleteFocusId.current = nextSibling?.id ?? null;
         assertPadStore(store);
-        await reload(); assertPadStore(store); if (alive.current) refresh();
+        await reload(); assertPadStore(store); if (alive.current) refreshAndSkip();
       }} />}
+    {drag.dragGhost}
   </section>;
 }

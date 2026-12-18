@@ -163,8 +163,12 @@ export function TagsSidebar({ selectedId, revision, defaultSort = 'dateEdited', 
         {matchingTags.length === 0 && <p className="ax-sidebar-hint">{l('没有匹配的标签。', 'No matching tags.')}</p>}</>
         : !loading && <p className="ax-sidebar-hint">{l('在笔记中添加 #标签，即可在这里筛选。', 'Add #tags in your notes to filter them here.')}</p>}
     </div>
-    {hasFilters && <><div className="ax-sidebar-hairline" /><div className="ax-tag-results"><header><div><strong>{l(filteredNotes.length + ' 条匹配笔记', filteredNotes.length + ' Matching Notes')}</strong><span title={filterTitle}>{filterTitle}</span></div><button type="button" onClick={() => { setSelectedTags(new Set()); setSelectedFolderId(null); setQuery(''); }}>{l('清除', 'Clear')}</button></header>
-      <div className="ax-tag-result-list">{filteredNotes.map(note => <button type="button" key={note.id} className={note.id === selectedId ? 'is-selected' : undefined} onClick={() => onSelect(note.id, 'notes')}><NoteTextSymbol size={14} /><span>{formatForDisplay(note.title) || l('未命名笔记', 'Untitled Note')}</span></button>)}
+    {hasFilters && <><div className="ax-sidebar-hairline" /><div className="ax-tag-results"><header><div><strong>{l(filteredNotes.length + ' 条匹配笔记', `${filteredNotes.length} ${filteredNotes.length === 1 ? 'Matching Note' : 'Matching Notes'}`)}</strong><span title={filterTitle}>{filterTitle}</span></div><button type="button" onClick={() => { setSelectedTags(new Set()); setSelectedFolderId(null); setQuery(''); }}>{l('清除', 'Clear')}</button></header>
+      <div className="ax-tag-result-list">{filteredNotes.map(note => {
+        const formatted = formatForDisplay(note.title);
+        const noteLabel = !formatted || formatted === 'New Note' ? l('无标题笔记', 'New Note') : formatted;
+        return <button type="button" key={note.id} className={note.id === selectedId ? 'is-selected' : undefined} onClick={() => onSelect(note.id, 'notes')}><NoteTextSymbol size={14} /><span>{noteLabel}</span></button>;
+      })}
         {!loading && filteredNotes.length === 0 && <p className="ax-sidebar-hint">{l('没有符合条件的笔记。', 'No notes match the current filters.')}</p>}</div>
     </div></>}
     {menu && <SidebarMenu anchor={menu.anchor} items={menu.items} onClose={closeMenu} />}

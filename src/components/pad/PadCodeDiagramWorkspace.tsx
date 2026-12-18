@@ -94,6 +94,23 @@ export function PadCodeDiagramWorkspace({
   const saveChainRef = useRef<Promise<void>>(Promise.resolve());
   const latestDraftRef = useRef({ title, source, diagramType, svgMarkup: rendered.svg, svgSource: rendered.source });
   latestDraftRef.current = { title, source, diagramType, svgMarkup: rendered.svg, svgSource: rendered.source };
+  const updateTitle = useCallback((nextTitle: string) => {
+    latestDraftRef.current = { ...latestDraftRef.current, title: nextTitle };
+    setTitle(nextTitle);
+  }, []);
+  const updateSource = useCallback((nextSource: string) => {
+    latestDraftRef.current = { ...latestDraftRef.current, source: nextSource };
+    setSource(nextSource);
+  }, []);
+  const updateDiagramType = useCallback((nextType: PadCodeDiagramType) => {
+    latestDraftRef.current = { ...latestDraftRef.current, diagramType: nextType };
+    setDiagramType(nextType);
+  }, []);
+  const lineCount = useMemo(() => {
+    let lines = 1;
+    for (let i = 0; i < source.length; i += 1) if (source.charCodeAt(i) === 10) lines += 1;
+    return lines;
+  }, [source]);
   const onUpdateRef = useRef(onUpdate);
   onUpdateRef.current = onUpdate;
   const onRetryRef = useRef(onRetry);
@@ -469,28 +486,51 @@ export function PadCodeDiagramWorkspace({
       }
     };
     const onKey = (e: globalThis.KeyboardEvent) => {
-      if (e.key === 'Escape') setTypeMenuAnchor(null);
+      if (e.isComposing || e.keyCode === 229) return;
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); setTypeMenuAnchor(null); }
     };
+    const closeMenu = () => setTypeMenuAnchor(null);
     document.addEventListener('pointerdown', onDown);
     document.addEventListener('keydown', onKey);
+    window.addEventListener('resize', closeMenu);
+    window.addEventListener('blur', closeMenu);
     return () => {
       document.removeEventListener('pointerdown', onDown);
       document.removeEventListener('keydown', onKey);
+      window.removeEventListener('resize', closeMenu);
+      window.removeEventListener('blur', closeMenu);
     };
   }, [typeMenuAnchor]);
 
   // Keyboard & focus handling for replace-code confirmation dialog
   useEffect(() => {
     if (!pendingConfirm) return;
+    const previousFocus = document.activeElement as HTMLElement | null;
     confirmCancelRef.current?.focus();
     const onKey = (e: globalThis.KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) return;
       if (e.key === 'Escape') {
         e.preventDefault();
+        e.stopPropagation();
         setPendingConfirm(null);
+        return;
+      }
+      if (e.key === 'Tab') {
+        const dialog = document.querySelector<HTMLElement>('.pad-code-confirm-dialog');
+        if (!dialog) return;
+        const focusables = Array.from(dialog.querySelectorAll<HTMLElement>('button:not(:disabled), [tabindex]:not([tabindex="-1"])'));
+        if (!focusables.length) return;
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+        else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
       }
     };
-    document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
+    document.addEventListener('keydown', onKey, true);
+    return () => {
+      document.removeEventListener('keydown', onKey, true);
+      if (previousFocus && document.contains(previousFocus)) previousFocus.focus({ preventScroll: true });
+    };
   }, [pendingConfirm]);
 
   const spec = useMemo(() => getPadDiagramSpec(diagramType), [diagramType]);
@@ -504,10 +544,11 @@ export function PadCodeDiagramWorkspace({
 
   const applySwitchDiagramType = (nextType: PadCodeDiagramType) => {
     setPendingConfirm(null);
-    setDiagramType(nextType);
+    updateDiagramType(nextType);
     const nextCode = starterPadDiagramCode(nextType, isChinese);
     setRendered({ svg: '', key: '', source: '' });
-    setSource(nextCode);
+    latestDraftRef.current = { ...latestDraftRef.current, diagramType: nextType, source: nextCode, svgMarkup: '', svgSource: '' };
+    updateSource(nextCode);
     setDebouncedSource(nextCode);
     scheduleSave();
   };
@@ -516,7 +557,8 @@ export function PadCodeDiagramWorkspace({
     setPendingConfirm(null);
     const next = starterPadDiagramCode(diagramType, isChinese);
     setRendered({ svg: '', key: '', source: '' });
-    setSource(next);
+    latestDraftRef.current = { ...latestDraftRef.current, source: next, svgMarkup: '', svgSource: '' };
+    updateSource(next);
     setDebouncedSource(next);
     scheduleSave();
   };
@@ -540,7 +582,7 @@ export function PadCodeDiagramWorkspace({
   };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    handleCodeTextareaKeyDown(event, source, setSource, () => { void persistNowRef.current(false); }, scheduleSave);
+    handleCodeTextareaKeyDown(event, latestDraftRef.current.source, updateSource, () => { void persistNowRef.current(false); }, scheduleSave);
   };
 
   const handleCopyCode = async () => {
@@ -646,7 +688,7 @@ export function PadCodeDiagramWorkspace({
             aria-label={t('图表标题', 'Diagram Title')}
             onChange={e => {
               titleDirtyRef.current = true;
-              setTitle(e.currentTarget.value);
+              updateTitle(e.currentTarget.value);
               scheduleSave();
             }}
             onBlur={() => { if (dirtyRef.current) void persistNow(false); }}
@@ -737,7 +779,7 @@ export function PadCodeDiagramWorkspace({
         {viewMode !== 'preview' && (
           <div className={'pad-code-editor-pane' + (viewMode === 'code' ? ' is-solo' : '')}>
             <div className="pad-code-subbar">
-              <span>{spec.engine === 'usecase' ? 'UML Use Case DSL / Mermaid' : 'Mermaid DSL'} · {source.split('\n').length} {t('行', 'lines')}</span>
+              <span>{spec.engine === 'usecase' ? 'UML Use Case DSL / Mermaid' : 'Mermaid DSL'} · {lineCount} {t('行', 'lines')}</span>
               <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
                 <button
                   type="button"
@@ -765,7 +807,7 @@ export function PadCodeDiagramWorkspace({
                     type="button"
                     className="pad-code-snippet-chip"
                     onClick={() => {
-                      setSource(prev => prev + snip.code);
+                      updateSource(latestDraftRef.current.source + snip.code);
                       scheduleSave();
                     }}
                   >
@@ -780,7 +822,7 @@ export function PadCodeDiagramWorkspace({
               value={source}
               aria-label={t('图表代码编辑器', 'Diagram Code Editor')}
               onChange={e => {
-                setSource(e.currentTarget.value);
+                updateSource(e.currentTarget.value);
                 scheduleSave();
               }}
               onKeyDown={handleKeyDown}

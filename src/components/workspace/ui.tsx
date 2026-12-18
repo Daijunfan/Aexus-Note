@@ -54,12 +54,14 @@ export function Popover({ label, children, title, className = '', menuClassName 
     if (!open || !button.current || !menu.current) return;
     const place = () => {
       const anchor = button.current?.getBoundingClientRect(), node = menu.current; if (!anchor || !node) return;
-      const w = Math.min(width, window.innerWidth - 16), h = Math.min(node.scrollHeight, window.innerHeight - 56, 560);
-      const left = Math.max(8, Math.min(align === 'end' ? anchor.right - w : anchor.left, window.innerWidth - w - 8));
+      const margin = 12;
+      const maxHeight = Math.max(120, window.innerHeight - margin * 2);
+      const w = Math.min(width, window.innerWidth - margin * 2);
+      const h = Math.min(node.scrollHeight, maxHeight);
+      const left = Math.max(margin, Math.min(align === 'end' ? anchor.right - w : anchor.left, window.innerWidth - w - margin));
       let top = anchor.bottom + 4;
-      if (top + h > window.innerHeight - 8 && anchor.top > h + 12) top = anchor.top - h - 4;
-      top = Math.max(8, Math.min(top, window.innerHeight - h - 8));
-      const maxHeight = Math.max(40, Math.min(560, window.innerHeight - 56));
+      if (top + h > window.innerHeight - margin && anchor.top > h + margin) top = anchor.top - h - 4;
+      top = Math.max(margin, Math.min(top, window.innerHeight - h - margin));
       setPosition(previous => previous.left === left && previous.top === top && previous.width === w
         && previous.maxHeight === maxHeight && previous.visibility === 'visible'
         ? previous : { left, top, width: w, maxHeight, visibility: 'visible' });

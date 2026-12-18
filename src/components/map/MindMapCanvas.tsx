@@ -1,6 +1,6 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from 'react';
-import { isDescendantTopic, walkTopics } from './mindmapTypes';
+import { walkTopics } from './mindmapTypes';
 import type {
   MindLayoutEdge, MindLayoutNode, MindSheet, MindSheetLayout, MindTopic,
 } from './mindmapTypes';
@@ -200,20 +200,30 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
   const editorRef = useRef<HTMLTextAreaElement>(null);
   const [camera, setCamera] = useState<Camera>({ x: 0, y: 0, zoom: 1 });
   const cameraRef = useRef<Camera>(camera);
-  cameraRef.current = camera;
+  const panState = useRef<{ start: Point; origin: Camera } | null>(null);
+  if (!panState.current) cameraRef.current = camera;
   const [viewport, setViewport] = useState({ width: 900, height: 600 });
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState('');
   const lastFittedRef = useRef<{ sheetId: string; skeleton: string; viewportW: number; viewportH: number } | null>(null);
-  const [dragState, setDragState] = useState<{
+  const animPositions = useRef(new Map<string, { x: number; y: number }>());
+  const dragStateRef = useRef<{
     sourceId: string;
     startScreen: Point;
     currentWorld: Point;
     active: boolean;
     dropCue: DropCue | null;
   } | null>(null);
-  const panState = useRef<{ start: Point; origin: Camera } | null>(null);
-  const animPositions = useRef(new Map<string, { x: number; y: number }>());
+  const reflowRef = useRef<{ startTime: number; duration: number; prevMap: Map<string, { x: number; y: number }> } | null>(null);
+  const paintRef = useRef<(() => void) | null>(null);
+  const liveRafRef = useRef(0);
+  const scheduleLivePaint = useCallback(() => {
+    if (liveRafRef.current) return;
+    liveRafRef.current = requestAnimationFrame(() => {
+      liveRafRef.current = 0;
+      paintRef.current?.();
+    });
+  }, []);
 
   const nodesById = useMemo(() => {
     const map = new Map<string, MindLayoutNode>();
@@ -440,25 +450,50 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
     return { x: (sx - c.x) / c.zoom, y: (sy - c.y) / c.zoom };
   }, []);
 
-  // Paint Canvas2D with smooth 220ms eased reflow
+  // Paint Canvas2D with smooth 180ms eased reflow that persists across hover/selection/edit re-renders
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas || !layout) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    const dpr = window.devicePixelRatio || 1;
     const layoutChanged = lastAnimatedLayoutRef.current !== layout;
-    lastAnimatedLayoutRef.current = layout;
+    if (layoutChanged) {
+      lastAnimatedLayoutRef.current = layout;
+      const prevMap = new Map(animPositions.current);
+      reflowRef.current = {
+        startTime: performance.now(),
+        duration: prevMap.size > 0 ? 180 : 0,
+        prevMap,
+      };
+    }
 
-    const prevMap = new Map(animPositions.current);
-    const startTime = performance.now();
-    const duration = layoutChanged && prevMap.size > 0 ? 180 : 0;
+    let disposed = false;
     let rafId = 0;
 
+    const scheduleFrame = () => {
+      if (disposed || rafId) return;
+      rafId = requestAnimationFrame(now => {
+        rafId = 0;
+        if (!disposed) renderFrame(now);
+      });
+    };
+
     const renderFrame = (now: number) => {
-      const rawT = duration > 0 ? Math.min(1, (now - startTime) / duration) : 1;
+      const dpr = window.devicePixelRatio || 1;
+      const targetW = Math.max(1, Math.round(viewport.width * dpr));
+      const targetH = Math.max(1, Math.round(viewport.height * dpr));
+      if (canvas.width !== targetW || canvas.height !== targetH) {
+        canvas.width = targetW;
+        canvas.height = targetH;
+      }
+
+      const activeCamera = cameraRef.current;
+      const activeDrag = dragStateRef.current;
+      const reflow = reflowRef.current;
+      const rawT = reflow && reflow.duration > 0 ? Math.min(1, (now - reflow.startTime) / reflow.duration) : 1;
       const ease = 1 - (1 - rawT) ** 3;
+      const prevMap = reflow?.prevMap;
 
       ctx.save();
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -470,7 +505,7 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
       ctx.fillRect(0, 0, viewport.width, viewport.height);
 
       // Cached offscreen CanvasPattern dot grid (single fillRect instead of thousands of arc() calls)
-      const gridStep = 24 * camera.zoom;
+      const gridStep = 24 * activeCamera.zoom;
       if (gridStep >= 9) {
         const stepPx = Math.max(9, Math.round(gridStep));
         const dotColor = darkCanvas ? 'rgba(255,255,255,0.08)' : 'rgba(60,50,30,0.09)';
@@ -494,8 +529,8 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
           }
         }
         if (cached) {
-          const ox = ((camera.x % stepPx) + stepPx) % stepPx;
-          const oy = ((camera.y % stepPx) + stepPx) % stepPx;
+          const ox = ((activeCamera.x % stepPx) + stepPx) % stepPx;
+          const oy = ((activeCamera.y % stepPx) + stepPx) % stepPx;
           ctx.save();
           ctx.translate(ox, oy);
           ctx.fillStyle = cached.pattern;
@@ -504,16 +539,18 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
         }
       }
 
-      ctx.translate(camera.x, camera.y);
-      ctx.scale(camera.zoom, camera.zoom);
+      ctx.translate(activeCamera.x, activeCamera.y);
+      ctx.scale(activeCamera.zoom, activeCamera.zoom);
 
-      // Compute interpolated positions
+      // Compute interpolated positions & deltas so edges stay attached during reflow
       const interp = new Map<string, { x: number; y: number }>();
+      const delta = new Map<string, { dx: number; dy: number }>();
       for (const node of layout.nodes) {
-        const from = prevMap.get(node.id);
-        const ix = from ? from.x + (node.x - from.x) * ease : node.x;
-        const iy = from ? from.y + (node.y - from.y) * ease : node.y;
+        const from = prevMap?.get(node.id);
+        const ix = from && ease < 1 ? from.x + (node.x - from.x) * ease : node.x;
+        const iy = from && ease < 1 ? from.y + (node.y - from.y) * ease : node.y;
         interp.set(node.id, { x: ix, y: iy });
+        if (ease < 1 && from) delta.set(node.id, { dx: ix - node.x, dy: iy - node.y });
       }
 
       // 1. Boundaries
@@ -540,29 +577,46 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
         ctx.restore();
       }
 
-      // 2. Edges
+      // 2. Edges (interpolated smoothly alongside moving nodes during reflow)
       for (const edge of layout.edges ?? []) {
+        if (ease < 1 && delta.size > 0 && edge.points && edge.points.length >= 2) {
+          const d0 = delta.get(edge.fromId) ?? { dx: 0, dy: 0 };
+          const d1 = delta.get(edge.toId) ?? { dx: 0, dy: 0 };
+          if (d0.dx !== 0 || d0.dy !== 0 || d1.dx !== 0 || d1.dy !== 0) {
+            const lastIdx = edge.points.length - 1;
+            const shifted = edge.points.map((pt, idx) => {
+              const frac = idx / lastIdx;
+              return { x: pt.x + d0.dx + (d1.dx - d0.dx) * frac, y: pt.y + d0.dy + (d1.dy - d0.dy) * frac };
+            });
+            drawEdge(ctx, { ...edge, points: shifted });
+            continue;
+          }
+        }
         drawEdge(ctx, edge);
       }
 
-      // 3. Summaries
+      // 3. Summaries (supports both right-side and left-side braces)
       for (const sum of layout.summaries ?? []) {
         ctx.save();
         ctx.strokeStyle = sum.lineColor || '#B47B00';
         ctx.lineWidth = 2;
+        const dir = sum.labelX < sum.braceX ? -1 : 1;
         const midY = (sum.braceY1 + sum.braceY2) / 2;
+        const halfH = Math.max(10, (sum.braceY2 - sum.braceY1) / 2);
+        const r = Math.min(8, halfH * 0.45);
         ctx.beginPath();
-        ctx.moveTo(sum.braceX - 6, sum.braceY1);
-        ctx.quadraticCurveTo(sum.braceX, sum.braceY1, sum.braceX, sum.braceY1 + 8);
-        ctx.lineTo(sum.braceX, midY - 6);
-        ctx.quadraticCurveTo(sum.braceX, midY, sum.braceX + 7, midY);
-        ctx.quadraticCurveTo(sum.braceX, midY, sum.braceX, midY + 6);
-        ctx.lineTo(sum.braceX, sum.braceY2 - 8);
-        ctx.quadraticCurveTo(sum.braceX, sum.braceY2, sum.braceX - 6, sum.braceY2);
+        ctx.moveTo(sum.braceX - dir * 6, sum.braceY1);
+        ctx.quadraticCurveTo(sum.braceX, sum.braceY1, sum.braceX, sum.braceY1 + r);
+        ctx.lineTo(sum.braceX, midY - r);
+        ctx.quadraticCurveTo(sum.braceX, midY, sum.braceX + dir * 7, midY);
+        ctx.quadraticCurveTo(sum.braceX, midY, sum.braceX, midY + r);
+        ctx.lineTo(sum.braceX, sum.braceY2 - r);
+        ctx.quadraticCurveTo(sum.braceX, sum.braceY2, sum.braceX - dir * 6, sum.braceY2);
         ctx.stroke();
         if (sum.title) {
           ctx.font = '600 12px -apple-system, BlinkMacSystemFont, sans-serif';
           ctx.fillStyle = sum.lineColor || '#855B00';
+          ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
           ctx.fillText(sum.title, sum.labelX, sum.labelY);
         }
@@ -608,10 +662,15 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
         ctx.restore();
       }
 
-      // 5. Callouts
+      // 5. Callouts (measure actual Canvas2D text width so pill padding never clips text)
       for (const c of layout.callouts ?? []) {
         ctx.save();
-        drawRoundedRect(ctx, c.body.x, c.body.y, c.body.width, c.body.height, c.cornerRadius || 8);
+        const fontSize = c.fontSize || 11.5;
+        ctx.font = `500 ${fontSize}px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif`;
+        const measuredW = ctx.measureText(c.text).width;
+        const pillW = Math.max(c.body.width, measuredW + 22);
+        const pillX = c.body.x + (c.body.width - pillW) / 2;
+        drawRoundedRect(ctx, pillX, c.body.y, pillW, c.body.height, c.cornerRadius || 8);
         ctx.fillStyle = layout.canvasPalette?.calloutFill || (darkCanvas ? '#2c271c' : '#FFF8E1');
         ctx.fill();
         ctx.strokeStyle = '#E5A900';
@@ -625,10 +684,10 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
           ctx.closePath();
           ctx.fill();
         }
-        ctx.font = `500 ${c.fontSize || 11.5}px -apple-system, BlinkMacSystemFont, sans-serif`;
         ctx.fillStyle = layout.canvasPalette?.calloutText || (darkCanvas ? '#F5E7C1' : '#5D4400');
+        ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.fillText(c.text, c.body.x + 10, c.body.y + c.body.height / 2);
+        ctx.fillText(c.text, pillX + pillW / 2, c.body.y + c.body.height / 2);
         ctx.restore();
       }
 
@@ -640,7 +699,7 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
         const isSelected = node.id === selectedTopicId;
         const isHovered = node.id === hoveredId;
         const isLinkingSrc = node.id === linkingFromId;
-        const isDragging = dragState?.active && dragState.sourceId === node.id;
+        const isDragging = activeDrag?.active && activeDrag.sourceId === node.id;
 
         ctx.save();
         if (isDragging) ctx.globalAlpha = 0.4;
@@ -747,7 +806,7 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
         }
 
         // Quick-add "+" orb on hover/selected
-        if ((isHovered || isSelected) && !dragState?.active && !editingTopicId) {
+        if ((isHovered || isSelected) && !activeDrag?.active && !editingTopicId) {
           const qa = quickAddRect({ ...node, x, y });
           ctx.shadowColor = 'rgba(0,0,0,0.12)';
           ctx.shadowBlur = 4;
@@ -771,12 +830,12 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
       }
 
       // 7. Drag ghost & drop cue
-      if (dragState?.active) {
-        const src = nodesById.get(dragState.sourceId);
-        if (dragState.dropCue) {
-          const dn = dragState.dropCue.node;
+      if (activeDrag?.active) {
+        const src = nodesById.get(activeDrag.sourceId);
+        if (activeDrag.dropCue) {
+          const dn = activeDrag.dropCue.node;
           ctx.save();
-          if (dragState.dropCue.placement === 'child') {
+          if (activeDrag.dropCue.placement === 'child') {
             drawRoundedRect(ctx, dn.x - 4, dn.y - 4, dn.width + 8, dn.height + 8, 12);
             ctx.fillStyle = 'rgba(229,169,0,0.16)';
             ctx.fill();
@@ -784,7 +843,7 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
             ctx.lineWidth = 2.2;
             ctx.stroke();
           } else {
-            const ly = dragState.dropCue.placement === 'before' ? dn.y - 5 : dn.y + dn.height + 5;
+            const ly = activeDrag.dropCue.placement === 'before' ? dn.y - 5 : dn.y + dn.height + 5;
             ctx.strokeStyle = '#E5A900';
             ctx.lineWidth = 3;
             ctx.beginPath();
@@ -801,7 +860,7 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
         if (src) {
           ctx.save();
           ctx.globalAlpha = 0.85;
-          drawRoundedRect(ctx, dragState.currentWorld.x - src.width / 2, dragState.currentWorld.y - src.height / 2, src.width, src.height, 9);
+          drawRoundedRect(ctx, activeDrag.currentWorld.x - src.width / 2, activeDrag.currentWorld.y - src.height / 2, src.width, src.height, 9);
           ctx.fillStyle = src.effectiveFill || '#FFFDF7';
           ctx.fill();
           ctx.strokeStyle = '#E5A900';
@@ -811,7 +870,7 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
           ctx.fillStyle = src.effectiveText || '#1F1D19';
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
-          ctx.fillText(src.title, dragState.currentWorld.x, dragState.currentWorld.y, src.width - 16);
+          ctx.fillText(src.title, activeDrag.currentWorld.x, activeDrag.currentWorld.y, src.width - 16);
           ctx.restore();
         }
       }
@@ -820,13 +879,23 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
       animPositions.current = interp;
 
       if (rawT < 1) {
-        rafId = requestAnimationFrame(renderFrame);
+        scheduleFrame();
+      } else if (reflowRef.current) {
+        reflowRef.current = null;
       }
     };
 
-    rafId = requestAnimationFrame(renderFrame);
-    return () => cancelAnimationFrame(rafId);
-  }, [layout, camera, viewport, selectedTopicId, hoveredId, editingTopicId, noteTitlesByTopicId, linkingFromId, dragState, nodesById]);
+    paintRef.current = scheduleFrame;
+    scheduleFrame();
+    return () => {
+      disposed = true;
+      cancelAnimationFrame(rafId);
+      if (liveRafRef.current) {
+        cancelAnimationFrame(liveRafRef.current);
+        liveRafRef.current = 0;
+      }
+    };
+  }, [layout, camera, viewport, selectedTopicId, hoveredId, editingTopicId, noteTitlesByTopicId, linkingFromId, nodesById]);
 
   const hitTest = useCallback((worldPt: Point) => {
     if (!layout) return null;
@@ -850,11 +919,33 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
     return null;
   }, [layout, editingTopicId, linkingFromId, hoveredId, selectedTopicId, noteTitlesByTopicId]);
 
+  const dragDescendantsCacheRef = useRef<{ sourceId: string; root: MindTopic; ids: Set<string> } | null>(null);
+  const getDragExcludedIds = useCallback((sourceId: string): Set<string> => {
+    const cached = dragDescendantsCacheRef.current;
+    if (cached && cached.sourceId === sourceId && cached.root === sheet.root) return cached.ids;
+    const ids = new Set<string>([sourceId]);
+    const collectAll = (node: MindTopic) => {
+      ids.add(node.id);
+      for (const child of node.children ?? []) collectAll(child);
+    };
+    const findAndCollect = (node: MindTopic): boolean => {
+      if (node.id === sourceId) { collectAll(node); return true; }
+      for (const child of node.children ?? []) {
+        if (findAndCollect(child)) return true;
+      }
+      return false;
+    };
+    findAndCollect(sheet.root);
+    dragDescendantsCacheRef.current = { sourceId, root: sheet.root, ids };
+    return ids;
+  }, [sheet.root]);
+
   const computeDropCue = useCallback((sourceId: string, worldPt: Point): DropCue | null => {
     if (!layout) return null;
+    const excluded = getDragExcludedIds(sourceId);
     for (let i = layout.nodes.length - 1; i >= 0; i -= 1) {
       const node = layout.nodes[i];
-      if (node.id === sourceId || isDescendantTopic(sheet.root, sourceId, node.id)) continue;
+      if (excluded.has(node.id)) continue;
       if (hitRect(worldPt.x, worldPt.y, node, 12)) {
         if (node.id === sheet.root.id) return { targetId: node.id, placement: 'child', node };
         const ratio = (worldPt.y - node.y) / Math.max(1, node.height);
@@ -863,7 +954,7 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
       }
     }
     return null;
-  }, [layout, sheet.root]);
+  }, [layout, sheet.root, getDragExcludedIds]);
 
   const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return;
@@ -897,13 +988,13 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
       onSelectTopic(hit.node.id);
       if (hit.node.id !== sheet.root.id) {
         event.currentTarget.setPointerCapture(event.pointerId);
-        setDragState({
+        dragStateRef.current = {
           sourceId: hit.node.id,
           startScreen: { x: event.clientX, y: event.clientY },
           currentWorld: worldPt,
           active: false,
           dropCue: null,
-        });
+        };
       }
       return;
     }
@@ -917,23 +1008,26 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
     if (panState.current) {
       const dx = event.clientX - panState.current.start.x;
       const dy = event.clientY - panState.current.start.y;
-      setCamera({
+      cameraRef.current = {
         x: panState.current.origin.x + dx,
         y: panState.current.origin.y + dy,
         zoom: panState.current.origin.zoom,
-      });
+      };
+      scheduleLivePaint();
       return;
     }
     const worldPt = screenToWorld(event.clientX, event.clientY);
-    if (dragState) {
-      const dist = Math.hypot(event.clientX - dragState.startScreen.x, event.clientY - dragState.startScreen.y);
-      const active = dragState.active || dist > 6;
-      setDragState({
-        ...dragState,
+    const liveDrag = dragStateRef.current;
+    if (liveDrag) {
+      const dist = Math.hypot(event.clientX - liveDrag.startScreen.x, event.clientY - liveDrag.startScreen.y);
+      const active = liveDrag.active || dist > 6;
+      dragStateRef.current = {
+        ...liveDrag,
         active,
         currentWorld: worldPt,
-        dropCue: active ? computeDropCue(dragState.sourceId, worldPt) : null,
-      });
+        dropCue: active ? computeDropCue(liveDrag.sourceId, worldPt) : null,
+      };
+      if (active) scheduleLivePaint();
       return;
     }
     const hit = hitTest(worldPt);
@@ -944,19 +1038,28 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
   const handlePointerUp = () => {
     if (panState.current) {
       panState.current = null;
+      setCamera({ ...cameraRef.current });
       return;
     }
-    if (dragState) {
-      if (dragState.active && dragState.dropCue) {
-        onReparent(dragState.sourceId, dragState.dropCue.targetId, dragState.dropCue.placement);
+    const liveDrag = dragStateRef.current;
+    if (liveDrag) {
+      dragStateRef.current = null;
+      if (liveDrag.active && liveDrag.dropCue) {
+        onReparent(liveDrag.sourceId, liveDrag.dropCue.targetId, liveDrag.dropCue.placement);
       }
-      setDragState(null);
+      scheduleLivePaint();
     }
   };
 
   const handlePointerCancel = () => {
-    panState.current = null;
-    setDragState(null);
+    if (panState.current) {
+      panState.current = null;
+      setCamera({ ...cameraRef.current });
+    }
+    if (dragStateRef.current) {
+      dragStateRef.current = null;
+      scheduleLivePaint();
+    }
   };
 
   const handleDoubleClick = (event: ReactPointerEvent<HTMLDivElement>) => {

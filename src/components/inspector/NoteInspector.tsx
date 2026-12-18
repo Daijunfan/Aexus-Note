@@ -25,8 +25,8 @@ const NO_BINDINGS: PadBinding[] = [];
 const NOTE_KINDS = new Set(['note', 'notes']);
 const PAGE_KINDS = new Set(['blockPage', 'page', 'notion', 'workspaceDatabase', 'database', 'workspaceItem', 'item']);
 const PAD_KINDS = new Set(['drawioDiagram', 'drawio', 'canvas']);
-const MAP_KINDS = new Set(['topologyMap', 'topology', 'map']);
-const REMOVED_STUDIOS = new Set(['mindMap', 'mindMapNode']);
+const MAP_KINDS = new Set(['topologyMap', 'topology', 'map', 'mindMap', 'mindmap', 'mindMapNode']);
+const REMOVED_STUDIOS = new Set<string>();
 const STUDIO_ICONS: Record<string, LucideIcon> = {
   note: FileText, notes: FileText, blockPage: FileText, page: FileText, notion: FileText,
   workspaceDatabase: Table2, database: Table2, workspaceItem: ListTodo, item: ListTodo,
@@ -58,7 +58,8 @@ export function NoteInspector({ noteId, note: noteValue, document: liveDocument,
     if (studios.error) setStudioRetryVisible(true);
     else if (!studios.loading && studios.value.length === 0) setStudioRetryVisible(false);
   }, [studios.error, studios.loading, studios.value.length]);
-  const displayTitle = formatForDisplay(title) || t('无标题笔记', 'Untitled Note');
+  const rawTitle = formatForDisplay(title);
+  const displayTitle = !rawTitle || rawTitle === 'New Note' ? t('无标题笔记', 'New Note') : rawTitle;
   const bindings = useInspectorResource(key, readable, NO_BINDINGS, () => loadPadBindings(noteId), noteId);
   const folder = folders.value.find((item) => item.id === string(note.folderId));
   const color = folderColor(string(note.folderId), folder?.colorHex);
@@ -206,7 +207,7 @@ export function NoteInspector({ noteId, note: noteValue, document: liveDocument,
           <div className="ax-inspector-stat-grid">
             <div><strong>{metrics.wordCount}</strong><span>{t('字数', 'Words')}</span></div>
             <div><strong>{metrics.characterCount}</strong><span>{t('字符', 'Chars')}</span></div>
-            <div><strong>{metrics.readingMinutes}m</strong><span>{t('阅读', 'Read')}</span></div>
+            <div><strong>{metrics.readingMinutes}{t(' 分钟', 'm')}</strong><span>{t('阅读', 'Read')}</span></div>
           </div>
           {metrics.checklistTotal > 0 && <div className="ax-inspector-checklist">
             <div><span>{t('待办进度', 'Checklist')}</span><strong>{metrics.checklistCompleted}/{metrics.checklistTotal}</strong></div>
