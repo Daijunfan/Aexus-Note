@@ -57,5 +57,6 @@ symphonia.workspace = true
 same-file.workspace = true
 webview2-com = "0.39.1"
 windows = { version = "0.62.2", features = ["Foundation", "Graphics_Imaging", "Media_Ocr", "Storage", "Storage_Streams", "Security_Credentials_UI", "Win32_Foundation", "Win32_Security_Credentials", "Win32_System_Com", "Win32_System_WinRT", "Win32_UI_Controls_RichEdit", "Win32_UI_WindowsAndMessaging", "Win32_System_LibraryLoader", "Win32_Graphics_Gdi", "Win32_System_Ole", "Win32_System_SystemServices", "Win32_Media_Speech", "Win32_Media_Audio", "Win32_Globalization", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_Graphics_Imaging", "Win32_System_Com_StructuredStorage"] }
+windows-core = "0.62.2"
 windows-future = "0.3.2"
 tauri-plugin-single-instance = "2"
