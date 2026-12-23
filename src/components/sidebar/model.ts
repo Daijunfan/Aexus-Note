@@ -123,10 +123,29 @@ export function indexTree(data: LibraryData) {
       return true;
     });
   }
-  function canDrop(source: TreeRow, target: TreeRow | null) {
+  // Include collapsed descendants and legacy Pages that already contain Notes.
+  const containsNotes = new Set<string>();
+  for (let i = ordered.length - 1; i >= 0; i--) {
+    const row = ordered[i];
+    if (row.kind === 'notes') containsNotes.add(row.key);
+    if (row.parentKey && containsNotes.has(row.key)) containsNotes.add(row.parentKey);
+  }
+  function noteDestination(destination: TreeDestination): TreeDestination {
+    if ('folderId' in destination) return destination;
+    const key = itemKey(destination.parent.kind, destination.parent.id);
+    const chain = [key, ...ancestorsOf(key)];
+    const page = chain.map(id => entries.get(id)?.kind).lastIndexOf('notion');
+    if (page < 0) return destination;
+    const parent = entries.get(chain[page + 1]);
+    return parent ? { parent: { id: parent.id, kind: parent.kind } } : { folderId: entries.get(key)?.folderId ?? data.defaultFolderId };
+  }
+  function canDrop(source: TreeRow, target: TreeRow | null, placement: DropPlacement = 'inside') {
     if (!target) return true;
+    const parent = placement === 'inside' ? target.key : target.parentKey;
+    if (parent && containsNotes.has(source.key) && (entries.get(parent)?.kind === 'notion'
+      || [...ancestorsOf(parent)].some(key => entries.get(key)?.kind === 'notion'))) return false;
     return source.key !== target.key && (source.kind !== 'folder' || target.kind === 'folder')
       && !ancestorsOf(target.key).has(source.key);
   }
-  return { entries, folders, ancestorsOf, canDrop, hasChildren: (key: string) => children.has(key), project };
+  return { entries, folders, ancestorsOf, canDrop, noteDestination, ordered, hasChildren: (key: string) => children.has(key), project };
 }

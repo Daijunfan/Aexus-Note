@@ -1,6 +1,6 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from 'react';
-import { walkTopics } from './mindmapTypes';
+import { walkSheetTopics, walkTopics } from './mindmapTypes';
 import type {
   MindLayoutEdge, MindLayoutNode, MindSheet, MindSheetLayout, MindTopic,
 } from './mindmapTypes';
@@ -126,7 +126,7 @@ function drawTopicShape(ctx: CanvasRenderingContext2D, node: MindLayoutNode, x: 
     ctx.lineTo(x + cut, y + h);
     ctx.lineTo(x, y + h / 2);
     ctx.closePath();
-  } else if (shape === 'rect') {
+  } else if (shape === 'rect' || shape === 'rectangle' || shape === 'square') {
     drawRoundedRect(ctx, x, y, w, h, 4);
   } else {
     drawRoundedRect(ctx, x, y, w, h, node.depth === 0 ? 12 : 9);
@@ -138,15 +138,15 @@ function drawEdge(ctx: CanvasRenderingContext2D, edge: MindLayoutEdge) {
   const pts = edge.points;
   if (!pts || pts.length < 2) return;
   ctx.save();
-  ctx.strokeStyle = edge.color || '#8c7a5b';
-  ctx.fillStyle = edge.color || '#8c7a5b';
+  // The layout assigns the fishbone spine its own neutral color.
+  ctx.strokeStyle = ctx.fillStyle = edge.color;
   ctx.lineWidth = Math.max(1.2, edge.width || 1.8);
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
   if (edge.dash === 'dashed') ctx.setLineDash([6, 4]);
   else if (edge.dash === 'dotted') ctx.setLineDash([2, 4]);
 
-  if (edge.tapered && pts.length === 4) {
+  if (edge.kind === 'bezier' && edge.tapered && pts.length === 4) {
     // Smooth tapered filled bezier polygon (organic branch feel)
     const [p0, c1, c2, p3] = pts;
     const steps = 16;
@@ -233,7 +233,7 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
 
   const topicsById = useMemo(() => {
     const map = new Map<string, MindTopic>();
-    if (sheet.root) walkTopics(sheet.root, t => map.set(t.id, t));
+    walkSheetTopics(sheet, t => map.set(t.id, t));
     return map;
   }, [sheet]);
   const topicsByIdRef = useRef(topicsById);
@@ -334,8 +334,9 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
   useEffect(() => {
     if (!layout || !viewport.width || !viewport.height) return;
     // Ignore stale layouts belonging to a previously open MindMap sheet
-    if (!layout.nodes.some(n => n.id === sheet.root.id)) return;
-    const layoutSkeleton = layout.nodes[0]?.resolvedSkeleton ?? sheet.skeleton;
+    const root = layout.nodes.find(n => n.id === sheet.root.id);
+    if (!root || layout.skeleton !== sheet.skeleton) return;
+    const layoutSkeleton = sheet.skeletonKey ?? layout.skeleton;
     const prev = lastFittedRef.current;
     const sheetChanged = !prev || prev.sheetId !== sheet.id;
     const skeletonChanged = Boolean(prev && prev.skeleton !== layoutSkeleton);
@@ -351,7 +352,7 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
         viewportH: viewport.height,
       };
     }
-  }, [layout, sheet.id, sheet.root.id, sheet.skeleton, fit, viewport.width, viewport.height]);
+  }, [layout, sheet.id, sheet.root.id, sheet.skeleton, sheet.skeletonKey, fit, viewport.width, viewport.height]);
 
   // Sync inline editor text ONLY when editingTopicId activates (never wipe on background sheet refresh)
   useEffect(() => {
@@ -707,36 +708,31 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
         // Soft paper elevation shadow
         if (node.shape !== 'underline' && node.shape !== 'none') {
           ctx.shadowColor = darkCanvas ? 'rgba(0,0,0,0.45)' : 'rgba(40,30,10,0.08)';
-          ctx.shadowBlur = isSelected ? 12 : 6;
-          ctx.shadowOffsetY = isSelected ? 3 : 1.5;
+          ctx.shadowBlur = 6;
+          ctx.shadowOffsetY = 1.5;
         }
 
         const mode = drawTopicShape(ctx, node, x, y);
+        const focusStroke = isLinkingSrc ? '#007AFF' : isSelected ? (darkCanvas ? '#E5B651' : '#C48A20') : null;
         if (mode === 'fillAndStroke') {
           ctx.fillStyle = node.effectiveFill || '#FFFFFF';
           ctx.fill();
           ctx.shadowColor = 'transparent';
-          ctx.strokeStyle = isSelected ? '#E5A900' : (node.effectiveBorder || 'rgba(0,0,0,0.12)');
-          ctx.lineWidth = isSelected ? 2.2 : Math.max(1, node.borderWidth || 1.2);
+          ctx.strokeStyle = focusStroke || node.effectiveBorder || 'rgba(0,0,0,0.12)';
+          ctx.lineWidth = focusStroke ? 1.8 : Math.max(1, node.borderWidth || 1.2);
           ctx.stroke();
         } else if (mode === 'strokeOnly') {
           ctx.shadowColor = 'transparent';
-          ctx.strokeStyle = isSelected ? '#E5A900' : (node.branchColor || '#8c7a5b');
-          ctx.lineWidth = isSelected ? 2.4 : 1.6;
+          ctx.strokeStyle = focusStroke || node.branchColor || '#8c7a5b';
+          ctx.lineWidth = focusStroke ? 2 : 1.6;
           ctx.stroke();
         }
 
-        // Selection or hover aura
-        if (isSelected || isLinkingSrc) {
-          ctx.shadowColor = 'transparent';
-          drawRoundedRect(ctx, x - 3.5, y - 3.5, node.width + 7, node.height + 7, node.depth === 0 ? 14 : 11);
-          ctx.strokeStyle = isLinkingSrc ? '#007AFF' : 'rgba(229,169,0,0.42)';
-          ctx.lineWidth = 2.5;
-          ctx.stroke();
-        } else if (isHovered) {
+        // Only text-only topics need a separate focus outline.
+        if ((focusStroke && mode === 'none') || (!focusStroke && isHovered)) {
           ctx.shadowColor = 'transparent';
           drawRoundedRect(ctx, x - 2, y - 2, node.width + 4, node.height + 4, node.depth === 0 ? 13 : 10);
-          ctx.strokeStyle = 'rgba(229,169,0,0.28)';
+          ctx.strokeStyle = focusStroke || 'rgba(229,169,0,0.28)';
           ctx.lineWidth = 1.5;
           ctx.stroke();
         }
@@ -919,26 +915,17 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
     return null;
   }, [layout, editingTopicId, linkingFromId, hoveredId, selectedTopicId, noteTitlesByTopicId]);
 
-  const dragDescendantsCacheRef = useRef<{ sourceId: string; root: MindTopic; ids: Set<string> } | null>(null);
+  const dragDescendantsCacheRef = useRef<{ source: MindTopic; ids: Set<string> } | null>(null);
   const getDragExcludedIds = useCallback((sourceId: string): Set<string> => {
+    const source = topicsById.get(sourceId);
+    if (!source) return new Set([sourceId]);
     const cached = dragDescendantsCacheRef.current;
-    if (cached && cached.sourceId === sourceId && cached.root === sheet.root) return cached.ids;
-    const ids = new Set<string>([sourceId]);
-    const collectAll = (node: MindTopic) => {
-      ids.add(node.id);
-      for (const child of node.children ?? []) collectAll(child);
-    };
-    const findAndCollect = (node: MindTopic): boolean => {
-      if (node.id === sourceId) { collectAll(node); return true; }
-      for (const child of node.children ?? []) {
-        if (findAndCollect(child)) return true;
-      }
-      return false;
-    };
-    findAndCollect(sheet.root);
-    dragDescendantsCacheRef.current = { sourceId, root: sheet.root, ids };
+    if (cached?.source === source) return cached.ids;
+    const ids = new Set<string>();
+    walkTopics(source, node => ids.add(node.id));
+    dragDescendantsCacheRef.current = { source, ids };
     return ids;
-  }, [sheet.root]);
+  }, [topicsById]);
 
   const computeDropCue = useCallback((sourceId: string, worldPt: Point): DropCue | null => {
     if (!layout) return null;

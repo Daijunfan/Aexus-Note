@@ -229,8 +229,8 @@
   display: flex;
   flex-direction: column;
   flex: 0 0 40%;
-  min-width: 260px;
-  max-width: 560px;
+  min-width: min(190px, 35%);
+  max-width: 80%;
   min-height: 0;
   border-right: 1px solid var(--ax-divider, rgba(31, 29, 25, 0.09));
   background: #fdfcf9;
@@ -317,8 +317,8 @@
 
 .pad-code-canvas-pane {
   position: relative;
-  flex: 1 1 60%;
-  min-width: 280px;
+  flex: 1 1 0;
+  min-width: 0;
   min-height: 0;
   display: flex;
   flex-direction: column;
@@ -328,7 +328,7 @@
   background-size: 20px 20px;
 }
 
-[data-resolved-theme='dark'] .pad-code-canvas-pane {
+.pad-code-canvas-pane[data-palette='dark'] {
   background-color: #171614;
   background-image: radial-gradient(rgba(255, 255, 255, 0.1) 1px, transparent 1px);
 }
@@ -340,6 +340,7 @@
   display: flex;
   align-items: center;
   justify-content: center;
+  touch-action: none;
   cursor: grab;
   user-select: none;
   position: relative;
@@ -351,13 +352,13 @@
 
 .pad-code-svg-wrap {
   transform-origin: center center;
-  padding: 24px;
+  flex: none;
   display: inline-flex;
   align-items: center;
   justify-content: center;
 }
 
-.pad-code-svg-wrap svg {
+.pad-code-svg-wrap > svg {
   display: block;
   max-width: none !important;
   height: auto;
@@ -565,3 +566,8 @@
   background: rgba(245, 158, 11, 0.18);
   color: #fbbf24;
 }
+
+.pad-code-divider { flex: 0 0 6px; cursor: col-resize; touch-action: none; background: var(--ax-divider, #8882); }
+.pad-code-divider:hover, .pad-code-divider:active, .pad-code-divider:focus-visible { background: var(--accent, #c68a12); }
+.pad-code-error-pill button { text-align: left; color: inherit; white-space: pre-wrap; overflow: auto; overflow-wrap: anywhere; max-height: 8em; }
+.pad-code-btn:disabled { opacity: .45; cursor: default; }

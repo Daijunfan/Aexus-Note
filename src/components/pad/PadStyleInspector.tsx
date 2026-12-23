@@ -165,7 +165,7 @@ export function PadStyleInspector({
       </div>
     </section>
 
-    {hasSelection && selection.isVertex && <><hr/><section className="pad-style-section pad-style-note-section">
+    {hasSelection && selection.isVertex && !selection.aexusLinkTarget && <><hr/><section className="pad-style-section pad-style-note-section">
       <h3>{t('形状关联笔记', 'Bound Note')}</h3>
       {boundNote ? <>
         <div className={`pad-style-bound-note${detached ? ' is-detached' : ''}`}>

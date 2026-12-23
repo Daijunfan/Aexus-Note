@@ -12,6 +12,7 @@ export type PadCodeDiagramType =
   | 'gantt'
   | 'timeline'
   | 'packet'
+  | 'mindmap'
   | 'block'
   | 'journey'
   | 'quadrant'
@@ -36,8 +37,8 @@ export interface PadCodeDiagramSpec {
 }
 
 export const PAD_DIAGRAM_CATEGORIES: readonly { id: PadDiagramCategory; labelZh: string; labelEn: string }[] = [
-  { id: 'se', labelZh: '软件工程 · UML 与架构', labelEn: 'Software Engineering & UML' },
-  { id: 'eng', labelZh: '研发工程与系统协议', labelEn: 'Engineering & Planning' },
+  { id: 'se', labelZh: '软件工程', labelEn: 'Software Engineering' },
+  { id: 'eng', labelZh: '工程规划与协议', labelEn: 'Planning & Protocols' },
   { id: 'biz', labelZh: '产品与数据分析', labelEn: 'Product & Analytics' },
 ];
 
@@ -70,8 +71,8 @@ export const PAD_CODE_DIAGRAM_SPECS: readonly PadCodeDiagramSpec[] = [
     descEn: 'Layered services, gateway, queue & storage topology',
     accentHex: '#0D9488',
     snippets: [
-      { labelZh: '+ 子域分层', labelEn: '+ Layer Group', code: '\n  subgraph NewLayer["Service Layer"]\n    SvcA[Worker A]\n    SvcB[Worker B]\n  end' },
-      { labelZh: '+ 数据库节点', labelEn: '+ Database', code: '\n  DB[(PostgreSQL)]' },
+      { labelZh: '+ 子域分层', labelEn: '+ Layer Group', code: '\n  group workers(cloud)[Workers]\n  service worker(server)[Worker] in workers' },
+      { labelZh: '+ 数据库节点', labelEn: '+ Database', code: '\n  service store(database)[PostgreSQL]' },
     ],
   },
   {
@@ -102,7 +103,7 @@ export const PAD_CODE_DIAGRAM_SPECS: readonly PadCodeDiagramSpec[] = [
     accentHex: '#7C3AED',
     snippets: [
       { labelZh: '+ 参与者', labelEn: '+ Actor', code: '\n  actor A3 "External Service" right' },
-      { labelZh: '+ 用例椭圆', labelEn: '+ Use Case', code: '\n  usecase UC5 "Export Report"' },
+      { labelZh: '+ 用例椭圆', labelEn: '+ Use Case', code: '\n  usecase UC6 "Export Report"' },
       { labelZh: '+ 包含关系', labelEn: '+ <<include>>', code: '\n  UC1 ..> UC3 : <<include>>' },
     ],
   },
@@ -157,8 +158,8 @@ export const PAD_CODE_DIAGRAM_SPECS: readonly PadCodeDiagramSpec[] = [
     engine: 'mermaid',
     labelZh: 'C4 系统架构图',
     labelEn: 'C4 Architecture',
-    defaultTitleZh: 'C4 容器架构图',
-    defaultTitleEn: 'C4 Container Diagram',
+    defaultTitleZh: 'C4 系统上下文图',
+    defaultTitleEn: 'C4 System Context Diagram',
     descZh: 'C4 标准的上下文与容器级软件架构视图',
     descEn: 'C4 Context & Container software architecture',
     accentHex: '#0F766E',
@@ -181,7 +182,7 @@ export const PAD_CODE_DIAGRAM_SPECS: readonly PadCodeDiagramSpec[] = [
   },
   {
     type: 'git',
-    category: 'eng',
+    category: 'se',
     engine: 'mermaid',
     labelZh: 'Git 分支图',
     labelEn: 'Git Graph',
@@ -235,16 +236,23 @@ export const PAD_CODE_DIAGRAM_SPECS: readonly PadCodeDiagramSpec[] = [
   },
   {
     type: 'block',
-    category: 'eng',
+    category: 'se',
     engine: 'mermaid',
-    labelZh: '系统框图',
-    labelEn: 'Block Diagram',
+    labelZh: '组件框图',
+    labelEn: 'Component Block Diagram',
     defaultTitleZh: '系统模块框图',
     defaultTitleEn: 'System Block Diagram',
     descZh: '网格对齐的硬件/系统结构模块布局',
     descEn: 'Grid-aligned hardware & system block layout',
     accentHex: '#6D28D9',
     snippets: [],
+  },
+  {
+    type: 'mindmap', category: 'biz', engine: 'mermaid',
+    labelZh: '思维导图', labelEn: 'Mind Map',
+    defaultTitleZh: '产品思维导图', defaultTitleEn: 'Product Mind Map',
+    descZh: '以中心主题组织分支', descEn: 'Organize topics around a central idea',
+    accentHex: '#0D9488', snippets: [],
   },
   {
     type: 'journey',
@@ -317,6 +325,19 @@ const SPEC_MAP = new Map<PadCodeDiagramType, PadCodeDiagramSpec>(
   PAD_CODE_DIAGRAM_SPECS.map(spec => [spec.type, spec]),
 );
 
+export function appendPadDiagramSnippet(source: string, snippet: string): string {
+  // Actor and use case declarations share one identifier namespace.
+  const declaration = snippet.match(/^\s*(?:actor|usecase)\s+((?:UC|A)\d+)\b/);
+  if (declaration) {
+    const ids = new Set(Array.from(source.matchAll(/^\s*(?:actor|usecase)\s+(\w+)/gim), m => m[1]));
+    const prefix = declaration[1].replace(/\d+$/, '');
+    let index = 1;
+    while (ids.has(prefix + index)) index++;
+    snippet = snippet.replace(declaration[1], prefix + index);
+  }
+  return source + snippet;
+}
+
 export function getPadDiagramSpec(type: string | null | undefined): PadCodeDiagramSpec {
   if (type && SPEC_MAP.has(type as PadCodeDiagramType)) {
     return SPEC_MAP.get(type as PadCodeDiagramType)!;
@@ -336,16 +357,16 @@ export function starterPadDiagramCode(type: PadCodeDiagramType, isChinese: boole
   participant Core as 核心引擎
   participant DB as SQLite WAL
 
-  User->>Client: 发起保存操作
-  Client->>Gateway: POST /rpc (带版本令牌)
-  Gateway->>Core: 校验权限与乐观锁
+  User->>Client: 保存文档
+  Client->>Gateway: 提交预期版本
+  Gateway->>Core: 校验权限与版本
   alt 校验通过
-    Core->>DB: 开启写事务并提交
+    Core->>DB: 提交写事务
     DB-->>Core: 返回新版本号
     Core-->>Gateway: 200 OK
     Gateway-->>Client: 更新本地状态
   else 版本冲突
-    Core-->>Client: 409 Conflict (触发自动合并)
+    Core-->>Client: 409 冲突，自动合并
   end`
         : `sequenceDiagram
   autonumber
@@ -356,87 +377,54 @@ export function starterPadDiagramCode(type: PadCodeDiagramType, isChinese: boole
   participant DB as SQLite WAL
 
   User->>Client: Save document
-  Client->>Gateway: POST /rpc (expectedUpdatedAt)
-  Gateway->>Core: Validate auth & optimistic lock
+  Client->>Gateway: POST /rpc + revision
+  Gateway->>Core: Check access & lock
   alt Valid
-    Core->>DB: Commit WAL transaction
+    Core->>DB: Commit to WAL
     DB-->>Core: New revision
     Core-->>Gateway: 200 OK
     Gateway-->>Client: Sync UI state
   else Conflict
-    Core-->>Client: 409 Conflict (reconcile)
+    Core-->>Client: 409 Conflict · Reconcile
   end`;
 
     case 'architecture':
       return isChinese
-        ? `flowchart LR
-  subgraph Client["客户端展示层"]
-    Desktop["桌面端 (Tauri + React)"]
-    CLI["aexus CLI 工具"]
-  end
+        ? `architecture-beta
+  group core(cloud)[核心服务]
+  service api(server)[网关] in core
+  service db(database)[数据库] in core
+  service disk(disk)[附件] in core
+  api:R -- L:db
+  api:B -- T:disk`
+        : `architecture-beta
+  group core(cloud)[Core Services]
+  service api(server)[Gateway] in core
+  service db(database)[Database] in core
+  service disk(disk)[Files] in core
+  api:R -- L:db
+  api:B -- T:disk`;
 
-  subgraph Edge["接入与编排层"]
-    Gateway["统一鉴权与 RPC 路由"]
-    Scheduler["任务调度器"]
-  end
-
-  subgraph Core["核心领域引擎 (Rust)"]
-    NotesCore["笔记与块页面引擎"]
-    CanvasCore["画板与图表引擎"]
-    MindCore["思维导图布局引擎"]
-  end
-
-  subgraph Storage["本地持久化层"]
-    FTS[("FTS5 全文检索索引")]
-    SQLite[("SQLite WAL 数据库")]
-    Files[("附件与资源存储")]
-  end
-
-  Desktop --> Gateway
-  CLI --> Gateway
-  Gateway --> NotesCore
-  Gateway --> CanvasCore
-  Gateway --> MindCore
-  Scheduler --> MindCore
-  NotesCore --> FTS
-  NotesCore --> SQLite
-  CanvasCore --> SQLite
-  MindCore --> SQLite
-  MindCore --> Files`
-        : `flowchart LR
-  subgraph Client["Presentation Layer"]
-    Desktop["Desktop App (Tauri + React)"]
-    CLI["aexus CLI"]
-  end
-
-  subgraph Edge["Gateway & Orchestration"]
-    Gateway["Auth & RPC Router"]
-    Scheduler["Task Scheduler"]
-  end
-
-  subgraph Core["Core Domain Engines (Rust)"]
-    NotesCore["Notes & Block Pages"]
-    CanvasCore["Pad & Diagram Engine"]
-    MindCore["Mind Map Layout Engine"]
-  end
-
-  subgraph Storage["Local Persistence"]
-    FTS[("FTS5 Search Index")]
-    SQLite[("SQLite WAL")]
-    Files[("Attachment Store")]
-  end
-
-  Desktop --> Gateway
-  CLI --> Gateway
-  Gateway --> NotesCore
-  Gateway --> CanvasCore
-  Gateway --> MindCore
-  Scheduler --> MindCore
-  NotesCore --> FTS
-  NotesCore --> SQLite
-  CanvasCore --> SQLite
-  MindCore --> SQLite
-  MindCore --> Files`;
+    case 'mindmap':
+      return isChinese
+        ? `mindmap
+  root((产品规划))
+    用户研究
+      访谈
+      问卷
+    原型设计
+      交互
+      视觉
+    发布`
+        : `mindmap
+  root((Product Plan))
+    Research
+      Interviews
+      Surveys
+    Prototype
+      Interaction
+      Visuals
+    Release`;
 
     case 'flowchart':
       return isChinese
@@ -587,11 +575,11 @@ export function starterPadDiagramCode(type: PadCodeDiagramType, isChinese: boole
     case 'c4':
       return `C4Context
   title System Context - Aexus Platform
-  Person(user, "Knowledge Worker", "Authors notes, diagrams, and mind maps locally.")
-  System(aexus, "Aexus Note", "Local-first desktop & CLI knowledge workbench.")
-  System_Ext(git, "Git / Cloud Sync", "Optional encrypted backup & version control.")
-  Rel(user, aexus, "Uses", "Desktop UI / CLI")
-  Rel(aexus, git, "Backs up snapshots", "HTTPS / SSH")`;
+  Person(user, "Knowledge Worker", "Creates notes and diagrams")
+  System(aexus, "Aexus Note", "Local knowledge base")
+  System_Ext(git, "Git / Cloud Sync", "Versioned backups")
+  Rel(user, aexus, "Uses")
+  Rel(aexus, git, "Syncs")`;
 
     case 'requirement':
       return `requirementDiagram
@@ -632,6 +620,7 @@ export function starterPadDiagramCode(type: PadCodeDiagramType, isChinese: boole
     case 'gantt':
       return isChinese
         ? `gantt
+  todayMarker off
   title 版本研发排期计划
   dateFormat YYYY-MM-DD
   axisFormat %m-%d
@@ -646,6 +635,7 @@ export function starterPadDiagramCode(type: PadCodeDiagramType, isChinese: boole
   真实用户视觉验收    :c1, after b1, 2d
   打包签名与安装      :milestone, after c1, 0d`
         : `gantt
+  todayMarker off
   title Release Delivery Schedule
   dateFormat YYYY-MM-DD
   axisFormat %m-%d
@@ -664,24 +654,24 @@ export function starterPadDiagramCode(type: PadCodeDiagramType, isChinese: boole
       return isChinese
         ? `timeline
   title Aexus Note 演进路线
-  2026 Q1 : 本地 SQLite WAL 引擎
-          : 富文本 + KaTeX 公式
-  2026 Q2 : Draw.io 节点流画板
-          : 多视图块页面数据库
-  2026 Q3 : 知识拓扑图谱分屏直编
-          : 原生思维导图引擎
-  2026 Q4 : 统一三视图无限嵌套
-          : 全栈软件工程代码绘图 + HTML 渲染`
+  2026 Q1 : SQLite 本地存储
+          : 富文本与公式
+  2026 Q2 : Draw.io 画板
+          : 多视图数据库
+  2026 Q3 : 图谱分屏编辑
+          : 原生思维导图
+  2026 Q4 : 跨视图嵌套
+          : 代码图与 HTML`
         : `timeline
   title Aexus Note Roadmap
-  2026 Q1 : Local SQLite WAL Engine
-          : Rich Notes + Live KaTeX Math
-  2026 Q2 : Interactive Node Flow Pad
-          : Multi-View Block Pages & Databases
-  2026 Q3 : Topology Map Split Editing
-          : Native Rust Mind Map Engine
-  2026 Q4 : Unified Infinite Nesting
-          : Full SE Code Diagrams + HTML Live`;
+  2026 Q1 : Local SQLite
+          : Rich text & math
+  2026 Q2 : Interactive Pad
+          : Database views
+  2026 Q3 : Split map editing
+          : Native mind maps
+  2026 Q4 : Nested views
+          : Diagrams & HTML`;
 
     case 'packet':
       return `packet-beta
@@ -689,10 +679,10 @@ export function starterPadDiagramCode(type: PadCodeDiagramType, isChinese: boole
   16-31: "Destination Port"
   32-63: "Sequence Number"
   64-95: "Acknowledgment Number"
-  96-99: "Data Offset"
-  100-105: "Reserved"
-  106-111: "Flags (URG/ACK/PSH/RST/SYN/FIN)"
-  112-127: "Window Size"
+  96-99: "Offset"
+  100-105: "Rsvd"
+  106-111: "Flags"
+  112-127: "Window"
   128-143: "Checksum"
   144-159: "Urgent Pointer"`;
 
@@ -704,6 +694,7 @@ export function starterPadDiagramCode(type: PadCodeDiagramType, isChinese: boole
   Notes["Notes Studio"] Pad["Code Diagram Studio"] Map["MindMap & Topology"]
   space:3
   Core["Rust Core & aexus-mind Engine"]:3
+  space:3
   SQLite[("SQLite WAL + FTS5")]:3
   Frontend --> Notes
   Frontend --> Pad
@@ -718,23 +709,23 @@ export function starterPadDiagramCode(type: PadCodeDiagramType, isChinese: boole
         ? `journey
   title 工程师撰写架构文档旅程
   section 收集与拆解
-    用 Mind Map 梳理结构: 5: 工程师
-    节点绑定详细笔记: 5: 工程师
+    梳理导图: 5: 工程师
+    绑定笔记: 5: 工程师
   section 图表与设计
-    选择时序图与架构图模板: 5: 工程师
-    粘贴代码即时预览导出: 5: 工程师
+    选择图表模板: 5: 工程师
+    预览与导出: 5: 工程师
   section 评审与交付
-    用 HTML 页面呈现交互原型: 4: 工程师, 评审人`
+    分享原型: 4: 工程师, 评审人`
         : `journey
-  title Engineer Architecture Spec Workflow
+  title Architecture Review
   section Structure
-    Outline ideas in Mind Map: 5: Engineer
-    Bind notes to map topics: 5: Engineer
+    Outline ideas: 5: Engineer
+    Link notes: 5: Engineer
   section Diagrams
-    Pick Sequence & Architecture: 5: Engineer
-    Live-render & export SVG: 5: Engineer
+    Pick a chart: 5: Engineer
+    Export chart: 5: Engineer
   section Review
-    Share interactive HTML preview: 4: Engineer, Reviewer`;
+    Share preview: 4: Engineer, Reviewer`;
 
     case 'quadrant':
       return isChinese
@@ -746,11 +737,11 @@ export function starterPadDiagramCode(type: PadCodeDiagramType, isChinese: boole
   quadrant-2 立即交付
   quadrant-3 暂缓观察
   quadrant-4 按需优化
-  HTML 实时渲染: [0.25, 0.88]
-  软件工程代码绘图: [0.35, 0.92]
-  统一无限嵌套: [0.42, 0.85]
-  原生思维导图: [0.68, 0.90]
-  协作冲突合并: [0.80, 0.65]`
+  HTML 实时渲染: [0.21, 0.84]
+  软件工程代码绘图: [0.32, 0.70]
+  统一无限嵌套: [0.22, 0.24]
+  原生思维导图: [0.72, 0.74]
+  协作冲突合并: [0.78, 0.22]`
         : `quadrantChart
   title Feature Impact vs Effort
   x-axis Low Effort --> High Effort
@@ -759,11 +750,11 @@ export function starterPadDiagramCode(type: PadCodeDiagramType, isChinese: boole
   quadrant-2 Quick Wins
   quadrant-3 Deprioritize
   quadrant-4 Fill-ins
-  HTML Live Studio: [0.25, 0.88]
-  SE Code Diagrams: [0.35, 0.92]
-  Infinite Nesting: [0.42, 0.85]
-  Native Mind Map: [0.68, 0.90]
-  CRDT Sync: [0.80, 0.65]`;
+  HTML Live Studio: [0.21, 0.84]
+  SE Code Diagrams: [0.32, 0.70]
+  Infinite Nesting: [0.22, 0.24]
+  Native Mind Map: [0.72, 0.74]
+  CRDT Sync: [0.78, 0.22]`;
 
     case 'xychart':
       return `xychart-beta

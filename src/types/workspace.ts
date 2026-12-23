@@ -66,6 +66,7 @@ export interface WorkspaceDatabase {
   /** Separate SQL advanced_config_json, hydrated by the core API. */
   advancedConfig?: DatabaseAdvancedConfig;
   parentPageId?: UUID | null;
+  parentNoteId?: UUID | null;
   createdAt: EpochSeconds;
   updatedAt: EpochSeconds;
 }

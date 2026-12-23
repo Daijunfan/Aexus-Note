@@ -1,10 +1,18 @@
 /* Studio Page Editor (HTML / Markdown / SVG / LaTeX / Slides / JSON-CSV) */
 
-.ax-studio-page {
+.ax-studio-page, .ax-studio-body, .ax-studio-split > .ax-studio-pane {
+  position: relative;
+  inset: auto;
   display: flex;
   flex-direction: column;
+  min-width: 0;
   height: 100%;
   min-height: 0;
+  overflow: hidden;
+}
+
+.ax-studio-page {
+  flex: 1 1 0;
   background: var(--ax-editor-bg, #faf8f4);
   color: var(--ax-text, #1f1d19);
   container-type: inline-size;
@@ -181,9 +189,12 @@
   background: rgba(245, 158, 11, 0.16);
 }
 
-.ax-studio-body {
+.ax-studio-body { flex: 1 1 0; }
+
+.ax-studio-split {
   display: flex;
-  flex: 1 1 auto;
+  height: 100%;
+  flex: 1 1 0;
   min-height: 0;
   overflow: hidden;
 }
@@ -212,8 +223,9 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  height: 32px;
-  padding: 0 12px;
+  min-height: 32px;
+  flex-wrap: wrap;
+  padding: 4px 12px;
   border-bottom: 1px solid var(--ax-divider, rgba(31, 29, 25, 0.07));
   font-size: 11px;
   color: var(--ax-text-secondary, #78716c);
@@ -230,6 +242,8 @@
 
 .ax-studio-subbar-actions {
   display: flex;
+  max-width: 100%;
+  overflow-x: auto;
   align-items: center;
   gap: 4px;
   flex-shrink: 0;
@@ -387,9 +401,20 @@
   padding: 16px;
 }
 
+.ax-studio-html-stage { position: relative; }
+.ax-preview-link {
+  position:absolute; inset:auto 12px 12px; display:flex; align-items:center; gap:8px;
+  background:var(--ws-card); border:1px solid var(--ws-border); border-radius:9px; padding:8px 12px;
+}
+.ax-preview-link span { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+
 .ax-studio-html-iframe {
+  flex: 1 1 auto;
   width: 100%;
   height: 100%;
+  min-width: 0;
+  min-height: 0;
+  display: block;
   border: none;
   background: #ffffff;
 }
@@ -613,7 +638,11 @@
   color: #5eead4;
 }
 
+.ax-studio-doc-inner .katex, .ax-studio-doc-inner .katex * { box-sizing: content-box; }
+
 .ax-studio-math-block {
+  display: block;
+  padding: 3px 0;
   margin: 16px 0;
   overflow-x: auto;
   text-align: center;
@@ -658,19 +687,31 @@
 }
 
 .ax-studio-svg-surface {
+  pointer-events: none;
+  flex: none;
+  line-height: 0;
   transform-origin: center center;
   display: inline-flex;
   align-items: center;
   justify-content: center;
 }
 
-.ax-studio-svg-surface svg,
-.ax-studio-svg-iframe {
-  display: block;
-  max-width: none;
-  border: none;
-  background: transparent;
-  pointer-events: none;
+.ax-studio-svg-stage { touch-action: none; }
+.ax-studio-filter {
+  flex: none;
+  margin: 8px 14px;
+  border: 1px solid var(--ws-border);
+  background: var(--ws-card);
+  border-radius: 6px;
+  padding: 6px 10px;
+}
+.ax-csv-table td { white-space: pre-wrap; }
+.ax-studio-page.is-presenting { position: fixed; inset: 0; z-index: 200; }
+.ax-studio-page.is-presenting > :is(.ax-studio-header,.ax-studio-breadcrumb-bar,.ax-studio-subpages-bar) { display: none; }
+@container studio-page (max-width: 520px) {
+  .ax-studio-split { flex-direction: column; }
+  .ax-studio-split > .ax-studio-pane { width: 100%; height: auto; }
+  .ax-studio-header { flex-wrap: wrap; height: auto; }
 }
 
 .ax-studio-save-banner {
@@ -684,6 +725,8 @@
 
 .ax-studio-subpages-bar {
   padding: 0 14px 10px;
+  max-height: 20%;
+  overflow-y: auto;
   background: var(--ax-surface, #ffffff);
   border-bottom: 1px solid var(--ax-divider, rgba(31, 29, 25, 0.08));
   flex-shrink: 0;
@@ -691,6 +734,7 @@
 
 /* Slides Deck */
 .ax-studio-slides-stage {
+  container-type: size;
   flex: 1 1 auto;
   min-height: 0;
   display: flex;
@@ -704,23 +748,31 @@
 }
 
 [data-resolved-theme='dark'] .ax-studio-slides-stage {
+  container-type: size;
   background: #141311;
 }
 
 .ax-studio-slide-card {
-  width: min(100%, 760px);
+  width: min(100%, calc((100cqh - 52px) * 16 / 9));
+  flex: none;
   aspect-ratio: 16 / 9;
   background: var(--ax-surface, #ffffff);
   color: var(--ax-text, #1f1d19);
   border-radius: 14px;
   border: 1px solid var(--ax-divider, rgba(31, 29, 25, 0.1));
   box-shadow: 0 14px 36px rgba(31, 29, 25, 0.12);
-  padding: 36px 44px;
+  padding: clamp(8px, 3cqw, 40px);
   overflow: auto;
   display: flex;
   flex-direction: column;
-  justify-content: center;
+  justify-content: flex-start;
 }
+.ax-studio-slide-card > .ax-studio-doc-inner {
+  flex: none;
+  margin-block: auto;
+  width: 100%;
+}
+.ax-studio-slides-grid { min-height: 0; overflow: auto; }
 
 .ax-studio-slides-nav {
   display: inline-flex;

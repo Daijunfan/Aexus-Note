@@ -76,3 +76,75 @@ fn parse_json(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<Value> 
     serde_json::from_str(&text).map_err(|error|
         rusqlite::Error::FromSqlConversionFailure(index,rusqlite::types::Type::Text,Box::new(error)))
 }
+
+// Table and column names come exclusively from the two studio schemas.
+#[derive(Clone, Copy)]
+enum Hierarchy { Pad, Map }
+
+impl Hierarchy {
+    fn placement(self, conn: &Connection, id: &str, parent: Option<&str>, right: bool, converted: bool) -> Result<Option<String>> {
+        use rusqlite::OptionalExtension;
+        let (table, parent_col, folder_col, kind_col, right_kind, reason) = match self {
+            Self::Pad => ("drawio_diagrams", "parent_diagram_id", "pad_folder_id", "pad_kind", "code", "A Diagram cannot contain a Pad"),
+            Self::Map => ("topology_maps", "parent_map_id", "folder_id", "map_kind", "mindmap", "A MindMap cannot contain a Map"),
+        };
+        let mut folder = None;
+        let mut under_right = false;
+        let mut cursor = parent.map(str::to_owned);
+        let mut seen = std::collections::HashSet::from([id.to_owned()]);
+        let mut lookup = conn.prepare_cached(&format!(
+            "SELECT {parent_col}, {folder_col}, coalesce({kind_col}, '') FROM {table} WHERE id=?1"
+        ))?;
+        while let Some(curr) = cursor {
+            if !seen.insert(curr.clone()) {
+                return Err(Error::Message("Cannot nest an item inside itself or a descendant".into()));
+            }
+            let (next, inherited, kind): (Option<String>, Option<String>, String) = lookup
+                .query_row([&curr], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                .optional()?.ok_or_else(|| crate::util::not_found("Parent", &curr))?;
+            if Some(curr.as_str()) == parent { folder = inherited; }
+            under_right |= kind == right_kind;
+            cursor = next;
+        }
+        if under_right && !right { return Err(Error::nesting(reason)); }
+        // Also guard in-place kind conversions and historical mixed subtrees.
+        if right && (under_right || converted) {
+            let invalid: bool = conn.query_row(&format!(
+                "WITH RECURSIVE children(id,kind) AS (
+                    SELECT id,{kind_col} FROM {table} WHERE {parent_col}=?1
+                    UNION SELECT t.id,t.{kind_col} FROM {table} t JOIN children c ON t.{parent_col}=c.id
+                ) SELECT EXISTS(SELECT 1 FROM children WHERE coalesce(kind, '')<>?2)"
+            ), [id, right_kind], |r| r.get(0))?;
+            if invalid { return Err(Error::nesting(reason)); }
+        }
+        Ok(folder)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_null_kinds_are_left_parents_and_left_descendants() {
+        for (tree, table, parent, folder, kind, right) in [
+            (Hierarchy::Pad, "drawio_diagrams", "parent_diagram_id", "pad_folder_id", "pad_kind", "code"),
+            (Hierarchy::Map, "topology_maps", "parent_map_id", "folder_id", "map_kind", "mindmap"),
+        ] {
+            let db = Connection::open_in_memory().unwrap();
+            db.execute_batch(&format!(
+                "CREATE TABLE {table}(id TEXT PRIMARY KEY, {parent} TEXT, {folder} TEXT, {kind} TEXT);
+                 INSERT INTO {table} VALUES
+                 ('legacy',NULL,'folder',NULL), ('target',NULL,NULL,'{right}'),
+                 ('source',NULL,NULL,'{right}'), ('middle','source',NULL,'{right}'),
+                 ('legacy-leaf','middle',NULL,NULL);"
+            )).unwrap();
+            let folder = tree.placement(&db, "child", Some("legacy"), false, false).unwrap();
+            assert_eq!(folder.as_deref(), Some("folder"));
+            for (target, converting) in [(Some("target"), false), (None, true)] {
+                let err = tree.placement(&db, "source", target, true, converting).unwrap_err();
+                assert!(err.to_string().starts_with("NESTING_FORBIDDEN_RIGHT_CONTAINS_LEFT:"));
+            }
+        }
+    }
+}

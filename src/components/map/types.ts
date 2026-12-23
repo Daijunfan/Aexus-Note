@@ -18,6 +18,7 @@ export interface MapNode {
   y: number;
   colorHex: string | null;
   noteBinding: NoteBinding;
+  targetMapId?: string;
   isRedacted?: boolean;
 }
 
@@ -42,6 +43,7 @@ export interface MapDocument {
   folderId: string | null;
   parentMapId: string | null;
   mapKind: MapKind;
+  prunedDetachedNoteIds?: string[];
   nodes: MapNode[];
   edges: MapEdge[];
   mindmap?: MindSheet | null;
@@ -62,6 +64,7 @@ export interface MapFolder {
   updatedAt: number;
 }
 export interface NoteSummary {
+  path?: string;
   id: string;
   title: string;
   isLocked: boolean;

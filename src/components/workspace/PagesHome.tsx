@@ -1,25 +1,24 @@
 import { useEffect, useMemo, useState } from 'react';
-import { ChevronDown, ChevronRight, CircleEllipsis, FilePlus2, LayoutTemplate, ListChecks, Square, SquareCheck, Sun, Table2 } from 'lucide-react';
+import { ChevronDown, ChevronRight, CircleEllipsis, FilePlus2, ListChecks, Square, SquareCheck, Sun } from 'lucide-react';
 import { formatForDisplay } from '../common/formulaDisplay';
 import { useWorkspaceStore } from '../../store';
 import { workspaceApi } from './api';
 import type { PageTodoSummary } from './api';
 import type { BlockPage } from './domain';
 import { PageBadge } from './PageNavigation';
-import { getStudioPageKind, getStudioPageSpec } from './studioPageCatalog';
+import type { StudioPageKind } from './studioPageCatalog';
+import { STUDIO_PAGE_SPECS, getStudioPageKind, getStudioPageSpec } from './studioPageCatalog';
 import { MenuRow, Popover, t } from './ui';
 
 interface RecentNote { id: string; title: string; updatedAt: number }
 interface Props {
   pages: BlockPage[];
   notes: RecentNote[];
-  onCreatePage: () => void;
-  onCreateDatabase: () => void;
+  onCreatePage: (kind: StudioPageKind) => void;
   busy: boolean;
   onOpenPage: (id: string) => void;
   onOpenNote: (id: string) => void;
   onDailyBrief: () => void;
-  onTemplates: () => void;
   onToggleTodo: (pageId: string, blockId: string) => Promise<void>;
   onError: (error: unknown) => void;
 }
@@ -54,7 +53,7 @@ export function PageLibraryRow({ icon, title, detail, onOpen }: {
   </button>;
 }
 
-export function PagesHome({ pages, notes, onCreatePage, onCreateDatabase, busy, onOpenPage, onOpenNote, onDailyBrief, onTemplates, onToggleTodo, onError }: Props) {
+export function PagesHome({ pages, notes, onCreatePage, busy, onOpenPage, onOpenNote, onDailyBrief, onToggleTodo, onError }: Props) {
   const history = useWorkspaceStore(state => state.navigationHistory);
   const [showsTasks, setShowsTasks] = useState(false);
   const [todos, setTodos] = useState<PageTodoSummary[] | null>(null);
@@ -88,13 +87,12 @@ export function PagesHome({ pages, notes, onCreatePage, onCreateDatabase, busy, 
           <Popover title={t('页面工具', 'Page Tools')} label={<><CircleEllipsis size={13} /><span>{t('页面工具', 'Page Tools')}</span><ChevronDown size={9} /></>}
             className="ax-page-tools-trigger" align="end" width={198}>
             {close => <>
-              <MenuRow icon={Sun} onClick={() => { close(); onDailyBrief(); }}>{t('今日手记', 'Daily Brief')}</MenuRow>
-              <MenuRow icon={LayoutTemplate} onClick={() => { close(); onTemplates(); }}>{t('页面模板', 'Templates')}</MenuRow>
+              <MenuRow icon={Sun} disabled={busy} onClick={() => { close(); onDailyBrief(); }}>{t('今日手记', 'Daily Brief')}</MenuRow>
               <div className="ax-menu-divider" />
               <MenuRow icon={ListChecks} selected={showsTasks} onClick={() => { close(); setShowsTasks(!showsTasks); }}>{t('显示页面待办', 'Show Page To-dos')}</MenuRow>
               <div className="ax-menu-divider" />
-              <MenuRow icon={FilePlus2} disabled={busy} onClick={() => { close(); onCreatePage(); }}>{t('新建页面', 'New Page')}</MenuRow>
-              <MenuRow icon={Table2} disabled={busy} onClick={() => { close(); onCreateDatabase(); }}>{t('新建数据库', 'New Database')}</MenuRow>
+              {STUDIO_PAGE_SPECS.map(spec => <MenuRow key={spec.kind} icon={FilePlus2} disabled={busy}
+                onClick={() => { close(); onCreatePage(spec.kind); }}>{t(spec.menuLabelZh, spec.menuLabelEn)}</MenuRow>)}
             </>}
           </Popover>
         </div>
@@ -105,7 +103,7 @@ export function PagesHome({ pages, notes, onCreatePage, onCreateDatabase, busy, 
           const studioKind = entry.kind === 'page' ? getStudioPageKind(entry) : null;
           const kindLabel = entry.kind === 'note'
             ? t('笔记', 'Notes')
-            : studioKind ? t(getStudioPageSpec(studioKind).menuLabelZh, getStudioPageSpec(studioKind).menuLabelEn) : t('块页面', 'Page');
+            : studioKind ? t(getStudioPageSpec(studioKind).menuLabelZh, getStudioPageSpec(studioKind).menuLabelEn) : t('页面', 'Page');
           const rawTitle = entry.title.trim();
           const entryTitle = entry.kind === 'note' && (!rawTitle || rawTitle === 'New Note')
             ? t('无标题笔记', 'New Note')
@@ -113,7 +111,7 @@ export function PagesHome({ pages, notes, onCreatePage, onCreateDatabase, busy, 
           return <PageLibraryRow key={entry.kind + ':' + entry.id} icon={entry.icon} title={entryTitle}
             detail={kindLabel + ' · ' + relativeEdited(entry.updatedAt, now)}
             onOpen={() => entry.kind === 'note' ? onOpenNote(entry.id) : onOpenPage(entry.id)} />;
-        }) : <p>{t('新建笔记或块页面后会显示在这里。', 'New notes or block pages will appear here.')}</p>}
+        }) : <p>{t('新建笔记或页面后会显示在这里。', 'New notes and pages will appear here.')}</p>}
       </section>
       {showsTasks && <section aria-label={t('页面待办', 'Page To-dos')}>
         <h2>{t('页面待办', 'Page To-dos')}</h2>

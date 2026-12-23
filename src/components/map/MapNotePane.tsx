@@ -341,7 +341,7 @@ export function MapNotePane({ node, notes, revision, translate: t, masked, onClo
   };
   // Keep the save owner alive, but mount no editor portals until the projection is safe.
   if (!active || masked) return null;
-  return <aside className="map-note-pane" data-workspace-focus="editor" aria-label={detached ? t('Map 独立笔记', 'Map Note') : t('Notes 笔记', 'Linked Note')}
+  return <aside className="map-note-pane" data-workspace-focus="editor" aria-label={detached ? t('Map 独立笔记', 'Map-local') : t('笔记库联动', 'Notes-linked')}
     onKeyDownCapture={event => {
       if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229 || event.key !== 'Escape') return;
       if (event.currentTarget.querySelector('.ax-editor-find-shell[data-open="true"], .ax-editor-inline-math-input')) return;
@@ -362,8 +362,8 @@ export function MapNotePane({ node, notes, revision, translate: t, masked, onClo
     onBlurCapture={event => {
       if (!event.currentTarget.contains(event.relatedTarget as Node | null)) useWorkspaceStore.getState().setComposing(false);
     }}>
-    <header><span className={'map-note-badge ' + (detached ? 'is-detached' : '')}>
-      {detached ? <StickyNote size={11} /> : <FileText size={11} />}{detached ? t('Map 独立笔记', 'Map Note') : t('Notes 笔记', 'Linked Note')}
+    <header><span title={!masked && !detached ? summary?.path : undefined} className={'map-note-badge ' + (detached ? 'is-detached' : '')}>
+      {detached ? <StickyNote size={11} /> : <FileText size={11} />}{detached ? t('Map 独立笔记', 'Map-local') : t('笔记库联动', 'Notes-linked')}
     </span><strong>{awaiting || blocked ? t('绑定笔记', 'Bound Note') : (node.isRedacted && note && isReadable(note) ? (note.title.trim() || t('无标题笔记', 'Untitled Note')) : node.title)}</strong>
       {saving && <span className="map-save-dot" title={t('正在保存', 'Saving')} />}
       {!detached && id && <button className="map-icon-button" onClick={() => open(id)} title={t('在 Notes 页面中打开', 'Open in Notes')} aria-label={t('在 Notes 页面中打开', 'Open in Notes')}><ArrowUpRight size={15} /></button>}

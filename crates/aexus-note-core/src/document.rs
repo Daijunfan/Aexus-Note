@@ -37,7 +37,24 @@ pub(crate) fn validate(document: &Value) -> Result<()> {
     let segments = document.get("segments").and_then(Value::as_array)
         .ok_or_else(|| Error::Message("A note document requires a segments array.".into()))?;
     for segment in segments {
-        let object = segment.as_object().ok_or_else(|| Error::Message("Each document segment must be a Swift enum object.".into()))?;
+        let object = segment.as_object().ok_or_else(|| Error::Message("Each document segment must be an object.".into()))?;
+        if let Some(kind) = segment.get("type").and_then(Value::as_str) {
+            match kind {
+                "database" => { crate::util::required_str(segment, "databaseId")?; }
+                "visualLink" => {
+                    crate::util::required_str(segment, "targetId")?;
+                    if !matches!(segment["targetKind"].as_str(), Some("note"|"page"|"pad"|"diagram"|"map"|"mindmap"))
+                        || !segment["displayMode"].is_null()
+                           && !matches!(segment["displayMode"].as_str(), Some("card"|"inline"|"preview")) {
+                        return Err(Error::Message("Invalid visualLink targetKind or displayMode".into()));
+                    }
+                }
+                "toggle" | "callout" | "columns" | "bookmark" | "toc" | "noteBlocks" => {}
+                _ => return Err(Error::Message(format!("Unknown document segment type: {kind}"))),
+            }
+            crate::util::required_str(segment, "id")?;
+            continue;
+        }
         if object.len() != 1 {
             return Err(Error::Message("Each document segment must have exactly one Swift enum case.".into()));
         }
@@ -63,9 +80,13 @@ pub(crate) fn validate(document: &Value) -> Result<()> {
 }
 
 pub(crate) fn paragraph_text(paragraph: &Value) -> String {
-    paragraph.get("runs").and_then(Value::as_array).map(|runs| {
-        runs.iter().filter_map(|run| run.get("text").and_then(Value::as_str)).collect()
-    }).unwrap_or_default()
+    run_text(&paragraph["runs"])
+}
+
+fn run_text(runs: &Value) -> String {
+    runs.as_array().into_iter().flatten().filter_map(|run| {
+        run["text"].as_str().filter(|s| !s.is_empty()).or_else(|| run["visualLink"]["title"].as_str())
+    }).collect()
 }
 
 pub(crate) fn prefix(text: &str, length: usize) -> String {
@@ -74,6 +95,28 @@ pub(crate) fn prefix(text: &str, length: usize) -> String {
 
 pub(crate) fn character_count(text: &str) -> usize {
     text.graphemes(true).count()
+}
+
+// Only user-visible fields are indexed. Keep IDs, URLs of private media and layout metadata out.
+fn extension_text(value: &Value, blocks: &mut Vec<String>) {
+    match value {
+        Value::String(text) => append_nonempty(blocks, text),
+        Value::Array(parts) => for part in parts { extension_text(part, blocks); },
+        Value::Object(fields) => {
+            for key in ["title","summary","subtitle","description","descriptionText","caption","label","text",
+                        "runs","richRuns","url","bookmarkURL","body","content","richText","paragraphs",
+                        "children","columns","blocks","segments","noteBlocks","toggle","callout","bookmark",
+                        "visualLink","database","toc"] {
+                let Some(child) = fields.get(key) else { continue; };
+                if matches!(key, "runs" | "richRuns") {
+                    // Formatting boundaries do not split words. Page blocks also mirror runs in text.
+                    let text = run_text(child);
+                    if value["text"].as_str() != Some(&text) { append_nonempty(blocks, &text); }
+                } else { extension_text(child, blocks); }
+            }
+        }
+        _ => {}
+    }
 }
 
 pub fn analyze(document: &Value) -> Result<Value> {
@@ -91,6 +134,20 @@ pub fn analyze(document: &Value) -> Result<Value> {
     let mut latex_fallback: Option<String> = None;
     if let Some(segments) = document["segments"].as_array() {
         for segment in segments {
+            let kind = segment["type"].as_str().or_else(|| segment.as_object()?.keys().next().map(String::as_str));
+            if matches!(kind, Some("toggle"|"callout"|"columns"|"toc"|"noteBlocks"|"database"|"visualLink"))
+                || segment["type"] == "bookmark" {
+                links |= matches!(kind, Some("bookmark"|"visualLink"));
+                tables |= kind == Some("database");
+                let before = blocks.len();
+                extension_text(segment, &mut blocks);
+                if blocks.len() == before {
+                    if let Some(label) = segment["viewType"].as_str().or_else(|| segment["targetKind"].as_str()) {
+                        append_nonempty(&mut blocks, label);
+                    }
+                }
+                continue;
+            }
             if let Some(paragraphs) = segment["richText"]["paragraphs"].as_array() {
                 for paragraph in paragraphs {
                     checklist |= paragraph["style"].as_str() == Some("checklist");
@@ -99,7 +156,7 @@ pub fn analyze(document: &Value) -> Result<Value> {
                             if let Some(tag) = run["tagName"].as_str() {
                                 push_tag(&mut tags, &mut seen_tags, tag);
                             }
-                            links |= !run["link"].is_null();
+                            links |= !run["link"].is_null() || run["visualLink"].is_object();
                             math |= !run["mathResult"].is_null() || !run["latexExpression"].is_null();
                         }
                     }
@@ -267,7 +324,7 @@ pub(crate) fn set_title(document: &mut Value, title: &str) -> Result<()> {
                         return Ok(());
                     }
                 }
-            } else if segment_plain_text(segment).is_some_and(|text| !text.trim().is_empty()) {
+            } else if segment.get("type").is_some() || segment_plain_text(segment).is_some_and(|text| !text.trim().is_empty()) {
                 break;
             }
         }

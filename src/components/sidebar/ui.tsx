@@ -80,7 +80,7 @@ export function EllipsisSymbol({ className = 'ax-sf-ellipsis', size }: { classNa
     <circle cx="14.65" cy="9" r="1.42" />
   </svg>;
 }
-// Matches macOS SF Symbol `doc.richtext` for Inspector Block Page button and page icons.
+// Matches macOS SF Symbol `doc.richtext` for page icons.
 export function DocRichtextSymbol({ className, size = 12 }: { className?: string; size?: number }) {
   return <svg className={className} width={size} height={Number((size * 18 / 15).toFixed(2))} viewBox="0 0 15 18" fill="none" stroke="currentColor" aria-hidden="true">
     <rect x="1.5" y="1.4" width="12" height="15.2" rx="2.1" strokeWidth="1.45" />

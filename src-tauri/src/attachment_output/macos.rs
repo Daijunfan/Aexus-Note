@@ -1,12 +1,134 @@
-//! AppKit file artwork and explicit Finder selection for authorized local files.
+//! AppKit file artwork, explicit Finder selection, and native OS file drag-out.
 use std::path::PathBuf;
 
-use objc2::rc::autoreleasepool;
-use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep, NSWorkspace};
-use objc2_foundation::{NSArray, NSDictionary, NSString, NSURL};
-use tauri::AppHandle;
+use objc2::{
+    define_class, msg_send,
+    rc::{autoreleasepool, Retained},
+    runtime::{NSObject, NSObjectProtocol, ProtocolObject},
+    AnyThread, MainThreadMarker, MainThreadOnly,
+};
+use objc2_app_kit::{
+    NSApplication, NSBitmapImageFileType, NSBitmapImageRep, NSDragOperation, NSDraggingContext,
+    NSDraggingItem, NSDraggingSession, NSDraggingSource, NSEvent, NSEventModifierFlags,
+    NSEventType, NSImage, NSPasteboardWriting, NSView, NSWindow, NSWorkspace,
+};
+use objc2_foundation::{NSArray, NSDictionary, NSPoint, NSRect, NSSize, NSString, NSURL};
+use tauri::{AppHandle, WebviewWindow};
 
 use super::Reveal;
+
+define_class!(
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "AexusAttachmentDragSource"]
+    struct AttachmentDragSource;
+
+    unsafe impl NSObjectProtocol for AttachmentDragSource {}
+
+    unsafe impl NSDraggingSource for AttachmentDragSource {
+        #[unsafe(method(draggingSession:sourceOperationMaskForDraggingContext:))]
+        fn dragging_session_source_operation_mask(
+            &self,
+            _session: &NSDraggingSession,
+            _context: NSDraggingContext,
+        ) -> NSDragOperation {
+            NSDragOperation::Copy
+        }
+    }
+);
+
+impl AttachmentDragSource {
+    fn new(mtm: MainThreadMarker) -> Retained<Self> {
+        // SAFETY: AttachmentDragSource inherits directly from NSObject with no ivars.
+        unsafe { msg_send![mtm.alloc::<Self>(), init] }
+    }
+}
+
+pub(super) async fn start_drag(
+    app: &AppHandle,
+    window: WebviewWindow,
+    selection: Reveal,
+) -> Result<(), String> {
+    let handle = app.clone();
+    let (sender, mut receiver) = tauri::async_runtime::channel(1);
+    app.run_on_main_thread(move || {
+        let result = autoreleasepool(|_| start_drag_on_main_thread(&handle, &window, &selection));
+        let _ = sender.try_send(result);
+    }).map_err(|error| format!("Cannot schedule native file drag: {error}"))?;
+    receiver.recv().await.ok_or_else(|| "Native file drag was interrupted.".to_owned())?
+}
+
+fn start_drag_on_main_thread(
+    app: &AppHandle,
+    window: &WebviewWindow,
+    selection: &Reveal,
+) -> Result<(), String> {
+    let mtm = MainThreadMarker::new()
+        .ok_or_else(|| "Native file dragging must run on the UI thread.".to_owned())?;
+    selection.check(app, &selection.path)?;
+
+    let ns_window_ptr = window.ns_window()
+        .map_err(|error| format!("Cannot access native window for dragging: {error}"))?;
+    // SAFETY: Tauri's WebviewWindow::ns_window() returns a valid NSWindow pointer on the main thread.
+    let ns_window: &NSWindow = unsafe { &*(ns_window_ptr as *const NSWindow) };
+    let content_view: Retained<NSView> = ns_window.contentView()
+        .ok_or_else(|| "The window has no content view for dragging.".to_owned())?;
+
+    let url = NSURL::from_file_path(&selection.path)
+        .ok_or_else(|| "Cannot create the attachment file URL.".to_owned())?;
+    let writer: &ProtocolObject<dyn NSPasteboardWriting> = ProtocolObject::from_ref(&*url);
+    let item = NSDraggingItem::initWithPasteboardWriter(NSDraggingItem::alloc(), writer);
+
+    // Build a clean scaled thumbnail preview (actual image if decodable, else system file icon).
+    let preview: Retained<NSImage> = NSImage::initWithContentsOfURL(NSImage::alloc(), &url)
+        .unwrap_or_else(|| {
+            let path_str = selection.path.to_str().unwrap_or_default();
+            NSWorkspace::sharedWorkspace().iconForFile(&NSString::from_str(path_str))
+        });
+    let raw_size = preview.size();
+    let (mut w, mut h) = if raw_size.width > 1.0 && raw_size.height > 1.0 {
+        (raw_size.width, raw_size.height)
+    } else {
+        (96.0, 96.0)
+    };
+    let max_dim = 148.0;
+    let scale = (max_dim / w.max(h)).min(1.0);
+    w = (w * scale).max(48.0);
+    h = (h * scale).max(48.0);
+    preview.setSize(NSSize::new(w, h));
+
+    let current_event = NSApplication::sharedApplication(mtm).currentEvent();
+    let event: Retained<NSEvent> = if let Some(ev) = current_event {
+        ev
+    } else {
+        let loc = ns_window.mouseLocationOutsideOfEventStream();
+        NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+            NSEventType::LeftMouseDragged,
+            loc,
+            NSEventModifierFlags::empty(),
+            0.0,
+            ns_window.windowNumber(),
+            None,
+            0,
+            1,
+            1.0,
+        ).ok_or_else(|| "Cannot synthesize mouse event for file drag.".to_owned())?
+    };
+
+    let loc_in_view = content_view.convertPoint_fromView(event.locationInWindow(), None);
+    let frame = NSRect::new(
+        NSPoint::new(loc_in_view.x - w * 0.5, loc_in_view.y - h * 0.5),
+        NSSize::new(w, h),
+    );
+    // SAFETY: preview is a valid NSImage retained across this call.
+    unsafe { item.setDraggingFrame_contents(frame, Some(&preview)) };
+
+    let items = NSArray::<NSDraggingItem>::from_slice(&[&*item]);
+    let source = AttachmentDragSource::new(mtm);
+    let source_proto: &ProtocolObject<dyn NSDraggingSource> = ProtocolObject::from_ref(&*source);
+    let _session = content_view.beginDraggingSessionWithItems_event_source(&items, &event, source_proto);
+    Ok(())
+}
 
 pub(super) async fn reveal(app: &AppHandle, selection: Reveal) -> Result<(), String> {
     let handle = app.clone();

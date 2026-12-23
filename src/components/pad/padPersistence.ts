@@ -1,3 +1,4 @@
+import { linkSnapshot } from './padLinkBridge';
 import { isEnglishDocument } from '../common/useLanguage';
 import { numberValue, record, stringValue } from './types';
 
@@ -91,7 +92,7 @@ export class PadWriteQueue {
 
 export function readPadSnapshot(value: unknown, expectedId: string): PadSnapshot | null {
   if (value === null || value === undefined || value === false) return null;
-  const source = record(value);
+  const source = linkSnapshot(record(value));
   const diagramId = stringValue(source.diagramId);
   const xmlContent = stringValue(source.xmlContent);
   if (diagramId !== expectedId) throw padError('画布快照属于其他节点流图。', 'Canvas snapshot belongs to a different diagram.');

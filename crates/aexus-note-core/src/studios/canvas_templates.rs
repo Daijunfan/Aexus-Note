@@ -52,8 +52,7 @@ pub(super) fn create(conn:&Connection,p:&Value)->Result<Value>{
         compiled=super::pure("canvas.template.build",request)?;
     }
     let original_title=util::required_str(&compiled,"title")?;
-    let default_title=if blank{if english{"Untitled Node Flow"}else{"未命名节点流图"}}else{original_title};
-    let title=util::optional_str(p,"title").filter(|title|!title.trim().is_empty()).unwrap_or(default_title);
+    let title=util::optional_str(p,"title").filter(|title|!title.trim().is_empty()).unwrap_or(original_title);
     let xml=util::required_str(&compiled,"xml")?;
     let inspection=super::canvas_bindings::inspect(xml)?;
     let mut bindings=Vec::new();

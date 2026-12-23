@@ -269,13 +269,22 @@ fn move_node(conn:&Connection,payload:&Value)->Result<Value>{
     let parent=destination(payload)?;
     let fallback=crate::notes::default_folder(conn)?;
     let folder=if let Some(target)=parent.as_ref(){
+        if target.kind == Kind::Page && reference.kind == Kind::Note {
+            return Err(Error::nesting("A Page cannot contain a Note"));
+        }
         let target_record=by_ref.get(target).copied().filter(|r|r.visible&&!r.deleted)
             .ok_or_else(||Error::Message(format!("Parent page not found: {}",target.id)))?;
         let mut cursor=Some(target.clone());let mut visited=HashSet::new();
+        let mut under_page=false;
         while let Some(next)=cursor{
             if next==reference{return Err(Error::Message("A page cannot be moved inside itself or one of its descendants".into()));}
             if !visited.insert(next.clone()){return Err(Error::Message("The destination hierarchy contains a cycle".into()));}
+            under_page |= next.kind == Kind::Page;
             cursor=by_ref.get(&next).and_then(|r|r.parent.clone());
+        }
+        if under_page && (reference.kind == Kind::Note ||
+            branch(source,&records,false).iter().any(|r|r.reference.kind == Kind::Note)) {
+            return Err(Error::nesting("A Page cannot contain a Note, even indirectly"));
         }
         folder_of(target_record,&by_ref).or_else(||source.folder.clone()).unwrap_or(fallback)
     }else{
@@ -301,6 +310,9 @@ fn move_node(conn:&Connection,payload:&Value)->Result<Value>{
 }
 
 fn write_location(conn:&Connection,reference:&Reference,parent:Option<&Reference>,folder:Option<&str>,order:i64)->Result<()>{
+    if reference.kind == Kind::Note && parent.is_some_and(|r| r.kind == Kind::Page) {
+        return Err(Error::nesting("A Page cannot contain a Note"));
+    }
     conn.execute(&format!("UPDATE {} SET parent_note_id=?1,parent_page_id=?2,folder_id=COALESCE(?3,folder_id),sort_order=?4,updated_at=MAX(?5,updated_at+0.000001) WHERE id=?6",reference.kind.table()),
         params![parent.filter(|r|r.kind==Kind::Note).map(|r|&r.id),parent.filter(|r|r.kind==Kind::Page).map(|r|&r.id),folder,order,crate::util::now(),reference.id])?;
     Ok(())

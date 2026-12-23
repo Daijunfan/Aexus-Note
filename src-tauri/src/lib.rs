@@ -6,6 +6,7 @@ mod auth_service;
 mod commands;
 mod events;
 mod gui_links;
+mod html_preview;
 mod lifecycle;
 mod menu;
 mod note_output;
@@ -107,6 +108,11 @@ pub fn run() {
         .manage(workspace::retention::RetentionState::default())
         .manage(auth_service::AuthScope::new(native_auth))
         .manage(pdf::PdfExportState::default())
+        .manage(html_preview::Previews::default())
+        .append_invoke_initialization_script(html_preview::GUARD)
+        .register_uri_scheme_protocol("aexus-preview", |context, request| {
+            context.app_handle().state::<html_preview::Previews>().respond(context.webview_label(), request)
+        })
         .manage(lifecycle::LifecycleState::default())
         .manage(gui_links::Pending::default())
         .manage(menu::MenuState::new(english, initial_theme))
@@ -182,9 +188,13 @@ pub fn run() {
         ($($extra:path),* $(,)?) => {
             tauri::generate_handler![
                 commands::request,
+                html_preview::create_html_preview_url,
+                html_preview::release_html_preview_url,
+                html_preview::open_external_url,
                 commands::pick_page_cover,
                 commands::migrate_legacy_page_cover,
                 attachment_output::reveal_attachment,
+                attachment_output::start_attachment_drag,
                 attachment_output::get_attachment_file_icon,
                 attachment_output::get_attachment_pdf_preview,
                 workspace::workspace_import_availability,

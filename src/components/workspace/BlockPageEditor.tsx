@@ -345,7 +345,7 @@ export function BlockPageEditor({ page, pages, databases, navigation, onOpenPage
     style={{ '--page-zoom': zoom } as CSSProperties}
     data-block-history onKeyDownCapture={onKeyDownCapture}>
     <header className="ax-page-actionbar">
-      <PageBreadcrumbs page={draft} ancestors={ancestors} onNavigate={navigation.onNavigate} onOpenNote={navigation.onOpenNote} onError={onError} />
+      <PageBreadcrumbs page={draft} ancestors={ancestors} onNavigate={navigation.onNavigate} onOpenNote={navigation.onOpenNote} />
       <div className="ax-page-actions">
       {status === 'error' && <>
         <button className="ax-text-button is-danger" onClick={() => void retry().catch(onError)}>{t('保存失败，重试', 'Save failed. Retry')}</button>
@@ -374,8 +374,6 @@ export function BlockPageEditor({ page, pages, databases, navigation, onOpenPage
         <MenuRow icon={Copy} onClick={() => { void copyMarkdown().catch(onError); close(); }}>{t('复制 Markdown 到剪贴板', 'Copy Markdown to Clipboard')}</MenuRow>
         <div className="ax-menu-divider" />
         <MenuRow icon={Table2} disabled={readOnly} onClick={() => { onEmbedDatabase(); close(); }}>{t('嵌入新建 6 视图数据库', 'Embed New 6-View Database')}</MenuRow>
-        <MenuRow icon={FileText} disabled={readOnly || navigation.creating} onClick={() => { navigation.onCreateChild({ kind: 'notes' }); close(); }}>{t('新建子笔记', 'New Subnote')}</MenuRow>
-        <MenuRow icon={FilePlus2} disabled={readOnly || navigation.creating} onClick={() => { navigation.onCreateChild({ kind: 'notion' }); close(); }}>{t('新建子块页面', 'New Block Subpage')}</MenuRow>
         {STUDIO_PAGE_SPECS.map(spec => (
           <MenuRow key={spec.kind} icon={FilePlus2} disabled={readOnly || navigation.creating} onClick={() => { navigation.onCreateChild({ kind: 'notion', studioKind: spec.kind }); close(); }}>
             {t(`新建 ${spec.menuLabelZh}子页`, `New ${spec.menuLabelEn} Subpage`)}

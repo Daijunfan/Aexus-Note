@@ -6,7 +6,7 @@ import { save as saveDialog } from '@tauri-apps/plugin-dialog';
 import { writeTextFile } from '@tauri-apps/plugin-fs';
 import { ArrowUpDown, Check, Copy, Download, FolderTree, ListFilter, PanelsTopLeft, MoreHorizontal, Plus, Search, Settings2, Sigma, Sparkles, Trash2, X } from 'lucide-react';
 import type { DatabaseConfig, FilterGroup, FilterRule, WorkspaceDatabase } from './domain';
-import { activeView, emptyFilter, emptyGroup, newId } from './domain';
+import { activeFilterCount, activeView, emptyFilter, emptyGroup, newId } from './domain';
 import { fieldOptions, priorityName, stageName } from './query';
 import { IconButton, MenuRow, Popover, Select, t } from './ui';
 import { workspaceApi } from './api';
@@ -21,9 +21,6 @@ const operators = [
   ['lt', '小于', '<'], ['lte', '小于或等于', '≤'], ['before', '早于', 'before'], ['after', '晚于', 'after'],
   ['on_or_before', '不晚于', 'on or before'], ['on_or_after', '不早于', 'on or after'],
 ];
-function activeRules(group: FilterGroup): number {
-  return group.rules.filter(rule => rule.isEnabled).length + group.subgroups.reduce((count, child) => count + activeRules(child), 0);
-}
 function RuleEditor({ rule, database, config, onChange, onDelete }: {
   rule: FilterRule; database: WorkspaceDatabase; config: DatabaseConfig; onChange: (rule: FilterRule) => void; onDelete: () => void;
 }) {
@@ -75,7 +72,7 @@ export function QueryControls({ database, config, query: initialQuery, onQuery, 
   const [schemaOpen, setSchemaOpen] = useState(false);
   const owner = useRef(workspaceGeneration());
   const [schemaTab, setSchemaTab] = useState<'properties' | 'formulas' | 'relations' | 'rollups' | 'templates'>('properties');
-  const current = activeView(config), filterCount = activeRules(config.filterGroup) + (current?.showCompleted === false ? 1 : 0);
+  const current = activeView(config), filterCount = activeFilterCount(config);
   const groupOptions = [
     { value: 'none', label: t('不分组', 'No Grouping') }, { value: 'status', label: t('状态', 'Status') },
     { value: 'priority', label: t('优先级', 'Priority') }, { value: 'isCompleted', label: t('完成状态', 'Completion') },

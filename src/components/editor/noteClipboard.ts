@@ -1,4 +1,6 @@
-import { array, isRecord, makeRichText, newId, paragraphText, readSegment, record, text } from "./model";
+import { cloneBlock } from "../workspace/blockTreeModel";
+import type { PageBlock } from "../workspace/domain";
+import { array, changeSegment, isRecord, makeRichText, newId, paragraphText, readSegment, record, text } from "./model";
 import type { AttachmentReference, NoteEditorProps } from "./types";
 
 export const NOTE_SEGMENTS_CLIPBOARD_TYPE = "application/x-aexus-note-segments";
@@ -57,7 +59,8 @@ export function cloneSegmentWithFreshIds(segment: unknown): unknown {
       rows: array(table.rows).map(row => (Array.isArray(row) ? [...row] : row)),
     };
   }
-  return { ...decoded.wrapper, [decoded.kind]: clonedData };
+  if (Array.isArray(decoded.data.blocks)) clonedData.blocks = (decoded.data.blocks as PageBlock[]).map(cloneBlock);
+  return changeSegment(segment, clonedData);
 }
 
 async function urlToDataUrl(url: string, mimeType?: string): Promise<string | null> {

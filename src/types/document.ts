@@ -1,4 +1,4 @@
-import type { EpochSeconds, HexColor, LegacyDatabaseViewType, UUID } from './common';
+import type { EpochSeconds, HexColor, DatabaseViewType, LegacyDatabaseViewType, UUID } from './common';
 
 /** AexusCore/Models/DocumentModels.swift. Optional values may be absent or JSON null. */
 export type HighlightColor = 'purple' | 'pink' | 'orange' | 'mint' | 'blue';
@@ -26,6 +26,7 @@ export interface TextRun {
   textColorHex?: HexColor | null;
   fontSizeDelta: number;
   link?: InlineLink | null;
+  visualLink?: VisualLinkSegment | Omit<VisualLinkSegment, 'type' | 'id'> | null;
   tagName?: string | null;
   /** Calculated overlay; do not append it to persisted text. */
   mathResult?: string | null;
@@ -107,7 +108,7 @@ export interface DividerSegment {
   divider: { id: UUID };
 }
 export interface DatabaseSegment {
-  database: { id: UUID; databaseId: UUID; preferredViewType?: LegacyDatabaseViewType | null };
+  database: { id: UUID; databaseId: UUID; preferredViewType?: LegacyDatabaseViewType | null; viewType?: DatabaseViewType; height?: number };
 }
 export interface DrawioDiagramSegment {
   drawioDiagram: { id: UUID; diagramId: UUID; caption?: string | null };
@@ -116,7 +117,32 @@ export interface LaTeXSegment {
   latex: { id: UUID; expression: string };
 }
 
+export type VisualLinkKind = 'note' | 'page' | 'pad' | 'diagram' | 'map' | 'mindmap';
+export interface VisualLinkSegment {
+  type: 'visualLink';
+  id: UUID;
+  targetKind: VisualLinkKind;
+  targetId: UUID;
+  displayMode?: 'card' | 'inline' | 'preview';
+  title?: string;
+  subtitle?: string;
+}
+export interface InlineDatabaseSegment {
+  type: 'database';
+  id: UUID;
+  databaseId: UUID;
+  viewType?: DatabaseViewType;
+  height?: number;
+}
+export type ExtendedDocumentSegment =
+  | VisualLinkSegment | InlineDatabaseSegment
+  | { type: 'noteBlocks'; id: UUID; blocks: import('./pages').PageBlock[] }
+  | { noteBlocks: { id: UUID; blocks: import('./pages').PageBlock[] } }
+  | { type: 'toggle' | 'callout' | 'columns' | 'bookmark' | 'toc'; id: UUID;
+      title?: string; text?: string; children?: DocumentSegment[]; [field: string]: unknown };
+
 export type DocumentSegment =
+  | ExtendedDocumentSegment
   | RichTextSegment | TableSegment | AttachmentSegment | SketchSegment | AudioSegment
   | BookmarkSegment | DividerSegment | DatabaseSegment | DrawioDiagramSegment | LaTeXSegment;
 

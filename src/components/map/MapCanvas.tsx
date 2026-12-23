@@ -5,16 +5,17 @@ import { clamp, fitViewport, hitTestEdge, hitTestNode, screenToWorld, viewportCe
 import { MapEdgeLabel, MapEdgeLayer, MapNodeCard } from './MapObjects';
 import { isTextInput } from './platform';
 import { NODE_WIDTH } from './types';
-import type { MapDocument, MapNode, Point, Selection, Translate, Viewport } from './types';
+import type { MapDocument, MapNode, NoteSummary, Point, Selection, Translate, Viewport } from './types';
 
 export interface MapCanvasHandle { fit: () => void; zoom: (delta: number) => void; newNodePoint: (anchor?: Point) => Point; focus: () => void }
 interface MapCanvasProps {
   map: MapDocument; selection: Selection; editing: Selection; openNoteNodeId: string | null; translate: Translate;
-  bindingTitles: ReadonlyMap<string, string>; children?: ReactNode;
+  bindingTitles: ReadonlyMap<string, Pick<NoteSummary, 'title' | 'path'> | undefined>; children?: ReactNode;
   onSelect: (selection: Selection) => void; onEdit: (selection: Selection) => void;
   onRenameNode: (id: string, title: string) => void; onRenameEdge: (id: string, label: string) => void;
   onMoveNode: (id: string, point: Point) => void; onCreateNode: (point: Point, sourceId?: string) => void;
   onConnect: (sourceId: string, targetId: string) => void; onOpenNote: (nodeId: string) => void;
+  onOpenLink: (mapId: string) => void;
   onContext: (point: Point, nodeId?: string) => void; onKeyDown: (event: ReactKeyboardEvent<HTMLDivElement>) => void;
 }
 type Gesture =
@@ -85,7 +86,7 @@ export const MapCanvas = forwardRef<MapCanvasHandle, MapCanvasProps>(function Ma
     const size = getComputedStyle(target);
     // Preserve fractional layout pixels so hit testing and drag increments use the painted scale.
     const width = parseFloat(size.width), height = parseFloat(size.height), current = viewportRef.current;
-    if (width <= 0 || height <= 0 || (!forceFit && width === current.width && height === current.height)) return;
+    if (!(width > 0 && height > 0) || (!forceFit && width === current.width && height === current.height)) return;
     const resized = { ...current, width, height };
     // The element already excludes the split handle and note. Fit its actual content box.
     if (followsContent.current) {
@@ -254,6 +255,7 @@ export const MapCanvas = forwardRef<MapCanvasHandle, MapCanvasProps>(function Ma
     onCancel: () => propsRef.current.onEdit(null),
     onDrag: (event: ReactPointerEvent<HTMLDivElement>) => beginGesture(event, node),
     onConnect: (event: ReactPointerEvent<HTMLButtonElement>) => beginGesture(event, node, true),
+    onOpenLink: () => { if (node.targetMapId) propsRef.current.onOpenLink(node.targetMapId); },
     onOpenNote: () => propsRef.current.onOpenNote(node.id),
     onContextMenu: (point: Point) => propsRef.current.onContext(point, node.id),
   })), [map.nodes, beginGesture]);
@@ -262,7 +264,7 @@ export const MapCanvas = forwardRef<MapCanvasHandle, MapCanvasProps>(function Ma
       target={connectTarget === node.id}
       connecting={connectSource === node.id}
       editScale={editingNode === node.id ? editScale : null}
-      bindingTitle={props.bindingTitles.get(node.id) ?? ''} noteOpen={props.openNoteNodeId === node.id}
+      bindingTitle={props.bindingTitles.get(node.id)} noteOpen={props.openNoteNodeId === node.id}
     {...nodeActions[index]} />),
   [displayNodes, props.selection, editingNode, editScale, props.bindingTitles, props.openNoteNodeId, t, connectSource, connectTarget, nodeActions]);
 

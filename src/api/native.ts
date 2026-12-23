@@ -122,7 +122,7 @@ async function installIntegration(): Promise<() => void> {
       || document.querySelector('[aria-modal="true"]')) return;
     event.preventDefault();
     event.stopPropagation();
-    trackCommand(withWorkspaceWriteBarrier(back ? state.navigateBack : state.navigateForward));
+    trackCommand(routeMenuCommand(back ? 'view.back' : 'view.forward'));
   };
   window.addEventListener('keydown', historyKey, true);
   cleanups.push(() => window.removeEventListener('keydown', historyKey, true));

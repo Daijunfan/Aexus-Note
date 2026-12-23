@@ -33,7 +33,7 @@ export function NodeFlowReturnBanner({ origin, previousTitle, onError }: { origi
       <Undo2 size={12} /><Workflow size={12} /><span>{label}</span><kbd>{shortcut}</kbd>
     </button>
     {previousTitle && <button type="button" className="ax-note-flow-previous" title={t('返回上一篇浏览的笔记', 'Step back to previous note')}
-      onClick={() => go(useWorkspaceStore.getState().navigateBack)}>
+      onClick={() => invokeCommand('view.back', onError)}>
       <ChevronLeft size={11} /><span>{t(`上一篇：${previousTitle}`, `Previous: ${previousTitle}`)}</span>
     </button>}
     <button type="button" className="ax-note-flow-dismiss" aria-label={t('隐藏返回栏', 'Dismiss return bar')}
@@ -78,8 +78,8 @@ export function NoteStatsStrip({ note, zoomScale, saveState, onSelectTag, onErro
   const command = (id: string) => invokeCommand(id, onError);
   return <footer className="ax-note-status">
     <div className="ax-note-stats">
-      <span>{wordCount}{t(' 词', ' words')}</span>
-      <span className="ax-stats-characters">· {characterCount}{t(' 字符', ' chars')}</span>
+      <span>{wordCount}{t(' 词', wordCount === 1 ? ' word' : ' words')}</span>
+      <span className="ax-stats-characters">· {characterCount}{t(' 字符', characterCount === 1 ? ' char' : ' chars')}</span>
       {wordCount >= 30 && <span className="ax-stats-minutes">· {t('约 ', '~')}{readingMinutes(wordCount)}{t(' 分钟', ' min read')}</span>}
     </div>
     {note.tags.length > 0 && <div className="ax-status-tags">{note.tags.slice(0, 4).map((tag) =>

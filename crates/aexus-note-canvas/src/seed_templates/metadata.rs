@@ -37,9 +37,9 @@ impl Kind {
     pub(super) fn metadata(self, english: bool) -> Value {
         let (chinese_title, english_title, chinese_subtitle, english_subtitle) = match self {
             Self::BlankCanvas => (
-                "空白节点流图", "Blank Node Flow",
-                "纯净点阵节点流图画布，任意形状均可绑定笔记",
-                "Clean infinite Node Flow canvas with universal shape-to-note binding",
+                "空白画板", "Blank Pad",
+                "纯净点阵画布，任意形状均可绑定笔记",
+                "Clean infinite Pad canvas with universal shape-to-note binding",
             ),
             Self::ScientificPipeline => (
                 "科研方法流水线 (MathJax)", "Scientific Paper Pipeline (MathJax)",
@@ -77,8 +77,8 @@ impl Kind {
 
     pub(super) fn build_title(self, english: bool) -> &'static str {
         match (self, english) {
-            (Self::BlankCanvas, false) => "未命名节点流图",
-            (Self::BlankCanvas, true) => "Untitled Node Flow",
+            (Self::BlankCanvas, false) => "未命名画板",
+            (Self::BlankCanvas, true) => "Untitled Pad",
             (Self::ScientificPipeline, false) => "科研方法流水线 (MathJax)",
             (Self::ScientificPipeline, true) => "Scientific Paper Pipeline (MathJax)",
             (Self::MultiAgentDag, false) => "多智能体编排 DAG",

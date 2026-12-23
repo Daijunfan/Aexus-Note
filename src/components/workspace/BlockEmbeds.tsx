@@ -4,7 +4,8 @@ import type { ReactNode } from 'react';
 import { ArrowUpRight, Copy, FileText, Globe, Link2, Network, Plus, RefreshCw, Table2, Trash2 } from 'lucide-react';
 import katex from 'katex';
 import { writeClipboardText } from '../common/clipboard';
-import { reconcilePageDraft, workspaceApi } from './api';
+import { reconcilePageDraft, workspaceApi, workspaceRequest } from './api';
+import { createStudioPageInit, STUDIO_PAGE_SPECS, type StudioPageKind } from './studioPageCatalog';
 import type { BlockPage, PageBlock, WorkspaceDatabase } from './domain';
 import { BLOCK_CODE_LANGUAGES, defaultColumns, defaultConfig, makeBlock, newId } from './domain';
 import type { BlockFocusTarget, BlockTextSelection } from './RichBlockInput';
@@ -30,6 +31,7 @@ export interface BlockContext {
   sources: Map<string, Promise<SharedSource>>;
   beforeFlush?: Set<() => void>;
   insideSynced?: boolean;
+  insideNote?: boolean;
   pageId: string; pages: BlockPage[]; databases: WorkspaceDatabase[]; allBlocks: PageBlock[]; revealBlockId?: string;
   onOpenPage: (id: string) => void; onOpenNote?: (id: string) => void; onOpenMap: (id: string) => void;
   onError: (error: unknown) => void; onCatalogChange: () => void;
@@ -246,7 +248,7 @@ export function InlineDatabaseBlock(props: BlockEmbedProps) {
 
   // Creation returns a real ID before the page catalog refresh can include it.
   // Once it has appeared, removing that database restores the original chooser.
-  const id = database?.id ?? (selected && selected === awaitingCatalog.current ? block.inlineDatabaseId : undefined);
+  const id = database?.id ?? (selected && (context.insideNote || selected === awaitingCatalog.current) ? block.inlineDatabaseId : undefined);
   if (id) return <PageDatabaseEmbed key={id} {...props} id={id} />;
   if (readOnly) return <div className="ax-embed-placeholder">{t('尚未选择数据库', 'No database selected')}</div>;
 
@@ -266,7 +268,8 @@ export function InlineDatabaseBlock(props: BlockEmbedProps) {
         if (!editable()) return;
         const current = latest.current;
         const created = await workspaceApi.createDatabase({
-          title: current.block.text || t('项目跟踪表', 'Project Tracker'), parentPageId: current.context.pageId,
+          title: current.block.text || t('项目跟踪表', 'Project Tracker'),
+          ...(current.context.insideNote ? { parentNoteId: current.context.pageId } : { parentPageId: current.context.pageId }),
           icon: 'tablecells', colorHex: '#007AFF', defaultViewType: 'table', columns: defaultColumns(), advancedConfig: defaultConfig(),
         });
         if (!editable()) return;
@@ -294,19 +297,31 @@ export function ReferenceBlock({ block, update, context, readOnly }: BlockEmbedP
   if (block.type === 'tableOfContents') {
     const headings = deferredHeadings ?? headingList(context.allBlocks);
     return <nav className="ax-page-toc" aria-label={t('页面目录', 'Table of contents')}><strong>{t('目录', 'Table of Contents')}</strong>
-      {headings.length ? headings.map(heading => <button key={heading.id} style={{ paddingInlineStart: (heading.level - 1) * 14 }} onClick={() => document.getElementById('ax-block-' + heading.id)?.scrollIntoView({ block: 'center', behavior: 'smooth' })}>{heading.title || t('无标题', 'Untitled')}</button>)
+      {headings.length ? headings.map(heading => <button key={heading.id} style={{ paddingInlineStart: (heading.level - 1) * 14 }} onClick={event => (event.currentTarget.closest('.ax-note-editor')?.querySelector('[data-paragraph-id="' + CSS.escape(heading.id) + '"]') ?? document.getElementById('ax-block-' + heading.id))?.scrollIntoView({ block: 'center', behavior: 'smooth' })}>{heading.title || t('无标题', 'Untitled')}</button>)
         : <span className="ax-muted">{t('添加一级、二级或三级标题后将自动生成目录。', 'Add H1, H2 or H3 headings to generate a table of contents.')}</span>}</nav>;
   }
   if (block.type === 'subpageLink') {
     const page = context.pages.find(value => value.id === block.targetPageId);
-    const open = async () => {
-      if (block.targetPageId) { context.onOpenPage(block.targetPageId); return; }
-      const child = await workspaceApi.createPage({ parentPageId: context.pageId, title: block.text || '', blocks: [makeBlock()] });
-      update({ ...block, targetPageId: child.id, text: child.title }); context.onCatalogChange(); context.onOpenPage(child.id);
+    const create = async (kind: StudioPageKind) => {
+      const init = createStudioPageInit(kind, t('中文', 'EN') === '中文');
+      const child = await workspaceRequest<{ id: string }>('tree.create', {
+        ...init, title: block.text || init.title, kind: 'notion',
+        parent: { kind: context.insideNote ? 'notes' : 'notion', id: context.pageId },
+      });
+      update({ ...block, targetPageId: child.id, text: block.text || init.title });
+      context.onCatalogChange();
+      context.onOpenPage(child.id);
     };
-    return <div className="ax-page-reference"><button className="ax-reference-main" disabled={readOnly && !block.targetPageId} onClick={() => void open().catch(context.onError)}><EntityIcon icon={page?.icon} size={16} />
-      <strong>{page?.title || block.text || t('无标题子页面', 'Untitled Subpage')}</strong><ArrowUpRight size={12} /></button>
-      {!readOnly && <Popover label={<Link2 size={12} />} title={t('关联已有页面', 'Link Existing Page')}>{close => context.pages.filter(value => value.id !== context.pageId).map(candidate =>
+    const title = page?.title || block.text || t('无标题子页面', 'Untitled Subpage');
+    return <div className="ax-page-reference">
+      {block.targetPageId || readOnly
+        ? <button className="ax-reference-main" disabled={!block.targetPageId} onClick={() => context.onOpenPage(block.targetPageId!)}>
+          <EntityIcon icon={page?.icon} size={16} /><strong>{title}</strong><ArrowUpRight size={12} /></button>
+        : <Popover label={block.text || t('新建子页面', 'New Subpage')} title={t('新建子页面', 'New Subpage')}>
+          {close => STUDIO_PAGE_SPECS.map(spec => <MenuRow key={spec.kind}
+            onClick={() => { close(); void create(spec.kind).catch(context.onError); }}>{t(spec.menuLabelZh, spec.menuLabelEn)}</MenuRow>)}
+        </Popover>}
+      {!readOnly && context.pages.some(item => item.id !== context.pageId) && <Popover label={<Link2 size={12} />} title={t('关联已有页面', 'Link Existing Page')}>{close => context.pages.filter(value => value.id !== context.pageId).map(candidate =>
         <MenuRow key={candidate.id} icon={FileText} onClick={() => { update({ ...block, targetPageId: candidate.id, text: candidate.title }); close(); }}>{candidate.title || t('无标题', 'Untitled')}</MenuRow>)}</Popover>}</div>;
   }
   if (block.type === 'mindMapEmbed') return <div className="ax-map-reference"><Network size={22} /><div>

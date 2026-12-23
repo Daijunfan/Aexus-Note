@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import { createDrawioBridge, getDrawioEntryUrl } from '../../api/drawio';
+import { linkBridge } from './padLinkBridge';
 import type { PadController } from './PadController';
 import { useWorkspaceStore } from '../../store';
 
@@ -12,10 +13,10 @@ export function PadFrame({ controller, ready }: { controller: PadController; rea
     const timeout = window.setTimeout(() => {
       if (!controller.getSnapshot().engineReady) controller.report(controller.options.language === 'zh' ? '离线画布引擎未能加载，请重试。' : 'The offline canvas engine could not load. Retry to reconnect.');
     }, 25_000);
-    const bridge = createDrawioBridge(element, (event) => {
+    const bridge = linkBridge(createDrawioBridge(element, (event) => {
       if (event.type === 'ready') window.clearTimeout(timeout);
       controller.handleEvent(event);
-    });
+    }), () => controller.getSnapshot().catalog);
     controller.attachBridge(bridge, element);
     return () => {
       window.clearTimeout(timeout);

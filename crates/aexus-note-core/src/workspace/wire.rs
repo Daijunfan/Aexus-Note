@@ -98,7 +98,7 @@ pub(super) fn database(input:&Value)->Result<Value>{
     object(input,"database")?;
     let mut result=input.clone();
     fields(input,&["title","icon","colorHex","defaultView","defaultViewType"],&[],&["createdAt","updatedAt"],&[])?;
-    identifiers(input,&["id","folderId","parentPageId"])?;
+    identifiers(input,&["id","folderId","parentPageId","parentNoteId"])?;
     if let Some(columns)=input.get("columns"){
         let columns=columns.as_array().ok_or_else(||Error::Message("columns must be an array".into()))?;
         let mut normalized=Vec::new();let mut seen=HashSet::new();

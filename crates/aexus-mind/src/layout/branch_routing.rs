@@ -1,6 +1,6 @@
 //! Parent-child connectors and table outlines share the same resolved geometry.
 
-use super::geometry::Rect;
+use super::geometry::{fishbone_run, Rect};
 use super::topology::Node;
 use super::{LayoutEdge, LayoutNode};
 use crate::model::{Point2D, Sheet, Skeleton};
@@ -14,6 +14,34 @@ fn frame_points(cell: Rect) -> Vec<Point2D> {
         point(cell.left, cell.bottom),
         point(cell.left, cell.top),
     ]
+}
+
+fn rib_x(axis_y: f64, child: &Node<'_>) -> f64 {
+    child.center.x - f64::from(child.side) * fishbone_run(child.center.y - axis_y)
+}
+
+// Like a table frame, the spine belongs to its parent, not to any one child.
+pub(super) fn fishbone_spine(parent: &Node<'_>, nodes: &[Node<'_>], dark: bool) -> Option<LayoutEdge> {
+    let a = parent.frame.offset(parent.center);
+    let (start, dir) = match parent.mode {
+        Skeleton::FishboneLeft => (a.right, 1.0),
+        Skeleton::FishboneRight => (a.left, -1.0),
+        _ => return None,
+    };
+    let y = a.mid_y();
+    let tail = parent.children.iter()
+        .map(|&j| dir * rib_x(y, &nodes[j]))
+        .reduce(f64::max)?;
+    Some(LayoutEdge {
+        from_id: parent.topic.id.clone(),
+        to_id: parent.topic.id.clone(),
+        kind: "fishbone".into(),
+        points: vec![Point2D::new(start, y), Point2D::new(dir * tail, y)],
+        color: if dark { "#D6C4B4" } else { "#5A4A3E" }.into(),
+        width: 2.4,
+        dash: "solid".into(),
+        tapered: false,
+    })
 }
 
 pub(super) fn edge(parent: &Node<'_>, child: &Node<'_>, paint: &LayoutNode, sheet: &Sheet) -> LayoutEdge {
@@ -82,21 +110,14 @@ pub(super) fn edge(parent: &Node<'_>, child: &Node<'_>, paint: &LayoutNode, shee
             ],
         ),
         FishboneLeft | FishboneRight => {
-            let dir = if mode == FishboneLeft { 1.0 } else { -1.0 };
-            let rib = b.mid_x() - dir * (b.mid_y() - a.mid_y()).abs() * 0.65;
+            let rib = rib_x(a.mid_y(), child);
             let y = if b.mid_y() > a.mid_y() {
                 b.top
             } else {
                 b.bottom
             };
-            (
-                "fishbone",
-                vec![
-                    point(if dir > 0.0 { a.right } else { a.left }, a.mid_y()),
-                    point(rib, a.mid_y()),
-                    point(b.mid_x() - dir * (b.mid_y() - y).abs() * 0.65, y),
-                ],
-            )
+            let attach_x = b.mid_x() - f64::from(child.side) * fishbone_run(b.mid_y() - y);
+            ("fishbone", vec![point(rib, a.mid_y()), point(attach_x, y)])
         }
         _ => {
             let p = point(if right { a.right } else { a.left }, a.mid_y());

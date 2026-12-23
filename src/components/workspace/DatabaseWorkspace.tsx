@@ -235,7 +235,7 @@ export function DatabaseWorkspace({ id, compact = false, readOnly = false, onOpe
       {!data.hasFailedWrite && <IconButton icon={X} label={t('关闭', 'Dismiss')} onClick={() => setError('')} />}
     </div>}
     <ComputedValuesProvider value={data.result?.computedByItem ?? {}}><div className={`ax-database-content view-${config.activeViewType} ${readOnly ? 'is-readonly' : ''}`} aria-busy={loading}>
-      {config.activeViewType === 'table' && <TableView {...props} summaries={data.result?.summaries} allItems={data.allItems} />}
+      {config.activeViewType === 'table' && <TableView {...props} searching={!!data.appliedQuery.trim()} summaries={data.result?.summaries} allItems={data.allItems} />}
       {config.activeViewType === 'board' && <BoardView {...props} />}
       {config.activeViewType === 'list' && <ListView {...props} searching={!!data.appliedQuery.trim()} />}
       {config.activeViewType === 'gallery' && <GalleryView {...props} searching={!!data.appliedQuery.trim()} />}

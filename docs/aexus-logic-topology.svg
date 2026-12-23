@@ -1,0 +1,310 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1600 1120" width="1600" height="1120" role="img" aria-labelledby="title desc">
+<title id="title">Aexus-Note · 工作区逻辑拓扑 / Workspace topology</title>
+<desc id="desc">Notes 是知识中枢。Pad 表达笔记内部结构，Map 展示笔记之间的关系。Notes is the knowledge core. Pad describes structure within a note. Map connects notes through one-to-one bindings.</desc>
+<style>
+text { font-family: "Helvetica Neue", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif; }
+</style>
+<defs>
+  <linearGradient id="amber" x2=".25" y2="1"><stop stop-color="#FFE7A5"/><stop offset="1" stop-color="#E8AA36"/></linearGradient>
+  <linearGradient id="white" x2=".1" y2="1"><stop stop-color="#FFFFFF"/><stop offset="1" stop-color="#FBF7ED"/></linearGradient>
+  <linearGradient id="padInk" x2=".9" y2="1"><stop stop-color="#656355"/><stop offset="1" stop-color="#262620"/></linearGradient>
+  <linearGradient id="mapInk" x2=".8" y2="1"><stop stop-color="#5687F8"/><stop offset="1" stop-color="#1749B4"/></linearGradient>
+  <radialGradient id="shadow"><stop stop-color="#573A0C" stop-opacity=".19"/><stop offset="1" stop-color="#573A0C" stop-opacity="0"/></radialGradient>
+  <pattern id="dots" width="16" height="16" patternUnits="userSpaceOnUse"><circle cx="8" cy="8" r="1" fill="#CEC4B1"/></pattern>
+  <pattern id="grid" width="15" height="15" patternUnits="userSpaceOnUse"><path d="M0 15 V0 H15" stroke="#D4CCBB" stroke-width=".9" fill="none"/></pattern>
+  <g id="sheet"><rect x="-65" y="-47" width="130" height="94" rx="10"/></g>
+  <g id="disc"><ellipse cy="4" rx="19" ry="11.1" fill="currentColor"/><path d="M-19 0v4h38V0" fill="currentColor"/><ellipse rx="19" ry="11.1" fill="white" stroke="currentColor" stroke-width="1.5"/></g>
+  <g id="arrow" fill="none" stroke-linejoin="round" stroke-linecap="round" stroke-width="1.8"><path d="M0 0H298 M9 -5L0 0 9 5 M289 -5L298 0 289 5"/></g>
+  <g id="note-icon" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="1" y="1" width="14" height="17" rx="2.4"/><path d="M4.7 6h6.5M4.7 9.3h6.5M4.7 12.6h4"/></g>
+</defs>
+<rect width="1600" height="1120" fill="#FAF8F4"/>
+<!-- Masthead -->
+<g transform="translate(40 15) scale(.207)" fill="#1F1D19">
+<path fill-rule="evenodd" d="M41.4 81 Q41.4 67.4 53.5 60.2 L86.7 40.7 C97.1 34.4 110.5 37.5 116.8 48.1 L154.9 115.7 V44.4 C154.9 39.6 160.3 37.5 164.5 40.1 L175.1 48.4 L174.4 54 Q170 52 165.7 52.9 V116.9 L196.8 172.1 C198.9 175.9 204 174.1 204 170.5 V53 Q199 54.6 197.5 50.5 Q195.7 46.8 199.6 44.2 L206.3 39.8 Q214.6 36.7 214.6 45 V178.3 C214.6 186.4 210.3 193.1 203.5 197.1 L169.2 218.3 C158.6 224.8 145 221.3 138.9 210.6 L101.1 144.3 V216.7 C101.1 221.3 97.1 223.4 93.2 221.6 L71.2 210.4 L49.3 221.5 C45.4 223.5 41.4 221.1 41.4 216.7 Z
+  M52.2 207.8 L68.7 199.3 Q71.1 197.9 73.6 199.3 L90.2 207.8 V142.3 L58.4 86.5 C56.5 83 52.2 84.9 52.2 88.3 Z
+  M65.3 65.9 Q71.1 68.5 75.1 75.8 L148.3 205.1 C151.8 211 158.7 212.4 164.1 209 L190.1 193 Q184.9 190.1 181 183.4 L107.4 53.9 C104.3 48.6 97.5 46.9 92.2 50 Z"/>
+  <path d="M174.3 50 V47.2 C174.3 33.2 193.5 33.2 193.5 47.2 V82.5 C193.5 94.1 176.8 94.1 176.8 82.5 V61.6 M172 50 L183.6 54.9 Q185.6 55.8 185.6 58.1 V77.7" stroke="#161618" stroke-width="6.3" stroke-linecap="round" fill="none"/>
+</g>
+<text x="103" y="51" font-size="28" font-weight="700" fill="#1F1D19" text-anchor="start">Aexus-Note</text>
+<path d="M286 28V55" fill="none" stroke="#CBC5BB" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="308" y="49" font-size="21.5" font-weight="600" fill="#1F1D19" text-anchor="start">工作区逻辑拓扑</text>
+<text x="473" y="49" font-size="21.5" font-weight="400" fill="#514D46" text-anchor="start">Workspace topology</text>
+<text x="1551" y="48" font-size="21.5" font-weight="600" fill="#9A6700" text-anchor="end" letter-spacing="1.1">本地优先   /   LOCAL FIRST</text>
+<path d="M48 79H1552" fill="none" stroke="#DDD9CF" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<!-- Three related workspaces. Illustrations use a common 2:1 axonometric projection. -->
+<ellipse cx="276" cy="213" rx="101" ry="20" fill="url(#shadow)"/>
+<ellipse cx="800" cy="213" rx="101" ry="20" fill="url(#shadow)"/>
+<ellipse cx="1324" cy="213" rx="101" ry="20" fill="url(#shadow)"/>
+<g transform="translate(276 149)">
+<g transform="translate(0 14) matrix(.86 -.49 .86 .49 0 0)">
+<use xlink:href="#sheet" x="0" y="0" fill="url(#padInk)" stroke="#35342E" stroke-width="1.5"/>
+</g>
+<g transform="translate(0 8) matrix(.86 -.49 .86 .49 0 0)">
+<use xlink:href="#sheet" x="0" y="0" fill="#F6F2E9" stroke="#998F7C" stroke-width="1.5"/>
+</g>
+<g transform="translate(0 0) matrix(.86 -.49 .86 .49 0 0)">
+<use xlink:href="#sheet" x="0" y="0" fill="url(#white)" stroke="#B1A793" stroke-width="1.5"/>
+<rect x="-64" y="-46" width="128" height="92" rx="10" fill="url(#grid)" stroke="none"/>
+<path d="M-33 -16H-9Q-5 -16 -5 -12V16Q-5 20 0 20H27M-5 -16H24" fill="none" stroke="#1F1D19" stroke-width="2.7" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="-52" y="-28" width="34" height="24" rx="5" fill="#37352E" stroke="none"/>
+<rect x="19" y="-28" width="33" height="24" rx="5" fill="#FFFDF7" stroke="#1F1D19"/>
+<path d="M34 5L53 20 34 35 15 20Z" fill="url(#amber)" stroke="#925F0B" stroke-width="2"/>
+<circle cx="-5" cy="-16" r="3.6" fill="#9A6700"/>
+</g>
+</g>
+<g transform="translate(800 150)">
+<g transform="translate(0 20) matrix(.86 -.49 .86 .49 0 0)">
+<use xlink:href="#sheet" x="0" y="0" fill="#BB7716" stroke="#A36B0E" stroke-width="1.6"/>
+</g>
+<g transform="translate(0 15) matrix(.86 -.49 .86 .49 0 0)">
+<use xlink:href="#sheet" x="0" y="0" fill="url(#amber)" stroke="#A8730B" stroke-width="1.6"/>
+</g>
+<g transform="translate(0 8) matrix(.86 -.49 .86 .49 0 0)">
+<use xlink:href="#sheet" x="0" y="0" fill="#FFF6D8" stroke="#C49646" stroke-width="1.6"/>
+</g>
+<g transform="translate(0 0) matrix(.86 -.49 .86 .49 0 0)">
+<use xlink:href="#sheet" x="0" y="0" fill="url(#white)" stroke="#B88A32" stroke-width="1.6"/>
+<path d="M24 -47H44V-16L34 -24L24 -16Z" fill="url(#amber)" stroke="#B7801A"/>
+<path d="M-45 -23H2" fill="none" stroke="#1F1D19" stroke-width="6" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M-45 -5H10" fill="none" stroke="#A89F8B" stroke-width="3.6" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M-45 9H43" fill="none" stroke="#A89F8B" stroke-width="3.6" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M-45 23H20" fill="none" stroke="#A89F8B" stroke-width="3.6" stroke-linejoin="round" stroke-linecap="round"/>
+</g>
+</g>
+<g transform="translate(1324 162)">
+<path d="M-81 0L-9 -42 79 -3 12 41 -81 0M-9 -42L0 0 12 41M-81 0H0L79 -3" fill="none" stroke="#958E81" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"/>
+<use xlink:href="#disc" x="-80" y="0" color="#2563EB"/>
+<ellipse cx="-80" cy="0" rx="10.2" ry="5.8" fill="#2563EB"/>
+<use xlink:href="#disc" x="-9" y="-42" color="#887D6A"/>
+<ellipse cx="-9" cy="-42" rx="10.2" ry="5.8" fill="#DAD3C5"/>
+<use xlink:href="#disc" x="79" y="-3" color="#7C3AED"/>
+<ellipse cx="79" cy="-3" rx="10.2" ry="5.8" fill="#7C3AED"/>
+<use xlink:href="#disc" x="12" y="41" color="#887D6A"/>
+<ellipse cx="12" cy="41" rx="10.2" ry="5.8" fill="#DAD3C5"/>
+<ellipse cy="2" rx="27" ry="16" fill="#1949AF"/><path d="M-27 -8V2H27V-8" fill="#1949AF"/><ellipse cy="-8" rx="27" ry="16" fill="url(#mapInk)" stroke="#1344AB"/><ellipse cy="-8" rx="13" ry="7.5" fill="none" stroke="white" stroke-width="3"/>
+</g>
+<use xlink:href="#arrow" x="389" y="160" stroke="#9A6700"/>
+<text x="538" y="139" font-size="22" font-weight="600" fill="#9A6700" text-anchor="middle">斜杠命令与可视化链接</text>
+<text x="538" y="190" font-size="21.5" font-weight="500" letter-spacing="-.45" fill="#514D46" text-anchor="middle">/  Slash commands  ·  Visual Links</text>
+<use xlink:href="#arrow" x="913" y="160" stroke="#2563EB"/>
+<text x="1062" y="139" font-size="22" font-weight="600" fill="#2563EB" text-anchor="middle">节点与笔记一对一绑定</text>
+<text x="1062" y="190" font-size="22" font-weight="500" fill="#514D46" text-anchor="middle">1 : 1   Node ↔ Note</text>
+<text x="276" y="262" font-size="37" font-weight="700" fill="#1F1D19" text-anchor="middle">Pad</text>
+<text x="276" y="293" font-size="22" font-weight="500" fill="#1F1D19" text-anchor="middle">笔记内部结构  ·  Internal Structure</text>
+<path d="M276 306v15 M154 350V331Q154 321 164 321H372Q382 321 382 331V350" fill="none" stroke="#B8B2A6" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="276" cy="321" r="3.6" fill="#1F1D19"/>
+<text x="800" y="262" font-size="37" font-weight="700" fill="#9A6700" text-anchor="middle">Notes</text>
+<text x="800" y="293" font-size="22" font-weight="500" fill="#1F1D19" text-anchor="middle">知识中枢  ·  Knowledge Core</text>
+<path d="M800 306v15 M677 350V331Q677 321 687 321H961Q971 321 971 331V350" fill="none" stroke="#B8B2A6" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="800" cy="321" r="3.6" fill="#9A6700"/>
+<text x="1324" y="262" font-size="37" font-weight="700" fill="#2563EB" text-anchor="middle">Map</text>
+<text x="1324" y="293" font-size="22" font-weight="500" fill="#1F1D19" text-anchor="middle">笔记间的外部关系  ·  External Topology</text>
+<path d="M1324 306v15 M1241 350V331Q1241 321 1251 321H1442Q1452 321 1452 331V350" fill="none" stroke="#B8B2A6" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="1324" cy="321" r="3.6" fill="#2563EB"/>
+<!-- Paired document types -->
+<rect x="48" y="350" width="457" height="450" rx="19" fill="#EDE9DF" stroke="none"/>
+<rect x="48" y="346" width="457" height="450" rx="19" fill="#FFFEFC" stroke="#DBD6CC"/>
+<path d="M259 370v402" fill="none" stroke="#E6E1D7" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="154" cy="346" r="4.1" fill="#1F1D19"/>
+<circle cx="382" cy="346" r="4.1" fill="#1F1D19"/>
+<rect x="523" y="350" width="589" height="450" rx="19" fill="#EDE9DF" stroke="none"/>
+<rect x="523" y="346" width="589" height="450" rx="19" fill="#FFFDF7" stroke="#D6B97E"/>
+<path d="M830 370v402" fill="none" stroke="#E6E1D7" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="677" cy="346" r="4.1" fill="#9A6700"/>
+<circle cx="971" cy="346" r="4.1" fill="#9A6700"/>
+<rect x="1130" y="350" width="422" height="450" rx="19" fill="#EDE9DF" stroke="none"/>
+<rect x="1130" y="346" width="422" height="450" rx="19" fill="#FFFEFC" stroke="#DBD6CC"/>
+<path d="M1352 370v402" fill="none" stroke="#E6E1D7" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="1241" cy="346" r="4.1" fill="#2563EB"/>
+<circle cx="1452" cy="346" r="4.1" fill="#2563EB"/>
+<text x="64" y="392" font-size="28" font-weight="700" fill="#1F1D19" text-anchor="start">Pad</text>
+<text x="64" y="427" font-size="21.5" font-weight="500" fill="#514D46" text-anchor="start">自由画板 / Canvas</text>
+<text x="276" y="392" font-size="28" font-weight="700" fill="#1F1D19" text-anchor="start">Diagram</text>
+<text x="276" y="427" font-size="21.5" font-weight="500" fill="#514D46" text-anchor="start">20 类离线代码图表</text>
+<text x="539" y="392" font-size="28" font-weight="700" fill="#9A6700" text-anchor="start">Note</text>
+<text x="539" y="427" font-size="21.5" font-weight="500" fill="#514D46" text-anchor="start">超级笔记  /  Super Note</text>
+<text x="846" y="392" font-size="28" font-weight="700" fill="#9A6700" text-anchor="start">Page</text>
+<text x="846" y="427" font-size="21.5" font-weight="500" fill="#514D46" text-anchor="start">6 类实时页  /  Live pages</text>
+<text x="1148" y="392" font-size="28" font-weight="700" fill="#2563EB" text-anchor="start">Map</text>
+<text x="1148" y="427" font-size="21.5" font-weight="500" fill="#514D46" text-anchor="start">节点与连线  /  Graph</text>
+<text x="1368" y="392" font-size="28" font-weight="700" fill="#2563EB" text-anchor="start">XMind</text>
+<text x="1368" y="427" letter-spacing="-.55" font-size="21.5" font-weight="500" fill="#514D46" text-anchor="start">8 种骨架 / Layouts</text>
+<text x="64" y="485" font-size="22" font-weight="600" fill="#1F1D19" text-anchor="start">离线自由绘制</text>
+<text x="64" y="518" font-size="21.5" font-weight="500" fill="#514D46" text-anchor="start">Offline Draw.io</text>
+<text x="64" y="592" font-size="22" font-weight="600" fill="#1F1D19" text-anchor="start">可视化链接卡片</text>
+<text x="64" y="625" font-size="21.5" font-weight="500" fill="#514D46" text-anchor="start">Visual link cards</text>
+<text x="64" y="699" font-size="22" font-weight="600" fill="#1F1D19" text-anchor="start">嵌套子图表</text>
+<text x="64" y="732" font-size="21.5" font-weight="500" fill="#514D46" text-anchor="start">Nested diagrams</text>
+<path d="M64 548H243" fill="none" stroke="#EBE7DF" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M276 548H488" fill="none" stroke="#EBE7DF" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M64 655H243" fill="none" stroke="#EBE7DF" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M276 655H488" fill="none" stroke="#EBE7DF" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="300" y="485" font-size="22" font-weight="700" fill="#9A6700" text-anchor="end">11</text>
+<text x="313" y="485" font-size="22" font-weight="600" fill="#1F1D19" text-anchor="start">软件工程</text>
+<text x="276" y="518" font-size="21.5" font-weight="500" fill="#514D46" text-anchor="start">Software Engineering</text>
+<text x="300" y="592" font-size="22" font-weight="700" fill="#9A6700" text-anchor="end">3</text>
+<text x="313" y="592" font-size="22" font-weight="600" fill="#1F1D19" text-anchor="start">工程规划与协议</text>
+<text x="276" y="625" font-size="21.5" font-weight="500" fill="#514D46" text-anchor="start">Planning &amp; Protocols</text>
+<text x="300" y="699" font-size="22" font-weight="700" fill="#9A6700" text-anchor="end">6</text>
+<text x="313" y="699" font-size="22" font-weight="600" fill="#1F1D19" text-anchor="start">产品与数据分析</text>
+<text x="276" y="732" font-size="21.5" font-weight="500" fill="#514D46" text-anchor="start">Product &amp; Analytics</text>
+<text x="276" y="765" font-size="21.5" font-weight="500" fill="#9A6700" text-anchor="start">Mermaid + UML</text>
+<text x="539" y="485" font-size="22" font-weight="600" fill="#1F1D19" text-anchor="start">富文本 · 公式 · 表格 · 附件</text>
+<text x="539" y="518" font-size="21.5" font-weight="500" fill="#514D46" text-anchor="start">Rich text, math, tables, files</text>
+<text x="539" y="567" font-size="22" font-weight="600" fill="#1F1D19" text-anchor="start">斜杠命令与可视化链接</text>
+<text x="539" y="600" font-size="21.5" font-weight="500" fill="#514D46" text-anchor="start">/ Commands &amp; visual links</text>
+<path d="M539 625H814" fill="none" stroke="#E5DCCC" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<text x="539" y="662" font-size="22" font-weight="600" fill="#1F1D19" text-anchor="start">内联数据库</text>
+<text x="659" y="662" font-size="21.5" font-weight="600" fill="#9A6700" text-anchor="start">Inline Database</text>
+<text x="539" y="699" font-size="22" font-weight="500" fill="#1F1D19" text-anchor="start">Table</text>
+<text x="677" y="699" font-size="22" font-weight="500" fill="#1F1D19" text-anchor="start">Board</text>
+<text x="539" y="733" font-size="22" font-weight="500" fill="#1F1D19" text-anchor="start">Timeline</text>
+<text x="677" y="733" font-size="22" font-weight="500" fill="#1F1D19" text-anchor="start">List</text>
+<text x="539" y="767" font-size="22" font-weight="500" fill="#1F1D19" text-anchor="start">Calendar</text>
+<text x="677" y="767" font-size="22" font-weight="500" fill="#1F1D19" text-anchor="start">Gallery</text>
+<text x="878" y="485" font-size="21.5" font-weight="500" fill="#1F1D19" text-anchor="start">HTML Live</text>
+<g transform="translate(846 466)" stroke="#9A6700" fill="none" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+<path d="M6 5l-5 5 5 5M15 5l5 5-5 5M12 2L9 18"/>
+</g>
+<text x="878" y="541" font-size="21.5" font-weight="500" fill="#1F1D19" text-anchor="start">Markdown + KaTeX</text>
+<g transform="translate(846 522)" stroke="#9A6700" fill="none" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+<path d="M1 16V5l5 6 5-6v11M17 5v11m-3-3 3 3 3-3"/>
+</g>
+<text x="878" y="597" font-size="21.5" font-weight="500" fill="#1F1D19" text-anchor="start">SVG Vector</text>
+<g transform="translate(846 578)" stroke="#9A6700" fill="none" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+<path d="M2 16Q2 3 18 3M2 3h16"/><rect x="0" y="14" width="4" height="4" fill="white"/><rect x="15" y="1" width="4" height="4" fill="white"/>
+</g>
+<text x="878" y="653" font-size="21.5" font-weight="500" fill="#1F1D19" text-anchor="start">LaTeX Paper</text>
+<g transform="translate(846 634)" stroke="#9A6700" fill="none" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+<path d="M5 1H14L18 5V19H3V1ZM7 7h6M10 7v8M8 15h4"/>
+</g>
+<text x="878" y="709" font-size="21.5" font-weight="500" fill="#1F1D19" text-anchor="start">Slides Deck</text>
+<g transform="translate(846 690)" stroke="#9A6700" fill="none" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+<rect x="1" y="2" width="19" height="13" rx="2"/><path d="M10.5 15v4M7 19h7M6 6h9M6 10h5"/>
+</g>
+<text x="878" y="765" font-size="21.5" font-weight="500" fill="#1F1D19" text-anchor="start">JSON / CSV Inspector</text>
+<g transform="translate(846 746)" stroke="#9A6700" fill="none" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+<path d="M7 2C1 2 7 10 1 10 7 10 1 18 7 18M14 2C20 2 14 10 20 10 14 10 20 18 14 18"/><circle cx="10.5" cy="10" r=".8"/>
+</g>
+<use xlink:href="#note-icon" x="1148" y="467" color="#2563EB"/>
+<text x="1174" y="485" font-size="22" font-weight="600" fill="#2563EB" text-anchor="start">Workspace</text>
+<text x="1148" y="519" font-size="22" font-weight="500" fill="#1F1D19" text-anchor="start">工作区笔记</text>
+<text x="1148" y="561" font-size="21.5" font-weight="500" fill="#514D46" text-anchor="start">删节点只解绑</text>
+<text x="1148" y="594" font-size="21.5" font-weight="500" fill="#514D46" text-anchor="start">Original note stays</text>
+<use xlink:href="#note-icon" x="1148" y="636" color="#7C3AED"/>
+<text x="1174" y="654" font-size="22" font-weight="600" fill="#7C3AED" text-anchor="start">Map-local</text>
+<text x="1148" y="688" font-size="22" font-weight="500" fill="#1F1D19" text-anchor="start">图谱独立笔记</text>
+<text x="1148" y="730" font-size="21.5" font-weight="500" fill="#514D46" text-anchor="start">随节点一起删除</text>
+<text x="1148" y="763" font-size="21.5" font-weight="500" fill="#514D46" text-anchor="start">Deleted with node</text>
+<path d="M1148 622H1334" fill="none" stroke="#E6E1D7" stroke-width="1" stroke-linejoin="round" stroke-linecap="round"/>
+<g transform="translate(1368 466)">
+<path d="M13 11L2 3M13 11L23 3M13 11L2 19M13 11L23 19" fill="none" stroke="#2563EB" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="13" cy="11" r="2.7" fill="#2563EB"/>
+</g>
+<text x="1405" y="485" font-size="22" font-weight="500" fill="#1F1D19" text-anchor="start">Mind Map</text>
+<g transform="translate(1368 506)">
+<path d="M2 11H10V3H23M10 11H23M10 11V19H23" fill="none" stroke="#2563EB" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="2" cy="11" r="2.7" fill="#2563EB"/>
+</g>
+<text x="1405" y="525" font-size="22" font-weight="500" fill="#1F1D19" text-anchor="start">Logic</text>
+<g transform="translate(1368 546)">
+<path d="M1 4H10V18H1ZM15 4H24V10H15ZM15 14H24V19H15Z" fill="none" stroke="#2563EB" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"/>
+</g>
+<text x="1405" y="565" font-size="22" font-weight="500" fill="#1F1D19" text-anchor="start">Block</text>
+<g transform="translate(1368 586)">
+<path d="M1 11H24M7 11L2 3M11 11L6 19M17 11L12 3M21 11L16 19" fill="none" stroke="#2563EB" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="23" cy="11" r="2.7" fill="#2563EB"/>
+</g>
+<text x="1405" y="605" font-size="22" font-weight="500" fill="#1F1D19" text-anchor="start">Fishbone</text>
+<g transform="translate(1368 626)">
+<path d="M3 2V19H23M3 5H23M3 12H20" fill="none" stroke="#2563EB" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="3" cy="5" r="2.7" fill="#2563EB"/>
+</g>
+<text x="1405" y="645" font-size="22" font-weight="500" fill="#1F1D19" text-anchor="start">Tree</text>
+<g transform="translate(1368 666)">
+<path d="M13 3V10M3 18V10H23V18M13 10V18" fill="none" stroke="#2563EB" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="13" cy="3" r="2.7" fill="#2563EB"/>
+<circle cx="3" cy="18" r="2.7" fill="#2563EB"/>
+<circle cx="13" cy="18" r="2.7" fill="#2563EB"/>
+<circle cx="23" cy="18" r="2.7" fill="#2563EB"/>
+</g>
+<text x="1405" y="685" font-size="22" font-weight="500" fill="#1F1D19" text-anchor="start">Org</text>
+<g transform="translate(1368 706)">
+<path d="M1 11H25M5 11V4M13 11V18M21 11V4" fill="none" stroke="#2563EB" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="5" cy="11" r="2.7" fill="#2563EB"/>
+<circle cx="13" cy="11" r="2.7" fill="#2563EB"/>
+<circle cx="21" cy="11" r="2.7" fill="#2563EB"/>
+</g>
+<text x="1405" y="725" font-size="22" font-weight="500" fill="#1F1D19" text-anchor="start">Timeline</text>
+<g transform="translate(1368 746)">
+<path d="M3 11Q8 11 8 6Q8 3 12 3H23M3 11Q8 11 8 16Q8 19 12 19H23" fill="none" stroke="#2563EB" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="3" cy="11" r="2.7" fill="#2563EB"/>
+</g>
+<text x="1405" y="765" font-size="22" font-weight="500" fill="#1F1D19" text-anchor="start">Bracket</text>
+<!-- Shared rules, independent histories and storage -->
+<text x="49" y="841" font-size="22" font-weight="600" fill="#1F1D19">全局机制</text>
+<text x="151" y="841" font-size="22" font-weight="500" fill="#514D46">Global mechanisms</text>
+<path d="M369 834H1551" stroke="#D7D2C7"/>
+<rect x="48" y="862" width="1504" height="228" rx="19" fill="#262520"/>
+<path d="M946 886V1066 M1154 886V1066 M1338 886V1066" stroke="#615F56" stroke-width="1.4"/>
+<path d="M480 937V1066 M719 937V1066" stroke="#57554E" stroke-width="1.4"/>
+<g font-size="22" font-weight="600" fill="#F3CD80">
+  <text x="69" y="911">嵌套规则  /  Nesting</text>
+  <text x="963" y="899">顶栏导航</text>
+  <text x="1170" y="899">编辑历史</text>
+  <text x="1354" y="899">本地与接口</text>
+  <g font-size="21.5" font-weight="500">
+    <text x="963" y="926">Navigation</text>
+    <text x="1170" y="926">Editing</text>
+    <text x="1354" y="926">Local &amp; CLI</text>
+  </g>
+</g>
+<g font-size="21.5" font-weight="500" fill="#FDFBF6">
+  <g aria-label="禁止 / Blocked">
+    <path d="M69 950l13 13m0-13l-13 13" stroke="#FF9E94" stroke-width="3" stroke-linecap="round"/>
+    <text x="94" letter-spacing="-.36" y="964" fill="#FF9E94" font-weight="600">禁止 / Blocked</text>
+    <text x="276" y="964">Page<tspan dx="5" fill="#FF9E94">✕→</tspan><tspan dx="5">Note</tspan></text>
+    <text x="499" y="964">Diagram<tspan dx="5" fill="#FF9E94">✕→</tspan><tspan dx="5">Pad</tspan></text>
+    <text x="737" y="964">XMind<tspan dx="5" fill="#FF9E94">✕→</tspan><tspan dx="5">Map</tspan></text>
+  </g>
+  <g aria-label="允许 / Allowed">
+    <path d="M68 1005l5 5 10-12 M68 1053l5 5 10-12" fill="none" stroke="#80E3BF" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="94" letter-spacing="-.36" y="1012" fill="#80E3BF" font-weight="600">允许 / Allowed</text>
+    <text x="276" y="1012">Note<tspan dx="5" fill="#80E3BF">→</tspan><tspan dx="5">Note/Page</tspan></text>
+    <text x="499" y="1012">Pad<tspan dx="5" fill="#80E3BF">→</tspan><tspan dx="5">Pad/Diagram</tspan></text>
+    <text x="737" y="1012">Map<tspan dx="5" fill="#80E3BF">→</tspan><tspan dx="5">Map/XMind</tspan></text>
+    <text x="94" letter-spacing="-.36" y="1060" fill="#80E3BF" font-weight="600">同类 / Same type</text>
+    <text x="276" y="1060">Page<tspan dx="5" fill="#80E3BF">→</tspan><tspan dx="5">Page</tspan></text>
+    <text x="499" y="1060">Diagram<tspan dx="5" fill="#80E3BF">→</tspan><tspan dx="5">Diagram</tspan></text>
+    <text x="737" y="1060">XMind<tspan dx="5" fill="#80E3BF">→</tspan><tspan dx="5">XMind</tspan></text>
+  </g>
+<g transform="translate(963 956)" aria-label="←   →">
+<g transform="translate(0 0) scale(1 1)">
+<path d="M10 -9L1 0 10 9M1 0H25" fill="none" stroke="#FDFBF6" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round"/>
+</g>
+<g transform="translate(74 0) scale(-1 1)">
+<path d="M10 -9L1 0 10 9M1 0H25" fill="none" stroke="#FDFBF6" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round"/>
+</g>
+</g>
+<g transform="translate(1170 956)" aria-label="↶   ↷">
+<g transform="translate(0 0) scale(1 1)">
+<path d="M9 -11L1 -3 9 5M1 -3H15Q25 -3 25 6V10" fill="none" stroke="#FDFBF6" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round"/>
+</g>
+<g transform="translate(74 0) scale(-1 1)">
+<path d="M9 -11L1 -3 9 5M1 -3H15Q25 -3 25 6V10" fill="none" stroke="#FDFBF6" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round"/>
+</g>
+</g>
+<g transform="translate(1369 956)" stroke="#FDFBF6" fill="none" stroke-width="2.3">
+  <ellipse cy="-10" rx="14" ry="5"/>
+  <path d="M-14-10V10a14 5 0 0 0 28 0V-10 M-14 0a14 5 0 0 0 28 0"/>
+</g>
+<text x="963" y="1012">跨视图后退与前进</text>
+<text x="1170" y="1012">独立撤销与重做</text>
+<text x="1354" y="1012" letter-spacing="-.15">单库 · SQLite WAL</text>
+<g fill="#E3E1D9">
+  <text x="963" y="1060">Back &amp; forward</text>
+  <text x="1170" y="1060">Undo &amp; redo</text>
+  <text x="1354" y="1060">CLI · Agent API</text>
+</g>
+</g>
+</svg>

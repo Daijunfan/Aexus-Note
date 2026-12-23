@@ -40,6 +40,7 @@ mod util;
 mod workspace;
 mod workspace_query;
 
+mod entity_preview;
 mod error;
 pub use backups::{inspect_backup_manifest, PendingImport};
 pub use error::{Error, Result};
@@ -352,6 +353,7 @@ impl AexusStore {
 
     fn dispatch(&mut self, operation: &str, payload: &Value) -> Result<Value> {
         match operation {
+            "entity.preview.batch" => entity_preview::batch(&self.conn, payload),
             "help.loadShowcase" => showcase::execute(&self.conn,payload),
             "studio.bootstrap" => showcase::bootstrap(&self.conn, payload),
             "gui.reload" => {
@@ -450,7 +452,7 @@ fn canonical_operation(operation: &str) -> String {
 
 fn is_read_only(operation: &str) -> bool {
     matches!(operation,
-        "status" | "doctor" | "catalog.snapshot" | "search" | "note.history" |
+        "entity.preview.batch" | "status" | "doctor" | "catalog.snapshot" | "search" | "note.history" |
         "note.history.diff" | "note.links" | "note.outgoingLinks" | "note.backlinks" | "note.export" |
         "note.exportAll" | "note.unlock" | "note.close" | "security.verifyPassword" | "security.status" |
         "workspace.query" | "workspace.summary" | "workspace.formula.evaluate" |

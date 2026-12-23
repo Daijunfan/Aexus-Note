@@ -92,7 +92,16 @@ export function useShellCommands(handlers: Record<string, ShellCommand>, onError
           }
         }
       }
-      if (hasNativeMenu || event.repeat) return;
+      if (event.repeat) return;
+      if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && (key === 'n' || event.code === 'KeyN')
+        && !isTextInput(event.target) && !document.querySelector('[aria-modal="true"]')) {
+        event.preventDefault(); run('file.newPage'); return;
+      }
+      if (!isMac() && event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey
+        && (key === 'arrowleft' || key === 'arrowright') && !document.querySelector('[aria-modal="true"]')) {
+        event.preventDefault(); run(key === 'arrowleft' ? 'view.back' : 'view.forward'); return;
+      }
+      if (hasNativeMenu) return;
       const dialog = document.querySelector('[aria-modal="true"]');
       if (dialog) {
         if (!isWorkspaceOverlay(dialog) || !primaryKey(event) || event.altKey || (isMac() && event.ctrlKey)) return;
@@ -111,7 +120,6 @@ export function useShellCommands(handlers: Record<string, ShellCommand>, onError
         if (textTarget || (state.focusContext !== 'tree' && state.focusContext !== 'canvas')) return;
         event.preventDefault(); run('file.delete'); return;
       }
-      if ((key === '[' || key === ']') && textTarget && event.target instanceof HTMLElement && event.target.closest('.ax-note-editor')) return;
       if (key === 'k' && !event.altKey && !event.shiftKey && textTarget && window.getSelection()?.isCollapsed === false && event.target instanceof HTMLElement && event.target.closest('.ax-note-editor')) return;
       if (['b', 'i', 'u', 'z', 'y'].includes(key) && !event.altKey && !event.shiftKey && textTarget) return;
       let combo = (event.altKey ? 'alt+' : '') + (event.shiftKey ? 'shift+' : '') + key;

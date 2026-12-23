@@ -15,8 +15,8 @@ fn direct_children_match_the_mixed_tree_without_grandchildren() -> Result<()> {
         json!({"title":"Page","parentNoteId":root["id"]}),
     )?;
     let leaf = store.execute(
-        "note.create",
-        json!({"text":"Leaf","parentPageId":page["id"]}),
+        "pages.create",
+        json!({"title":"Leaf","parentPageId":page["id"]}),
     )?;
     store.execute("note.create", json!({"text":"Unrelated"}))?;
 
@@ -43,7 +43,7 @@ fn direct_children_match_the_mixed_tree_without_grandchildren() -> Result<()> {
     for (kind, item, count) in [
         ("notes", root, 2),
         ("notion", page, 1),
-        ("notes", leaf, 0),
+        ("notion", leaf, 0),
         ("notes", child, 0),
     ] {
         let parent = json!({"kind":kind,"id":item["id"]});

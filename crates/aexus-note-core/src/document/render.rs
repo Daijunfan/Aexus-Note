@@ -4,6 +4,9 @@ use crate::search::escape_html;
 use crate::{Error, Result};
 use serde_json::Value;
 
+mod extensions;
+use extensions::{extension, visual_link};
+
 pub(crate) fn to_markdown(document: &Value) -> Result<String> {
     validate(document)?;
     let mut output = Vec::new();
@@ -30,7 +33,9 @@ pub(crate) fn to_markdown(document: &Value) -> Result<String> {
                 }
                 continue;
             }
-            if let Some(table) = segment.get("table") {
+            if let Some(rendered) = extension(segment, document, false) {
+                output.push(rendered);
+            } else if let Some(table) = segment.get("table") {
                 let rows = table["data"]["rows"].as_array().cloned().unwrap_or_default();
                 let width = rows.iter().filter_map(Value::as_array).map(Vec::len).max().unwrap_or(0);
                 let mut lines = Vec::new();
@@ -56,8 +61,6 @@ pub(crate) fn to_markdown(document: &Value) -> Result<String> {
                 output.push(format!("[{title}]({url})"));
             } else if segment.get("divider").is_some() {
                 output.push("---".into());
-            } else if let Some(database) = segment.get("database") {
-                output.push(format!("_[Embedded Database ({}): {}]_",view_name(database["preferredViewType"].as_str()),database["databaseId"].as_str().unwrap_or("")));
             } else if let Some(diagram) = segment.get("drawioDiagram") {
                 output.push(format!("_[Embedded Aexus Pad Diagram ({}): {}]_",diagram["caption"].as_str().filter(|text| !text.is_empty()).unwrap_or("Aexus Pad Diagram"),diagram["diagramId"].as_str().unwrap_or("")));
             } else if let Some(latex) = segment.get("latex") {
@@ -71,6 +74,7 @@ pub(crate) fn to_markdown(document: &Value) -> Result<String> {
 }
 
 fn markdown_run(run: &Value) -> String {
+    if run["visualLink"].is_object() { return visual_link(&run["visualLink"], run["text"].as_str(), false); }
     let raw = run["text"].as_str().unwrap_or("");
     if let Some(latex) = run["latexExpression"].as_str().filter(|text| !text.is_empty()) {
         return format!("\u{0024}{latex}\u{0024}");
@@ -113,6 +117,8 @@ pub(crate) fn to_html(document: &Value, title: &str) -> Result<String> {
                         _ => format!("<p{attribute}>{}</p>",if text.is_empty() {"&nbsp;"} else {&text}),
                     });
                 }
+            } else if let Some(rendered) = extension(segment, document, true) {
+                blocks.push(rendered);
             } else if let Some(table) = segment.get("table") {
                 let mut html = String::from("<table>");
                 if let Some(rows) = table["data"]["rows"].as_array() {
@@ -141,8 +147,6 @@ pub(crate) fn to_html(document: &Value, title: &str) -> Result<String> {
                 blocks.push(format!("<p class=\"attachment\">{}</p>",escape_html(audio["transcript"].as_str().unwrap_or(&fallback))));
             } else if segment.get("divider").is_some() {
                 blocks.push("<hr>".into());
-            } else if let Some(database) = segment.get("database") {
-                blocks.push(format!("<div class=\"embedded-database\" data-database-id=\"{}\">[Embedded Database: {}]</div>",escape_html(database["databaseId"].as_str().unwrap_or("")),view_name(database["preferredViewType"].as_str())));
             } else if let Some(diagram) = segment.get("drawioDiagram") {
                 blocks.push(format!("<div class=\"embedded-drawio\" data-diagram-id=\"{}\">[Embedded Aexus Pad: {}]</div>",escape_html(diagram["diagramId"].as_str().unwrap_or("")),escape_html(diagram["caption"].as_str().filter(|text| !text.is_empty()).unwrap_or("Aexus Pad Diagram"))));
             } else if let Some(latex) = segment.get("latex") {
@@ -156,6 +160,7 @@ pub(crate) fn to_html(document: &Value, title: &str) -> Result<String> {
 }
 
 fn html_run(run: &Value) -> String {
+    if run["visualLink"].is_object() { return visual_link(&run["visualLink"], run["text"].as_str(), true); }
     if let Some(latex) = run["latexExpression"].as_str().filter(|text| !text.is_empty()) {
         return format!("<span class=\"math-inline\">\u{0024}{}\u{0024}</span>",escape_html(latex));
     }
@@ -187,5 +192,5 @@ pre{background:#f4f4f6;padding:12px 14px;border-radius:8px;overflow-x:auto;font-
 table{border-collapse:collapse;width:100%;margin:14px 0}th,td{border:1px solid #d1d1d6;padding:8px 10px;text-align:left}th{background:#fbf5db}.checked{text-decoration:line-through;color:#8e8e93}hr{border:none;border-top:1px solid #e5e5ea;margin:20px 0}"##;
 
 fn view_name(value: Option<&str>) -> &str {
-    match value { Some("list") => "List", Some("board") => "Board", Some("table") => "Table", Some("calendar") => "Calendar", Some("gallery") => "Gallery", _ => "Default" }
+    match value { Some("list") => "List", Some("board") => "Board", Some("table") => "Table", Some("calendar") => "Calendar", Some("gallery") => "Gallery", Some("timeline") => "Timeline", _ => "Default" }
 }

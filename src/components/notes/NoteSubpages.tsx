@@ -91,14 +91,14 @@ function SubpageIndex({ noteId, revision, readOnly, zoomScale, active = true, on
     return () => { live = false; };
   }, [noteId, revision, attempt, active]);
 
-  const create = async (kind: Kind, studioKind?: StudioPageKind) => {
+  const create = async (...[kind, studioKind]: ['notes'] | ['notion', StudioPageKind]) => {
     if (writing.current || !writable.current) return;
     writing.current = true; setBusy(true);
     const owner = generation.current;
     try {
       const created = await withWorkspaceWriteBarrier(async () => {
         if (owner !== generation.current || !writable.current) return;
-        if (kind === 'notion' && studioKind) {
+        if (kind === 'notion') {
           const init = createStudioPageInit(studioKind, t('中文', 'EN') === '中文');
           return request<{ id: string }>('tree.create', {
             kind: 'notion',
@@ -109,9 +109,9 @@ function SubpageIndex({ noteId, revision, readOnly, zoomScale, active = true, on
             blocks: init.blocks,
           });
         }
-        const document = kind === 'notes' ? {
+        const document = {
           schemaVersion: 1, segments: [makeRichText('', preferences(await request('settings.get')).newNoteStartsWith)],
-        } : undefined;
+        };
         if (owner !== generation.current || !writable.current) return;
         return request<{ id: string }>('tree.create', { kind, parent: { id: noteId, kind: 'notes' }, document });
       });
@@ -161,7 +161,6 @@ function SubpageIndex({ noteId, revision, readOnly, zoomScale, active = true, on
             submenuWidth: 226,
             children: buildPageCreationItems({
               t,
-              onCreateBlockPage: () => void create('notion'),
               onCreateStudioPage: kind => void create('notion', kind),
             }),
           },

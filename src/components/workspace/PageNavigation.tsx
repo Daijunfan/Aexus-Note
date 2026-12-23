@@ -1,9 +1,8 @@
 import { useCallback, useMemo, useState } from 'react';
-import { ChevronLeft, ChevronRight, FilePlus2, FileText, Folder, House, ListTree, MoreHorizontal, Pin, Plus } from 'lucide-react';
+import { ChevronRight, Folder, House, ListTree, MoreHorizontal, Pin, Plus } from 'lucide-react';
 import { PageBadge } from '../common/PageBadge';
 export { PageBadge } from '../common/PageBadge';
 import type { TreeNode } from '../../types/tree';
-import { useWorkspaceStore, withWorkspaceWriteBarrier } from '../../store';
 import { buildPageCreationItems } from '../sidebar/pageMenuItems';
 import { anchorAt, SidebarMenu } from '../sidebar/ui';
 import type { MenuAnchor } from '../sidebar/ui';
@@ -12,7 +11,6 @@ import type { StudioPageKind } from './studioPageCatalog';
 import type { BlockPage, PageBlock } from './domain';
 import { walkBlocks } from './blockTreeModel';
 import { IconButton, MenuRow, Popover, t } from './ui';
-import { assertWorkspaceGeneration, workspaceGeneration } from './lifecycle';
 import './page-navigation.css';
 
 export interface PageCatalog {
@@ -21,12 +19,12 @@ export interface PageCatalog {
   defaultFolderId?: string;
 }
 interface Destination { id: string; kind: 'notes' | 'notion' | 'folder'; title: string; icon?: string; isLocked?: boolean }
-export type SubpageCreateOption = { kind: 'notes' } | { kind: 'notion'; studioKind?: StudioPageKind };
+export type SubpageCreateOption = { kind: 'notion'; studioKind: StudioPageKind };
 export interface PageNavigationProps {
   catalog: PageCatalog;
   onNavigate: (id: string | null) => void;
   onOpenNote: (id: string) => void;
-  onCreateChild: (option?: SubpageCreateOption) => void;
+  onCreateChild: (option: SubpageCreateOption) => void;
   creating: boolean;
 }
 const key = (ref: Pick<Destination, 'kind' | 'id'>) => ref.kind + ':' + ref.id.toUpperCase();
@@ -87,23 +85,11 @@ function follow(entry: Destination, routing: RouteProps) {
   if (entry.kind === 'notes') routing.onOpenNote(entry.id);
   else routing.onNavigate(entry.id);
 }
-export function PageBreadcrumbs({ page, ancestors, onError, ...routing }: RouteProps & {
-  page: BlockPage; ancestors: Destination[]; onError: (error: unknown) => void;
+export function PageBreadcrumbs({ page, ancestors, ...routing }: RouteProps & {
+  page: BlockPage; ancestors: Destination[];
 }) {
-  const back = useWorkspaceStore(s => s.canNavigateBack), forward = useWorkspaceStore(s => s.canNavigateForward);
-  const navigateHistory = (direction: 'navigateBack' | 'navigateForward') => {
-    const generation = workspaceGeneration();
-    void withWorkspaceWriteBarrier(() => {
-      assertWorkspaceGeneration(generation); useWorkspaceStore.getState()[direction]();
-    }).catch(onError);
-  };
   const explicitIcon = page.icon && !['doc', 'doc.text', 'doc.richtext', 'note.text'].includes(page.icon);
   return <nav className="ax-page-navigation" aria-label={t('页面导航', 'Page navigation')}>
-    <div className="ax-page-history">
-      <IconButton icon={ChevronLeft} label={t('后退', 'Back')} disabled={!back} onClick={() => navigateHistory('navigateBack')} />
-      <IconButton icon={ChevronRight} label={t('前进', 'Forward')} disabled={!forward} onClick={() => navigateHistory('navigateForward')} />
-    </div>
-    <i className="ax-page-nav-divider" />
     <div className="ax-page-crumbs">
       <IconButton icon={House} label={t('页面主页', 'Pages Home')} onClick={() => routing.onNavigate(null)} />
       {ancestors.length > 0 && <><div className="ax-page-ancestors">{ancestors.map(entry => <div key={key(entry)}>
@@ -119,7 +105,7 @@ export function PageBreadcrumbs({ page, ancestors, onError, ...routing }: RouteP
   </nav>;
 }
 export function SubpageIndex({ entries, readOnly, onCreateChild, creating, ...routing }: RouteProps & {
-  entries: Destination[]; readOnly: boolean; onCreateChild: (option?: SubpageCreateOption) => void; creating: boolean;
+  entries: Destination[]; readOnly: boolean; onCreateChild: (option: SubpageCreateOption) => void; creating: boolean;
 }) {
   const [addAnchor, setAddAnchor] = useState<MenuAnchor | null>(null);
   const closeAddAnchor = useCallback(() => setAddAnchor(null), []);
@@ -139,19 +125,9 @@ export function SubpageIndex({ entries, readOnly, onCreateChild, creating, ...ro
         anchor={addAnchor}
         width={198}
         onClose={closeAddAnchor}
-        items={[
-          { label: t('新建子笔记', 'New Subnote'), icon: <FileText size={14} />, onSelect: () => onCreateChild({ kind: 'notes' }) },
-          {
-            label: t('新建子页面', 'New Subpage'),
-            icon: <FilePlus2 size={14} />,
-            submenuWidth: 226,
-            children: buildPageCreationItems({
-              t,
-              onCreateBlockPage: () => onCreateChild({ kind: 'notion' }),
-              onCreateStudioPage: kind => onCreateChild({ kind: 'notion', studioKind: kind }),
-            }),
-          },
-        ]}
+        items={buildPageCreationItems({
+          t, onCreateStudioPage: studioKind => onCreateChild({ kind: 'notion', studioKind }),
+        })}
       />}
     </header>
     <div>{entries.map(entry => {

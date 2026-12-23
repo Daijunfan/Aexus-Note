@@ -34,6 +34,8 @@ export default defineConfig({
           if (!id.includes('/node_modules/')) {
             const source = id.split('/src/').at(-1) ?? '';
             if (/^(api|store|styles|components\/common)\//.test(source)) return 'app-foundation';
+            // Shared by shell, Notes and Pages. Keep these models independent of either editor.
+            if (/^components\/workspace\/(domain|blockTreeModel|studioPageCatalog)\.ts$/.test(source)) return 'page-model';
             if (source.startsWith('components/editor/')) return 'note-editor';
             if (source.startsWith('components/workspace/')) return 'pages';
             if (source.startsWith('components/pad/')) return 'pad';

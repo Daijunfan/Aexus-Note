@@ -8,11 +8,14 @@ use std::{
     ptr,
 };
 
-use tauri::AppHandle;
+use tauri::{AppHandle, WebviewWindow};
 use windows::{
-    core::{Error, Result as WinResult, PCWSTR},
+    core::{implement, Error, Result as WinResult, BOOL, HRESULT, PCWSTR},
     Win32::{
-        Foundation::{E_ABORT, E_FAIL, E_INVALIDARG, RPC_E_CHANGED_MODE, SIZE},
+        Foundation::{
+            DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS, E_ABORT, E_FAIL,
+            E_INVALIDARG, RPC_E_CHANGED_MODE, SIZE, S_OK,
+        },
         Graphics::{
             Gdi::{DeleteObject, HBITMAP, HPALETTE},
             Imaging::{
@@ -21,14 +24,19 @@ use windows::{
                 WICConvertBitmapSource,
             },
         },
-        System::Com::{
-            CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, IStream,
-            CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
-            STREAM_SEEK_END, STREAM_SEEK_SET,
+        System::{
+            Com::{
+                CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, IDataObject,
+                IStream, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
+                STREAM_SEEK_END, STREAM_SEEK_SET,
+            },
+            Ole::{DoDragDrop, IDropSource, IDropSource_Impl, DROPEFFECT, DROPEFFECT_COPY},
+            SystemServices::{MK_LBUTTON, MODIFIERKEYS_FLAGS},
         },
         UI::Shell::{
-            Common::ITEMIDLIST, IShellItemImageFactory, SHCreateItemFromParsingName,
-            SHCreateMemStream, SHOpenFolderAndSelectItems, SHParseDisplayName, SIIGBF_ICONONLY,
+            Common::ITEMIDLIST, BHID_DataObject, IShellItem, IShellItemImageFactory,
+            SHCreateItemFromParsingName, SHCreateMemStream, SHOpenFolderAndSelectItems,
+            SHParseDisplayName, SIIGBF_ICONONLY,
         },
     },
 };
@@ -193,6 +201,55 @@ fn icon(name: PCWSTR) -> WinResult<Vec<u8>> {
         encoder.Commit()?;
     }
     png_bytes(&stream)
+}
+
+#[implement(IDropSource)]
+struct FileDropSource;
+
+impl IDropSource_Impl for FileDropSource_Impl {
+    fn QueryContinueDrag(&self, escape_pressed: BOOL, key_state: MODIFIERKEYS_FLAGS) -> HRESULT {
+        if escape_pressed.as_bool() {
+            return DRAGDROP_S_CANCEL;
+        }
+        if (key_state & MK_LBUTTON).0 == 0 {
+            return DRAGDROP_S_DROP;
+        }
+        S_OK
+    }
+
+    fn GiveFeedback(&self, _effect: DROPEFFECT) -> HRESULT {
+        DRAGDROP_S_USEDEFAULTCURSORS
+    }
+}
+
+pub(super) async fn start_drag(
+    app: &AppHandle,
+    _window: WebviewWindow,
+    selection: Reveal,
+) -> Result<(), String> {
+    let handle = app.clone();
+    let (sender, mut receiver) = tauri::async_runtime::channel(1);
+    app.run_on_main_thread(move || {
+        let result = (|| -> Result<(), String> {
+            let name = shell_name(&selection.path)
+                .map_err(|error| format!("Invalid attachment path for dragging (0x{:08X}).", error.code().0 as u32))?;
+            let path = PathBuf::from(OsString::from_wide(&name[..name.len() - 1]));
+            selection.check(&handle, &path)?;
+            let item: IShellItem = unsafe { SHCreateItemFromParsingName(PCWSTR(name.as_ptr()), None) }
+                .map_err(|error| format!("Cannot resolve shell item for drag (0x{:08X}).", error.code().0 as u32))?;
+            let data_object: IDataObject = unsafe { item.BindToHandler(None, &BHID_DataObject) }
+                .map_err(|error| format!("Cannot bind shell data object for drag (0x{:08X}).", error.code().0 as u32))?;
+            let drop_source: IDropSource = FileDropSource.into();
+            let mut effect = DROPEFFECT::default();
+            let hr = unsafe { DoDragDrop(&data_object, &drop_source, DROPEFFECT_COPY, &mut effect) };
+            if hr.is_err() {
+                return Err(format!("Native file drag failed (0x{:08X}).", hr.0 as u32));
+            }
+            Ok(())
+        })();
+        let _ = sender.try_send(result);
+    }).map_err(|error| format!("Cannot schedule native file drag: {error}"))?;
+    receiver.recv().await.ok_or_else(|| "Native file drag was interrupted.".to_owned())?
 }
 
 pub(super) async fn reveal(app: &AppHandle, selection: Reveal) -> Result<(), String> {

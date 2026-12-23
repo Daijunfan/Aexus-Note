@@ -61,6 +61,7 @@ export interface PadSelection {
   selectionCount: number;
   cellId?: string;
   noteId?: string;
+  aexusLinkTarget?: string;
   hasLiveBoundNote: boolean;
   plainTitle: string;
   isVertex: boolean;
@@ -130,8 +131,6 @@ export type DrawioMethod =
   | 'projectNoteSpecOntoCell' | 'expandDownstreamChildren'
   | 'setAdvancedShapesDrawerVisible' | 'toggleAdvancedShapesDrawer' | 'fitCanvas' | 'isComposing';
 
-export interface PadCodeDiagnostic { line: number; column: number; severity: 'error' | 'warning'; message: string }
-export interface PadTemplate { id: string; name: string; kind: string; source?: string }
 export type Translate = (chinese: string, english: string) => string;
 
 export interface PadWorkspaceProps {

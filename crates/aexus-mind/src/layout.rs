@@ -14,7 +14,7 @@ mod solver;
 mod topology;
 
 use annotations::add_annotations;
-use branch_routing::{edge, table_frame};
+use branch_routing::{edge, fishbone_spine, table_frame};
 use paint::{mix, render_node, rgb, PaintTarget};
 use solver::solve;
 use topology::collect;
@@ -254,6 +254,9 @@ fn layout_with_palette(
             paint.parent_id = Some(work[parent].topic.id.clone());
             edges.push(edge(&work[parent], n, &paint, sheet));
         }
+        if let Some(spine) = fishbone_spine(n, &work, canvas.dark) {
+            edges.push(spine);
+        }
         if let Some(frame_edge) = table_frame(n, n.parent.map(|parent| &work[parent]), &paint) {
             edges.push(frame_edge);
         }
@@ -475,6 +478,87 @@ mod tests {
         assert_eq!((folded.topic_count, folded.nodes.len()), (1000, 3));
         sheet.relationships.push(link);
         assert_eq!(compute_sheet_layout(&sheet, false), folded);
+    }
+
+    #[test]
+    fn fishbone_spine_precedes_colored_ribs_on_canvas_and_in_svg() {
+        let mut sheet = Sheet::new("Causes", Topic::new("Effect"));
+        sheet.tapered_default = false;
+        let colors = ["#348760", "#BE7052", "#3575CA"];
+        for (label, color) in ["Signals", "Timing", "Reference Notes"].into_iter().zip(colors) {
+            let mut topic = Topic::new(label);
+            topic.style.branch_color = Some(color.into());
+            sheet.root.children.push(topic);
+        }
+        for mode in [Skeleton::FishboneLeft, Skeleton::FishboneRight] {
+            sheet.skeleton = mode;
+            for (paper, neutral) in [("#FFFFFF", "#5A4A3E"), ("#181818", "#D6C4B4")] {
+                sheet.options.background = Some(paper.into());
+                let layout = compute_sheet_layout(&sheet, false);
+                let root = &layout.nodes[0];
+                let (spine, ribs) = layout.edges.split_first().unwrap();
+                assert_eq!(spine.from_id, root.id);
+                assert_eq!(spine.to_id, root.id);
+                assert_eq!(spine.color, neutral);
+                assert_eq!(spine.width, 2.4);
+                let start = if mode == Skeleton::FishboneLeft { root.x + root.width } else { root.x };
+                assert_eq!(spine.points[0], Point2D::new(start, root.y + root.height / 2.));
+                assert_eq!(spine.points[1], ribs.last().unwrap().points[0]);
+                assert_eq!(ribs.len(), colors.len());
+                for (rib, color) in ribs.iter().zip(colors) {
+                    assert_eq!(rib.color, color);
+                    assert_eq!(rib.points.len(), 2);
+                    assert_eq!(rib.points[0].y, spine.points[0].y);
+                    assert_ne!(rib.points[0].y, rib.points[1].y);
+                }
+                let scene = crate::structure_geometry::compute(&layout, false);
+                assert_eq!(scene.decorations[0].points, spine.points);
+                for (path, rib) in scene.connections.iter().zip(ribs) {
+                    assert_eq!(path.points, rib.points);
+                }
+                let svg = crate::export_sheet_svg(&sheet, &Default::default());
+                let stroke = format!("stroke=\"{neutral}\" stroke-width=\"2.4\"");
+                assert!(svg.find(&stroke).unwrap() < svg.find("stroke=\"#3575CA\"").unwrap());
+            }
+        }
+        sheet.root.collapsed = true;
+        assert!(compute_sheet_layout(&sheet, false).edges.is_empty());
+    }
+
+    #[test]
+    fn fishbone_pairs_stagger_and_clear_asymmetric_subtrees() {
+        let mut sheet = Sheet::new("Causes", Topic::new("Effect"));
+        for i in 0..7 {
+            let mut topic = Topic::new(format!("Cause {i}"));
+            topic.children = (0..i % 4).map(|j| Topic::new(format!("Supporting detail {j}"))).collect();
+            sheet.root.children.push(topic);
+        }
+        for (mode, dir) in [(Skeleton::FishboneLeft, 1.), (Skeleton::FishboneRight, -1.)] {
+            sheet.skeleton = mode;
+            for compact in [false, true] {
+                sheet.options.compact = compact;
+                let layout = compute_sheet_layout(&sheet, false);
+                let ribs: Vec<_> = layout.edges.iter()
+                    .filter(|e| e.from_id == sheet.root.id && e.to_id != sheet.root.id)
+                    .collect();
+                assert_eq!(ribs.len(), 7);
+                for (i, pair) in ribs.windows(2).enumerate() {
+                    let dx = dir * (pair[1].points[0].x - pair[0].points[0].x);
+                    assert!(dx > 0.);
+                    if i % 2 == 0 {
+                        assert!((dx - 48.).abs() < 1e-8);
+                        assert!(pair[0].points[1].y > pair[1].points[1].y);
+                    }
+                }
+                for (i, a) in layout.nodes.iter().enumerate() {
+                    for b in &layout.nodes[i + 1..] {
+                        assert!(a.x + a.width <= b.x || b.x + b.width <= a.x
+                            || a.y + a.height <= b.y || b.y + b.height <= a.y,
+                            "{} overlaps {} in {mode:?}", a.title, b.title);
+                    }
+                }
+            }
+        }
     }
 
     #[test]

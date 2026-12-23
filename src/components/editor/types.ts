@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 
 export type JsonRecord = Record<string, unknown>;
-export type SegmentKind = "richText" | "table" | "attachment" | "sketch" | "audio" | "bookmark" | "divider" | "database" | "drawioDiagram" | "latex";
+export type SegmentKind = "richText" | "noteBlocks" | "table" | "attachment" | "sketch" | "audio" | "bookmark" | "divider" | "database" | "drawioDiagram" | "latex";
 export type ExternalBlockKind = "attachment" | "audio" | "database" | "drawioDiagram";
 export type ParagraphStyle = "title" | "heading" | "subheading" | "body" | "monostyled" | "blockQuote" | "checklist" | "bulletList" | "dashedList" | "numberedList";
 export interface NoteReference { id: string; title: string; folderName?: string }
@@ -20,6 +20,9 @@ export interface EmbedContext {
 export interface NoteEditorProps {
   noteId: string;
   document: unknown;
+  revision?: number;
+  onOpenEntity?: (id: string, kind: string) => void;
+  onCatalogChange?: () => void;
   /** Native note subId: resolve a segment first, then a paragraph after content becomes available. */
   scrollTargetId?: string;
   readOnly?: boolean;
@@ -50,7 +53,7 @@ export type EditorCommandName =
   | "bold" | "italic" | "underline" | "strike" | "strikethrough" | "inlineCode"
   | "title" | "heading" | "subheading" | "body" | "monostyled" | "quote"
   | "checklist" | "bullet" | "dashed" | "numbered" | "indent" | "outdent"
-  | "table" | "link" | "divider" | "latex" | "sketch" | "audio" | "attachment"
+  | "noteBlocks" | "visualLink" | "bookmark" | "table" | "link" | "divider" | "latex" | "sketch" | "audio" | "attachment"
   | "database" | "drawioDiagram" | "find" | "undo" | "redo" | "focus"
   | "highlight" | "textColor" | "textColorPreview" | "clearFormatting" | "alignLeft" | "alignCenter" | "alignRight"
   | "fontIncrease" | "fontDecrease" | "fontReset" | "checkAll" | "uncheckAll" | "deleteChecked"

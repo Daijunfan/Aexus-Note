@@ -11,7 +11,7 @@ import { useLanguage } from '../common/useLanguage';
 
 interface Host {
   onChanged: () => void;
-  onOpen: (section: 'pages' | 'pad', id: string) => void;
+  onOpen: (section: 'pad', id: string) => void;
   onNotice: (message: string) => void;
 }
 
@@ -55,13 +55,6 @@ export function useNoteActions(note: NoteActionTarget | null, host: Host) {
   const closeLockedNotes = async (): Promise<void> => {
     await withWorkspaceWriteBarrier(async () => { await request('note.close'); host.onChanged(); });
   };
-  const convertToPage = () => withReadableNote(async (current) => {
-    if (current.isLocked) throw new Error(t('请先移除笔记锁后再转换为块页面。', 'Remove the note lock before converting to a block page.'));
-    const page = record(await request('pages.fromNote', { noteId: current.id }));
-    const id = text(page.id);
-    if (!id) throw new Error(t('块页面响应缺少有效 ID。', 'The block page response has no valid ID.'));
-    host.onChanged(); host.onOpen('pages', id);
-  });
   const compileToPad = () => withReadableNote(async (current) => {
     if (typeof current.updatedAt !== 'number' || !Number.isFinite(current.updatedAt)) throw new Error(t('笔记响应缺少有效版本标记。', 'The note response has no valid revision token.'));
     const diagram = record(await request('note.compileToCanvas', {
@@ -72,5 +65,5 @@ export function useNoteActions(note: NoteActionTarget | null, host: Host) {
     host.onChanged(); host.onOpen('pad', id);
     host.onNotice(t('已将笔记结构生成节点流图', 'Compiled note structure into Node Flow'));
   });
-  return { exportActive, exportPdf, printCurrent, copyMarkdown, copyDeepLink, openWindow, closeLockedNotes, convertToPage, compileToPad };
+  return { exportActive, exportPdf, printCurrent, copyMarkdown, copyDeepLink, openWindow, closeLockedNotes, compileToPad };
 }

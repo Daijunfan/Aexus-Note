@@ -1,17 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ChevronDown, ChevronRight, FilePlus2, FileText, LayoutTemplate, Plus, Search, Table2, X } from 'lucide-react';
+import { ChevronDown, ChevronRight, FilePlus2, FileText, Plus, Search, Table2, X } from 'lucide-react';
 import { workspaceRequest as request } from './api';
 import { useWorkspaceStore, withWorkspaceWriteBarrier } from '../../store';
 import type { BlockPage, PagesWorkspaceProps, WorkspaceDatabase } from './domain';
-import { makeBlock, object } from './domain';
+import { object } from './domain';
 import { workspaceApi } from './api';
 import { DatabaseWorkspace, viewName } from './DatabaseWorkspace';
 import { BlockPageEditor } from './BlockPageEditor';
 import { StudioPageEditor } from './StudioPageEditor';
-import { createStudioPageInit, getStudioPageKind, getStudioPageSpec } from './studioPageCatalog';
+import { STUDIO_PAGE_SPECS, createStudioPageInit, getStudioPageKind, getStudioPageSpec } from './studioPageCatalog';
 import type { SubpageCreateOption } from './PageNavigation';
-import { makeRichText } from '../editor/model';
-import { preferences } from '../common/models';
+import type { StudioPageKind } from './studioPageCatalog';
 import { updateBlock } from './blockTreeModel';
 import { localDayKey, PageLibraryRow, PagesHome } from './PagesHome';
 import type { TreeNode } from '../../types/tree';
@@ -62,7 +61,7 @@ function PagesWorkspaceOwner({ selectedId: controlledId, folderId: controlledFol
   const [recentNotes, setRecentNotes] = useState<NoteSummary[]>([]);
   const [page, setPage] = useState<BlockPage | null>(null), [loading, setLoading] = useState(true);
   const [catalogReady, setCatalogReady] = useState(false), [catalogRevision, setCatalogRevision] = useState(-1), [libraryReady, setLibraryReady] = useState(false), [error, setError] = useState(''), [query, setQuery] = useState('');
-  const [templatePicker, setTemplatePicker] = useState<{ templates: PageTemplate[]; target?: BlockPage; selected?: PageTemplate; error?: string } | null>(null);
+  const [templatePicker, setTemplatePicker] = useState<{ templates: PageTemplate[]; target: BlockPage; selected?: PageTemplate; error?: string } | null>(null);
   const [busy, setBusy] = useState(false), [reloadPage, setReloadPage] = useState(0);
   const currentId = useRef(selectedId), owner = useRef(workspaceGeneration()); currentId.current = selectedId;
   const pageRef = useRef<BlockPage | null>(null); pageRef.current = page;
@@ -119,6 +118,16 @@ function PagesWorkspaceOwner({ selectedId: controlledId, folderId: controlledFol
   const database = databases.find(value => value.id === selectedId);
   const pageListed = !!selectedId && pages.some(value => value.id === selectedId);
   const databaseId = database?.id, catalogTitle = database?.title;
+  const target = useWorkspaceStore(state => state.activeTarget);
+  // Replay the same child location on direct visits, Back and Forward, after the catalog loads.
+  useEffect(() => {
+    if (target.section !== 'pages' || !target.subId || target.id !== selectedId) return;
+    if (databaseId) {
+      window.dispatchEvent(new CustomEvent('aexus:open-database', { detail: { databaseId, itemId: target.subId } }));
+    } else if (pageListed) {
+      window.dispatchEvent(new CustomEvent('aexus:locate-page', { detail: { pageId: selectedId, blockId: target.subId } }));
+    }
+  }, [target, selectedId, databaseId, pageListed]);
   const onDatabaseTitle = useCallback((title: string) => {
     if (!databaseId || databaseId !== currentId.current || owner.current !== workspaceGeneration() || title === catalogTitle) return;
     setDatabases(rows => {
@@ -186,77 +195,22 @@ function PagesWorkspaceOwner({ selectedId: controlledId, folderId: controlledFol
     void writeBarrier(() => select('map', id)).catch(onError);
   };
   const changed = () => refresh();
-  const createPage = async (parent?: BlockPage) => {
+  const createStudio = async (init: ReturnType<typeof createStudioPageInit>, parent?: BlockPage) =>
+    request<{ id: string }>('tree.create', {
+      kind: 'notion', ...init, ...(parent ? { parent: { id: parent.id, kind: 'notion' } } : { folderId: selectedFolder }),
+    });
+  const createPage = async (kind: StudioPageKind, parent?: BlockPage) => {
     if (busy) return;
     setBusy(true);
     try { await writeBarrier(async () => {
-      const created = await workspaceApi.createPage(parent
-        ? { parentPageId: parent.id, folderId: parent.folderId, title: t('无标题子页面', 'Untitled Subpage'), icon: 'doc.text', blocks: [makeBlock()] }
-        : { title: '', folderId: selectedFolder, blocks: [makeBlock()] });
+      const created = await createStudio(createStudioPageInit(kind, t('中文', 'EN') === '中文'), parent);
       assertWorkspaceGeneration(owner.current);
-      setPages(values => values.some(value => value.id === created.id) ? values : [...values, created]);
-      setFolderId(null); refresh(); if (onSelect) onSelect(created.id); else select('pages', created.id);
+      if (!created.id) throw new Error(t('页面缺少标识符', 'Missing page ID'));
+      setFolderId(null); refresh();
+      if (onSelect) onSelect(created.id); else select('pages', created.id);
     }); } catch (value) { onError(value); } finally { setBusy(false); }
   };
-  const createChild = async (parent: BlockPage, option?: SubpageCreateOption) => {
-    if (!option || (option.kind === 'notion' && !option.studioKind)) {
-      await createPage(parent);
-      return;
-    }
-    if (busy) return;
-    setBusy(true);
-    try {
-      let createdNoteId: string | null = null;
-      await writeBarrier(async () => {
-        if (option.kind === 'notes') {
-          const document = {
-            schemaVersion: 1,
-            segments: [makeRichText('', preferences(await request('settings.get')).newNoteStartsWith)],
-          };
-          const created = await request<{ id: string }>('tree.create', {
-            kind: 'notes',
-            parent: { id: parent.id, kind: 'notion' },
-            document,
-          });
-          assertWorkspaceGeneration(owner.current);
-          refresh();
-          createdNoteId = created.id;
-          return;
-        }
-        const isChinese = t('中文', 'EN') === '中文';
-        const init = createStudioPageInit(option.studioKind!, isChinese);
-        const created = await request<{ id: string }>('tree.create', {
-          kind: 'notion',
-          parent: { id: parent.id, kind: 'notion' },
-          title: init.title,
-          icon: init.icon,
-          properties: init.properties,
-          blocks: init.blocks,
-        });
-        assertWorkspaceGeneration(owner.current);
-        const loaded = await workspaceApi.page(created.id).catch(() => null);
-        assertWorkspaceGeneration(owner.current);
-        if (loaded) setPages(values => values.some(value => value.id === loaded.id) ? values : [...values, loaded]);
-        setFolderId(null);
-        refresh();
-        if (onSelect) onSelect(created.id); else select('pages', created.id);
-      });
-      if (createdNoteId) openNote(createdNoteId);
-    } catch (value) {
-      onError(value);
-    } finally {
-      setBusy(false);
-    }
-  };
-  const createDatabase = async () => {
-    if (busy) return;
-    setBusy(true);
-    try { await writeBarrier(async () => {
-      const created = await workspaceApi.createDatabase({ title: t('无标题数据库', 'Untitled Database'), folderId: selectedFolder, defaultViewType: 'table' });
-      assertWorkspaceGeneration(owner.current);
-      setDatabases(values => values.some(value => value.id === created.id) ? values : [...values, created]); setFolderId(null); refresh(); if (onSelect) onSelect(created.id); else select('pages', created.id);
-    }); } catch (value) { onError(value); } finally { setBusy(false); }
-  };
+  const createChild = (parent: BlockPage, option: SubpageCreateOption) => createPage(option.studioKind, parent);
   const deletePage = async (discardCurrentDraft = false): Promise<void> => {
     const target = pageRef.current;
     if (!target) return;
@@ -309,24 +263,17 @@ function PagesWorkspaceOwner({ selectedId: controlledId, folderId: controlledFol
     };
     void (discardFailed ? executeDelete() : writeBarrier(executeDelete)).catch(onError);
   };
-  const openTemplates = async (target?: BlockPage) => {
-    try { setTemplatePicker({ templates: await listPageTemplates(), target }); } catch (value) { onError(value); }
+  const openTemplates = async (target: BlockPage) => {
+    try { setTemplatePicker({ templates: (await listPageTemplates()).filter(item => !item.createsStandaloneDatabase), target }); } catch (value) { onError(value); }
   };
-  const acceptTemplate = async (template: PageTemplate, targetPageId?: string) => {
+  const acceptTemplate = async (template: PageTemplate, targetPageId: string) => {
     if (busy) return;
     setBusy(true);
     setTemplatePicker(current => current && { ...current, error: undefined });
     try { await writeBarrier(async () => {
-      const applied = await applyPageTemplate(template.id, { folderId: selectedFolder, targetPageId });
-      if (targetPageId) {
-        reloadCurrentPage(await workspaceApi.page(targetPageId));
-        onNotice?.(t(`已套用模板「${template.title}」`, `Applied template “${template.title}”`));
-      } else {
-        if (applied.kind === 'database') setDatabases(values => [...values, applied.entity]);
-        else setPages(values => [...values, applied.entity]);
-        setFolderId(null); refresh();
-        if (onSelect) onSelect(applied.entity.id); else select('pages', applied.entity.id);
-      }
+      await applyPageTemplate(template.id, targetPageId);
+      reloadCurrentPage(await workspaceApi.page(targetPageId));
+      onNotice?.(t(`已套用模板「${template.title}」`, `Applied template “${template.title}”`));
       setTemplatePicker(null);
     }); } catch (value) {
       setTemplatePicker(current => current && { ...current, error: errorText(value) });
@@ -338,16 +285,17 @@ function PagesWorkspaceOwner({ selectedId: controlledId, folderId: controlledFol
     try {
       await writeBarrier(async () => {
         const today = localDayKey(new Date());
-        const existing = (await workspaceApi.pages()).find(value => value.title.startsWith(today));
+        const titles = ['今日情报与行动手记', 'Daily Brief & Action Log'].map(label => today + ' · ' + label);
+        const existing = (await workspaceApi.pages()).find(value => !value.isDeleted && titles.includes(value.title));
         let id = existing?.id;
         if (!id) {
-          const applied = await applyPageTemplate('daily-brief', {
-            title: today + ' · ' + t('今日情报与行动手记', 'Daily Brief & Action Log'),
-          });
-          id = applied.entity.id;
-          if (applied.kind === 'page') {
-            setPages(values => values.some(value => value.id === applied.entity.id) ? values : [...values, applied.entity]);
-          }
+          const zh = t('中文', 'EN') === '中文';
+          const init = createStudioPageInit('markdown', zh);
+          init.title = zh ? titles[0] : titles[1];
+          init.blocks[0].text = '# ' + init.title + (zh
+            ? '\n\n## 今日重点\n\n- [ ] \n\n## 记录\n\n## 下一步\n'
+            : '\n\n## Priorities\n\n- [ ] \n\n## Notes\n\n## Next steps\n');
+          id = (await createStudio(init)).id;
         }
         assertWorkspaceGeneration(owner.current);
         setFolderId(null); refresh();
@@ -387,11 +335,10 @@ function PagesWorkspaceOwner({ selectedId: controlledId, folderId: controlledFol
   const matches = (text: string) => !needle || text.toLocaleLowerCase().includes(needle);
   const visiblePages = selectedFolder ? tree.filter(row => !row.isDeleted && !row.parent && row.folderId === selectedFolder
     && matches(row.title + ' ' + (row.isLocked ? '' : row.snippet))) : [];
-  const visibleDatabases = selectedFolder ? databases.filter(value => !value.parentPageId && value.folderId === selectedFolder && matches(value.title)) : [];
+  const visibleDatabases = selectedFolder ? databases.filter(value => !value.parentPageId && !value.parentNoteId && value.folderId === selectedFolder && matches(value.title)) : [];
   const childFolders = selectedFolder ? folders.filter(value => value.parentId === selectedFolder && matches(value.name)) : [];
   const home = !selectedId || !!selectedFolder;
   const heading = folder?.name || (home ? t('页面', 'Pages') : database?.title || page?.title || t('无标题', 'Untitled'));
-  const targetPage = templatePicker?.target;
   const selectedTemplate = templatePicker?.selected;
   const saved = useCallback((value: BlockPage) => {
     const isCurrent = pageRef.current?.id === value.id;
@@ -402,10 +349,9 @@ function PagesWorkspaceOwner({ selectedId: controlledId, folderId: controlledFol
     if (metadataChanged) refresh();
     window.dispatchEvent(new CustomEvent('aexus:entity-updated', { detail: { kind: 'notion', id: value.id, title: value.title } }));
   }, [refresh]);
-  const createMenu = <Popover align="end" title={t('创建页面或数据库', 'Create Page or Database')} label={<Plus size={15} />} disabled={busy}>{close => <>
-    <MenuRow icon={FilePlus2} onClick={() => { void createPage(); close(); }}>{t('新建页面', 'New Page')}</MenuRow>
-    <MenuRow icon={Table2} onClick={() => { void createDatabase(); close(); }}>{t('新建数据库', 'New Database')}</MenuRow>
-    <MenuRow icon={LayoutTemplate} onClick={() => { void openTemplates(); close(); }}>{t('从模板创建', 'Create from Template')}</MenuRow>
+  const createMenu = <Popover align="end" title={t('新建页面', 'New Page')} label={<Plus size={15} />} disabled={busy}>{close => <>
+    {STUDIO_PAGE_SPECS.map(spec => <MenuRow key={spec.kind} icon={FilePlus2}
+      onClick={() => { close(); void createPage(spec.kind); }}>{t(spec.menuLabelZh, spec.menuLabelEn)}</MenuRow>)}
   </>}</Popover>;
   const navigation = <header className="ax-pages-topbar"><button onClick={() => navigate(null)}><FileText size={14} />{t('页面', 'Pages')}</button>
       {(selectedId || selectedFolder) && <><ChevronRight size={12} /><Popover title={t('切换页面', 'Switch Page')} label={<><EntityIcon icon={page?.icon} database={!!database} size={13} /><span>{heading}</span><ChevronDown size={10} /></>} width={300}>
@@ -443,8 +389,8 @@ function PagesWorkspaceOwner({ selectedId: controlledId, folderId: controlledFol
       {!showTopFailedActions && <IconButton icon={X} label={t('关闭', 'Dismiss')} onClick={() => setError('')} />}
     </div>}
     {!catalogReady || loading ? <div className="ax-loading" role="status">{t('正在载入 Pages…', 'Loading Pages…')}</div>
-      : home && !selectedFolder ? <PagesHome pages={pages} notes={recentNotes} onCreatePage={() => void createPage()} onCreateDatabase={() => void createDatabase()} busy={busy} onOpenPage={navigate} onOpenNote={openNote}
-        onDailyBrief={() => void openDailyBrief()} onTemplates={() => void openTemplates()} onToggleTodo={toggleTodo} onError={onError} />
+      : home && !selectedFolder ? <PagesHome pages={pages} notes={recentNotes} onCreatePage={createPage} busy={busy} onOpenPage={navigate} onOpenNote={openNote}
+        onDailyBrief={() => void openDailyBrief()} onToggleTodo={toggleTodo} onError={onError} />
       : home ? <main className="ax-pages-home ax-pages-overview">
         <div className="ax-pages-overview-body">
           <header><h1>{heading}</h1><div className="ax-pages-overview-actions">
@@ -460,7 +406,7 @@ function PagesWorkspaceOwner({ selectedId: controlledId, folderId: controlledFol
               const studioKind = value.kind === 'notion' ? getStudioPageKind({ icon: value.icon }) : null;
               const detail = value.kind === 'notes'
                 ? t('笔记', 'Notes')
-                : studioKind ? t(getStudioPageSpec(studioKind).menuLabelZh, getStudioPageSpec(studioKind).menuLabelEn) : t('块页面', 'Page');
+                : studioKind ? t(getStudioPageSpec(studioKind).menuLabelZh, getStudioPageSpec(studioKind).menuLabelEn) : t('页面', 'Page');
               return <PageLibraryRow key={value.kind + value.id} title={value.title} icon={value.icon}
                 detail={detail} onOpen={() => value.kind === 'notes' ? openNote(value.id) : navigate(value.id)} />;
             })}
@@ -496,23 +442,16 @@ function PagesWorkspaceOwner({ selectedId: controlledId, folderId: controlledFol
         })()
           : <EmptyState title={t('无法打开此页面', 'Unable to Open Page')} action={<button className="ax-secondary-button" onClick={() => setReloadPage(value => value + 1)}>{t('重试', 'Retry')}</button>} />}
     {templatePicker && <Modal title={t('页面模板', 'Page Templates')} onClose={() => { if (!busy) setTemplatePicker(null); }} className="ax-template-picker"
-      footer={targetPage && <>
+      footer={<>
         <button className="ax-secondary-button" disabled={busy} onClick={() => setTemplatePicker(null)}>{t('取消', 'Cancel')}</button>
-        {selectedTemplate && <>
-          {!selectedTemplate.createsStandaloneDatabase && <button className="ax-secondary-button" disabled={busy}
-            onClick={() => void acceptTemplate(selectedTemplate, targetPage.id)}>{t('套用到当前页', 'Apply to Current Page')}</button>}
-          <button className="ax-primary-button" disabled={busy} onClick={() => void acceptTemplate(selectedTemplate)}>{selectedTemplate.createsStandaloneDatabase
-            ? t('创建此多视图数据库', 'Create Multi-View Database') : t('使用此模板新建页面', 'Create Page from Template')}</button>
-        </>}
+        {selectedTemplate && <button className="ax-primary-button" disabled={busy}
+          onClick={() => void acceptTemplate(selectedTemplate, templatePicker.target.id)}>{t('套用到当前页', 'Apply to Current Page')}</button>}
       </>}>
       {templatePicker.error && <p className="ax-inline-error" role="alert">{templatePicker.error}</p>}
       {templatePicker.templates.length ? <div className="ax-pages-card-grid">{templatePicker.templates.map(template => <button key={template.id} className="ax-page-card" disabled={busy}
-        aria-pressed={templatePicker.target ? templatePicker.selected?.id === template.id : undefined} onClick={() => {
-          if (templatePicker.target) setTemplatePicker({ ...templatePicker, selected: template });
-          else void acceptTemplate(template);
-        }}>{template.coverPreset && <div className="ax-page-card-cover" data-cover={template.coverPreset} />}<span style={{ color: template.tintHex }}><EntityIcon icon={template.icon} size={25} /></span>
+        aria-pressed={selectedTemplate?.id === template.id} onClick={() => setTemplatePicker({ ...templatePicker, selected: template })}>{template.coverPreset && <div className="ax-page-card-cover" data-cover={template.coverPreset} />}<span style={{ color: template.tintHex }}><EntityIcon icon={template.icon} size={25} /></span>
         <strong>{template.title || t('无标题模板', 'Untitled Template')}</strong><p>{template.subtitle}</p>
-        {(template.createsStandaloneDatabase || template.embedsInlineDatabase) && <small><Table2 size={11} />{t('包含六视图数据库', 'Includes a Six-view Database')}</small>}</button>)}</div>
+        {template.embedsInlineDatabase && <small><Table2 size={11} />{t('包含六视图数据库', 'Includes a Six-view Database')}</small>}</button>)}</div>
         : <EmptyState title={t('还没有页面模板', 'No Page Templates Yet')} detail={t('在页面选项中选择“保存为模板”。', 'Choose “Save as Template” from a page’s options.')} />}
     </Modal>}
   </div>;

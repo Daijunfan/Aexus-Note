@@ -5,6 +5,10 @@
   background: var(--ax-editor-bg);
 }
 .ax-toolbar-navigation, .ax-toolbar-actions { display: flex; flex: 0 0 auto; align-items: center; gap: 6px; min-width: 0; }
+.ax-toolbar-history { display: flex; align-items: center; gap: 1px; }
+.ax-toolbar-history + .ax-toolbar-history::before {
+  content: ""; width: 1px; height: 15px; margin-inline: 2px 6px; background: var(--ax-divider);
+}
 .ax-toolbar-actions { margin-left: auto; }
 .ax-toolbar-window-title { display: none; }
 [data-platform="macos"] .ax-toolbar-actions {
@@ -12,7 +16,7 @@
   background: color-mix(in srgb, var(--ax-text) 3.5%, transparent);
 }
 [data-platform="macos"][data-resolved-theme="dark"] .ax-toolbar-actions { background: rgb(255 255 255 / 7%); }
-@media (min-width: 800px) {
+@media (min-width: 960px) {
   [data-platform="macos"] .ax-toolbar-window-title {
     display: block; margin-left: 4px; font-size: 15px; font-weight: 600;
     color: var(--ax-text); white-space: nowrap;
@@ -90,7 +94,10 @@ body[data-workspace-busy="true"] .pad-drawio-frame { pointer-events: none; }
 @media (prefers-reduced-motion: reduce) { .ax-toast, .ax-toast[data-closing] { animation: none; } }
 .ax-settings-error { position: fixed; bottom: 7px; right: 12px; z-index: 90; border: 0; border-radius: 5px; background: var(--ax-surface, var(--surface, #f2f2f5)); color: var(--ax-destructive, #d53930); padding: 4px 7px; font-size: 10.5px; cursor: pointer; }
 @media (max-width: 1050px) { .ax-toolbar { gap: 6px; } }
-@media (max-width: 760px) { .ax-toolbar-navigation,.ax-toolbar-actions { gap: 2px; } }
+@media (max-width: 760px) {
+  .ax-toolbar-navigation,.ax-toolbar-actions { gap: 2px; }
+  .ax-toolbar-history .ax-icon-button { width: 27px; min-width: 27px; }
+}
 @media print { .ax-toolbar,.ax-rail-host,.ax-sidebar-host,.ax-sidebar-resizer,.ax-inspector-host,.ax-inspector-scrim,.ax-toast,.ax-note-status,.ax-note-date,.ax-settings-error { display: none !important; } .ax-app,.ax-shell-client,.ax-detail,.ax-note-pane,.ax-note-editor-scroll { display: block !important; height: auto !important; overflow: visible !important; background: white !important; color: black !important; } }
 
 @property --ax-sidebar-openness {

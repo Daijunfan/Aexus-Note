@@ -13,9 +13,9 @@ export interface DatabaseEmbedProps {
   onOpenDatabase?: (id: string) => void;
 }
 /** One database surface; it uses the same API queue and flush owner as Pages. */
-export function DatabaseEmbed({ databaseId, readOnly = false, height = 440, revision, onOpenNote, onOpenDatabase }: DatabaseEmbedProps) {
+export function DatabaseEmbed({ databaseId, readOnly = false, height, revision, onOpenNote, onOpenDatabase }: DatabaseEmbedProps) {
   const generation = useWorkspaceGeneration();
-  const resolvedHeight = Number.isFinite(height) ? Math.max(240, Math.min(1200, height)) : 440;
+  const resolvedHeight = height !== undefined && Number.isFinite(height) ? Math.max(240, Math.min(1200, height)) : undefined;
   return <section className="ax-workspace ax-database-embed" style={{ height: resolvedHeight }} aria-label={t('内嵌数据库', 'Embedded database')}>
     <DatabaseWorkspace key={databaseId + ':' + generation} id={databaseId} compact readOnly={readOnly}
       refreshRevision={revision} inline={{ onOpen: onOpenDatabase }} onOpenNote={onOpenNote} />

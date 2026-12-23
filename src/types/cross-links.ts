@@ -1,3 +1,4 @@
+import type { VisualLinkKind } from './document';
 import type { EpochSeconds, UUID } from './common';
 
 /** Persisted relation vocabulary, distinct from the five sidebar EntityKind values. */
@@ -44,3 +45,22 @@ export interface AexusEntityURI {
   drawioPageId?: string | null;
   title?: string | null;
 }
+
+export interface EntityPreviewRequest { kind: VisualLinkKind; id: UUID }
+export interface EntityPreview extends EntityPreviewRequest {
+  title: string;
+  subtitle: string;
+  badge: string;
+  pageKind?: string;
+  padKind?: 'drawio' | 'code';
+  mapKind?: 'topology' | 'mindmap';
+  skeletonKey?: string;
+  previewSvg?: string;
+  deleted: boolean;
+}
+export type MapNoteBinding =
+  | { kind: 'none' }
+  | { kind: 'note' | 'linkedNote'; noteId: UUID }
+  | { kind: 'detachedMapNote'; mapNoteId: UUID };
+export interface TopologyUpdateOptions { retainDetachedIds?: UUID[] }
+export interface TopologyUpdateResult { prunedDetachedNoteIds: UUID[] }

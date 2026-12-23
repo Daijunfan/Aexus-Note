@@ -12,7 +12,7 @@ const TABLE_COLUMNS: &[(&str, &str)] = &[
     ("note_versions", "id,note_id,title,document_json,plain_text,reason,created_at"),
     ("templates", "id,name,icon,description,document_json,is_built_in"),
     ("metadata", "key,value"),
-    ("workspace_databases", "id,title,icon,color_hex,columns_json,properties_json,views_json,default_view,is_system_reminders,created_at,updated_at,folder_id,advanced_config_json,parent_page_id"),
+    ("workspace_databases", "id,title,icon,color_hex,columns_json,properties_json,views_json,default_view,is_system_reminders,created_at,updated_at,folder_id,advanced_config_json,parent_page_id,parent_note_id"),
     ("workspace_items", "id,database_id,title,notes,column_id,sort_order,is_completed,completed_at,due_date,has_time,priority,is_flagged,tags_json,cover_color_hex,subtasks_json,property_values_json,linked_note_id,linked_checklist_item_id,created_at,updated_at"),
     ("drawio_diagrams", "id,folder_id,title,xml_content,svg_preview,icon,accent_hex,is_pinned,auto_bind_new_nodes,sync_edges_to_links,node_count,edge_count,page_count,sort_order,created_at,updated_at,pad_folder_id,parent_diagram_id,pad_kind,diagram_type,code_source"),
     ("drawio_node_bindings", "diagram_id,page_id,page_name,cell_id,cell_label,note_id,updated_at"),

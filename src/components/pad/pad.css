@@ -131,37 +131,8 @@
 .pad-menu-item.is-danger { color: #d62d24; }
 .pad-menu-divider { height: .5px; background: var(--pad-line); margin: 5px 5px; }
 .pad-menu-section { padding: 5px 7px; font-size: 10.5px; font-weight: 600; color: var(--pad-tertiary); }
-.pad-code-inline { flex: 0 0 calc(var(--pad-code-width) + .5px); min-width: 0; border-left: .5px solid var(--pad-line); }
-.pad-code-panel { display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0; background: var(--pad-panel); color: var(--pad-ink); container: pad-code / inline-size; }
-.pad-code-panel > .pad-code-header { flex: 0 0 40.5px; display: flex; align-items: center; gap: 5px; padding: 0 10px; border-bottom: .5px solid var(--pad-line); }
-.pad-code-panel > .pad-code-header > svg { color: var(--accent-ink); }
-.pad-code-panel > .pad-code-header > strong { font: 600 12px ui-monospace, 'SFMono-Regular', Consolas, monospace; white-space: nowrap; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.pad-code-panel > .pad-code-header .pad-menu-trigger, .pad-code-footer .pad-menu-trigger { gap: 3.5px; font-size: 11px; font-weight: 500; color: var(--pad-ink); background: var(--aexus-control, var(--pad-surface)); padding: 0 7.5px; height: 22px; box-shadow: inset 0 0 0 .7px var(--pad-line); border: 0; }
-.pad-code-panel > .pad-code-header .pad-menu-trigger.is-open, .pad-code-footer .pad-menu-trigger.is-open { box-shadow: inset 0 0 0 .7px color-mix(in srgb, var(--pad-accent) 60%, transparent); }
-.pad-code-panel > .pad-code-header .pad-icon-button { width: 24px; min-width: 24px; height: 24px; padding: 0; background: var(--pad-surface); }
-.pad-code-panel > .pad-code-header .pad-icon-button:last-child { min-width: 22px; width: 22px; background: transparent; }
 .pad-workspace-header .pad-icon-button.is-active { color: var(--workspace-accent, #007aff); background: color-mix(in srgb, currentColor 15%, transparent); border-color: color-mix(in srgb, currentColor 36%, transparent); }
 .pad-dirty-dot { width: 6px; height: 6px; flex: 0 0 6px; border-radius: 50%; background: #ff9500; }
-.pad-code-update { display: flex; justify-content: space-between; padding: 6px 9px; font-size: 11px; font-weight: 500; background: rgb(255 149 0 / 10%); color: #b45309; }
-:root:is([data-theme='dark'], [data-resolved-theme='dark']) .pad-code-update { color: #fbbf24; }
-.pad-code-update button { color: var(--pad-accent-ink); }
-.pad-code-editor { flex: 1 1 0; resize: none; min-height: 70px; width: 100%; border: 0; border-radius: 0; padding: 6px 13px 8px; outline: none; color: var(--pad-ink); background: var(--pad-paper); font: 500 11.5px/14px ui-monospace, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace; font-variant-ligatures: none; tab-size: 2; white-space: pre-wrap; overflow-wrap: anywhere; overflow: hidden auto; }
-.pad-code-editor:focus-visible { outline-offset: -2px; }
-.pad-code-diagnostics { max-height: 84px; overflow: auto; border-top: .5px solid var(--pad-line); padding: 4px 7px; }
-.pad-code-diagnostics button { display: flex; gap: 5px; text-align: left; align-items: flex-start; padding: 3px 0; width: 100%; font-size: 10.5px; }
-.pad-code-diagnostics .error { color: #d62d24; }
-.pad-code-diagnostics .warning { color: var(--pad-accent-ink); }
-.pad-code-diagnostics svg { flex: 0 0 12px; margin-top: 1px; }
-.pad-code-footer { display: flex; align-items: center; gap: 6px; padding: 8px 10px; border-top: .5px solid var(--pad-line); min-height: 42px; }
-.pad-code-footer .pad-primary-button { gap: 4px; padding: 0 10px; height: 25px; font-size: 11.5px; color: var(--on-accent,#16130b); background: var(--accent,#e5a900); white-space: nowrap; }
-.pad-code-footer .pad-primary-button:hover:not(:disabled) { background: var(--accent,#e5a900); filter: brightness(.95); }
-.pad-code-footer .pad-primary-button:disabled { opacity: 1; color: white; background: #8e8e93; }
-.pad-code-footer .pad-menu-trigger { height: 25px; font-size: 11.5px; padding-inline: 8px; border-radius: 7px; }
-.pad-code-validity { flex: 1; min-width: 0; font-size: 10px; color: var(--pad-tertiary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-@container pad-code (max-width: 265px) { .pad-code-panel > .pad-code-header .pad-menu-trigger span, .pad-code-panel > .pad-code-header > svg { display: none; } .pad-code-footer { gap: 2px; padding-inline: 5px; } }
-.pad-code-overlay { position: absolute; z-index: 14; inset: 0; display: flex; justify-content: flex-end; pointer-events: none; }
-.pad-code-backdrop { position: absolute; inset: 0; width: 100%; height: 100%; background: rgb(0 0 0 / 16%) !important; pointer-events: auto; }
-.pad-code-overlay .pad-code-panel { position: relative; width: min(330px, calc(100% - 36px)); min-width: 180px; max-width: calc(100% - 16px); pointer-events: auto; border-left: .5px solid var(--pad-line); box-shadow: -4px 0 28px rgb(0 0 0 / 18%); }
 .pad-split-handle { position: relative; flex: 0 0 8px; width: 8px; background: var(--pad-paper); cursor: col-resize; touch-action: none; }
 .pad-split-handle::before, .pad-split-handle::after { content: ''; position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); }
 .pad-split-handle::before { height: 100%; width: .5px; background: var(--pad-line); }
@@ -303,3 +274,9 @@ button.pad-danger-button { color: white; background: #e63d34; }
 
 .pad-menu.pad-popover { padding: 0; }
 .pad-popover .pad-style-inspector { width: 100%; max-width: 100%; }
+
+.pad-canvas-area .pad-link-trigger { position: absolute; right: 16px; bottom: 65px; z-index: 4; width: 34px; height: 34px; justify-content: center; border-radius: 10px; background: var(--pad-surface); box-shadow: 0 1px 6px #0002; }
+.pad-canvas-area .pad-link-open { position: absolute; right: 56px; bottom: 65px; z-index: 4; display: flex; align-items: center; gap: 6px; padding: 0 10px; height: 34px; border-radius: 10px; background: var(--pad-surface); color: var(--pad-accent-ink); box-shadow: 0 1px 6px #0002; }
+.pad-link-search { margin: 4px; width: calc(100% - 8px); padding: 7px; border: 1px solid var(--pad-line); border-radius: 6px; color: inherit; background: var(--pad-hover); }
+.pad-canvas-area .pad-link-placement { position: absolute; inset: 0; z-index: 20; cursor: crosshair; background: transparent; }
+.pad-link-placement span { position: absolute; left: 50%; transform: translateX(-50%); bottom: 66px; background: var(--pad-surface); padding: 6px 12px; border-radius: 8px; box-shadow: 0 2px 12px #0002; pointer-events: none; }

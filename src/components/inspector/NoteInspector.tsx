@@ -1,7 +1,6 @@
 import { flushSync } from 'react-dom';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowDownLeft, ArrowUpRight, BarChart3, History, FileText, Tag, GitBranch, Layers, Link, ListTodo, ListTree, Lock, Network, RectangleVertical, Table2, Workflow, X } from 'lucide-react';
-import { DocRichtextSymbol } from '../sidebar/ui';
 import { formatForDisplay } from '../common/formulaDisplay';
 import type { LucideIcon } from 'lucide-react';
 import { request } from '../../api';
@@ -42,12 +41,12 @@ export function NoteInspector({ noteId, note: noteValue, document: liveDocument,
   const sourceDocument = readable ? liveDocument ?? note.document : undefined;
   const { currentText, headings, metrics } = useMemo(() => inspectDocument(sourceDocument), [sourceDocument]);
   const { language, t } = useInspectorLanguage();
-  const [converting, setConverting] = useState(false), [compiling, setCompiling] = useState(false);
+  const [compiling, setCompiling] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [studioRetryVisible, setStudioRetryVisible] = useState(false);
   const mounted = useRef(true), currentId = useRef(noteId); currentId.current = noteId;
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
-  useEffect(() => { setActionError(null); setConverting(false); setCompiling(false); setStudioRetryVisible(false); }, [noteId]);
+  useEffect(() => { setActionError(null); setCompiling(false); setStudioRetryVisible(false); }, [noteId]);
   const key = `${noteId}:${revision}`;
   const folders = useInspectorResource(String(revision), Boolean(noteId), NO_FOLDERS, loadFolders, 'folders');
   const relations = useMemo(() => relatedNotes(note.outgoingLinks, note.backlinks, folders.value),
@@ -118,25 +117,8 @@ export function NoteInspector({ noteId, note: noteValue, document: liveDocument,
       }).catch(report);
     } else void navigate(item.entityId, item.kind, { subId: item.subId }).catch(report);
   };
-  const convertToPage = async () => {
-    if (converting || compiling || !readable || note.isLocked === true) return;
-    const sourceId = noteId;
-    setConverting(true); setActionError(null);
-    try {
-      const id = await withWorkspaceWriteBarrier(async () => {
-        const latest = object(await request('note.get', { id: sourceId }));
-        if (latest.isLocked === true || latest.isDeleted === true) throw new Error(t('请先移除笔记锁后再转换为块页面。', 'Remove the note lock before converting to a block page.'));
-        const page = object(await request('pages.fromNote', { noteId: sourceId })), nextId = string(page.id);
-        if (!nextId) throw new Error(t('块页面响应缺少有效 ID。', 'The block page response has no valid ID.'));
-        onChanged?.();
-        return nextId;
-      });
-      if (mounted.current && currentId.current === sourceId) await navigate(id, 'notion');
-    } catch (failure: unknown) { report(failure); }
-    finally { if (mounted.current && currentId.current === sourceId) setConverting(false); }
-  };
   const compileToPad = async () => {
-    if (compiling || converting || !readable) return;
+    if (compiling || !readable) return;
     const sourceId = noteId;
     setCompiling(true); setActionError(null);
     try {
@@ -180,9 +162,6 @@ export function NoteInspector({ noteId, note: noteValue, document: liveDocument,
       <div className="ax-inspector-folder-line">
         <span className="ax-inspector-color-dot" style={{ backgroundColor: color }} />
         <span>{folder?.name || t('所有笔记', 'All Notes')}</span>
-        {readable && <button className="ax-inspector-mini-button ax-inspector-convert" type="button" disabled={converting || compiling || note.isLocked === true}
-          title={note.isLocked === true ? t('先移除笔记锁后再转换', 'Remove the note lock before converting') : undefined}
-          onClick={() => void convertToPage()}><DocRichtextSymbol size={10} />{converting ? t('转换中…', 'Converting…') : t('转为块页面', 'Block Page')}</button>}
         {onClose && <button className="ax-inspector-close" type="button" onClick={onClose}
           aria-label={t('关闭检查器', 'Close Inspector')}><X size={13} aria-hidden="true" /></button>}
       </div>
@@ -247,7 +226,7 @@ export function NoteInspector({ noteId, note: noteValue, document: liveDocument,
           </button>)}</div>
         </InspectorLoadState>
         <button className={`ax-inspector-full-button ax-inspector-compile-button${bindings.loading || bindings.error || bindings.value.length ? ' has-bindings' : ''}`}
-          type="button" disabled={compiling || converting} onClick={() => void compileToPad()}>
+          type="button" disabled={compiling} onClick={() => void compileToPad()}>
           <PadFlow />{compiling ? t('生成中…', 'Compiling…') : t('生成 Pad 节点流图', 'Compile to Pad Diagram')}
         </button>
       </InspectorSection>

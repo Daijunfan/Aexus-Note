@@ -45,7 +45,7 @@ pub(crate) fn create(conn: &Connection, payload: &Value) -> Result<Value> {
         "title":if title.is_empty() {default_title} else {title},
         "icon":string(payload,"icon").unwrap_or("tablecells"),
         "colorHex":string(payload,"colorHex").unwrap_or("#007AFF"),
-        "parentPageId":payload.get("parentPageId"),"folderId":payload.get("folderId"),
+        "parentPageId":payload.get("parentPageId"),"parentNoteId":payload.get("parentNoteId"),"folderId":payload.get("folderId"),
         "properties":properties,"defaultView":"board"
     }))?;
     let database_id = required(&database, "id")?;

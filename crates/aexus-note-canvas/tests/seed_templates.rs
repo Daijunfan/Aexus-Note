@@ -24,7 +24,7 @@ fn blank_xml_and_chinese_creation_metadata_match_the_native_store() {
         "name": "blankCanvas", "language": "zhHans", "isDark": true
     }));
     assert_eq!(blank["xml"], BLANK_XML);
-    assert_eq!(blank["title"], "未命名节点流图");
+    assert_eq!(blank["title"], "未命名画板");
     assert_eq!(blank["icon"], "square.on.circle");
     assert_eq!(blank["accentHex"], "#F08705");
     assert_eq!(blank["modules"], json!([]));
@@ -34,13 +34,13 @@ fn blank_xml_and_chinese_creation_metadata_match_the_native_store() {
     assert_eq!(blank["edgeCount"], 0);
 
     let gallery = call("canvas.template.list", json!({ "language": "zhHans" }));
-    assert_eq!(gallery[0]["title"], "空白节点流图");
-    assert_eq!(gallery[0]["subtitle"], "纯净点阵节点流图画布，任意形状均可绑定笔记");
+    assert_eq!(gallery[0]["title"], "空白画板");
+    assert_eq!(gallery[0]["subtitle"], "纯净点阵画布，任意形状均可绑定笔记");
     assert_eq!(gallery[0]["icon"], "square.dashed");
     assert_eq!(gallery[0]["accentHex"], blank["accentHex"]);
 
     let english = call("canvas.template.list", json!({ "language": "en" }));
-    assert_eq!(english[0]["title"], "Blank Node Flow");
+    assert_eq!(english[0]["title"], "Blank Pad");
     assert_eq!(english[4]["subtitle"], "Problem formulation, core methodology, and evaluation matrix");
 }
 
@@ -54,7 +54,7 @@ fn the_six_native_kinds_keep_their_order_and_reference_topology_counts() {
         "layeredSystemArchitecture", "researchPaperMethodology", "swimlaneProtocol",
     ]);
     let fixtures = [
-        ("blankCanvas", 0usize, 0usize, "Page-1", "Untitled Node Flow"),
+        ("blankCanvas", 0usize, 0usize, "Page-1", "Untitled Pad"),
         ("scientificPipeline", 4, 3, "Scientific Pipeline", "Scientific Paper Pipeline (MathJax)"),
         ("multiAgentDAG", 5, 6, "Multi-Agent DAG", "Multi-Agent Orchestrator DAG"),
         ("layeredSystemArchitecture", 3, 2, "System Architecture", "Layered System Architecture"),
@@ -135,7 +135,7 @@ fn explicit_chinese_aliases_and_unresolved_language_have_stable_pure_behavior() 
         json!({ "language": "default" }), json!({ "language": "unknown-language" }),
     ] {
         let listed = call("canvas.template.list", payload);
-        assert_eq!(listed[0]["title"], "Blank Node Flow");
+        assert_eq!(listed[0]["title"], "Blank Pad");
     }
 }
 

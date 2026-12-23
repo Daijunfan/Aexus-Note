@@ -1,11 +1,15 @@
-import { startTransition, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { ClipboardEvent as ReactClipboardEvent, CSSProperties, KeyboardEvent as ReactKeyboardEvent } from "react";
+import { Fragment, startTransition, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { ClipboardEvent as ReactClipboardEvent, CSSProperties, KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent } from "react";
 import { resolveTypography } from "../../styles/theme";
 import type { Editor } from "@tiptap/core";
 import { TextSelection } from "@tiptap/pm/state";
-import { ArrowDown, ArrowUp, Copy, Trash2 } from "lucide-react";
+import { ArrowDown, ArrowUp, Copy, Scissors, Trash2 } from "lucide-react";
+import { SidebarMenu } from "../sidebar/ui";
+import type { SidebarMenuItem } from "../sidebar/ui";
 import { registerWorkspaceCommand, registerWorkspaceFlush, useWorkspaceStore, withWorkspaceWriteBarrier } from "../../store";
 import { notifyNoteEditorSettled, registerNoteEditorProbe } from "../../store/workspace";
+import { makeBlock } from "../workspace/domain";
+import { LinkPicker, LinkProvider } from "./VisualLinks";
 import { BlockSegment } from "./BlockSegments";
 import { headingFoldLevel, NATIVE_EDITOR_MENU_COMMANDS, runEditorCommand, selectedParagraphs } from "./commands";
 import { insertSegmentsAtSelection, mergeAdjacentRichText, rememberInsertion, segmentKey } from "./documentEditing";
@@ -18,6 +22,7 @@ import { useLanguage } from "../common/useLanguage";
 import { isMac, modifierLabel } from "../common/models";
 import { editorText } from "./localization";
 import {
+  cloneSegmentWithFreshIds,
   collectDomImageAttachments,
   extractCopiedBundle,
   materializeCopiedBundle,
@@ -38,11 +43,6 @@ interface AudioDraft { segment: unknown; target: ReturnType<typeof rememberInser
 interface SavedSelection { segmentId: string; from: number; to: number }
 interface HistoryEntry { doc: DecodedDocument; selection?: SavedSelection }
 interface History { undo: HistoryEntry[]; redo: HistoryEntry[]; group: string; time: number }
-const nativeCommands: Readonly<Record<string, EditorCommandName>> = {
-  ...NATIVE_EDITOR_MENU_COMMANDS,
-  "view.back": "outdent",
-  "view.forward": "indent",
-};
 const EMPTY_NOTES: NonNullable<NoteEditorProps["availableNotes"]> = [];
 const EMPTY_TAGS: readonly string[] = [];
 const EMPTY_CATEGORIES: NonNullable<NoteEditorProps["taskCategories"]> = [];
@@ -98,7 +98,9 @@ function NoteEditorSession(props: NoteEditorProps) {
     || Array.from(flushers.current.values()).some(handle => handle.isComposing())
     || Array.from(registry.current.values()).some(editor => !editor.isDestroyed && editor.view.composing)
   ), []);
+  const blockFlushers = useRef(new Set<() => void>());
   const flushAllSegments = useCallback((): boolean => {
+    for (const flush of blockFlushers.current) flush();
     let flushed = false;
     for (const handle of flushers.current.values()) flushed = handle.flush() || flushed;
     return flushed;
@@ -124,14 +126,23 @@ function NoteEditorSession(props: NoteEditorProps) {
     try { edit(); flushAllSegments(); }
     finally { replacing.current = false; history.current.group = ""; }
   };
+  const [picker, setPicker] = useState<{ kind: unknown; target: NonNullable<ReturnType<typeof rememberInsertion>> } | null>(null);
+  const closePicker = useCallback(() => setPicker(null), []);
+  useEffect(() => () => picker?.target.dispose(), [picker]);
   const [panel, setPanel] = useState<Panel | null>(null), [task, setTask] = useState<TaskTarget | null>(null);
   const [findFocusRequest, setFindFocusRequest] = useState(0), [importing, setImporting] = useState(false);
-  const [allSelected, setAllSelected] = useState(false);
-  const allSelectedRef = useRef(false);
-  const updateAllSelected = useCallback((next: boolean) => {
-    allSelectedRef.current = next;
-    setAllSelected(next);
+  const [selectedRange, setSelectedRange] = useState<{ start: number; end: number } | null>(null);
+  const selectedRangeRef = useRef<{ start: number; end: number } | null>(null);
+  const updateSelectedRange = useCallback((next: { start: number; end: number } | null) => {
+    selectedRangeRef.current = next;
+    setSelectedRange(next);
   }, []);
+  const allSelected = selectedRange !== null && selectedRange.start === 0 && selectedRange.end >= document.segments.length - 1;
+  const hasRangeSelection = selectedRange !== null;
+  const dragSelectAnchorRef = useRef<number | null>(null);
+  const justDragSelectedUntilRef = useRef<number>(0);
+  const lastClickedSegIdxRef = useRef<number | null>(null);
+  const [blockMenu, setBlockMenu] = useState<{ x: number; y: number; blockId: string; index: number } | null>(null);
   const attachmentCacheRef = useRef<Map<string, EmbeddedAttachmentData>>(new Map());
   const { registry, editors } = useEditorRegistry(findFocusRequest !== 0 || !!props.scrollTargetId);
   const [audioDraft, setAudioDraft] = useState<AudioDraft | null>(null);
@@ -269,10 +280,10 @@ function NoteEditorSession(props: NoteEditorProps) {
     } catch (failure) { report(failure instanceof Error ? failure.message : String(failure)); }
     finally { target?.dispose(); }
   };
-  const insertExternal = async (kind: "database" | "drawioDiagram", value: unknown) => {
+  const insertExternal = async (kind: "database" | "drawioDiagram", value: unknown, editor: Editor | null) => {
     const handler = latest.current.onRequestInsertBlock;
     if (!handler) { report(t("关联工作区不可用。", "The linked workspace is unavailable.")); return; }
-    const target = rememberInsertion(activeEditor());
+    const target = rememberInsertion(editor);
     try {
       await withWorkspaceWriteBarrier(async () => {
         const segment = await handler(kind, kind === "database" ? { preferredViewType: typeof value === "string" ? value : "table" } : undefined);
@@ -294,8 +305,13 @@ function NoteEditorSession(props: NoteEditorProps) {
           if (!mounted.current || !materialized.length) return;
           if (replaceAll) {
             flushAllSegments();
-            updateAllSelected(false);
-            const merged = mergeAdjacentRichText(materialized);
+            const range = selectedRangeRef.current;
+            updateSelectedRange(null);
+            const currentSegs = current.current.segments;
+            const replaced = range
+              ? [...currentSegs.slice(0, range.start), ...materialized, ...currentSegs.slice(range.end + 1)]
+              : materialized;
+            const merged = mergeAdjacentRichText(replaced);
             const lastIdx = merged.length - 1;
             const lastSeg = readSegment(merged[lastIdx]);
             if (lastSeg.kind === "richText") {
@@ -313,28 +329,85 @@ function NoteEditorSession(props: NoteEditorProps) {
     } catch (failure) { report(failure instanceof Error ? failure.message : String(failure)); }
     finally { target?.dispose(); }
   };
+  const selectSegmentSpan = useCallback((a: number, b: number) => {
+    const segs = current.current.segments;
+    if (!segs.length) return;
+    const start = Math.max(0, Math.min(segs.length - 1, Math.min(a, b)));
+    const end = Math.max(0, Math.min(segs.length - 1, Math.max(a, b)));
+    flushAllSegments();
+    window.getSelection()?.removeAllRanges();
+    updateSelectedRange({ start, end });
+    host.current?.focus({ preventScroll: true });
+    void preloadAttachmentsForSegments(segs.slice(start, end + 1), latest.current.resolveAttachment, attachmentCacheRef.current)
+      .then(updated => { if (mounted.current) attachmentCacheRef.current = updated; });
+  }, [flushAllSegments, updateSelectedRange]);
   const selectAllSegments = useCallback((): boolean => {
     const segs = current.current.segments;
     const isMultiOrBlock = segs.length > 1 || (segs.length === 1 && readSegment(segs[0]).kind !== "richText");
     if (!isMultiOrBlock) return false;
-    flushAllSegments();
-    window.getSelection()?.removeAllRanges();
-    updateAllSelected(true);
-    host.current?.focus({ preventScroll: true });
-    void preloadAttachmentsForSegments(segs, latest.current.resolveAttachment, attachmentCacheRef.current)
-      .then(updated => { if (mounted.current) attachmentCacheRef.current = updated; });
+    selectSegmentSpan(0, segs.length - 1);
     return true;
-  }, [flushAllSegments, updateAllSelected]);
-  const clearAllSegments = useCallback((initialText = "") => {
+  }, [selectSegmentSpan]);
+  const scheduleFocusRich = useCallback((segId: string, paragraphIndex: number, edge: "start" | "end") => {
+    const target = { segmentId: segId, paragraphIndex, edge };
+    focusAfterMount.current = target;
+    activeId.current = segId;
+    requestAnimationFrame(() => {
+      if (!mounted.current || focusAfterMount.current !== target) return;
+      const existing = registry.current.get(segId);
+      if (existing && !existing.isDestroyed) {
+        focusAfterMount.current = null;
+        focusSegmentTarget(segId, existing, paragraphIndex, edge);
+      }
+    });
+  }, [focusSegmentTarget, registry]);
+  const deleteSegmentSpan = useCallback((start: number, end: number, initialText = "") => {
     if (latest.current.readOnly) return;
     flushAllSegments();
-    updateAllSelected(false);
-    const fresh = makeRichText(initialText);
-    const freshId = readSegment(fresh).id;
-    focusAfterMount.current = { segmentId: freshId, paragraphIndex: 0, edge: "end" };
-    activeId.current = freshId;
-    apply({ ...current.current, segments: [fresh] });
-  }, [flushAllSegments, updateAllSelected]);
+    updateSelectedRange(null);
+    const before = current.current.segments;
+    const clampedStart = Math.max(0, Math.min(before.length - 1, start));
+    const clampedEnd = Math.max(clampedStart, Math.min(before.length - 1, end));
+    const head = before.slice(0, clampedStart);
+    const tail = before.slice(clampedEnd + 1);
+    if (initialText) {
+      const fresh = makeRichText(initialText);
+      const freshId = readSegment(fresh).id;
+      const merged = mergeAdjacentRichText([...head, fresh, ...tail]);
+      const headRich = head.length > 0 && readSegment(head[head.length - 1]).kind === "richText" ? head[head.length - 1] : null;
+      if (headRich) {
+        const headId = segmentKey(headRich, head.length - 1);
+        const paraIdx = array(readSegment(headRich).data.paragraphs).length;
+        scheduleFocusRich(headId, paraIdx, "end");
+      } else {
+        scheduleFocusRich(freshId, 0, "end");
+      }
+      apply({ ...current.current, segments: merged });
+      return;
+    }
+    const prevIsRich = head.length > 0 && readSegment(head[head.length - 1]).kind === "richText";
+    const nextIsRich = tail.length > 0 && readSegment(tail[0]).kind === "richText";
+    if (prevIsRich) {
+      const prevSeg = head[head.length - 1];
+      const prevId = segmentKey(prevSeg, head.length - 1);
+      const prevParas = array(readSegment(prevSeg).data.paragraphs).length;
+      const merged = mergeAdjacentRichText([...head, ...tail]);
+      scheduleFocusRich(prevId, Math.max(0, prevParas - 1), "end");
+      apply({ ...current.current, segments: merged });
+    } else if (nextIsRich) {
+      const nextSeg = tail[0];
+      const nextId = segmentKey(nextSeg, clampedEnd + 1);
+      const merged = mergeAdjacentRichText([...head, ...tail]);
+      scheduleFocusRich(nextId, 0, "start");
+      apply({ ...current.current, segments: merged });
+    } else {
+      const fresh = makeRichText();
+      const freshId = readSegment(fresh).id;
+      const nextSegments = [...head, fresh, ...tail];
+      scheduleFocusRich(freshId, 0, "start");
+      apply({ ...current.current, segments: nextSegments });
+    }
+  }, [flushAllSegments, scheduleFocusRich, updateSelectedRange]);
   const execute = (name: EditorCommandName, value?: unknown, supplied?: Editor): boolean => {
     if (!visible() || !current.current.valid || composing.current || isAnySegmentComposing()) return false;
     const editor = supplied ?? activeEditor();
@@ -353,6 +426,28 @@ function NoteEditorSession(props: NoteEditorProps) {
       restoreSelection(previous.selection);
       return true;
     }
+    if (name === "visualLink") {
+      const target = rememberInsertion(editor);
+      if (!target) return false;
+      setPanel(null);
+      setPicker({ kind: value, target });
+      return true;
+    }
+    if (name === "bookmark") return insert([makeSegment("bookmark", { title: "", url: "", descriptionText: "" })], editor);
+    if (name === "noteBlocks") {
+      const type = value === "3col" ? "columnList" : value;
+      if (type !== "toggle" && type !== "callout" && type !== "columnList" && type !== "syncedBlock" && type !== "tableOfContents" && type !== "codeBlock") return false;
+      const block = makeBlock(type);
+      if (value === "3col") {
+        block.columns.push({ id: newId(), widthRatio: 1 / 3, blocks: [makeBlock()] });
+        block.columns.forEach(column => { column.widthRatio = 1 / 3; });
+      }
+      const kind = type === "columnList" ? "columns" : type === "tableOfContents" ? "toc" : type;
+      const segment = kind === "syncedBlock" || kind === "codeBlock"
+        ? makeSegment("noteBlocks", { blocks: [block] })
+        : { type: kind, id: newId(), blocks: [block] };
+      return insert([segment], editor);
+    }
     if (name === "attachment") { fileInput.current?.click(); return true; }
     if (name === "table") { insert([makeSegment("table", { data: { rows: [["", "", ""], ["", "", ""]], hasHeaderRow: true } })], editor); return true; }
     if (name === "divider") { insert([makeSegment("divider")], editor); return true; }
@@ -365,7 +460,7 @@ function NoteEditorSession(props: NoteEditorProps) {
       }
       return true;
     }
-    if (name === "database" || name === "drawioDiagram") { void insertExternal(name, value); return true; }
+    if (name === "database" || name === "drawioDiagram") { void insertExternal(name, value, editor); return true; }
     if (!editor) return false;
     if (name === "format" || name === "link") {
       const trigger = name === "format" ? value as FormatAnchor | undefined : undefined;
@@ -558,13 +653,62 @@ function NoteEditorSession(props: NoteEditorProps) {
     return () => { active = false; };
   }, [document.segments]);
   useEffect(() => {
-    if (!allSelected) return;
+    if (!hasRangeSelection) return;
     const onOutsidePointer = (event: PointerEvent) => {
-      if (event.target instanceof Node && !host.current?.contains(event.target)) updateAllSelected(false);
+      if (event.target instanceof Node && !host.current?.contains(event.target)) updateSelectedRange(null);
     };
     window.addEventListener("pointerdown", onOutsidePointer, true);
     return () => window.removeEventListener("pointerdown", onOutsidePointer, true);
-  }, [allSelected, updateAllSelected]);
+  }, [hasRangeSelection, updateSelectedRange]);
+  useEffect(() => {
+    const resolveSegmentIndexAtPoint = (clientX: number, clientY: number): number | null => {
+      const root = host.current;
+      if (!root) return null;
+      const el = window.document.elementFromPoint(clientX, clientY) as HTMLElement | null;
+      const segEl = el?.closest<HTMLElement>("[data-segment-index]");
+      if (segEl && root.contains(segEl)) {
+        const idx = Number(segEl.dataset.segmentIndex);
+        if (Number.isInteger(idx)) return idx;
+      }
+      // Also resolve by vertical coordinate when dragging across blank space beside a resized image.
+      const segNodes = root.querySelectorAll<HTMLElement>(".ax-editor-segments > [data-segment-index]");
+      for (const node of segNodes) {
+        const rect = node.getBoundingClientRect();
+        if (clientY >= rect.top - 6 && clientY <= rect.bottom + 6) {
+          const idx = Number(node.dataset.segmentIndex);
+          if (Number.isInteger(idx)) return idx;
+        }
+      }
+      return null;
+    };
+    const onPointerMove = (event: PointerEvent) => {
+      const anchor = dragSelectAnchorRef.current;
+      if (anchor === null || (event.buttons & 1) === 0) return;
+      const idx = resolveSegmentIndexAtPoint(event.clientX, event.clientY);
+      if (idx === null) return;
+      if (idx !== anchor) {
+        event.preventDefault();
+        justDragSelectedUntilRef.current = performance.now() + 260;
+        selectSegmentSpan(anchor, idx);
+      } else if (selectedRangeRef.current) {
+        updateSelectedRange(null);
+      }
+    };
+    const onPointerUp = () => {
+      if (dragSelectAnchorRef.current !== null && selectedRangeRef.current) {
+        justDragSelectedUntilRef.current = performance.now() + 260;
+      }
+      dragSelectAnchorRef.current = null;
+    };
+    window.addEventListener("pointermove", onPointerMove, true);
+    window.addEventListener("pointerup", onPointerUp, true);
+    window.addEventListener("pointercancel", onPointerUp, true);
+    return () => {
+      window.removeEventListener("pointermove", onPointerMove, true);
+      window.removeEventListener("pointerup", onPointerUp, true);
+      window.removeEventListener("pointercancel", onPointerUp, true);
+    };
+  }, [selectSegmentSpan, updateSelectedRange]);
   useEffect(() => {
     const onCommand = (event: Event) => {
       const detail = (event as CustomEvent<EditorCommandDetail>).detail;
@@ -579,7 +723,7 @@ function NoteEditorSession(props: NoteEditorProps) {
     };
     window.addEventListener("aexus:editor-command", onCommand); window.addEventListener("aexus:editor-scroll", onScroll);
     const when = () => visible() && window.document.activeElement?.closest(".ax-note-editor") === host.current && !!window.document.activeElement?.closest(".ProseMirror");
-    const stop = Object.entries(nativeCommands).map(([id, name]) => registerWorkspaceCommand(id, () => executeRef.current(name), { priority: 40, when }));
+    const stop = Object.entries(NATIVE_EDITOR_MENU_COMMANDS).map(([id, name]) => registerWorkspaceCommand(id, () => executeRef.current(name), { priority: 40, when }));
     for (const [id, name] of [["view.zoomIn", "fontIncrease"], ["view.zoomOut", "fontDecrease"], ["view.actualSize", "fontReset"]] as const) {
       stop.push(registerWorkspaceCommand(id, () => {
         const editor = activeEditor();
@@ -640,15 +784,15 @@ function NoteEditorSession(props: NoteEditorProps) {
   const remove = (id: string) => {
     const block = Array.from(host.current?.querySelectorAll<HTMLElement>("[data-segment-id]") ?? []).find(element => element.dataset.segmentId === id);
     if (block?.querySelector('[data-audio-busy="true"]')) { report(t("请先停止并保存录音。", "Stop and save the recording first.")); return; }
-    flushAllSegments();
-    const segments = current.current.segments.filter((segment, index) => segmentKey(segment, index) !== id);
-    apply({ ...current.current, segments: mergeAdjacentRichText(segments) });
+    const index = current.current.segments.findIndex((segment, idx) => segmentKey(segment, idx) === id);
+    if (index < 0) return;
+    deleteSegmentSpan(index, index);
   };
   const duplicate = (id: string) => {
     flushAllSegments();
     const segments = [...current.current.segments], index = segments.findIndex((segment, index) => segmentKey(segment, index) === id);
     if (index < 0) return;
-    const segment = readSegment(segments[index]); segments.splice(index + 1, 0, { ...segment.wrapper, [segment.kind]: { ...segment.data, id: newId() } });
+    segments.splice(index + 1, 0, cloneSegmentWithFreshIds(segments[index]));
     apply({ ...current.current, segments });
   };
   const cancelAudio = () => {
@@ -669,7 +813,7 @@ function NoteEditorSession(props: NoteEditorProps) {
   };
   const append = () => {
     flushAllSegments();
-    updateAllSelected(false);
+    updateSelectedRange(null);
     const tail = current.current.segments[current.current.segments.length - 1];
     if (readSegment(tail).kind === "richText") { registry.current.get(segmentKey(tail, current.current.segments.length - 1))?.commands.focus("end"); return; }
     const segment = makeRichText(); focusAfterMount.current = { segmentId: readSegment(segment).id, paragraphIndex: 0, edge: "start" };
@@ -685,7 +829,7 @@ function NoteEditorSession(props: NoteEditorProps) {
   const prependParagraph = (initialText = "") => {
     if (latest.current.readOnly) return;
     flushAllSegments();
-    updateAllSelected(false);
+    updateSelectedRange(null);
     const first = current.current.segments[0];
     if (first && readSegment(first).kind === "richText" && !initialText) {
       registry.current.get(segmentKey(first, 0))?.commands.focus("start");
@@ -693,14 +837,13 @@ function NoteEditorSession(props: NoteEditorProps) {
     }
     const segment = makeRichText(initialText);
     const segId = readSegment(segment).id;
-    focusAfterMount.current = { segmentId: segId, paragraphIndex: 0, edge: "end" };
-    activeId.current = segId;
+    scheduleFocusRich(segId, 0, "end");
     apply({ ...current.current, segments: [segment, ...current.current.segments] });
   };
   const insertRichBeforeBlock = (blockId: string, initialText = "") => {
     if (latest.current.readOnly) return;
     flushAllSegments();
-    updateAllSelected(false);
+    updateSelectedRange(null);
     const segments = [...current.current.segments];
     const index = segments.findIndex((seg, idx) => segmentKey(seg, idx) === blockId);
     if (index < 0) return;
@@ -716,8 +859,7 @@ function NoteEditorSession(props: NoteEditorProps) {
     const segment = makeRichText(initialText);
     const segId = readSegment(segment).id;
     segments.splice(index, 0, segment);
-    focusAfterMount.current = { segmentId: segId, paragraphIndex: 0, edge: "end" };
-    activeId.current = segId;
+    scheduleFocusRich(segId, 0, "end");
     apply({ ...current.current, segments });
   };
   const focusAfterBlock = (blockId: string) => {
@@ -760,11 +902,66 @@ function NoteEditorSession(props: NoteEditorProps) {
     }
     return focusBlockElement(neighborId);
   };
+  const handleRichExtendSelectEdge = (richId: string, direction: "up" | "down"): boolean => {
+    const segments = current.current.segments;
+    const index = segments.findIndex((seg, idx) => segmentKey(seg, idx) === richId);
+    if (index < 0) return false;
+    const neighborIdx = direction === "up" ? index - 1 : index + 1;
+    if (neighborIdx < 0 || neighborIdx >= segments.length) return false;
+    selectSegmentSpan(index, neighborIdx);
+    return true;
+  };
+  const handleRichDeleteAtEdge = (richId: string, edge: "backspace-empty" | "backspace-start" | "delete-empty"): boolean => {
+    if (latest.current.readOnly) return false;
+    const segments = current.current.segments;
+    const index = segments.findIndex((seg, idx) => segmentKey(seg, idx) === richId);
+    if (index < 0) return false;
+    if (edge === "backspace-empty" || edge === "delete-empty") {
+      if (segments.length <= 1) return false;
+      flushAllSegments();
+      const next = [...segments.slice(0, index), ...segments.slice(index + 1)];
+      const merged = mergeAdjacentRichText(next);
+      apply({ ...current.current, segments: merged });
+      requestAnimationFrame(() => {
+        if (!mounted.current) return;
+        const targetIdx = edge === "backspace-empty" ? Math.max(0, index - 1) : Math.min(merged.length - 1, index);
+        const targetSeg = merged[targetIdx];
+        if (!targetSeg) return;
+        const targetId = segmentKey(targetSeg, targetIdx);
+        if (readSegment(targetSeg).kind === "richText") {
+          const ed = registry.current.get(targetId);
+          if (ed && !ed.isDestroyed) {
+            activeId.current = targetId;
+            ed.commands.focus(edge === "backspace-empty" ? "end" : "start");
+          }
+        } else {
+          focusBlockElement(targetId);
+        }
+      });
+      return true;
+    }
+    if (edge === "backspace-start" && index > 0 && readSegment(segments[index - 1]).kind !== "richText") {
+      return focusBlockElement(segmentKey(segments[index - 1], index - 1));
+    }
+    return false;
+  };
+  const focusedBlockIndex = (): number => {
+    const active = window.document.activeElement as HTMLElement | null;
+    if (!active || !host.current?.contains(active)) return -1;
+    if (!active.classList.contains("ax-editor-block-segment")) return -1;
+    const blockId = active.dataset.segmentId;
+    if (!blockId) return -1;
+    return current.current.segments.findIndex((seg, idx) => segmentKey(seg, idx) === blockId);
+  };
   const handleHostKeyDownCapture = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if ((event.target as HTMLElement).closest(".ax-editor-live-embed, .ax-note-blocks")) return;
     if (event.nativeEvent.isComposing || event.keyCode === 229 || isAnySegmentComposing()) return;
     const target = event.target as HTMLElement | null;
     if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) return;
     const modPressed = isMac() ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
+    if (modPressed && event.shiftKey && !event.altKey && event.key.toLowerCase() === "k" && execute("visualLink", "all")) {
+      event.preventDefault(); event.stopPropagation(); return;
+    }
     if (modPressed && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "a") {
       if (selectAllSegments()) {
         event.preventDefault();
@@ -772,80 +969,167 @@ function NoteEditorSession(props: NoteEditorProps) {
       }
       return;
     }
-    if (!allSelectedRef.current) return;
+    const range = selectedRangeRef.current;
+    if (!range) return;
     if (event.key === "Escape") {
       event.preventDefault();
-      updateAllSelected(false);
+      updateSelectedRange(null);
+      return;
+    }
+    if (event.shiftKey && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
+      event.preventDefault();
+      event.stopPropagation();
+      const maxIdx = Math.max(0, current.current.segments.length - 1);
+      if (event.key === "ArrowDown") updateSelectedRange({ start: range.start, end: Math.min(maxIdx, range.end + 1) });
+      else updateSelectedRange({ start: Math.max(0, range.start - 1), end: range.end });
       return;
     }
     if (event.key === "ArrowUp" || event.key === "ArrowDown" || event.key === "ArrowLeft" || event.key === "ArrowRight") {
-      updateAllSelected(false);
+      updateSelectedRange(null);
       return;
     }
     if ((event.key === "Backspace" || event.key === "Delete") && !props.readOnly) {
       event.preventDefault();
       event.stopPropagation();
-      clearAllSegments();
+      deleteSegmentSpan(range.start, range.end);
       return;
     }
     if (!event.metaKey && !event.ctrlKey && !event.altKey && event.key.length === 1 && !props.readOnly) {
       event.preventDefault();
       event.stopPropagation();
-      clearAllSegments(event.key);
+      deleteSegmentSpan(range.start, range.end, event.key);
     }
   };
-  const writeAllToClipboard = (clipboardData: DataTransfer): boolean => {
-    const attachments = collectDomImageAttachments(host.current, current.current.segments, attachmentCacheRef.current);
-    const { json, html, plain } = serializeNoteSegmentsForClipboard(current.current.segments, attachments);
+  const writeSegmentsToClipboard = (segments: readonly unknown[], clipboardData: DataTransfer): boolean => {
+    if (!segments.length) return false;
+    const attachments = collectDomImageAttachments(host.current, segments, attachmentCacheRef.current);
+    const { json, html, plain } = serializeNoteSegmentsForClipboard(segments, attachments);
     clipboardData.setData(NOTE_SEGMENTS_CLIPBOARD_TYPE, json);
     clipboardData.setData("text/html", html);
     clipboardData.setData("text/plain", plain);
     return true;
   };
+  const copySegmentsProgrammatically = (start: number, end: number, cut: boolean) => {
+    const segs = current.current.segments.slice(start, end + 1);
+    if (!segs.length) return;
+    const attachments = collectDomImageAttachments(host.current, segs, attachmentCacheRef.current);
+    const { json, html, plain } = serializeNoteSegmentsForClipboard(segs, attachments);
+    let wrote = false;
+    const listener = (ev: ClipboardEvent) => {
+      if (!ev.clipboardData) return;
+      ev.clipboardData.setData(NOTE_SEGMENTS_CLIPBOARD_TYPE, json);
+      ev.clipboardData.setData("text/html", html);
+      ev.clipboardData.setData("text/plain", plain);
+      ev.preventDefault();
+      wrote = true;
+    };
+    window.document.addEventListener("copy", listener, { once: true });
+    try {
+      if (typeof window.document.execCommand === "function") window.document.execCommand("copy");
+    } finally {
+      window.document.removeEventListener("copy", listener);
+    }
+    if (!wrote && navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(plain).catch(() => undefined);
+    }
+    if (cut && !props.readOnly) {
+      deleteSegmentSpan(start, end);
+    }
+  };
   const handleHostCopy = (event: ReactClipboardEvent<HTMLDivElement>) => {
-    if (!allSelectedRef.current || !event.clipboardData) return;
-    writeAllToClipboard(event.clipboardData);
-    event.preventDefault();
-    event.stopPropagation();
+    if ((event.target as HTMLElement).closest(".ax-editor-live-embed, .ax-note-blocks")) return;
+    if (!event.clipboardData) return;
+    const range = selectedRangeRef.current;
+    if (range) {
+      writeSegmentsToClipboard(current.current.segments.slice(range.start, range.end + 1), event.clipboardData);
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
+    const blockIdx = focusedBlockIndex();
+    if (blockIdx >= 0) {
+      writeSegmentsToClipboard([current.current.segments[blockIdx]], event.clipboardData);
+      event.preventDefault();
+      event.stopPropagation();
+    }
   };
   const handleHostCut = (event: ReactClipboardEvent<HTMLDivElement>) => {
-    if (!allSelectedRef.current || !event.clipboardData || props.readOnly) return;
-    writeAllToClipboard(event.clipboardData);
-    event.preventDefault();
-    event.stopPropagation();
-    clearAllSegments();
+    if ((event.target as HTMLElement).closest(".ax-editor-live-embed, .ax-note-blocks")) return;
+    if (!event.clipboardData || props.readOnly) return;
+    const range = selectedRangeRef.current;
+    if (range) {
+      writeSegmentsToClipboard(current.current.segments.slice(range.start, range.end + 1), event.clipboardData);
+      event.preventDefault();
+      event.stopPropagation();
+      deleteSegmentSpan(range.start, range.end);
+      return;
+    }
+    const blockIdx = focusedBlockIndex();
+    if (blockIdx >= 0) {
+      writeSegmentsToClipboard([current.current.segments[blockIdx]], event.clipboardData);
+      event.preventDefault();
+      event.stopPropagation();
+      deleteSegmentSpan(blockIdx, blockIdx);
+    }
   };
   const handleHostPaste = (event: ReactClipboardEvent<HTMLDivElement>) => {
+    if ((event.target as HTMLElement).closest(".ax-editor-live-embed, .ax-note-blocks")) return;
     if (props.readOnly || !event.clipboardData) return;
     const target = event.target as HTMLElement | null;
     if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) return;
     const inRich = Boolean(target?.closest(".ProseMirror"));
-    if (!allSelectedRef.current && inRich) return;
+    const range = selectedRangeRef.current;
+    if (!range && inRich) return;
     const bundle = extractCopiedBundle(event.clipboardData);
     if (bundle) {
       event.preventDefault();
       event.stopPropagation();
-      void pasteCopiedBundle(bundle, null, allSelectedRef.current);
+      void pasteCopiedBundle(bundle, null, Boolean(range));
       return;
     }
     if (event.clipboardData.files.length) {
       event.preventDefault();
       event.stopPropagation();
-      if (allSelectedRef.current) clearAllSegments();
+      if (range) deleteSegmentSpan(range.start, range.end);
       void importFiles(Array.from(event.clipboardData.files));
       return;
     }
-    if (allSelectedRef.current) {
+    if (range) {
       const plain = event.clipboardData.getData("text/plain").replace(/\r\n?/g, "\n").replace(/\uFFFC/g, "");
       if (plain) {
         event.preventDefault();
         event.stopPropagation();
-        clearAllSegments(plain);
+        deleteSegmentSpan(range.start, range.end, plain);
       }
     }
   };
+  const handleSegmentsPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0 || !event.isPrimary) return;
+    const target = event.target as HTMLElement | null;
+    if (!target || target.closest(".ax-editor-live-embed, .ax-note-blocks, .ax-visual-link, button, input, textarea, .ax-image-edge-right, .ax-image-edge-bottom, .ax-image-edge-corner, .ax-image-corner-controls, .ax-editor-segment-actions")) return;
+    // Allow dragging an <img> directly out of the app (to QQ / Chrome / Finder) without triggering text+image range select.
+    if (target.tagName === "IMG") return;
+    const segEl = target.closest<HTMLElement>("[data-segment-index]");
+    if (!segEl) return;
+    const idx = Number(segEl.dataset.segmentIndex);
+    if (!Number.isInteger(idx)) return;
+    if (event.shiftKey && lastClickedSegIdxRef.current !== null && lastClickedSegIdxRef.current !== idx) {
+      event.preventDefault();
+      selectSegmentSpan(lastClickedSegIdxRef.current, idx);
+      return;
+    }
+    lastClickedSegIdxRef.current = idx;
+    dragSelectAnchorRef.current = idx;
+  };
   const handleBlockKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>, blockId: string, index: number) => {
     if (props.readOnly || event.target !== event.currentTarget || event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (event.shiftKey && (event.key === "ArrowUp" || event.key === "ArrowDown")) {
+      event.preventDefault();
+      event.stopPropagation();
+      const targetIdx = event.key === "ArrowUp" ? Math.max(0, index - 1) : Math.min(current.current.segments.length - 1, index + 1);
+      selectSegmentSpan(index, targetIdx);
+      return;
+    }
     if (event.key === "Enter") {
       event.preventDefault();
       event.stopPropagation();
@@ -879,14 +1163,33 @@ function NoteEditorSession(props: NoteEditorProps) {
   };
   const hasLeadingBlock = document.valid && document.segments.length > 0 && readSegment(document.segments[0]).kind !== "richText";
   const mod = modifierLabel();
-  return <div ref={host} tabIndex={-1} className={"ax-note-editor " + (allSelected ? "is-all-selected " : "") + (props.className ?? "")} style={style} data-note-id={props.noteId} data-readonly={props.readOnly === true} data-workspace-focus="editor"
+  const blockMenuItems: SidebarMenuItem[] = blockMenu ? [
+    { label: t("剪切", "Cut"), icon: <Scissors size={14} />, shortcut: `${mod}X`, disabled: props.readOnly === true, onSelect: () => copySegmentsProgrammatically(blockMenu.index, blockMenu.index, true) },
+    { label: t("拷贝", "Copy"), icon: <Copy size={14} />, shortcut: `${mod}C`, onSelect: () => copySegmentsProgrammatically(blockMenu.index, blockMenu.index, false) },
+    { label: t("复制一份", "Duplicate"), icon: <Copy size={14} />, disabled: props.readOnly === true, onSelect: () => duplicate(blockMenu.blockId) },
+    { type: "separator" },
+    { label: t("删除", "Delete"), icon: <Trash2 size={14} />, shortcut: "⌫", destructive: true, disabled: props.readOnly === true, onSelect: () => remove(blockMenu.blockId) },
+  ] : [];
+  return <LinkProvider segments={document.segments} revision={props.revision} onOpenNote={props.onOpenNote} onOpenEntity={props.onOpenEntity}>
+    {picker && !props.readOnly && <LinkPicker noteId={props.noteId} initial={picker.kind} onClose={closePicker} onCatalogChange={props.onCatalogChange}
+      onPick={raw => {
+        if (!mounted.current || latest.current.readOnly) return;
+        const { target } = picker;
+        if (target.restore()) {
+          target.editor.chain().focus().insertContent({ type: "aexusVisualLink", attrs: { raw } }).run();
+          flushAllSegments();
+        }
+        else report(t("请重新选择插入位置。", "Choose the insertion point again."));
+        closePicker();
+      }} />}
+    <div ref={host} tabIndex={-1} className={"ax-note-editor " + (allSelected ? "is-all-selected " : "") + (hasRangeSelection ? "has-range-selection " : "") + (props.className ?? "")} style={style} data-note-id={props.noteId} data-readonly={props.readOnly === true} data-workspace-focus="editor"
     onKeyDownCapture={handleHostKeyDownCapture}
     onCopy={handleHostCopy}
     onCut={handleHostCut}
     onPaste={handleHostPaste}
     onMouseDown={event => {
-      if (allSelectedRef.current && !(event.target as HTMLElement | null)?.closest(".ax-editor-all-selected-bar")) {
-        updateAllSelected(false);
+      if (!event.shiftKey && selectedRangeRef.current && !(event.target as HTMLElement | null)?.closest(".ax-editor-all-selected-bar")) {
+        updateSelectedRange(null);
       }
     }}
     onFocusCapture={event => { editorFocusOrder.set(event.currentTarget, ++nextEditorFocusOrder); }}
@@ -895,13 +1198,19 @@ function NoteEditorSession(props: NoteEditorProps) {
     <input ref={fileInput} type="file" multiple hidden onChange={event => { const files = Array.from(event.target.files ?? []); event.target.value = ""; void importFiles(files); }} />
     <FindBar editors={editors} segments={document.segments} focusRequest={findFocusRequest} readOnly={props.readOnly === true} onReplace={replaceMatches}
       onClose={() => { setFindFocusRequest(0); activeEditor()?.commands.focus(); }} />
-    {allSelected && (
+    {hasRangeSelection && (
       <div className="ax-editor-all-selected-bar" role="status">
-        <span>{t(`已全选全部内容（含图片与附件）· ${mod}C 拷贝 · ${mod}X 剪切`, `All content selected (including images) · ${mod}C Copy · ${mod}X Cut`)}</span>
-        <button type="button" onClick={() => updateAllSelected(false)}>{t("取消", "Done")}</button>
+        <span>{allSelected
+          ? t(`已全选全部内容（含图片与附件）· ${mod}C 拷贝 · ${mod}X 剪切`, `All content selected (including images) · ${mod}C Copy · ${mod}X Cut`)
+          : t(`已选中 ${selectedRange.end - selectedRange.start + 1} 个连续内容块（含文字与图片）· ${mod}C 拷贝 · ${mod}X 剪切`, `Selected ${selectedRange.end - selectedRange.start + 1} segments (text & images) · ${mod}C Copy · ${mod}X Cut`)}</span>
+        <div className="ax-editor-all-selected-actions">
+          <button type="button" onClick={() => copySegmentsProgrammatically(selectedRange.start, selectedRange.end, false)}>{t("拷贝", "Copy")}</button>
+          {!props.readOnly && <button type="button" onClick={() => copySegmentsProgrammatically(selectedRange.start, selectedRange.end, true)}>{t("剪切", "Cut")}</button>}
+          <button type="button" onClick={() => updateSelectedRange(null)}>{t("取消", "Done")}</button>
+        </div>
       </div>
     )}
-    {!document.valid ? <div className="ax-editor-invalid" role="alert">{document.error}</div> : <div className="ax-editor-segments">
+    {!document.valid ? <div className="ax-editor-invalid" role="alert">{document.error}</div> : <div className="ax-editor-segments" onPointerDown={handleSegmentsPointerDown}>
       {hasLeadingBlock && !props.readOnly && (
         <div
           className="ax-editor-leading-space"
@@ -915,33 +1224,78 @@ function NoteEditorSession(props: NoteEditorProps) {
       )}
       {document.segments.map((value, index) => {
         const segment = readSegment(value), id = segmentKey(value, index);
-        if (segment.kind === "richText") return <RichTextSegment key={id} noteId={props.noteId} segmentId={id} paragraphs={segment.data.paragraphs} syncVersion={syncVersion}
-          isCurrentParagraphs={isCurrentParagraphs}
-          onHistoryBoundary={() => { history.current.group = ""; }}
-          readOnly={props.readOnly === true} markdown={props.enableMarkdownShortcuts !== false} mathNotes={props.enableMathNotes !== false} sortChecked={props.sortCheckedItemsToBottom === true}
-          linesBefore={linesBefore.get(id) ?? []} notes={props.availableNotes ?? EMPTY_NOTES} tags={props.availableTags ?? EMPTY_TAGS} categories={props.taskCategories ?? EMPTY_CATEGORIES}
-          onChange={(paragraphs, options) => patch(id, { paragraphs }, options?.historyGroup ?? (options?.breakHistory ? "" : "text:" + id), options?.beforeSelection ? { segmentId: id, ...options.beforeSelection } : undefined)} onReady={ready} onFlushRegister={registerFlusher} onCompositionSettled={handleCompositionSettled} onFocus={id => { activeId.current = id; if (allSelectedRef.current) updateAllSelected(false); }}
-          onCommand={execute} onTask={target => { setPanel(null); setTask(target); }} onOpenNote={(id, subId) => latest.current.onOpenNote?.(id, subId)}
-          onSelectTag={tag => latest.current.onSelectTag?.(tag)} onFiles={files => void importFiles(files)} onPasteSegments={(segments, editor) => { insert(segments, editor, true, true); }}
-          onPasteBundle={(bundle, editor) => { void pasteCopiedBundle(bundle, editor, false); }}
-          onNavigateEdge={direction => handleRichEdgeNavigation(id, direction)}
-          onSelectAllNote={selectAllSegments}
-          suppressSelectionBar={allSelected}
-          onCreateNote={props.onCreateNote} onCreateTaskCategory={props.onCreateTaskCategory} onError={report} />;
-        return <div className="ax-editor-block-segment" data-segment-id={id} key={id} tabIndex={props.readOnly ? undefined : 0} onKeyDown={event => handleBlockKeyDown(event, id, index)}>
-          {!props.readOnly && segment.kind !== "latex" && <div className="ax-editor-segment-actions">
-            <button type="button" title={t("上移", "Move Up")} aria-label={t("上移内容块", "Move Block Up")} disabled={index === 0} onClick={() => reorder(id, -1)}><ArrowUp size={12} /></button>
-            <button type="button" title={t("下移", "Move Down")} aria-label={t("下移内容块", "Move Block Down")} disabled={index === document.segments.length - 1} onClick={() => reorder(id, 1)}><ArrowDown size={12} /></button>
-            <button type="button" title={t("复制", "Duplicate")} aria-label={t("复制内容块", "Duplicate Block")} onClick={() => duplicate(id)}><Copy size={12} /></button>
-            <button type="button" title={t("删除", "Delete")} aria-label={t("删除内容块", "Delete Block")} onClick={() => remove(id)}><Trash2 size={12} /></button>
-          </div>}
-          <BlockSegment noteId={props.noteId} segment={value} autoTranscription={audioRequests.requests.get(segment.id)} onAutoTranscribe={audioRequests.enqueue} onAutoConsumed={audioRequests.consume}
-            readOnly={props.readOnly === true} onChange={(changes, streaming) => patch(id, changes, streaming ? "block-text:" + id : "")} onReplace={replacement => {
-            if (replacement === null) { remove(id); return; }
-            flushAllSegments();
-            apply({ ...current.current, segments: current.current.segments.map((entry, index) => segmentKey(entry, index) === id ? replacement : entry) });
-          }} onError={report} onCreateAttachment={props.onCreateAttachment} resolveAttachment={props.resolveAttachment} renderEmbed={props.renderEmbed} onOpenEmbed={props.onOpenEmbed} onOpenNote={props.onOpenNote} />
+        const isInRange = selectedRange !== null && index >= selectedRange.start && index <= selectedRange.end;
+        const prevIsBlock = index > 0 && readSegment(document.segments[index - 1]).kind !== "richText";
+        if (segment.kind === "richText") return <div key={id} data-segment-index={index} className={"ax-editor-segment-slot" + (isInRange ? " is-range-selected" : "")}>
+          <RichTextSegment firstSegment={index === 0} noteId={props.noteId} segmentId={id} paragraphs={segment.data.paragraphs} syncVersion={syncVersion}
+            isCurrentParagraphs={isCurrentParagraphs}
+            onHistoryBoundary={() => { history.current.group = ""; }}
+            readOnly={props.readOnly === true} markdown={props.enableMarkdownShortcuts !== false} mathNotes={props.enableMathNotes !== false} sortChecked={props.sortCheckedItemsToBottom === true}
+            linesBefore={linesBefore.get(id) ?? []} notes={props.availableNotes ?? EMPTY_NOTES} tags={props.availableTags ?? EMPTY_TAGS} categories={props.taskCategories ?? EMPTY_CATEGORIES}
+            onChange={(paragraphs, options) => patch(id, { paragraphs }, options?.historyGroup ?? (options?.breakHistory ? "" : "text:" + id), options?.beforeSelection ? { segmentId: id, ...options.beforeSelection } : undefined)} onReady={ready} onFlushRegister={registerFlusher} onCompositionSettled={handleCompositionSettled} onFocus={id => { activeId.current = id; lastClickedSegIdxRef.current = index; if (selectedRangeRef.current && performance.now() >= justDragSelectedUntilRef.current) updateSelectedRange(null); }}
+            onCommand={execute} onTask={target => { setPanel(null); setTask(target); }} onOpenNote={(id, subId) => latest.current.onOpenNote?.(id, subId)}
+            onSelectTag={tag => latest.current.onSelectTag?.(tag)} onFiles={files => void importFiles(files)} onPasteSegments={(segments, editor) => { insert(segments, editor, true, true); }}
+            onPasteBundle={(bundle, editor) => { void pasteCopiedBundle(bundle, editor, false); }}
+            onNavigateEdge={direction => handleRichEdgeNavigation(id, direction)}
+            onExtendSelectEdge={direction => handleRichExtendSelectEdge(id, direction)}
+            onDeleteAtEdge={edge => handleRichDeleteAtEdge(id, edge)}
+            onSelectAllNote={selectAllSegments}
+            suppressSelectionBar={hasRangeSelection}
+            onCreateNote={props.onCreateNote} onCreateTaskCategory={props.onCreateTaskCategory} onError={report} />
         </div>;
+        return <Fragment key={id}>
+          {prevIsBlock && !props.readOnly && (
+            <div
+              className="ax-editor-between-space"
+              role="button"
+              tabIndex={-1}
+              aria-label={t("在两张图片之间插入文字", "Click to insert text between blocks")}
+              onMouseDown={event => { event.preventDefault(); insertRichBeforeBlock(id); }}
+            >
+              <span>{t("点击此处插入文字…", "Click here to insert text…")}</span>
+            </div>
+          )}
+          <div className={"ax-editor-block-segment" + (isInRange ? " is-range-selected" : "")} data-segment-id={id} data-segment-index={index} tabIndex={props.readOnly ? undefined : 0}
+            onKeyDown={event => handleBlockKeyDown(event, id, index)}
+            onContextMenu={event => {
+              if ((event.target as HTMLElement).closest(".ax-editor-live-embed, .ax-note-blocks") || segment.kind === "table" || segment.kind === "bookmark" || segment.kind === "latex") return;
+              event.preventDefault();
+              event.stopPropagation();
+              focusBlockElement(id);
+              setBlockMenu({ x: event.clientX, y: event.clientY, blockId: id, index });
+            }}>
+            {!props.readOnly && segment.kind !== "latex" && <div className="ax-editor-segment-actions">
+              <button type="button" title={t("上移", "Move Up")} aria-label={t("上移内容块", "Move Block Up")} disabled={index === 0} onClick={() => reorder(id, -1)}><ArrowUp size={12} /></button>
+              <button type="button" title={t("下移", "Move Down")} aria-label={t("下移内容块", "Move Block Down")} disabled={index === document.segments.length - 1} onClick={() => reorder(id, 1)}><ArrowDown size={12} /></button>
+              <button type="button" title={t("剪切", "Cut")} aria-label={t("剪切内容块", "Cut Block")} onClick={() => copySegmentsProgrammatically(index, index, true)}><Scissors size={12} /></button>
+              <button type="button" title={t("复制", "Duplicate")} aria-label={t("复制内容块", "Duplicate Block")} onClick={() => duplicate(id)}><Copy size={12} /></button>
+              <button type="button" title={t("删除", "Delete")} aria-label={t("删除内容块", "Delete Block")} onClick={() => remove(id)}><Trash2 size={12} /></button>
+            </div>}
+            <BlockSegment noteId={props.noteId} segments={document.segments} onOpenEntity={props.onOpenEntity} onCatalogChange={props.onCatalogChange} beforeFlush={blockFlushers.current} segment={value} autoTranscription={audioRequests.requests.get(segment.id)} onAutoTranscribe={audioRequests.enqueue} onAutoConsumed={audioRequests.consume}
+              readOnly={props.readOnly === true} onChange={(changes, streaming) => patch(id, changes, streaming ? "block-text:" + id : "")} onReplace={replacement => {
+              if (replacement === null) { remove(id); return; }
+              flushAllSegments();
+              apply({ ...current.current, segments: current.current.segments.map((entry, idx) => segmentKey(entry, idx) === id ? replacement : entry) });
+            }} onError={report} onCreateAttachment={props.onCreateAttachment} resolveAttachment={props.resolveAttachment} renderEmbed={props.renderEmbed} onOpenEmbed={props.onOpenEmbed} onOpenNote={props.onOpenNote}
+              onSelectBlock={(event: ReactMouseEvent) => {
+                if (performance.now() < justDragSelectedUntilRef.current) return;
+                if (event.shiftKey && lastClickedSegIdxRef.current !== null && lastClickedSegIdxRef.current !== index) {
+                  event.preventDefault();
+                  selectSegmentSpan(lastClickedSegIdxRef.current, index);
+                  return;
+                }
+                lastClickedSegIdxRef.current = index;
+                updateSelectedRange(null);
+                focusBlockElement(id);
+              }}
+              onBlockContextMenu={(event: ReactMouseEvent) => {
+                event.preventDefault();
+                event.stopPropagation();
+                focusBlockElement(id);
+                setBlockMenu({ x: event.clientX, y: event.clientY, blockId: id, index });
+              }} />
+          </div>
+        </Fragment>;
       })}
       {audioDraft && !props.readOnly && <div className="ax-editor-block-segment ax-editor-recording-draft">
         <div className="ax-editor-media-heading"><strong>{t("新录音", "New Recording")}</strong><button type="button" onClick={cancelAudio}>{t("取消录音", "Cancel Recording")}</button></div>
@@ -956,7 +1310,9 @@ function NoteEditorSession(props: NoteEditorProps) {
       onClose={() => setPanel(null)} onCommand={(name, value) => execute(name, value, panel.editor)} onHistoryBoundary={() => { history.current.group = ""; }} />}
     {panel?.kind === "link" && !panel.editor.isDestroyed && <LinkPanel editor={panel.editor} anchor={panel.anchor} notes={props.availableNotes ?? EMPTY_NOTES} noteId={props.noteId} onClose={() => setPanel(null)} onCreateNote={props.onCreateNote} onError={report} />}
     {task && !task.editor.isDestroyed && <TaskPanel key={task.paragraphId} target={task} categories={props.taskCategories ?? EMPTY_CATEGORIES} onCreateCategory={props.onCreateTaskCategory} onClose={() => setTask(null)} />}
-  </div>;
+    {blockMenu && <SidebarMenu anchor={{ left: blockMenu.x, top: blockMenu.y, bottom: blockMenu.y }} items={blockMenuItems} onClose={() => setBlockMenu(null)} width={196} />}
+    </div>
+  </LinkProvider>;
 }
 export function NoteEditor(props: NoteEditorProps) { return <NoteEditorSession key={props.noteId} {...props} />; }
 export default NoteEditor;

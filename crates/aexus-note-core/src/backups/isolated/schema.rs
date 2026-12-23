@@ -102,6 +102,7 @@ fn is_additive_v7_column(table: &str, col: &str) -> bool {
     matches!(
         (table, col),
         ("drawio_diagrams", "pad_folder_id" | "parent_diagram_id" | "pad_kind" | "diagram_type" | "code_source")
+            | ("workspace_databases", "parent_note_id")
             | ("topology_maps", "parent_map_id" | "map_kind" | "mindmap_json")
     )
 }

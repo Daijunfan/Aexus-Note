@@ -348,7 +348,9 @@
 .ax-workspace .ax-database-content{border:0;padding:0;margin:0;width:100%}
 .ax-workspace .ax-database-content.is-readonly .ax-table-check,.ax-workspace .ax-database-content.is-readonly .ax-table-picker button,.ax-workspace .ax-database-content.is-readonly .ax-editable-cell,.ax-workspace .ax-database-content.is-readonly .ax-table-creator,.ax-workspace .ax-database-content.is-readonly .ax-new-card,.ax-workspace .ax-database-content.is-readonly .ax-list-quick,.ax-workspace .ax-database-content.is-readonly .ax-timeline-composer,.ax-workspace .ax-database-content.is-readonly .ax-timeline-resize,.ax-workspace .ax-database-content.is-readonly .ax-completion,.ax-workspace .ax-database-content.is-readonly .ax-card-menu{pointer-events:none;opacity:.55;cursor:default}
 .ax-workspace .ax-database-content.is-readonly button:disabled,.ax-workspace .ax-database-content.is-readonly input:disabled{opacity:1;cursor:default}
-.ax-workspace.ax-database-embed{display:flex;flex-direction:column;min-width:0;overflow:hidden;border:1px solid var(--ws-border);border-radius:9px;background:var(--ws-canvas)}
+.ax-workspace.ax-database-embed:has(.ax-table-empty) { height: 304px; }
+.ax-workspace.ax-database-embed .ax-v2-grid .ax-table-empty { margin: 0; padding-block: 16px; }
+.ax-workspace.ax-database-embed{height:440px;display:flex;flex-direction:column;min-width:0;overflow:hidden;border:1px solid var(--ws-border);border-radius:9px;background:var(--ws-canvas)}
 .ax-workspace .ax-database-embed-actions{display:flex;justify-content:flex-end;height:24px;padding-inline:7px;flex:none}
 .ax-workspace .ax-database-embed-actions .ax-text-button{min-height:22px;font-size:10px}
 .ax-workspace .ax-list-main{display:flex;align-items:flex-start;gap:9px}

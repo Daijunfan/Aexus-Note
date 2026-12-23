@@ -66,6 +66,7 @@ const BlockRow = memo(function BlockRow(props: RowProps) {
   const typedSlash = query !== null && !/[ \n]/.test(query) && Array.from(query).length <= 24;
   const slash = !readOnly && focusedId === block.id && textTypes.includes(block.type) && !slashDismissed
     && (typedSlash || (props.addedForCommand && !block.text));
+  // Entity creation in Notes belongs to the host editor, which supplies the parent note.
   const commands = slash
     ? slashCommands(query ?? '', category).filter(command => !(context.insideSynced && command.type === 'syncedBlock'))
     : [];
@@ -190,8 +191,8 @@ const BlockRow = memo(function BlockRow(props: RowProps) {
   const indent = (delta: number) => update({ ...block, indentLevel: Math.max(0, Math.min(6, block.indentLevel + delta)) });
   const renderChildren = (children: PageBlock[], callback: BlockChange, source?: ReturnType<typeof useBlockHistory>['tree'], beforeFlush?: Set<() => void>): ReactNode =>
     <BlockTree blocks={children} onChange={callback} depth={depth + 1} readOnly={readOnly}
-      context={source ? { ...context, pageId: block.syncedSourceId!, allBlocks: children, beforeFlush, insideSynced: true }
-        : block.type === 'syncedBlock' ? { ...context, insideSynced: true } : context}
+      context={source ? { ...context, pageId: block.syncedSourceId!, allBlocks: children, beforeFlush, insideSynced: true, insideNote: false }
+        : block.type === 'syncedBlock' ? { ...context, insideSynced: true, insideNote: false } : context}
       focusedId={nestedFocusedId} focusTarget={nestedFocusTarget} onFocus={onFocus}
       onSelectionChange={(blockId, sel) => treeRef.current.onSelectionChange?.(blockId, sel)} onMove={onMove} {...source} />;
   const calloutTone = block.colorTone === 'default' ? 'blue' : block.colorTone;

@@ -89,7 +89,7 @@ fn count_mindmap_topics_str(raw: &str) -> i64 {
 fn mindmap_has_note(sheet: &Value, note_id: &str) -> bool {
     fn visit(topic: &Value, note_id: &str) -> bool {
         if let Some(binding) = topic.get("extras").and_then(|e| e.get("noteBinding")) {
-            let matched = (binding["kind"].as_str() == Some("linkedNote")
+            let matched = (matches!(binding["kind"].as_str(), Some("linkedNote" | "note"))
                 && binding["noteId"].as_str().is_some_and(|v| v.eq_ignore_ascii_case(note_id)))
                 || (binding["kind"].as_str() == Some("detachedMapNote")
                     && binding["mapNoteId"].as_str().is_some_and(|v| v.eq_ignore_ascii_case(note_id)));
@@ -161,7 +161,7 @@ pub(super) fn validate(nodes: &Value, edges: &Value) -> Result<()> {
         if let Some(binding) = node.get("noteBinding") {
             match binding["kind"].as_str() {
                 Some("none") => {}
-                Some("linkedNote") => {
+                Some("linkedNote" | "note") => {
                     util::required_str(binding, "noteId")?;
                 }
                 Some("detachedMapNote") => {
@@ -185,62 +185,84 @@ pub(super) fn validate(nodes: &Value, edges: &Value) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn mindmap_has_detached(sheet: &Value, detached_id: &str) -> bool {
-    fn visit(topic: &Value, detached_id: &str) -> bool {
-        if let Some(binding) = topic.get("extras").and_then(|e| e.get("noteBinding")) {
-            if binding["kind"].as_str() == Some("detachedMapNote")
-                && binding["mapNoteId"].as_str().is_some_and(|v| v.eq_ignore_ascii_case(detached_id))
-            {
-                return true;
-            }
-        }
-        topic
-            .get("children")
-            .and_then(Value::as_array)
-            .is_some_and(|children| children.iter().any(|child| visit(child, detached_id)))
-    }
-    sheet.get("root").is_some_and(|r| visit(r, detached_id))
-        || sheet
-            .get("floating")
-            .and_then(Value::as_array)
-            .is_some_and(|items| items.iter().any(|item| visit(item, detached_id)))
+// Both spellings identify the same Notes entity. Detached IDs have their own namespace.
+fn binding_key(node: &Value) -> Option<(bool, String)> {
+    let binding = &node["noteBinding"];
+    let (detached, field) = match binding["kind"].as_str()? {
+        "note" | "linkedNote" => (false, "noteId"),
+        "detachedMapNote" => (true, "mapNoteId"),
+        _ => return None,
+    };
+    Some((detached, binding[field].as_str()?.to_ascii_uppercase()))
 }
 
-fn validate_parent_map(conn: &Connection, id: &str, parent_id: Option<&str>) -> Result<Option<String>> {
-    let Some(parent) = parent_id else {
-        return Ok(None);
-    };
-    if parent == id {
-        return Err(Error::Message("A map cannot be nested inside itself".into()));
+// A sheet can carry bindings on both its main tree and detached floating topics.
+fn visit_bound_nodes(map: &mut Value, mut visit: impl FnMut(&str, &mut Value)) {
+    fn topic(node: &mut Value, visit: &mut impl FnMut(&str, &mut Value)) {
+        if node["extras"]["noteBinding"].is_object() {
+            let id = node["id"].as_str().unwrap_or_default().to_owned();
+            visit(&id, &mut node["extras"]);
+        }
+        for child in node.get_mut("children").and_then(Value::as_array_mut).into_iter().flatten() {
+            topic(child, visit);
+        }
     }
-    let mut cursor = Some(parent.to_owned());
-    let mut seen = HashSet::new();
-    let mut inherited_folder: Option<String> = None;
-    let mut first = true;
-    while let Some(curr) = cursor {
-        if !seen.insert(curr.clone()) {
-            return Err(Error::Message("Circular map nesting is not allowed".into()));
+    for node in map["nodes"].as_array_mut().into_iter().flatten() {
+        if node["noteBinding"].is_object() {
+            let id = node["id"].as_str().unwrap_or_default().to_owned();
+            visit(&id, node);
         }
-        let found: Option<(Option<String>, Option<String>)> = conn
-            .query_row(
-                "SELECT parent_map_id, folder_id FROM topology_maps WHERE id=?1",
-                [&curr],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()?;
-        let Some((next_parent, folder)) = found else {
-            return Err(util::not_found("Parent map", &curr));
-        };
-        if first {
-            inherited_folder = folder;
-            first = false;
-        }
-        if next_parent.as_deref() == Some(id) {
-            return Err(Error::Message("Cannot nest a map inside its own descendant".into()));
-        }
-        cursor = next_parent;
     }
-    Ok(inherited_folder)
+    if let Some(root) = map["mindmap"].get_mut("root") { topic(root, &mut visit); }
+    for item in map["mindmap"].get_mut("floating").and_then(Value::as_array_mut).into_iter().flatten() {
+        topic(item, &mut visit);
+    }
+}
+
+type Owners = HashMap<(bool, String), String>;
+
+fn owners(map: &mut Value) -> Owners {
+    let mut old = HashMap::new();
+    visit_bound_nodes(map, |id, node| {
+        if let Some(key) = binding_key(node) { old.insert(key, id.to_owned()); }
+    });
+    old
+}
+
+fn unique_bindings(map: &mut Value, previous: &Owners) {
+    let mut winners = HashMap::new();
+    let mut index = 0;
+    visit_bound_nodes(map, |id, node| {
+        if let Some(key) = binding_key(node) {
+            // An explicit transfer wins even if the old owner follows it in draw order.
+            if previous.get(&key).map(String::as_str) == Some(id) {
+                winners.entry(key).or_insert(index);
+            } else {
+                winners.insert(key, index);
+            }
+            index += 1;
+        }
+    });
+    if index == winners.len() { return; }
+    index = 0;
+    visit_bound_nodes(map, |_, node| {
+        if let Some(key) = binding_key(node) {
+            if winners[&key] != index { node["noteBinding"] = json!({"kind":"none"}); }
+            index += 1;
+        }
+    });
+}
+
+pub(super) fn detached_ids(nodes: &Value, sheet: &Value) -> HashSet<String> {
+    fn visit(topic: &Value, ids: &mut HashSet<String>) {
+        if let Some((true, id)) = binding_key(&topic["extras"]) { ids.insert(id); }
+        for child in topic["children"].as_array().into_iter().flatten() { visit(child, ids); }
+    }
+    let mut ids = nodes.as_array().into_iter().flatten().filter_map(binding_key)
+        .filter_map(|(detached, id)| detached.then_some(id)).collect();
+    visit(&sheet["root"], &mut ids);
+    for topic in sheet["floating"].as_array().into_iter().flatten() { visit(topic, &mut ids); }
+    ids
 }
 
 fn propagate_map_folder(conn: &Connection, root_id: &str, folder_id: Option<&str>) -> Result<()> {
@@ -291,6 +313,8 @@ pub(super) fn save(conn: &Connection, p: &Value, creating: bool) -> Result<Value
     if !creating {
         util::check_expected(p, "topology", &id, value["updatedAt"].as_f64().unwrap_or(0.0))?;
     }
+    let previous = owners(&mut value);
+    let was_mindmap = value["mapKind"] == "mindmap";
     let previous_folder = value["folderId"].as_str().map(str::to_owned);
     let now = if creating {
         now
@@ -308,10 +332,7 @@ pub(super) fn save(conn: &Connection, p: &Value, creating: bool) -> Result<Value
             value["parentMapId"] = Value::Null;
         }
     }
-    if let Some(parent_id) = value["parentMapId"].as_str().map(str::to_owned) {
-        let inherited = validate_parent_map(conn, &id, Some(&parent_id))?;
-        value["folderId"] = json!(inherited);
-    }
+
     if creating && p.get("sortOrder").is_none() {
         let order = conn.query_row(
             "SELECT coalesce(max(sort_order),-1)+1 FROM topology_maps WHERE folder_id IS ?1 AND parent_map_id IS ?2",
@@ -327,6 +348,9 @@ pub(super) fn save(conn: &Connection, p: &Value, creating: bool) -> Result<Value
         None => "topology",
     };
     value["mapKind"] = json!(map_kind);
+    let parent = value["parentMapId"].as_str();
+    let inherited = super::Hierarchy::Map.placement(conn, &id, parent, map_kind == "mindmap", !creating && !was_mindmap)?;
+    if parent.is_some() { value["folderId"] = json!(inherited); }
     if !value["mindmap"].is_null()
         && (!value["mindmap"].is_object() || !value["mindmap"].get("root").is_some_and(Value::is_object))
     {
@@ -336,6 +360,7 @@ pub(super) fn save(conn: &Connection, p: &Value, creating: bool) -> Result<Value
     let fallback_title = if map_kind == "mindmap" { "Untitled Mind Map" } else { "Untitled Map" };
     value["title"] = json!(if title.is_empty() { fallback_title } else { title });
     validate(&value["nodes"], &value["edges"])?;
+    unique_bindings(&mut value, &previous);
     super::privacy::protect_topology_nodes(conn, &mut value["nodes"])?;
     if value["mindmap"].is_object() {
         super::privacy::protect_mindmap_sheet_topics(conn, &mut value["mindmap"])?;
@@ -370,54 +395,27 @@ pub(super) fn save(conn: &Connection, p: &Value, creating: bool) -> Result<Value
             propagate_map_folder(conn, &id, folder)?;
         }
     }
-    get(conn, &id)
+    let mut saved = get(conn, &id)?;
+    if !creating {
+        let candidates = previous.into_keys().filter_map(|(detached, id)| detached.then_some(id)).collect();
+        let live = detached_ids(&saved["nodes"], &saved["mindmap"]);
+        let pruned = super::detached::prune_map_notes(conn, &id, candidates, &live, p.get("retainDetachedIds"))?;
+        saved["prunedDetachedNoteIds"] = json!(pruned);
+    }
+    Ok(saved)
 }
 
 fn delete(conn: &Connection, p: &Value) -> Result<Value> {
     let id = util::required_str(p, "id")?;
     let old = get(conn, id)?;
     util::check_expected(p, "topology", id, old["updatedAt"].as_f64().unwrap_or(0.0))?;
-    let mut statement = conn.prepare("SELECT id FROM topology_detached_notes WHERE map_id=?1")?;
-    let owned = statement
-        .query_map([id], |r| r.get::<_, String>(0))?
-        .collect::<std::result::Result<Vec<_>, _>>()?;
-    drop(statement);
-    if !owned.is_empty() {
-        let mut statement = conn.prepare(
-            "SELECT id,nodes_json,mindmap_json FROM topology_maps WHERE id<>?1 ORDER BY id",
-        )?;
-        let other_maps = statement
-            .query_map([id], |r| {
-                Ok((r.get::<_, String>(0)?, super::parse_json(r, 1)?, parse_optional_json(r, 2)?))
-            })?
-            .collect::<std::result::Result<Vec<_>, _>>()?;
-        drop(statement);
-        for detached_id in owned {
-            let owner = other_maps
-                .iter()
-                .find(|(_, nodes, mindmap)| {
-                    nodes.as_array().into_iter().flatten().any(|node| {
-                        node["noteBinding"]["mapNoteId"]
-                            .as_str()
-                            .is_some_and(|value| value.eq_ignore_ascii_case(&detached_id))
-                    }) || mindmap.as_ref().is_some_and(|sheet| mindmap_has_detached(sheet, &detached_id))
-                })
-                .map(|(owner_id, _, _)| owner_id);
-            if let Some(owner) = owner {
-                // Shared detached notes survive deletion of their original owning map.
-                let old = super::detached::get(conn, true, &detached_id)?;
-                let updated = util::next_timestamp(old["updatedAt"].as_f64().unwrap_or(0.0))?;
-                conn.execute(
-                    "UPDATE topology_detached_notes SET map_id=?1,updated_at=?2 WHERE id=?3",
-                    params![owner, updated, detached_id],
-                )?;
-            } else {
-                crate::detached_assets::remove_for_owner(conn, &detached_id)?;
-            }
-        }
-    }
+    let mut candidates = detached_ids(&old["nodes"], &old["mindmap"]);
+    let mut statement = conn.prepare("SELECT upper(id) FROM topology_detached_notes WHERE map_id=?1")?;
+    for row in statement.query_map([id], |r| r.get::<_, String>(0))? { candidates.insert(row?); }
+    // Transfer shared owners before the map foreign key cascades.
+    let pruned = super::detached::prune_map_notes(conn, id, candidates, &HashSet::new(), None)?;
     conn.execute("DELETE FROM topology_maps WHERE id=?1", [id])?;
-    Ok(json!({"deleted": true, "id": id}))
+    Ok(json!({"deleted": true, "id": id, "prunedDetachedNoteIds": pruned}))
 }
 
 fn reorder(conn: &Connection, p: &Value) -> Result<Value> {
@@ -501,7 +499,7 @@ pub(super) fn execute(conn: &Connection, operation: &str, p: &Value) -> Result<V
             for mut map in maps {
                 let matched_nodes = map["nodes"].as_array().into_iter().flatten().any(|node| {
                     let binding = &node["noteBinding"];
-                    (binding["kind"].as_str() == Some("linkedNote")
+                    (matches!(binding["kind"].as_str(), Some("linkedNote" | "note"))
                         && binding["noteId"].as_str().is_some_and(|v| v.eq_ignore_ascii_case(note_id)))
                         || (binding["kind"].as_str() == Some("detachedMapNote")
                             && binding["mapNoteId"].as_str().is_some_and(|v| v.eq_ignore_ascii_case(note_id)))

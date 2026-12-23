@@ -58,6 +58,10 @@ const ADDED_COLUMNS: &[AddedColumn] = &[
         table: "block_pages", name: "page_trash_root_id",
         declaration: "TEXT", since: 7,
     },
+    AddedColumn {
+        table: "workspace_databases", name: "parent_note_id",
+        declaration: "TEXT REFERENCES notes(id) ON DELETE SET NULL", since: 0,
+    },
     // This source addition did not bump user_version, so it is also ensured for v7 files.
     AddedColumn {
         table: "drawio_diagrams", name: "pad_folder_id",

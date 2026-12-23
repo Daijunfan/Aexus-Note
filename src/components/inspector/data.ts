@@ -55,7 +55,7 @@ const endpointOperations: Record<string, string> = {
   topologyMap: 'topology.get', topology: 'topology.get', map: 'topology.get',
 };
 const kindNames: Record<string, [string, string]> = {
-  note: ['笔记', 'Note'], blockPage: ['块页面', 'Page'], workspaceDatabase: ['数据库', 'Database'], workspaceItem: ['数据库条目', 'Database Item'],
+  note: ['笔记', 'Note'], blockPage: ['页面', 'Page'], workspaceDatabase: ['数据库', 'Database'], workspaceItem: ['数据库条目', 'Database Item'],
   mindMap: ['思维导图', 'Mind Map'], mindMapNode: ['导图主题', 'Mind Map Node'], drawioDiagram: ['Pad 节点流图', 'Pad Diagram'], topology: ['Map 图谱', 'Topology Map'],
 };
 

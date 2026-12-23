@@ -81,7 +81,7 @@ export function GlobalSearch({ onClose, onOpen, onNew, onShortcuts, onInspector,
   const { key, rows, waiting, stale, error, reload, mode, isCurrent } = useOmniResults(query.trim(), category, commandMode, folderId);
   const commands: Command[] = [
     { id: 'new-note', kind: 'note', symbol: 'square.and.pencil', title: t('新建笔记', 'New Note'), subtitle: shortcutLabel('N'), run: () => onNew('notes') },
-    { id: 'new-page', kind: 'page', symbol: 'doc.richtext', title: t('新建块页面', 'New Block Page'), subtitle: shortcutLabel('N', { alt: true }), run: () => onNew('pages') },
+    { id: 'new-page', kind: 'page', symbol: 'doc.richtext', title: t('新建 Markdown + Math 页面', 'New Markdown + Math Page'), subtitle: shortcutLabel('N', { alt: true }), run: () => onNew('pages') },
     { id: 'new-pad', kind: 'canvas', symbol: 'rectangle.3.group', title: t('新建 Pad 节点流图', 'New Pad Diagram'), subtitle: 'Pad', run: () => onNew('pad') },
     { id: 'new-map', kind: 'topology', symbol: 'point.3.connected.trianglepath.dotted', title: t('新建 Map 拓扑图谱', 'New Topology Map'), subtitle: 'Map', run: () => onNew('map') },
     { id: 'shortcuts', kind: 'action', symbol: 'keyboard', title: t('打开快捷键速查表', 'Open Shortcut Cheat Sheet'), subtitle: shortcutLabel('/'), run: onShortcuts },
@@ -114,7 +114,7 @@ export function GlobalSearch({ onClose, onOpen, onNew, onShortcuts, onInspector,
     if (document.activeElement === input.current) activate(pending.index);
   });
   const categories: [OmniCategory, string][] = [
-    ['all', t('全部', 'All')], ['notes', 'Notes'], ['workspace', t('块页面', 'Block Pages')],
+    ['all', t('全部', 'All')], ['notes', 'Notes'], ['workspace', t('页面', 'Pages')],
     ['canvas', t('Pad 与 Map', 'Pad & Map')], ['pad', 'Pad'], ['map', 'Map'],
     ['attachments', t('附件', 'Attachments')], ['commands', t('命令', 'Commands')],
   ];
@@ -143,7 +143,7 @@ export function GlobalSearch({ onClose, onOpen, onNew, onShortcuts, onInspector,
           const spec = getStudioPageSpec(studioKind);
           return t(spec.menuLabelZh, spec.menuLabelEn);
         }
-        return t('块页面', 'Block Page');
+        return badges.page;
       }
       case 'canvas': return t('Pad 节点流图', 'Pad Diagram');
       case 'topology':

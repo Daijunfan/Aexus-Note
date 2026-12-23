@@ -3,7 +3,7 @@ use crate::{Error, Result};
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde_json::{json, Value};
 
-const DATABASE_COLUMNS: &str = "id,title,icon,color_hex,folder_id,columns_json,properties_json,views_json,default_view,created_at,updated_at,advanced_config_json,parent_page_id";
+const DATABASE_COLUMNS: &str = "id,title,icon,color_hex,folder_id,columns_json,properties_json,views_json,default_view,created_at,updated_at,advanced_config_json,parent_page_id,parent_note_id";
 const ITEM_COLUMNS: &str = "id,database_id,title,notes,column_id,sort_order,is_completed,completed_at,due_date,has_time,priority,is_flagged,tags_json,cover_color_hex,subtasks_json,property_values_json,linked_note_id,linked_checklist_item_id,created_at,updated_at";
 
 fn map_database_row(row: &Row<'_>) -> rusqlite::Result<(Value, String, String, f64)> {
@@ -21,7 +21,8 @@ fn map_database_row(row: &Row<'_>) -> rusqlite::Result<(Value, String, String, f
         "defaultView":legacy,"defaultViewType":legacy,
         "createdAt":row.get::<_,f64>(9)?,"updatedAt":updated_at,
         "advancedConfig":json!({}),
-        "parentPageId":row.get::<_,Option<String>>(12)?
+        "parentPageId":row.get::<_,Option<String>>(12)?,
+        "parentNoteId":row.get::<_,Option<String>>(13)?
     });
     Ok((value, raw_config, legacy, updated_at))
 }
@@ -127,6 +128,12 @@ pub(crate) fn save_database(conn: &Connection, input: &Value) -> Result<Value> {
         let exists: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM folders WHERE id=?1)", [folder_id], |r| r.get(0))?;
         if !exists { return Err(Error::Message(format!("Folder not found: {folder_id}"))); }
     }
+    if let Some(note_id) = string(input,"parentNoteId") {
+        if string(input,"parentPageId").is_some() {
+            return Err(Error::Message("A database can only have one parent".into()));
+        }
+        crate::notes::summary(conn,note_id)?;
+    }
     if let Some(page_id) = string(input,"parentPageId") {
         crate::pages::get(conn,page_id)?;
     }
@@ -140,6 +147,9 @@ pub(crate) fn save_database(conn: &Connection, input: &Value) -> Result<Value> {
             string(input,"colorHex").unwrap_or("#007AFF"),string(input,"folderId"),serde_json::to_string(&columns)?,
             serde_json::to_string(&properties)?,serde_json::to_string(&views)?,legacy,number(input,"createdAt",now),now]
     )?;
+    if input.get("parentNoteId").is_some() {
+        conn.execute("UPDATE workspace_databases SET parent_note_id=?1 WHERE id=?2", params![string(input,"parentNoteId"),id])?;
+    }
     if input.get("parentPageId").is_some() {
         conn.execute("UPDATE workspace_databases SET parent_page_id=?1 WHERE id=?2", params![string(input,"parentPageId"),id])?;
     }

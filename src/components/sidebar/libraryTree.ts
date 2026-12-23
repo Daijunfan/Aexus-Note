@@ -267,7 +267,7 @@ export interface ActiveTreeDrag<R extends PointerTreeDragRow> {
 export function usePointerTreeDrag<R extends PointerTreeDragRow>(params: {
   treeRef: RefObject<HTMLElement | null>;
   rows: readonly R[];
-  canDrop: (source: R, target: R | null) => boolean;
+  canDrop: (source: R, target: R | null, placement: LibraryDropTarget['placement']) => boolean;
   expanded: ReadonlySet<string>;
   onExpand: (key: string) => void;
   onDrop: (source: R, target: R | null, placement: LibraryDropTarget['placement']) => void;
@@ -350,7 +350,7 @@ export function usePointerTreeDrag<R extends PointerTreeDragRow>(params: {
     }
     const targetKey = rowEl.dataset.treeRowKey;
     const targetRow = targetKey ? rowsRef.current.find(r => r.key === targetKey) ?? null : null;
-    if (!targetRow || !canDropRef.current(source, targetRow)) {
+    if (!targetRow) {
       return { target: null, placement: null, rootDrop: null };
     }
     const rect = rowEl.getBoundingClientRect();
@@ -363,6 +363,9 @@ export function usePointerTreeDrag<R extends PointerTreeDragRow>(params: {
       placement = 'inside';
     } else {
       placement = ratio < 0.26 ? 'before' : ratio > 0.74 ? 'after' : 'inside';
+    }
+    if (!canDropRef.current(source, targetRow, placement)) {
+      return { target: targetRow, placement: null, rootDrop: null };
     }
     return { target: targetRow, placement, rootDrop: null };
   }, [treeRef]);

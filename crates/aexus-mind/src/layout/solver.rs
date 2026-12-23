@@ -1,6 +1,6 @@
 //! Bottom-up subtree envelopes followed by deterministic world-space placement.
 
-use super::geometry::{finite, Rect};
+use super::geometry::{finite, fishbone_run, Rect};
 use super::callout_text::reservation as callout_reservation;
 use super::topology::Node;
 use crate::model::{Point2D, Sheet, Skeleton};
@@ -484,7 +484,8 @@ pub(super) fn solve(nodes: &mut [Node<'_>], sheet: &Sheet) {
                         } else {
                             -clearance - b.bottom
                         };
-                        let shift = 0.65 * y.abs();
+                        // Stagger the upper rib before measuring the pair's occupied span.
+                        let shift = fishbone_run(y) + order as f64 * 48.0;
                         let left = if dir > 0.0 { b.left } else { -b.right };
                         let right = if dir > 0.0 { b.right } else { -b.left };
                         leading = leading.max(-left - shift);

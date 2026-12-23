@@ -73,9 +73,9 @@ export function FormatPanel({ editor, anchor, trigger, onClose, onCommand, onHis
           aria-label={label} aria-pressed={paragraph.style === style}
           onClick={() => { if (command !== "checklist" || paragraph.style !== style) onCommand(command); }}><Icon size={14} /></button>)}
         <div className="ax-editor-format-indent">
-          <button type="button" title={t("减少缩进", "Decrease Indent") + " (" + shortcutLabel("[") + ")"} aria-label={t("减少缩进", "Decrease Indent")}
+          <button type="button" title={t("减少缩进", "Decrease Indent")} aria-label={t("减少缩进", "Decrease Indent")}
             onClick={() => onCommand("outdent")}><IndentDecrease size={14} /></button>
-          <button type="button" title={t("增加缩进", "Increase Indent") + " (" + shortcutLabel("]") + ")"} aria-label={t("增加缩进", "Increase Indent")}
+          <button type="button" title={t("增加缩进", "Increase Indent")} aria-label={t("增加缩进", "Increase Indent")}
             onClick={() => onCommand("indent")}><IndentIncrease size={14} /></button>
         </div>
       </div>

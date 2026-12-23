@@ -17,6 +17,11 @@ export interface DrawioSummary {
   folderId?: UUID | null;
   /** Dedicated Pad folder membership, exposed by the core API. */
   padFolderId?: UUID | null;
+  parentDiagramId?: UUID | null;
+  childDiagramIds?: UUID[];
+  padKind?: 'drawio' | 'code';
+  diagramType?: string | null;
+  codeSource?: string | null;
   title: string;
   icon: string;
   accentHex: HexColor;

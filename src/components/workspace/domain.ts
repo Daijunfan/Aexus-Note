@@ -63,7 +63,7 @@ export interface DatabaseConfig {
   wrapTableCells: boolean; updatedAt: number; [key: string]: unknown;
 }
 export interface WorkspaceDatabase {
-  id: string; title: string; icon: string; colorHex: string; folderId?: string | null; parentPageId?: string | null;
+  id: string; title: string; icon: string; colorHex: string; folderId?: string | null; parentPageId?: string | null; parentNoteId?: string | null;
   columns: KanbanColumn[]; properties: PropertySchema[]; views: Record<string, unknown>[];
   defaultViewType: Exclude<ViewType, 'timeline'>; advancedConfig: DatabaseConfig;
   createdAt: number; updatedAt: number; [key: string]: unknown;
@@ -209,7 +209,7 @@ function persistentId(value: unknown, field: string): string {
   if (typeof value !== 'string' || !value) throw new Error(`Missing persisted ${field} in workspace response.`);
   return value;
 }
-export type CreateDatabaseInput = Partial<Pick<WorkspaceDatabase, 'title' | 'icon' | 'colorHex' | 'folderId' | 'parentPageId'
+export type CreateDatabaseInput = Partial<Pick<WorkspaceDatabase, 'title' | 'icon' | 'colorHex' | 'folderId' | 'parentPageId' | 'parentNoteId'
   | 'columns' | 'properties' | 'views' | 'defaultViewType' | 'advancedConfig'>>;
 export type CreatePageInput = Partial<Pick<BlockPage, 'title' | 'icon' | 'folderId' | 'parentPageId' | 'blocks' | 'properties'
   | 'coverStyle' | 'isFavorite' | 'isTemplate' | 'isFullWidth'>>;
@@ -274,6 +274,12 @@ export function propertyText(value: PropertyValue | undefined, schema?: Property
 }
 export function activeView(config: DatabaseConfig): SavedView | undefined {
   return config.viewTabs.find(tab => tab.id === config.activeViewTabId) ?? config.viewTabs.find(tab => tab.viewType === config.activeViewType);
+}
+function activeRules(group: FilterGroup): number {
+  return group.rules.filter(rule => rule.isEnabled).length + group.subgroups.reduce((count, child) => count + activeRules(child), 0);
+}
+export function activeFilterCount(config: DatabaseConfig): number {
+  return activeRules(config.filterGroup) + (activeView(config)?.showCompleted === false ? 1 : 0);
 }
 export function retainActiveView(config: DatabaseConfig): DatabaseConfig {
   return { ...config, updatedAt: nowSeconds(), viewTabs: config.viewTabs.map(tab => tab.id !== config.activeViewTabId ? tab : {

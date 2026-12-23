@@ -37,7 +37,7 @@ fn redact_fields(node:&mut Value,label:&str)->bool{
 pub(super) fn protect_topology_nodes(conn:&Connection,nodes:&mut Value)->Result<bool>{
     let mut changed=false;
     for node in nodes.as_array_mut().into_iter().flatten(){
-        if node["noteBinding"]["kind"].as_str()!=Some("linkedNote"){continue;}
+        if !matches!(node["noteBinding"]["kind"].as_str(), Some("linkedNote" | "note")){continue;}
         if let Some(id)=node["noteBinding"]["noteId"].as_str(){
             if let Some(label)=private_note_label(conn,id)?{
                 changed|=redact_fields(node,label);
@@ -104,7 +104,7 @@ pub(super) fn protect_mindmap_sheet_topics(conn:&Connection,sheet:&mut Value)->R
     // First collect distinct linked note IDs; skip SQL completely when none are linked.
     fn collect_ids(topic:&Value,out:&mut std::collections::HashSet<String>){
         if let Some(id)=topic.get("extras").and_then(|e|e.get("noteBinding"))
-            .filter(|b|b["kind"].as_str()==Some("linkedNote"))
+            .filter(|b|matches!(b["kind"].as_str(), Some("linkedNote" | "note")))
             .and_then(|b|b["noteId"].as_str())
         {
             out.insert(id.to_ascii_uppercase());
@@ -130,7 +130,7 @@ pub(super) fn protect_mindmap_sheet_topics(conn:&Connection,sheet:&mut Value)->R
     fn visit(states:&std::collections::HashMap<String,(bool,bool)>,topic:&mut Value)->bool{
         let mut changed=false;
         if let Some(id)=topic.get("extras").and_then(|e|e.get("noteBinding"))
-            .filter(|b|b["kind"].as_str()==Some("linkedNote"))
+            .filter(|b|matches!(b["kind"].as_str(), Some("linkedNote" | "note")))
             .and_then(|b|b["noteId"].as_str())
         {
             let label=match states.get(&id.to_ascii_uppercase()){

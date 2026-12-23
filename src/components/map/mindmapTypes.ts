@@ -110,6 +110,7 @@ export interface MindSheet {
   root: MindTopic;
   floating?: MindTopic[];
   skeleton: MindSkeletonKey;
+  skeletonKey?: 'block';
   theme: string;
   options: MindMapOptions;
   relationships: MindRelationship[];
@@ -301,9 +302,34 @@ export function createTopic(title: string, children: MindTopic[] = []): MindTopi
   };
 }
 
-export function createDefaultMindSheet(title: string, isChinese: boolean): MindSheet {
+export type MindPreset = MindSkeletonKey | 'block';
+export const MIND_STARTERS = [
+  { key: 'mindmap', zh: '放射导图', en: 'Mind Map' },
+  { key: 'logic', zh: '逻辑图', en: 'Logic Chart' },
+  { key: 'block', zh: '框图', en: 'Block Chart' },
+  { key: 'fishboneRight', zh: '鱼骨图', en: 'Fishbone' },
+  { key: 'tree', zh: '树状图', en: 'Tree Chart' },
+  { key: 'organization', zh: '组织架构图', en: 'Org Chart' },
+  { key: 'timelineHorizontal', zh: '时间轴', en: 'Timeline' },
+  { key: 'bracket', zh: '括号图', en: 'Bracket' },
+] as const satisfies readonly { key: MindPreset; zh: string; en: string }[];
+
+// The native logic layout supplies orthogonal routing. Project rectangles only
+// for rendering/export so switching away restores each topic's original style.
+export function withMindPreset(sheet: MindSheet, key: MindPreset): MindSheet {
+  return { ...sheet, skeleton: key === 'block' ? 'logic' : key, skeletonKey: key === 'block' ? key : undefined };
+}
+
+export function layoutSheet(sheet: MindSheet): MindSheet {
+  if (sheet.skeletonKey !== 'block') return sheet;
+  return mapSheetTopics({ ...sheet, taperedDefault: false }, topic => ({
+    ...topic, style: { ...topic.style, shape: 'rectangle', tapered: false },
+  }));
+}
+
+export function createDefaultMindSheet(title: string, isChinese: boolean, preset: MindPreset = 'mindmap'): MindSheet {
   const rootTitle = title.trim() || (isChinese ? '中心主题' : 'Central Topic');
-  return {
+  return withMindPreset({
     id: crypto.randomUUID().toUpperCase(),
     title: rootTitle,
     skeleton: 'mindmap',
@@ -328,7 +354,7 @@ export function createDefaultMindSheet(title: string, isChinese: boolean): MindS
     boundaries: [],
     summaries: [],
     taperedDefault: true,
-  };
+  }, preset);
 }
 
 export function getTopicBinding(topic: MindTopic | null | undefined): NoteBinding {
@@ -355,6 +381,31 @@ export function findTopic(root: MindTopic, id: string): MindTopic | null {
   return null;
 }
 
+export function findTopicInSheet(sheet: MindSheet, topicId: string): MindTopic | null {
+  for (const root of [sheet.root, ...(sheet.floating ?? [])]) {
+    const topic = findTopic(root, topicId);
+    if (topic) return topic;
+  }
+  return null;
+}
+
+function parentInSheet(sheet: MindSheet, id: string) {
+  for (const root of [sheet.root, ...(sheet.floating ?? [])]) {
+    const location = findTopicParent(root, id);
+    if (location) return location;
+  }
+  return null;
+}
+
+export function walkSheetTopics(sheet: MindSheet, visit: (topic: MindTopic) => void): void {
+  walkTopics(sheet.root, visit);
+  for (const topic of sheet.floating ?? []) walkTopics(topic, visit);
+}
+
+export function mapSheetTopics(sheet: MindSheet, fn: (topic: MindTopic) => MindTopic): MindSheet {
+  return { ...sheet, root: mapTopicTree(sheet.root, fn), floating: sheet.floating?.map(topic => mapTopicTree(topic, fn)) };
+}
+
 export function findTopicParent(root: MindTopic, id: string): { parent: MindTopic; index: number } | null {
   const children = root.children ?? [];
   for (let i = 0; i < children.length; i += 1) {
@@ -378,10 +429,7 @@ export function mapTopicTree(root: MindTopic, fn: (topic: MindTopic) => MindTopi
 }
 
 export function updateTopicInSheet(sheet: MindSheet, id: string, updater: (topic: MindTopic) => MindTopic): MindSheet {
-  return {
-    ...sheet,
-    root: mapTopicTree(sheet.root, topic => (topic.id === id ? updater(topic) : topic)),
-  };
+  return mapSheetTopics(sheet, topic => topic.id === id ? updater(topic) : topic);
 }
 
 export function addChildTopicToSheet(sheet: MindSheet, parentId: string, title: string, forcedId?: string): { sheet: MindSheet; newId: string } {
@@ -395,8 +443,8 @@ export function addChildTopicToSheet(sheet: MindSheet, parentId: string, title: 
 }
 
 export function addSiblingTopicToSheet(sheet: MindSheet, targetId: string, title: string, before = false, forcedId?: string): { sheet: MindSheet; newId: string } | null {
-  const located = findTopicParent(sheet.root, targetId);
-  if (!located) return addChildTopicToSheet(sheet, sheet.root.id, title, forcedId);
+  const located = parentInSheet(sheet, targetId);
+  if (!located) return addChildTopicToSheet(sheet, targetId, title, forcedId);
   const created = { ...createTopic(title), ...(forcedId ? { id: forcedId } : {}) };
   const insertAt = before ? located.index : located.index + 1;
   const next = updateTopicInSheet(sheet, located.parent.id, parent => {
@@ -409,25 +457,20 @@ export function addSiblingTopicToSheet(sheet: MindSheet, targetId: string, title
 
 export function removeTopicFromSheet(sheet: MindSheet, targetId: string): { sheet: MindSheet; fallbackId: string } | null {
   if (sheet.root.id === targetId) return null;
-  const located = findTopicParent(sheet.root, targetId);
-  if (!located) return null;
+  const located = parentInSheet(sheet, targetId);
+  const target = findTopicInSheet(sheet, targetId);
+  if (!target) return null;
   const removedIds = new Set<string>();
-  const collect = (t: MindTopic) => {
-    removedIds.add(t.id);
-    for (const c of t.children ?? []) collect(c);
-  };
-  const target = located.parent.children[located.index];
-  if (target) collect(target);
-  const siblings = located.parent.children;
-  const fallbackId = siblings[located.index + 1]?.id ?? siblings[located.index - 1]?.id ?? located.parent.id;
-  const nextRoot = updateTopicInSheet(sheet, located.parent.id, parent => ({
-    ...parent,
-    children: (parent.children ?? []).filter(child => child.id !== targetId),
-  })).root;
+  walkTopics(target, topic => removedIds.add(topic.id));
+  const siblings = located?.parent.children ?? sheet.floating ?? [];
+  const index = located?.index ?? siblings.indexOf(target);
+  const fallbackId = siblings[index + 1]?.id ?? siblings[index - 1]?.id ?? located?.parent.id ?? sheet.root.id;
+  const next = located
+    ? updateTopicInSheet(sheet, located.parent.id, parent => ({ ...parent, children: parent.children.filter(child => child.id !== targetId) }))
+    : { ...sheet, floating: siblings.filter(topic => topic.id !== targetId) };
   return {
     sheet: {
-      ...sheet,
-      root: nextRoot,
+      ...next,
       relationships: (sheet.relationships ?? [])
         .map(({ sourceId, targetId, ...r }) => ({ ...r, source: r.source ?? sourceId ?? '', target: r.target ?? targetId ?? '' }))
         .filter(r => r.source && r.target && !removedIds.has(r.source) && !removedIds.has(r.target)),
@@ -449,10 +492,9 @@ export function reparentTopicInSheet(
   placement: 'child' | 'before' | 'after',
 ): MindSheet | null {
   if (sourceId === sheet.root.id || sourceId === targetId) return null;
-  if (isDescendantTopic(sheet.root, sourceId, targetId)) return null;
-  const sourceNode = findTopic(sheet.root, sourceId);
-  if (!sourceNode) return null;
-  const sourceLoc = findTopicParent(sheet.root, sourceId);
+  const sourceNode = findTopicInSheet(sheet, sourceId);
+  if (!sourceNode || findTopic(sourceNode, targetId) || !findTopicInSheet(sheet, targetId)) return null;
+  const sourceLoc = parentInSheet(sheet, sourceId);
   if (!sourceLoc) return null;
   // Remove source from current parent
   const stripped = updateTopicInSheet(sheet, sourceLoc.parent.id, parent => ({
@@ -466,7 +508,7 @@ export function reparentTopicInSheet(
       children: [...(target.children ?? []), sourceNode],
     }));
   }
-  const targetLoc = findTopicParent(stripped.root, targetId);
+  const targetLoc = parentInSheet(stripped, targetId);
   if (!targetLoc) return null;
   const insertAt = placement === 'before' ? targetLoc.index : targetLoc.index + 1;
   return updateTopicInSheet(stripped, targetLoc.parent.id, parent => {
@@ -485,7 +527,7 @@ export function countSheetTopics(sheet: MindSheet | null | undefined): { topics:
   if (!sheet?.root) return { topics: 0, bound: 0 };
   let topics = 0;
   let bound = 0;
-  walkTopics(sheet.root, topic => {
+  walkSheetTopics(sheet, topic => {
     topics += 1;
     if (getTopicBinding(topic).kind !== 'none') bound += 1;
   });
@@ -496,7 +538,7 @@ export function findTopicIdByNoteId(sheet: MindSheet | null | undefined, noteId:
   if (!sheet?.root) return null;
   const target = noteId.toUpperCase();
   let matched: string | null = null;
-  walkTopics(sheet.root, topic => {
+  walkSheetTopics(sheet, topic => {
     if (matched) return;
     const binding = getTopicBinding(topic);
     if ((binding.kind === 'linkedNote' && binding.noteId.toUpperCase() === target)

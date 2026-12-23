@@ -122,7 +122,7 @@ fn count_mindmap_topics_and_bound(node: &Value) -> (i64, i64) {
         .and_then(|e| e.get("noteBinding"))
         .and_then(|b| b.get("kind"))
         .and_then(Value::as_str);
-    let mut bound = i64::from(matches!(bound_kind, Some("linkedNote" | "detachedMapNote")));
+    let mut bound = i64::from(matches!(bound_kind, Some("linkedNote" | "note" | "detachedMapNote")));
     if let Some(children) = node.get("children").and_then(Value::as_array) {
         for child in children {
             let (t, b) = count_mindmap_topics_and_bound(child);

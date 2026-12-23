@@ -129,7 +129,7 @@ function TrashSession({ revision, kind = null, onChanged, onOpen, onBeforeMutati
   };
 
   const title = kind === 'notes' ? t('已删除的笔记', 'Deleted Notes') : kind === 'notion'
-    ? t('已删除的块页面', 'Deleted Block Pages') : t('最近删除', 'Recently Deleted');
+    ? t('已删除的页面', 'Deleted Pages') : t('最近删除', 'Recently Deleted');
   const displayTitle = (row: TreeItem) => {
     const raw = formatForDisplay(row.title);
     if (row.kind === 'notes' && (!raw || raw === 'New Note')) return t('无标题笔记', 'New Note');
@@ -153,7 +153,7 @@ function TrashSession({ revision, kind = null, onChanged, onOpen, onBeforeMutati
       <button type="button" className="ax-trash-empty" disabled={rows.length === 0 || unavailable}
         onClick={() => setConfirm({ scope: kind, versions: Object.fromEntries(rows.map((row) => [key(row), row.updatedAt])) })}>
         <Trash2 size={13} strokeWidth={2.3} aria-hidden="true" />{kind === 'notes' ? t('清空笔记…', 'Empty Notes…') : kind === 'notion'
-          ? t('清空块页面…', 'Empty Block Pages…') : t('清倒废纸篓…', 'Empty Trash…')}
+          ? t('清空页面…', 'Empty Pages…') : t('清倒废纸篓…', 'Empty Trash…')}
       </button>
     </header>
     {restored && <div className="ax-restored-notice" role="status">
@@ -171,7 +171,7 @@ function TrashSession({ revision, kind = null, onChanged, onOpen, onBeforeMutati
           const entries = inScope(rows, group);
           if (entries.length === 0) return null;
           return <section key={group} className="ax-trash-group">
-            <h2>{group === 'notes' ? t('笔记', 'Notes') : t('块页面', 'Block Pages')}
+            <h2>{group === 'notes' ? t('笔记', 'Notes') : t('页面', 'Pages')}
               {group === 'notes' && <span>{t('保留 30 天', 'Kept for 30 days')}</span>}
             </h2>
             {entries.map((row) => {
@@ -200,11 +200,11 @@ function TrashSession({ revision, kind = null, onChanged, onOpen, onBeforeMutati
       </div>}
     {confirm && <ConfirmDialog
       title={single ? t('永久删除页面？', 'Delete Page Permanently?') : scope === 'notes' ? t('清空已删除的笔记？', 'Empty Deleted Notes?')
-        : scope === 'notion' ? t('清空已删除的块页面？', 'Empty Deleted Block Pages?') : t('清空最近删除？', 'Empty Recently Deleted?')}
+        : scope === 'notion' ? t('清空已删除的页面？', 'Empty Deleted Pages?') : t('清空最近删除？', 'Empty Recently Deleted?')}
       description={single ? t(`将永久删除“${displayTitle(single)}”。`, `"${displayTitle(single)}" will be permanently deleted.`)
         : scope === 'notes' ? t('将永久删除最近删除中的所有笔记，此操作无法撤销。', 'All deleted Notes in Recently Deleted will be permanently removed.')
-        : scope === 'notion' ? t('将永久删除最近删除中的所有块页面，此操作无法撤销。', 'All deleted Block Pages in Recently Deleted will be permanently removed.')
-        : t('将永久删除最近删除中的所有笔记和块页面，此操作无法撤销。', 'All deleted Notes and Block Pages in Recently Deleted will be permanently removed.')}
+        : scope === 'notion' ? t('将永久删除最近删除中的所有页面，此操作无法撤销。', 'All deleted Pages in Recently Deleted will be permanently removed.')
+        : t('将永久删除最近删除中的所有笔记和页面，此操作无法撤销。', 'All deleted Notes and Pages in Recently Deleted will be permanently removed.')}
       confirmLabel={t('永久删除', 'Delete Permanently')} destructive onClose={() => setConfirm(null)} onConfirm={purge} />}
   </section>;
 }

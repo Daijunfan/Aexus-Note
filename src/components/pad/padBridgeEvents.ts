@@ -65,6 +65,11 @@ export async function dispatchPadEvent(controller: PadController, event: DrawioE
     case 'firstFrameReady':
       await controller.firstFrameReady();
       return;
+    case 'openCanvasLink':
+      if (controller.options.isActive && state.visualReady && !state.loading && (!payload.pageId || payload.pageId === state.pageId)) {
+        controller.openCanvasLink(stringValue(payload.aexusLinkTarget));
+      }
+      return;
     case 'selectionChanged': {
       const noteId = stringValue(payload.noteId) || undefined;
       const note = noteId ? controller.notes.get(noteId) : undefined;
@@ -72,6 +77,7 @@ export async function dispatchPadEvent(controller: PadController, event: DrawioE
       const selection: PadSelection = {
         arrange: Array.isArray(payload.arrange) ? payload.arrange : [],
         selectionCount: numberValue(payload.selectionCount), cellId: stringValue(payload.cellId) || undefined,
+        aexusLinkTarget: stringValue(payload.aexusLinkTarget) || undefined,
         noteId, hasLiveBoundNote: payload.hasLiveBoundNote === true, plainTitle: safeTitle,
         isVertex: payload.isVertex === true, isEdge: payload.isEdge === true,
         fillColor: stringValue(payload.fillColor, '#FFFFFF'), strokeColor: stringValue(payload.strokeColor, '#CBD5E1'),

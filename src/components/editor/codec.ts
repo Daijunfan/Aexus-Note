@@ -37,6 +37,7 @@ function isPlainEmptyRun(value: JsonRecord): boolean {
 
 function runContent(value: unknown): JSONContent | null {
   if (!isRecord(value)) return { type: "aexusOpaqueInline", attrs: { raw: value } };
+  if (isRecord(value.visualLink)) return { type: "aexusVisualLink", attrs: { raw: value } };
   if (isPlainEmptyRun(value)) return null;
   const marks = runMarks(value);
   if (typeof value.latexExpression === "string" && value.latexExpression.length > 0) {
@@ -70,7 +71,7 @@ export function paragraphsToTipTap(value: unknown): JSONContent {
 }
 
 function encodedRun(node: JSONContent): unknown {
-  if (node.type === "aexusOpaqueInline") return node.attrs?.raw;
+  if (node.type === "aexusOpaqueInline" || node.type === "aexusVisualLink") return node.attrs?.raw;
   const marks = node.marks ?? [];
   const rawMark = marks.find(mark => mark.type === "aexusRun");
   const raw = record(node.type === "aexusMath" ? node.attrs?.raw : rawMark?.attrs?.raw);
@@ -113,7 +114,7 @@ export function tipTapToParagraphs(document: JSONContent): unknown[] {
       const run = encodedRun(child);
       const previous = runs[runs.length - 1];
       if (isRecord(run) && isRecord(previous) && child.type !== "aexusMath"
-        && !run.latexExpression && !previous.latexExpression && run.id === previous.id
+        && !run.visualLink && !previous.visualLink && !run.latexExpression && !previous.latexExpression && run.id === previous.id
         && comparableRun(run) === comparableRun(previous)) {
         previous.text = text(previous.text) + text(run.text);
       } else {

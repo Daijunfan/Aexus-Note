@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { MouseEvent as ReactMouseEvent } from "react";
+import { AexusVisualLink } from "./VisualLinks";
 import { EditorContent, useEditor } from "@tiptap/react";
 import { Extension } from "@tiptap/core";
 import type { Editor, JSONContent } from "@tiptap/core";
@@ -51,6 +52,7 @@ export interface SegmentFlushHandle {
   isComposing: () => boolean;
 }
 export interface RichTextSegmentProps {
+  firstSegment?: boolean;
   noteId: string;
   segmentId: string;
   paragraphs: unknown;
@@ -78,6 +80,8 @@ export interface RichTextSegmentProps {
   onPasteSegments: (segments: unknown[], editor: Editor) => void;
   onPasteBundle?: (bundle: CopiedNoteBundle, editor: Editor) => void;
   onNavigateEdge?: (direction: "up" | "down") => boolean;
+  onExtendSelectEdge?: (direction: "up" | "down") => boolean;
+  onDeleteAtEdge?: (edge: "backspace-empty" | "backspace-start" | "delete-empty") => boolean;
   onSelectAllNote?: () => boolean;
   suppressSelectionBar?: boolean;
   onCreateNote?: NoteEditorProps["onCreateNote"];
@@ -357,13 +361,24 @@ export function RichTextSegment(props: RichTextSegmentProps) {
   const lastLiveEditableRef = useRef(false);
   const selectedRef = useRef(0);
   const itemsRef = useRef<SmartMenuItem[]>([]);
+  // Direction changes also flush transaction.before, so track each transient snapshot.
+  const titleCommands = useRef(new WeakSet<ProseMirrorNode>());
   const closeTrigger = () => { triggerRef.current = null; setTrigger(null); setAnchor(null); };
   const updateTrigger = (editor: Editor, allowOpening: boolean) => {
     if (!allowOpening && !triggerRef.current) return;
     const next = matchSmartTrigger(editor.view);
-    if (!next) { if (triggerRef.current) closeTrigger(); return; }
+    if (!next) { if (triggerRef.current) dismissTrigger(); return; }
     if (next.kind !== triggerRef.current?.kind || next.query !== triggerRef.current?.query) {
       setSelected(0); selectedRef.current = 0;
+    }
+    // The store derives the title from the first non-empty line. Keep a
+    // command-only title local until it becomes text or a block is inserted.
+    if (next.kind === "slash" && latest.current.firstSegment) {
+      const { doc, selection } = editor.state;
+      const first = doc.firstChild;
+      if (selection.$from.parent === first && first.textContent.trim() === "/" + next.query) {
+        titleCommands.current.add(doc);
+      }
     }
     triggerRef.current = next;
     setTrigger(next);
@@ -384,8 +399,17 @@ export function RichTextSegment(props: RichTextSegmentProps) {
     if (pendingEmitTimer.current !== null) { window.clearTimeout(pendingEmitTimer.current); pendingEmitTimer.current = null; }
     pendingBeforeSel.current = null;
     lastLiveDocRef.current = null;
-    const paragraphs = tipTapToParagraphs(pmDoc.toJSON());
-    lastEmittedPmDoc.current = pmDoc;
+    const first = pmDoc.firstChild;
+    let draft = pmDoc;
+    if (latest.current.firstSegment && first && first.attrs.style !== "monostyled"
+        && (titleCommands.current.has(pmDoc) || first.textContent.trim() === "/")) {
+      // Keep inline atoms and subsequent paragraphs, without saving each query keystroke.
+      const title = first.copy(Fragment.fromArray(first.children.filter(node => !node.isText)));
+      draft = pmDoc.copy(pmDoc.content.replaceChild(0, title));
+      if (lastEmittedPmDoc.current?.eq(draft)) return false;
+    }
+    const paragraphs = tipTapToParagraphs(draft.toJSON());
+    lastEmittedPmDoc.current = draft;
     lastEmittedParagraphs.current = paragraphs;
     lastEmitted.current = "";
     latest.current.onChange(paragraphs, { breakHistory, beforeSelection: { ...beforeSelection }, historyGroup });
@@ -404,6 +428,12 @@ export function RichTextSegment(props: RichTextSegmentProps) {
       return emitted;
     }
     return false;
+  };
+  const dismissTrigger = () => {
+    const trigger = triggerRef.current, editor = editorRef.current;
+    closeTrigger();
+    if (trigger?.kind === "slash" && trigger.query && editor && !editor.isDestroyed
+        && titleCommands.current.delete(editor.state.doc)) flushPendingEmit(editor);
   };
   const endTyping = (instance: Editor) => {
     flushPendingEmit(instance);
@@ -486,7 +516,7 @@ export function RichTextSegment(props: RichTextSegmentProps) {
       paragraph: false, heading: false, bulletList: false, orderedList: false, listItem: false, listKeymap: false,
       blockquote: false, codeBlock: false, horizontalRule: false, hardBreak: false, trailingNode: false, link: false, code: false,
     }),
-    Code.extend({ excludes: "" }), AexusParagraph, AexusRun, AexusStyle, AexusLink, AexusMath, AexusOpaqueInline, FindHighlights, SyntaxHighlighting,
+    Code.extend({ excludes: "" }), AexusParagraph, AexusRun, AexusStyle, AexusLink, AexusMath, AexusOpaqueInline, AexusVisualLink, FindHighlights, SyntaxHighlighting,
     AexusInteractions.configure({
       categories: () => latest.current.categories, markdown: props.markdown, sortChecked: props.sortChecked,
       onFind: () => latest.current.onCommand("find", undefined, editorRef.current ?? undefined),
@@ -546,8 +576,8 @@ export function RichTextSegment(props: RichTextSegmentProps) {
       }
     },
     onUpdate: ({ editor: instance, transaction }) => {
-      scheduleEmit(instance, transaction);
       updateTrigger(instance, true);
+      scheduleEmit(instance, transaction);
       if (instance.state.selection.empty) setSelBar(null);
       else syncSelBar(instance);
     },
@@ -565,18 +595,57 @@ export function RichTextSegment(props: RichTextSegmentProps) {
       handleKeyDown: (view, event) => {
         if (view.composing || event.isComposing || event.keyCode === 229) return false;
         if (!triggerRef.current) {
-          if (event.key === "ArrowUp" && !event.shiftKey && !event.altKey && !event.metaKey && !event.ctrlKey && view.state.selection.empty) {
-            const { $from } = view.state.selection;
-            if ($from.depth >= 1 && $from.index(0) === 0 && $from.parentOffset === 0) {
-              if (latest.current.onNavigateEdge?.("up")) {
-                event.preventDefault();
-                return true;
+          const { $from, empty } = view.state.selection;
+          if (!event.altKey && !event.metaKey && !event.ctrlKey) {
+            if (event.key === "ArrowUp" && !event.shiftKey && empty) {
+              if ($from.depth >= 1 && $from.index(0) === 0 && $from.parentOffset === 0) {
+                if (latest.current.onNavigateEdge?.("up")) {
+                  event.preventDefault();
+                  return true;
+                }
               }
-            }
-          } else if (event.key === "ArrowDown" && !event.shiftKey && !event.altKey && !event.metaKey && !event.ctrlKey && view.state.selection.empty) {
-            const { $from } = view.state.selection;
-            if ($from.pos === view.state.doc.content.size - 1) {
-              if (latest.current.onNavigateEdge?.("down")) {
+            } else if (event.key === "ArrowDown" && !event.shiftKey && empty) {
+              if ($from.pos === view.state.doc.content.size - 1) {
+                if (latest.current.onNavigateEdge?.("down")) {
+                  event.preventDefault();
+                  return true;
+                }
+              }
+            } else if (event.key === "ArrowUp" && event.shiftKey) {
+              if ($from.depth >= 1 && $from.index(0) === 0 && $from.parentOffset === 0) {
+                if (latest.current.onExtendSelectEdge?.("up")) {
+                  event.preventDefault();
+                  return true;
+                }
+              }
+            } else if (event.key === "ArrowDown" && event.shiftKey) {
+              const { $to } = view.state.selection;
+              if ($to.pos === view.state.doc.content.size - 1) {
+                if (latest.current.onExtendSelectEdge?.("down")) {
+                  event.preventDefault();
+                  return true;
+                }
+              }
+            } else if (event.key === "Backspace" && !event.shiftKey && empty && view.editable) {
+              if ($from.depth >= 1 && $from.index(0) === 0 && $from.parentOffset === 0) {
+                const isOnlyEmpty = view.state.doc.childCount === 1 && (view.state.doc.firstChild?.content.size ?? 0) === 0;
+                if (isOnlyEmpty) {
+                  if (latest.current.onDeleteAtEdge?.("backspace-empty")) {
+                    event.preventDefault();
+                    return true;
+                  }
+                } else if ($from.parent.content.size === 0 && view.state.doc.childCount > 1 && view.state.doc.firstChild) {
+                  view.dispatch(view.state.tr.delete(0, view.state.doc.firstChild.nodeSize).setMeta(BREAK_HISTORY_META, true).scrollIntoView());
+                  event.preventDefault();
+                  return true;
+                } else if (latest.current.onDeleteAtEdge?.("backspace-start")) {
+                  event.preventDefault();
+                  return true;
+                }
+              }
+            } else if (event.key === "Delete" && !event.shiftKey && empty && view.editable) {
+              const isOnlyEmpty = view.state.doc.childCount === 1 && (view.state.doc.firstChild?.content.size ?? 0) === 0;
+              if (isOnlyEmpty && latest.current.onDeleteAtEdge?.("delete-empty")) {
                 event.preventDefault();
                 return true;
               }
@@ -585,7 +654,7 @@ export function RichTextSegment(props: RichTextSegmentProps) {
           return false;
         }
         const items = itemsRef.current;
-        if (event.key === "Escape") { event.preventDefault(); closeTrigger(); return true; }
+        if (event.key === "Escape") { event.preventDefault(); dismissTrigger(); return true; }
         if ((event.key === "ArrowDown" || event.key === "ArrowUp") && items.length) {
           const index = (selectedRef.current + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
           selectedRef.current = index; setSelected(index); event.preventDefault(); return true;
@@ -617,8 +686,8 @@ export function RichTextSegment(props: RichTextSegmentProps) {
               return;
             }
             instance.view.dispatch(instance.state.tr.setMeta(interactionsKey, true).setMeta(syntaxKey, true).setMeta(mathNotesKey, true).setMeta("addToHistory", false));
-            const committed = flushPendingEmit(instance);
             updateTrigger(instance, true);
+            const committed = flushPendingEmit(instance);
             latest.current.onCompositionSettled?.(committed);
           };
           compositionTimer.current = window.setTimeout(finish, 25);
@@ -1038,6 +1107,7 @@ export function RichTextSegment(props: RichTextSegmentProps) {
         { id: "ins-latex", label: t("LaTeX 公式", "LaTeX Equation"), icon: <Sigma size={13} />, onSelect: () => latest.current.onCommand("latex", undefined, editor) },
         { id: "ins-attach", label: t("附件…", "Attachment…"), icon: <Paperclip size={13} />, onSelect: () => latest.current.onCommand("attachment", undefined, editor) },
         { id: "ins-divider", label: t("分割线", "Divider"), icon: <Minus size={13} />, onSelect: () => latest.current.onCommand("divider", undefined, editor) },
+        { id: "ins-visual", label: t("插入可视化链接…", "Insert Visual Link…"), icon: <Link2 size={13} />, shortcut: `${mod}⇧K`, onSelect: () => latest.current.onCommand("visualLink", "all", editor) },
         { id: "ins-link", label: t("添加链接…", "Add Link…"), icon: <Link2 size={13} />, onSelect: () => latest.current.onCommand("link", undefined, editor) },
         { type: "separator" },
         { id: "ins-db", label: t("数据库", "Database"), icon: <Table2 size={13} />, onSelect: () => latest.current.onCommand("database", "table", editor) },
@@ -1065,7 +1135,7 @@ export function RichTextSegment(props: RichTextSegmentProps) {
     <EditorContent editor={editor} />
     {trigger && editor && !editor.isDestroyed && !props.readOnly && <SmartMenu anchor={anchor}
       contextElement={editor.view.dom} getCaret={() => caretBounds(editor, trigger.to)} kind={trigger.kind} query={trigger.query} items={items} selected={selected}
-      onSelect={index => { selectedRef.current = index; setSelected(index); }} onClose={closeTrigger} />}
+      onSelect={index => { selectedRef.current = index; setSelected(index); }} onClose={dismissTrigger} />}
     {selBar && !ctxMenu && !colorPicker && !trigger && editor && !editor.isDestroyed && !props.readOnly && !props.suppressSelectionBar && <SelectionFormatBar
       rect={selBar.rect}
       boundsElement={editor.view.dom.closest<HTMLElement>(".ax-note-editor") ?? editor.view.dom}

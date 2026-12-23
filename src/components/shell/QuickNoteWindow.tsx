@@ -199,8 +199,8 @@ export function QuickNoteWindow({ noteId: initialId }: QuickNoteWindowProps) {
     'file.exportText': () => exportCurrent('text'), 'file.exportHtml': () => exportCurrent('html'), 'file.exportRtf': () => exportCurrent('rtf'), 'file.duplicate': duplicate,
     'file.closeLocked': () => withWorkspaceWriteBarrier(async () => { await request('note.close'); refresh(); }),
     'edit.link': () => { if (isTextInput(document.activeElement) && window.getSelection()?.isCollapsed === false && command('link')) return true; return sendToMain({ command: 'edit.link' }); },
-    'view.back': () => { if (document.activeElement instanceof HTMLElement && document.activeElement.closest('.ProseMirror') && command('outdent')) return true; return sendToMain({ command: 'view.back' }); },
-    'view.forward': () => { if (document.activeElement instanceof HTMLElement && document.activeElement.closest('.ProseMirror') && command('indent')) return true; return sendToMain({ command: 'view.forward' }); },
+    'view.back': () => sendToMain({ command: 'view.back' }),
+    'view.forward': () => sendToMain({ command: 'view.forward' }),
     'view.zoomIn': () => preferences.zoom(1), 'view.zoomOut': () => preferences.zoom(-1), 'view.actualSize': () => preferences.zoom(0),
     'view.language.system': () => preferences.update({ language: 'system' }), 'view.language.zhHans': () => preferences.update({ language: 'zhHans' }), 'view.language.en': () => preferences.update({ language: 'en' }),
   };

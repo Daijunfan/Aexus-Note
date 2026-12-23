@@ -5,7 +5,7 @@ import { isMac } from '../common/models';
 export function WelcomeDialog({ onClose, busy = false, error }: { onClose: () => void; busy?: boolean; error?: string | null }) {
   const t = useLanguage();
   const features = [
-    { Icon: FileText, color: '#FF9500', title: t('Notes · 富文本与块页面', 'Notes · Rich Notes & Block Pages'), detail: t('支持 Markdown、LaTeX 公式、页内任务、多列排版与智能取色菜单。', 'Markdown, LaTeX math, inline tasks, multi-column blocks, and smart color menus.') },
+    { Icon: FileText, color: '#FF9500', title: t('Notes · 富文本与实时渲染页面', 'Notes · Rich Notes & Live Pages'), detail: t('在笔记中插入任务、多栏与数据库，在页面中实时预览 Markdown 和数学公式。', 'Add tasks, columns, and databases to notes. Preview Markdown and math live in Pages.') },
     { Icon: Workflow, color: '#007AFF', title: t('Pad · 离线节点流图', 'Pad · Offline Aexus Pad Diagrams'), detail: t('原生级 Aexus Pad 画布体验，双击节点呼出独立笔记浮窗，支持代码双向同步。', 'Full offline Aexus Pad engine with decoupled floating note windows and live DSL.') },
     { Icon: Network, color: '#AF52DE', title: t('Map · 知识拓扑图谱', 'Map · Topology Maps'), detail: t('单手柄拖拽连线、全曲线样式编辑、独立解耦笔记与拓扑代码一键渲染。', 'Single-handle connections, full-curve edge editing, decoupled notes, and code render.') },
   ];

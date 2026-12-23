@@ -18,17 +18,22 @@ export function usePadCommands(controller: PadController, active: boolean, onCre
   callbacksRef.current = { onCreate, onToggleSplit };
 
   useEffect(() => {
-    const ownsFrame = () => {
+    const ownsFrame = (id?: string) => {
       const state = useWorkspaceStore.getState();
       const snap = controller.getSnapshot();
       if (!active || !controller.options.isActive || state.section !== 'pad' || state.isComposing
         || snap.diagram?.padKind === 'code' || !snap.engineReady || !snap.visualReady || snap.loading || isFatalPadError(snap)) return false;
       const focused = document.activeElement;
+      // The history buttons preserve focus, including focus in the library tree.
+      if (id === 'edit.undo' || id === 'edit.redo') {
+        return state.focusContext !== 'editor' && !isTextEditingTarget(focused)
+          && !document.querySelector('[aria-modal="true"]');
+      }
       return focused instanceof HTMLIFrameElement && focused.classList.contains('pad-drawio-frame')
         || state.focusContext === 'canvas' && !isTextEditingTarget(focused);
     };
     const releases = Object.entries(engineCommands).map(([id, command]) =>
-      registerWorkspaceCommand(id, async () => (await controller.run('performCommand', [command])) !== false, { priority: 80, when: ownsFrame }));
+      registerWorkspaceCommand(id, async () => (await controller.run('performCommand', [command])) !== false, { priority: 80, when: () => ownsFrame(id) }));
     releases.push(registerWorkspaceCommand('edit.link', async () =>
       (await controller.run('performCommand', ['editLink'])) !== false, {
       priority: 80, when: () => ownsFrame() && controller.getSnapshot().selection.selectionCount > 0,

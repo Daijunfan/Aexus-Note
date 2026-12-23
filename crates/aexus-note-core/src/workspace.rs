@@ -21,7 +21,7 @@ pub(crate) fn execute(conn: &Connection, operation: &str, payload: &Value) -> Re
     match operation {
         "workspace.database.list" => {
             let mut databases=store::databases(conn)?;
-            databases.retain(|database|["folderId","parentPageId"].iter().all(|key|
+            databases.retain(|database|["folderId","parentPageId","parentNoteId"].iter().all(|key|
                 payload.get(*key).is_none_or(|value|value==&database[*key])));
             Ok(Value::Array(databases))
         },

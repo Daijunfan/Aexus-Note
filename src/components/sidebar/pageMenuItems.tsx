@@ -1,4 +1,4 @@
-import { Braces, Code2, FileCode, FilePlus2, PenTool, Presentation, Sigma, Table2 } from 'lucide-react';
+import { Braces, Code2, FileCode, PenTool, Presentation, Sigma } from 'lucide-react';
 import { STUDIO_PAGE_SPECS } from '../workspace/studioPageCatalog';
 import type { StudioPageKind } from '../workspace/studioPageCatalog';
 import type { Labeler, SidebarMenuItem } from './ui';
@@ -16,26 +16,12 @@ export function studioPageIcon(studioKind: StudioPageKind) {
 
 export function buildPageCreationItems(options: {
   t: Labeler;
-  onCreateBlockPage: () => void;
   onCreateStudioPage: (kind: StudioPageKind) => void;
-  onCreateDatabase?: () => void;
 }): SidebarMenuItem[] {
-  const { t, onCreateBlockPage, onCreateStudioPage, onCreateDatabase } = options;
-  const items: SidebarMenuItem[] = [
-    { label: t('块页面', 'Block Page'), icon: <FilePlus2 size={14} />, onSelect: onCreateBlockPage },
-    { type: 'separator' },
-    { type: 'label', label: t('实时渲染页面', 'Live Rendered Pages') },
-    ...STUDIO_PAGE_SPECS.map(spec => ({
-      label: t(spec.menuLabelZh, spec.menuLabelEn),
-      icon: studioPageIcon(spec.kind),
-      onSelect: () => onCreateStudioPage(spec.kind),
-    })),
-  ];
-  if (onCreateDatabase) {
-    items.push(
-      { type: 'separator' },
-      { label: t('多视图数据库', 'Database'), icon: <Table2 size={14} />, onSelect: onCreateDatabase },
-    );
-  }
-  return items;
+  const { t, onCreateStudioPage } = options;
+  return STUDIO_PAGE_SPECS.map(spec => ({
+    label: t(spec.menuLabelZh, spec.menuLabelEn),
+    icon: studioPageIcon(spec.kind),
+    onSelect: () => onCreateStudioPage(spec.kind),
+  }));
 }

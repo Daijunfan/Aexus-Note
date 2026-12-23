@@ -87,13 +87,16 @@ fn render_sheet(
     let geometry=crate::structure_geometry::compute(&layout,sheet.options.compact);
     let by_id:HashMap<_,_>=layout.nodes.iter().map(|n|(n.id.as_str(),n)).collect();
     for d in &geometry.decorations {
-        let color=by_id.get(d.owner.as_str()).map(|n|paint(&n.branch_color,ink)).unwrap_or(ink);
+        let color = d.color.as_deref()
+            .or_else(|| by_id.get(d.owner.as_str()).map(|n| n.branch_color.as_str()))
+            .map(|color| paint(color, ink)).unwrap_or(ink);
         if let Some(r)=d.rect {
             svg.push_str(&format!("<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" stroke=\"{color}\" fill=\"none\" stroke-width=\"1\"/>\n",r.x,r.y,r.width,r.height));
         }
         if d.points.len()>=2{
+            let width = d.width.unwrap_or(1.5);
             let coords=d.points.iter().map(|p|format!("{},{}",p.x,p.y)).collect::<Vec<_>>().join(" ");
-            svg.push_str(&format!("<polyline points=\"{coords}\" fill=\"none\" stroke=\"{color}\" stroke-width=\"1.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>\n"));
+            svg.push_str(&format!("<polyline points=\"{coords}\" fill=\"none\" stroke=\"{color}\" stroke-width=\"{width}\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>\n"));
         }
     }
     for path in &geometry.connections {

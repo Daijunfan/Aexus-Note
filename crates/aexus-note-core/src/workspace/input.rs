@@ -11,6 +11,9 @@ pub(crate) fn unwrap_entity(payload:&Value,key:&str)->Result<Value>{
         return Err(Error::Message(format!("Unexpected nested {key} wrapper")));
     }
     let mut value=inner.clone();
+    if key == "database" && value.get("parentNoteId").is_none() {
+        if let Some(owner) = payload.get("parentNoteId") { value["parentNoteId"] = owner.clone(); }
+    }
     for field in ["id","databaseId","pageId","itemId","viewId","tabId","activate","expectedUpdatedAts"]{
         if value.get(field).is_none(){
             if let Some(outer)=payload.get(field){value[field]=outer.clone();}

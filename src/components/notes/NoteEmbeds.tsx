@@ -14,10 +14,11 @@ interface Props {
 
 /** Inline blocks share their studio's real data owner and preserve the source segment. */
 export function NoteEmbed({ context, revision, onOpen }: Props) {
-  if (context.kind === 'database') return <Suspense><DatabaseEmbed databaseId={context.id}
+  const segment = readSegment(context.segment);
+  if (context.kind === 'database') return <Suspense><DatabaseEmbed revision={revision} databaseId={context.id}
+    height={typeof segment.data.height === 'number' ? segment.data.height : undefined}
     readOnly={context.readOnly} onOpenNote={(id) => onOpen(id, 'notes')}
     onOpenDatabase={(id) => onOpen(id, 'database')} /></Suspense>;
-  const segment = readSegment(context.segment);
   return <Suspense><PadEmbed diagramId={context.id} caption={text(segment.data.caption)} revision={revision}
     readOnly={context.readOnly} onOpen={(id) => onOpen(id, 'drawio')}
     onChange={(diagramId, caption) => context.onChange(changeSegment(context.segment, { diagramId, caption }))}

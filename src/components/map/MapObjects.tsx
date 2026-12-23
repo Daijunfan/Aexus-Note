@@ -1,10 +1,9 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
-import { FileText } from 'lucide-react';
 import { MapNoteSymbol } from './MapSymbols';
 import type { PointerEvent as ReactPointerEvent } from 'react';
 import { arrowPath, bezierPath, edgeGeometry, worldToScreen } from './geometry';
 import { canRenameNode } from './types';
-import type { MapEdge, MapNode, Point, Selection, Translate, Viewport } from './types';
+import type { MapEdge, MapNode, NoteSummary, Point, Selection, Translate, Viewport } from './types';
 
 interface InlineFieldProps { value: string; label: string; onCommit: (value: string) => void; onCancel: () => void }
 export function MapInlineField({ value, label, onCommit, onCancel }: InlineFieldProps) {
@@ -29,15 +28,18 @@ export function MapInlineField({ value, label, onCommit, onCancel }: InlineField
 }
 interface NodeCardProps {
   node: MapNode; selected: boolean; target: boolean; connecting: boolean; editScale: number | null;
-  bindingTitle: string; noteOpen: boolean; translate: Translate;
+  bindingTitle?: Pick<NoteSummary, 'title' | 'path'>; noteOpen: boolean; translate: Translate;
   onSelect: () => void; onEdit: () => void; onCommit: (title: string) => void; onCancel: () => void;
   onDrag: (event: ReactPointerEvent<HTMLDivElement>) => void;
   onConnect: (event: ReactPointerEvent<HTMLButtonElement>) => void;
-  onOpenNote: () => void; onContextMenu: (point: Point) => void;
+  onOpenLink: () => void; onOpenNote: () => void; onContextMenu: (point: Point) => void;
 }
 export const MapNodeCard = memo(function MapNodeCard(props: NodeCardProps) {
   const { node, translate: t } = props;
   const detached = node.noteBinding.kind === 'detachedMapNote';
+  const label = detached ? t('独立笔记', 'Map-local') : t('笔记库', 'Workspace');
+  const title = node.isRedacted ? '' : props.bindingTitle?.title.trim();
+  const detail = title && title.toLowerCase() !== node.title.trim().toLowerCase() ? title : '';
   const editable = canRenameNode(node), editing = editable && props.editScale !== null;
   return <div className={['map-node', props.selected ? 'is-selected' : '', props.target ? 'is-target' : '',
     props.connecting ? 'is-connecting' : '', editing ? 'is-editing' : ''].join(' ')}
@@ -45,19 +47,23 @@ export const MapNodeCard = memo(function MapNodeCard(props: NodeCardProps) {
     style={{ left: node.x, top: node.y, transform: editing ? 'translate(-50%, -50%) scale(' + props.editScale + ')' : 'translate(-50%, -50%)' }}
     onPointerDown={props.onDrag}
     onClick={event => { event.stopPropagation(); props.onSelect(); }}
-    onDoubleClick={event => { event.stopPropagation(); if (editable) props.onEdit(); }}
+    onDoubleClick={event => { event.stopPropagation(); if (node.targetMapId) props.onOpenLink(); else if (editable) props.onEdit(); }}
     onContextMenu={event => { event.preventDefault(); event.stopPropagation(); props.onContextMenu({ x: event.clientX, y: event.clientY }); }}>
     <div className="map-node-title">
+      {node.targetMapId && <button className="map-node-binding is-link" type="button"
+        title={t('打开链接', 'Open link')} aria-label={t('打开链接', 'Open link')}
+        onPointerDown={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}
+        onClick={event => { event.stopPropagation(); props.onOpenLink(); }}>↗</button>}
       {node.colorHex && <span className="map-node-dot" style={{ background: node.colorHex }} />}
       {editing ? <MapInlineField value={node.title} label={t('节点标题', 'Node title')} onCommit={props.onCommit} onCancel={props.onCancel} />
         : <span>{node.title}</span>}
     </div>
-    {node.noteBinding.kind !== 'none' && <button className={'map-node-binding ' + (detached ? 'is-detached ' : '') + (props.noteOpen ? 'is-open' : '')}
+    {node.noteBinding.kind !== 'none' && <button type="button" className={'map-node-binding ' + (detached ? 'is-detached' : 'is-workspace') + (props.noteOpen ? ' is-open' : '')}
       onPointerDown={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}
       onClick={event => { event.stopPropagation(); props.onSelect(); props.onOpenNote(); }}
-      title={t('打开绑定笔记', 'Open bound note')} aria-expanded={props.noteOpen}>
-      {detached ? <MapNoteSymbol size={10} /> : <FileText size={10} />}
-      <span>{props.bindingTitle || t(detached ? '独立笔记' : 'Notes 笔记', detached ? 'Map Note' : 'Linked Note')}</span>
+      title={title ? [props.bindingTitle?.path, title].filter(Boolean).join(' / ') : t('打开绑定笔记', 'Open bound note')} aria-expanded={props.noteOpen}>
+      <span className="map-binding-kind"><MapNoteSymbol size={13} aria-hidden="true" />{label}</span>
+      {detail && <span> · {detail}</span>}
     </button>}
     {!editing && <button className="map-node-connector" onPointerDown={props.onConnect}
       onClick={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}

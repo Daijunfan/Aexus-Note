@@ -22,6 +22,10 @@ pub enum Error {
 }
 
 impl Error {
+    pub(crate) fn nesting(reason: &str) -> Self {
+        Self::Message(format!("NESTING_FORBIDDEN_RIGHT_CONTAINS_LEFT: {reason}"))
+    }
+
     pub fn code(&self) -> &'static str {
         match self {
             Self::Conflict { .. } => "conflict",

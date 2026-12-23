@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef } from "react";
 import type { ReactNode } from "react";
-import { arrow, autoUpdate, flip, FloatingArrow, FloatingFocusManager, FloatingPortal, offset, shift, useDismiss, useFloating, useInteractions, useRole } from "@floating-ui/react";
+import { arrow, autoUpdate, flip, FloatingArrow, FloatingFocusManager, FloatingPortal, offset, shift, size, useDismiss, useFloating, useInteractions, useRole } from "@floating-ui/react";
 import type { Placement } from "@floating-ui/react";
 
 // A caret moves on every keystroke. Keep the reference and the observation
@@ -53,7 +53,11 @@ export function FloatingPanel({ anchor, contextElement, anchorElement, getCaret,
   const arrowRef = useRef<SVGSVGElement>(null);
   const { refs, floatingStyles, context, update, isPositioned } = useFloating({
     open: anchor !== null, onOpenChange: open => { if (!open) onClose(); },
-    placement, middleware: [offset(placementOffset), flip({ padding: 8 }), shift({ padding: 8 }), anchorElement && arrow({ element: arrowRef, padding: 12 })],
+    placement, middleware: [offset(placementOffset), flip({ padding: 8 }), shift({ padding: 8 }),
+      size({ padding: 8, apply({ availableHeight, elements }) {
+        elements.floating.style.setProperty("--ax-floating-height", Math.floor(availableHeight) + "px");
+      } }),
+      anchorElement && arrow({ element: arrowRef, padding: 12 })],
     strategy: "fixed", whileElementsMounted: watchPanel,
   });
   const open = anchor !== null;

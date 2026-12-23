@@ -1,3 +1,4 @@
+use std::collections::{HashMap, HashSet};
 use rusqlite::{params,Connection,OptionalExtension};
 use serde_json::{json,Value};
 use crate::{document,util,Error,Result};
@@ -101,12 +102,13 @@ pub(super) fn execute(conn:&Connection,topology:bool,action:&str,p:&Value)->Resu
             crate::detached_assets::clone_for_owner(conn,source_id,target_id,&mut doc)?;
             execute(conn,topology,"update",&json!({"id":target_id,"document":doc}))
         }
+        "prune" if topology => prune_requested(conn, p),
         "restore"=>{
             // Undo retains this row and its files. Missing owners are never fabricated.
-            let existing=get(conn,topology,util::required_str(p,"id")?)?;
             if p.get("document").is_some()||p.get("text").is_some()||p.get("title").is_some(){
                 execute(conn,topology,"update",p)
             }else{
+                let existing=get(conn,topology,util::required_str(p,"id")?)?;
                 util::check_expected(p,"detachedNote",util::required_str(&existing,"id")?,
                     existing["updatedAt"].as_f64().unwrap_or(0.0))?;
                 Ok(existing)
@@ -157,13 +159,24 @@ pub(super) fn execute(conn:&Connection,topology:bool,action:&str,p:&Value)->Resu
                 Some(value)=>value.as_bool().ok_or_else(||Error::Message("preserveForUndo must be a boolean".into()))?,
             };
             if retained{
-                if topology{unlink_topology(conn,id)?;}
-                else{super::privacy::remove_detached_references(conn,id)?;}
+                if topology {
+                    unlink_topology(conn,id)?;
+                    let mut undo = undo_notes(conn)?;
+                    undo.entry(util::required_str(&old, "mapId")?.to_owned()).or_default().insert(id.to_ascii_uppercase());
+                    store_undo(conn, &undo)?;
+                } else { super::privacy::remove_detached_references(conn,id)?; }
                 return Ok(json!({"deleted":false,"id":id,"unlinked":true,"retainedForUndo":true,"note":old}));
             }
             crate::detached_assets::remove_for_owner(conn,id)?;
-            if topology{unlink_topology(conn,id)?;}
-            else{super::privacy::remove_detached_references(conn,id)?;}
+            if topology {
+                unlink_topology(conn,id)?;
+                let mut undo = undo_notes(conn)?;
+                if !undo.is_empty() {
+                    let key = id.to_ascii_uppercase();
+                    undo.retain(|_, held| { held.remove(&key); !held.is_empty() });
+                    store_undo(conn, &undo)?;
+                }
+            } else { super::privacy::remove_detached_references(conn,id)?; }
             conn.execute(&format!("DELETE FROM {table} WHERE upper(id)=upper(?1)"),[id])?;
             Ok(json!({"deleted":true,"id":id}))
         }
@@ -171,22 +184,129 @@ pub(super) fn execute(conn:&Connection,topology:bool,action:&str,p:&Value)->Resu
     }
 }
 
-fn referenced(conn:&Connection,topology:bool,id:&str)->Result<bool>{
-    if topology{
-        let mut statement=conn.prepare("SELECT nodes_json,mindmap_json FROM topology_maps WHERE instr(upper(nodes_json),upper(?1))>0 OR instr(upper(coalesce(mindmap_json,'')),upper(?1))>0")?;
-        let rows=statement.query_map([id],|row|Ok((row.get::<_,String>(0)?,row.get::<_,Option<String>>(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
-        for(raw,mindmap_raw)in rows{
-            let nodes:Value=serde_json::from_str(&raw)?;
-            if nodes.as_array().into_iter().flatten().any(|node|node["noteBinding"]["mapNoteId"].as_str().is_some_and(|value|value.eq_ignore_ascii_case(id))){
-                return Ok(true);
-            }
-            if let Some(mraw)=mindmap_raw{
-                if let Ok(sheet)=serde_json::from_str::<Value>(&mraw){
-                    if super::topology::mindmap_has_detached(&sheet,id){return Ok(true);}
-                }
-            }
+// One scan for the entire change set. A malformed stored sheet aborts deletion.
+fn map_owners(conn: &Connection, except: Option<&str>, ids: &HashSet<String>)
+    -> Result<HashMap<String, String>>
+{
+    let mut owners = HashMap::new();
+    let mut statement = conn.prepare(
+        "SELECT id,nodes_json,coalesce(nullif(mindmap_json,''),'null') FROM topology_maps
+         WHERE id IS NOT ?1 ORDER BY id")?;
+    let mut rows = statement.query([except])?;
+    while let Some(row) = rows.next()? {
+        let nodes = super::parse_json(row, 1)?;
+        let sheet = super::parse_json(row, 2)?;
+        for key in super::topology::detached_ids(&nodes, &sheet).intersection(ids) {
+            owners.entry(key.clone()).or_insert(row.get(0)?);
         }
-        return Ok(false);
+        if owners.len() == ids.len() { break; }
+    }
+    Ok(owners)
+}
+
+// Remember only actually unlinked notes. Newly created, not-yet-bound drafts
+// must not be swept by an unrelated autosave. Metadata shares the write transaction.
+type UndoNotes = HashMap<String, HashSet<String>>;
+const UNDO_KEY: &str = "topology.undoDetachedIds";
+
+fn undo_notes(conn: &Connection) -> Result<UndoNotes> {
+    match crate::settings::metadata(conn, UNDO_KEY)? {
+        Some(bytes) => Ok(serde_json::from_slice(&bytes)?),
+        None => Ok(HashMap::new()),
+    }
+}
+
+fn store_undo(conn: &Connection, undo: &UndoNotes) -> Result<()> {
+    let bytes = (!undo.is_empty()).then(|| serde_json::to_vec(undo)).transpose()?;
+    crate::settings::set_metadata(conn, UNDO_KEY, bytes.as_deref())
+}
+
+fn id_set(value: &Value) -> Result<HashSet<String>> {
+    let ids: Vec<String> = serde_json::from_value(value.clone())?;
+    Ok(ids.into_iter().map(|s| s.to_ascii_uppercase()).collect())
+}
+
+pub(super) fn prune_map_notes(conn: &Connection, map: &str, mut ids: HashSet<String>,
+    live: &HashSet<String>, retain: Option<&Value>) -> Result<Vec<String>>
+{
+    let mut undo = undo_notes(conn)?;
+    let previous = undo.remove(map).unwrap_or_default();
+    ids.extend(previous.iter().cloned());
+    ids.retain(|id| !live.contains(id));
+    let held: HashSet<_> = match retain {
+        Some(list) => ids.intersection(&id_set(list)?).cloned().collect(),
+        None => HashSet::new(),
+    };
+    let changed = previous != held;
+    if !held.is_empty() {
+        ids.retain(|id| !held.contains(id));
+        undo.insert(map.to_owned(), held);
+    }
+    if changed { store_undo(conn, &undo)?; }
+    // All remaining candidates are absent from this map, or the map is being deleted.
+    collect_unreferenced(conn, Some(map), ids, &undo)
+}
+
+fn prune_requested(conn: &Connection, p: &Value) -> Result<Value> {
+    let mut undo = undo_notes(conn)?;
+    let map = util::optional_str(p, "mapId");
+    let ids = if let Some(map) = map {
+        let mut allowed = undo.get(map).cloned().unwrap_or_default();
+        let mut owned = conn.prepare("SELECT upper(id) FROM topology_detached_notes WHERE map_id=?1")?;
+        for row in owned.query_map([map], |r| r.get::<_, String>(0))? { allowed.insert(row?); }
+        if let Some(list) = p.get("ids") {
+            let requested = id_set(list)?;
+            allowed.retain(|id| requested.contains(id));
+        }
+        allowed
+    } else {
+        id_set(p.get("ids").ok_or_else(|| Error::Message("prune requires mapId or ids".into()))?)?
+    };
+    for (owner, pending) in &mut undo {
+        if map.is_none() || map == Some(owner.as_str()) { pending.retain(|id| !ids.contains(id)); }
+    }
+    undo.retain(|_, set| !set.is_empty());
+    store_undo(conn, &undo)?;
+    let pruned = collect_unreferenced(conn, None, ids, &undo)?;
+    Ok(json!({"prunedDetachedNoteIds":pruned}))
+}
+
+fn collect_unreferenced(conn: &Connection, except: Option<&str>, ids: HashSet<String>, undo: &UndoNotes)
+    -> Result<Vec<String>>
+{
+    let mut pruned = Vec::new();
+    if ids.is_empty() { return Ok(pruned); }
+    let mut owners = map_owners(conn, except, &ids)?;
+    for (map, pending) in undo {
+        for id in pending.intersection(&ids) {
+            owners.entry(id.clone()).or_insert_with(|| map.clone());
+        }
+    }
+    for key in ids {
+        let Some((id, owner, updated)) = conn.query_row(
+            "SELECT id,map_id,updated_at FROM topology_detached_notes WHERE upper(id)=?1", [&key],
+            |r| Ok((r.get::<_,String>(0)?, r.get::<_,String>(1)?, r.get::<_,f64>(2)?))
+        ).optional()? else { continue; };
+        if let Some(next) = owners.get(&key) {
+            if Some(owner.as_str()) == except {
+                conn.execute("UPDATE topology_detached_notes SET map_id=?1,updated_at=?2 WHERE id=?3",
+                    params![next,util::next_timestamp(updated)?,id])?;
+            }
+        } else {
+            crate::detached_assets::remove_for_owner(conn, &id)?;
+            conn.execute("DELETE FROM topology_detached_notes WHERE id=?1", [&id])?;
+            pruned.push(id);
+        }
+    }
+    pruned.sort();
+    Ok(pruned)
+}
+
+fn referenced(conn:&Connection,topology:bool,id:&str)->Result<bool>{
+    if topology {
+        let key = id.to_ascii_uppercase();
+        if undo_notes(conn)?.values().any(|held| held.contains(&key)) { return Ok(true); }
+        return Ok(!map_owners(conn, None, &HashSet::from([key]))?.is_empty());
     }
     let mut statement=conn.prepare(
         "SELECT xml_content FROM drawio_diagrams

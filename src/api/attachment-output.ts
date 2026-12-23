@@ -26,6 +26,11 @@ export function revealAttachment(id: string): Promise<void> {
   return request('reveal_attachment', id);
 }
 
+/** Start a native OS file drag session so the attachment can be dropped into other apps (QQ, Chrome, Finder, etc.). */
+export function startAttachmentDrag(id: string): Promise<void> {
+  return request('start_attachment_drag', id);
+}
+
 /** Fetch the operating system's file artwork without disclosing a filesystem path. */
 export function getAttachmentFileIcon(id: string): Promise<AttachmentArtwork> {
   return request('get_attachment_file_icon', id);

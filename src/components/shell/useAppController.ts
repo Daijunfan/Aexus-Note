@@ -1,14 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { isTauri } from '@tauri-apps/api/core';
-import { request } from '../../api';
+import { fetchEntityPreviews, request } from '../../api';
 import type { NoteVisibilityInvalidation } from '../../api';
 import { openSettingsWindow, setSettingsImportFolder } from '../../api/settings-window';
 import { useNotePassword } from '../notes/useNotePassword';
 import { flushWorkspaceChanges, registerWorkspaceFlush, useWorkspaceStore, withWorkspaceWriteBarrier } from '../../store';
 import { flushNoteEditorDrafts } from '../../store/workspace';
 import type { WorkspaceSection } from '../../types';
-import type { NodeFlowOrigin, WorkspaceNavigationContext } from '../../store';
+import type { NodeFlowOrigin, WorkspaceNavigationContext, WorkspaceNavigationTarget } from '../../store';
 import { useNoteSession } from '../notes/useNoteSession';
 import { usePreferences } from './usePreferences';
 import { useShellCommands } from './useShellCommands';
@@ -23,6 +23,7 @@ import type { ShellCommand } from './useShellCommands';
 import type { EditorCommandName } from '../editor/types';
 import { assignEditorCommandHandlers } from './commandMaps';
 import { makeRichText } from '../editor/model';
+import { createStudioPageInit } from '../workspace/studioPageCatalog';
 import { requestNewNoteFocus } from '../editor/NoteEditor';
 import { backupWorkspace, exportAllNotes, importNoteFiles, importNoteFolderSummary, importNotePath } from '../common/files';
 import { isTextInput, message, record, text } from '../common/models';
@@ -34,6 +35,20 @@ export interface SidebarFilter { attachmentKind?: string | null; trashKind?: 'no
 const studioSections = ['pages', 'pad', 'map'] as const;
 type StudioSection = (typeof studioSections)[number];
 
+// Pages shares one history namespace with database and folder destinations.
+async function historyTargetDeleted({ section, id }: WorkspaceNavigationTarget) {
+  const kind = section === 'notes' || section === 'tags' || section === 'smart-folders' ? 'note'
+    : section === 'pages' ? 'page' : section === 'pad' || section === 'map' ? section : null;
+  if (!id || !kind) return false;
+  const { items } = await fetchEntityPreviews([{ kind, id }]);
+  if (!items[0]?.deleted) return false;
+  if (section !== 'pages') return true;
+  const [folders, databases] = await Promise.all([
+    request<{ id: string }[]>('folder.list'), request<{ id: string }[]>('workspace.database.list'),
+  ]);
+  return !folders.some(item => item.id === id) && !databases.some(item => item.id === id);
+}
+
 export function useAppController() {
   // Commands read focus and IME state at dispatch time. Their updates must
   // not invalidate the mounted editors and canvases in the main window.
@@ -44,7 +59,7 @@ export function useAppController() {
     focusMode: s.focusMode, sidebarVisible: s.sidebarVisible, sidebarWidth: s.sidebarWidth,
     inspectorVisible: s.inspectorVisible, isGlobalSearchOpen: s.isGlobalSearchOpen,
     setSection: s.setSection, select: s.select, refresh: s.refresh, navigateTo: s.navigateTo,
-    navigateBack: s.navigateBack, openNoteFromNodeFlow: s.openNoteFromNodeFlow, forgetEntity: s.forgetEntity,
+    openNoteFromNodeFlow: s.openNoteFromNodeFlow, forgetEntity: s.forgetEntity,
     setFocusMode: s.setFocusMode, setSidebarVisible: s.setSidebarVisible, setSidebarWidth: s.setSidebarWidth,
     setInspectorVisible: s.setInspectorVisible, setGlobalSearchOpen: s.setGlobalSearchOpen,
   })));
@@ -230,7 +245,7 @@ export function useAppController() {
     const originSelectedId = origin.selectedId;
     const sameSection = () => useWorkspaceStore.getState().section === originSection;
     if (kind === 'none') { await navigate(originSection, null, false, undefined, () => sameSection() && useWorkspaceStore.getState().selectedId === originSelectedId); return; }
-    const normalized = ({ note: 'notes', page: 'notion', blockPage: 'notion', workspaceDatabase: 'database', workspaceItem: 'item', drawioDiagram: 'drawio', canvas: 'drawio', topologyMap: 'map', topology: 'map', mindMap: 'map', mindmap: 'map', mindMapNode: 'map' } as Record<string, string>)[kind] ?? kind;
+    const normalized = ({ note: 'notes', page: 'notion', blockPage: 'notion', workspaceDatabase: 'database', workspaceItem: 'item', drawioDiagram: 'drawio', canvas: 'drawio', diagram: 'drawio', xmind: 'map', topologyMap: 'map', topology: 'map', mindMap: 'map', mindmap: 'map', mindMapNode: 'map' } as Record<string, string>)[kind] ?? kind;
     let targetId = id || null;
     if (normalized === 'database' && !targetId) {
       const databases = await request<Array<{ id: string; parentPageId?: string | null }>>('workspace.database.list');
@@ -254,11 +269,10 @@ export function useAppController() {
     const childId = target === 'pad' && separator >= 0 ? subId?.slice(separator + 1) || undefined : subId;
     await navigate(target, targetId, normalized === 'notes', { subId: normalized === 'item' ? id : childId, pageId }, sameSection);
     requestAnimationFrame(() => {
-      if (storeGeneration.current !== generation || useWorkspaceStore.getState().section !== target) return;
+      if (storeGeneration.current !== generation || useWorkspaceStore.getState().section !== target || useWorkspaceStore.getState().selectedId !== targetId) return;
       if (normalized === 'folder') window.dispatchEvent(new CustomEvent('aexus:folder-home', { detail: { folderId: id } }));
-      if (normalized === 'database' || normalized === 'item') window.dispatchEvent(new CustomEvent('aexus:open-database', { detail: { databaseId: targetId, ...(normalized === 'item' ? { itemId: id } : {}) } }));
+      if (normalized === 'database' && !subId) window.dispatchEvent(new CustomEvent('aexus:open-database', { detail: { databaseId: targetId } }));
       if (target === 'pad' && subId) window.dispatchEvent(new CustomEvent('aexus:locate-pad', { detail: { diagramId: id, pageId, cellId: childId } }));
-      if (normalized === 'notion' && subId) window.dispatchEvent(new CustomEvent('aexus:locate-page', { detail: { pageId: id, blockId: subId } }));
       if (normalized === 'notes' && subId) window.dispatchEvent(new CustomEvent('aexus:editor-scroll', { detail: { noteId: id, paragraphId: subId } }));
     });
   };
@@ -332,8 +346,10 @@ export function useAppController() {
     await withWorkspaceWriteBarrier(async () => {
       let entity: Record<string, unknown>;
       if (kind === 'notes' || kind === 'pages') {
-        const context = destination.current;
-        entity = record(await request('tree.create', { kind: kind === 'pages' ? 'notion' : 'notes', ...context, ...(kind === 'notes' ? { document: { schemaVersion: 1, segments: [makeRichText('', preferences.value.newNoteStartsWith)] } } : {}) }));
+        const init = kind === 'pages'
+          ? { kind: 'notion', ...createStudioPageInit('markdown', !isEnglishDocument()) }
+          : { kind: 'notes', document: { schemaVersion: 1, segments: [makeRichText('', preferences.value.newNoteStartsWith)] } };
+        entity = record(await request('tree.create', { ...destination.current, ...init }));
       } else if (kind === 'pad') {
         entity = record(await request('canvas.create', { autoBindNewNodes: false, syncEdgesToNoteLinks: false }));
       } else entity = record(await request('topology.create', {}));
@@ -360,7 +376,31 @@ export function useAppController() {
     if (useWorkspaceStore.getState().isGlobalSearchOpen) state.setGlobalSearchOpen(false);
     else openSearch();
   };
-  const goBack = () => run(async () => { await withWorkspaceWriteBarrier(() => state.navigateBack()); });
+  const stepHistory = (step: -1 | 1) => {
+    const generation = storeGeneration.current;
+    const intent = ++sectionIntent.current;
+    return withWorkspaceWriteBarrier(async () => {
+      while (generation === storeGeneration.current && intent === sectionIntent.current) {
+        const current = useWorkspaceStore.getState();
+        const target = current.navigationHistory[current.historyIndex + step];
+        if (!target) return;
+        const deleted = await historyTargetDeleted(target);
+        const live = useWorkspaceStore.getState();
+        if (generation !== storeGeneration.current || intent !== sectionIntent.current
+          || live.navigationHistory[live.historyIndex + step] !== target) return;
+        if (deleted && target.id) {
+          live.forgetEntity(target.id, target.section);
+          continue;
+        }
+        if (target.id && ['notes', 'tags', 'smart-folders'].includes(target.section)) setViewMode('list');
+        if (step < 0) live.navigateBack();
+        else live.navigateForward();
+        return;
+      }
+    });
+  };
+  const goBack = () => stepHistory(-1);
+  const goForward = () => stepHistory(1);
   const preferredViewModeRef = useRef(preferredViewMode);
   preferredViewModeRef.current = preferredViewMode;
   const exitFocusOrRun = (applySync: () => void) => {
@@ -479,8 +519,7 @@ export function useAppController() {
       }
     },
     'view.focus': () => exitFocusOrRun(() => { useWorkspaceStore.getState().setFocusMode(!useWorkspaceStore.getState().focusMode); }),
-    'view.back': async () => { if (document.activeElement instanceof HTMLElement && document.activeElement.isContentEditable && document.activeElement.closest('.ax-note-editor')) { command('outdent'); return; } await withWorkspaceWriteBarrier(() => useWorkspaceStore.getState().navigateBack()); },
-    'view.forward': async () => { if (document.activeElement instanceof HTMLElement && document.activeElement.isContentEditable && document.activeElement.closest('.ax-note-editor')) { command('indent'); return; } await withWorkspaceWriteBarrier(() => useWorkspaceStore.getState().navigateForward()); },
+    'view.back': goBack, 'view.forward': goForward,
     'view.zoomIn': () => preferences.zoom(1), 'view.zoomOut': () => preferences.zoom(-1), 'view.actualSize': () => preferences.zoom(0),
     'help.shortcuts': () => { state.setGlobalSearchOpen(false); setShortcutsOpen(open => !open); },
     'help.welcome': () => { state.setGlobalSearchOpen(false); setShortcutsOpen(false); setWelcomeOpen(true); },
@@ -532,7 +571,7 @@ export function useAppController() {
     importFiles, importFolder, sceneActionNote, setPadActionNote, setMapActionNote,
     settingsOpen: !isTauri() && (settingsOpen || state.section === 'settings'), openSettings, closeSettings: () => { setSettingsOpen(false); closeModalSection(); },
     templatesOpen: templatesOpen || state.section === 'templates', openTemplates: () => setTemplatesOpen(true), closeTemplates: () => { setTemplatesOpen(false); closeModalSection(); },
-    openSearch, toggleSearch, searchFolderId, goBack, toggleSidebar, toggleFocus, changeView, selectTag, shortcutsOpen, setShortcutsOpen, password, setPassword, deleting, setDeleting, filter, setFilter, visibleNoteIds, setVisibleNoteIds, restoreOpen, setRestoreOpen,
+    openSearch, toggleSearch, searchFolderId, goBack, goForward, toggleSidebar, toggleFocus, changeView, selectTag, shortcutsOpen, setShortcutsOpen, password, setPassword, deleting, setDeleting, filter, setFilter, visibleNoteIds, setVisibleNoteIds, restoreOpen, setRestoreOpen,
     restoreBackup: async () => { await withWorkspaceWriteBarrier(async () => { if (await backupWorkspace(true)) notify(isEnglishDocument() ? 'Workspace restored' : '工作区已恢复'); }); },
     getTemplateFolderId: async () => { const catalog = record(await request('catalog.snapshot', { projection: 'sidebar' })); const current = useWorkspaceStore.getState(); const folders = Array.isArray(catalog.folders) ? catalog.folders : []; const pageFolder = current.section === 'pages' && folders.some((folder) => text(record(folder).id) === current.selectedId) ? current.selectedId : null; return pageFolder || destination.current.folderId || text(catalog.defaultFolderId) || undefined; },
     setCreationDestination, attachmentQuery, setAttachmentQuery };

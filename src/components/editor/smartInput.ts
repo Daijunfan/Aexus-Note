@@ -203,7 +203,8 @@ export function matchSmartTrigger(view: EditorView): SmartTrigger | null {
   // Math and unknown atoms still interrupt a leading slash command.
   const before = $from.parent.textBetween(0, $from.parentOffset, "", leaf =>
     leaf.type.name === "aexusOpaqueInline" && leaf.attrs.empty === true ? " " : "\uFFFC");
-  const slash = before.match(/^\s*\/([^\s]*)$/);
+  const slash = before.match(/(?:^|[\s\u3000-\u9fff\uff00-\uffef])\/([^\s/]*)$/)
+    ?? before.match(/(?:^|\s)[^:\s/]+\/(link|page|note|pad|diagram|map|xmind|database|db)$/i);
   if (slash) return { kind: "slash", query: slash[1], from: from - slash[1].length - 1, to: from };
   const wiki = before.match(/\[\[((?:(?!\]\])[^\n])*)$/);
   if (wiki) return { kind: "note", query: wiki[1], from: from - wiki[0].length, to: from };

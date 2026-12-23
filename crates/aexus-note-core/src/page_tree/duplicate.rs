@@ -66,10 +66,14 @@ impl Mappings {
         match value{
             Value::Object(object)=>{
                 let block_type=object.get("type").and_then(Value::as_str).map(str::to_owned);
+                let target_kind = match object.get("targetKind").and_then(Value::as_str) {
+                    Some("note") => Some(Kind::Note), Some("page") => Some(Kind::Page), _ => None
+                };
                 let inline_block=block_type.as_deref().is_some_and(|kind|!["codeBlock","equation"].contains(&kind));
                 for (key,value) in object{
                     if let Some(id)=value.as_str(){
                         let mapped=match key.as_str(){
+                            "targetId"=>target_kind.and_then(|kind| self.page(kind,id)),
                             "noteId"|"linkedNoteId"|"parentNoteId"=>self.page(Kind::Note,id),
                             "targetPageId"|"parentPageId"=>self.page(Kind::Page,id),
                             "databaseId"|"inlineDatabaseId"|"targetDatabaseId"=>self.databases.get(id).map(String::as_str),
@@ -120,8 +124,10 @@ pub(super) fn duplicate(conn:&Connection,reference:&Reference)->Result<Value>{
     }
     let mut database_copies=Vec::new();
     for database in store::databases(conn)?{
-        if let Some(owner)=string(&database,"parentPageId"){
-            if let Some(copy_owner)=mappings.page(Kind::Page,owner).map(str::to_owned){
+        let parent = string(&database,"parentPageId").map(|id|(Kind::Page,id))
+            .or_else(||string(&database,"parentNoteId").map(|id|(Kind::Note,id)));
+        if let Some((kind,owner))=parent{
+            if let Some(copy_owner)=mappings.page(kind,owner).map(str::to_owned){
                 let database_id=required(&database,"id")?.to_owned();
                 let items=store::items(conn,Some(&database_id))?;
                 mappings.databases.insert(database_id,crate::util::new_id());
@@ -179,7 +185,8 @@ pub(super) fn duplicate(conn:&Connection,reference:&Reference)->Result<Value>{
         let mut database=copy.database.clone();
         let old_id=required(&database,"id")?.to_owned();
         database["id"]=json!(mappings.databases.get(&old_id).ok_or_else(||Error::Message("Missing database mapping".into()))?);
-        database["parentPageId"]=json!(copy.owner);database["folderId"]=json!(folder);
+        let owner_key = if database["parentNoteId"].is_string() { "parentNoteId" } else { "parentPageId" };
+        database[owner_key]=json!(copy.owner);database["folderId"]=json!(folder);
         database["createdAt"]=json!(now);database["updatedAt"]=json!(now);
         if let Some(object)=database.as_object_mut(){object.remove("advancedConfig");}
         store::save_database(conn,&database)?;

@@ -8,7 +8,7 @@ import {
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import type { DatabaseViewProps, KanbanColumn, PropertySchema, PropertyType, PropertyValue, WorkspaceItem } from './domain';
-import { activeView, newId, object, priorityColors, propertyValue, readProperty } from './domain';
+import { activeFilterCount, activeView, newId, object, priorityColors, propertyValue, readProperty } from './domain';
 import { priorityName, stageName } from './query';
 import type { ItemGroup } from './query';
 import { formatDueDate, useLocalToday } from './dates';
@@ -133,7 +133,7 @@ function TableProperty({ schema, value, disabled = false, onChange }: {
   return <PropertyEditor schema={schema} value={value} disabled={disabled} onChange={onChange} />;
 }
 
-export function TableView(props: DatabaseViewProps & { summaries?: Record<string, unknown>; allItems?: WorkspaceItem[] }) {
+export function TableView(props: DatabaseViewProps & { searching?: boolean; summaries?: Record<string, unknown>; allItems?: WorkspaceItem[] }) {
   const { database, config, items, allItems, compact, readOnly = false, onOpen, onSave, onCreate, onMove, onConfig, onError, summaries = {} } = props;
   const workspaceRevision = useWorkspaceStore(state => state.revision);
   const activeSection = useWorkspaceStore(state => state.section);
@@ -314,7 +314,12 @@ export function TableView(props: DatabaseViewProps & { summaries?: Record<string
       <GroupHeader group={group} config={config} onConfig={onConfig} onError={onError} />
       {!group.collapsed && <>{group.items.map(renderRow)}{!readOnly && group.assignable !== false && <GroupCreator group={group} onCreate={onCreate} onError={onError} />}</>}
     </div>) : <>
-      {!items.length && <p className="ax-table-empty">{t('暂无匹配的数据库记录。可在下方新建记录或调整筛选条件。', 'No matching database records. Add a record below or adjust active filters.')}</p>}
+      {!items.length && <p className="ax-table-empty">
+        {props.searching || activeFilterCount(config) > 0
+          ? t('暂无匹配的记录，请调整搜索或筛选条件。', 'No matching records. Adjust your search or filters.')
+          : readOnly ? t('暂无记录。', 'No records yet.')
+          : t('暂无记录，点击下方 + 新建行 开始添加。', 'No records yet. Click + New row below to get started.')}
+      </p>}
       {topSpacer > 0 && <div style={{ height: topSpacer }} aria-hidden="true" />}
       {visibleItems.map(renderRow)}
       {bottomSpacer > 0 && <div style={{ height: bottomSpacer }} aria-hidden="true" />}
@@ -357,6 +362,6 @@ export function GroupCreator({ group, onCreate, onError }: { group?: ItemGroup; 
     <Plus size={12} strokeWidth={2.6} /><input value={title} onChange={event => setTitle(event.target.value)}
       onKeyDown={event => { if (event.key === 'Enter' && (event.nativeEvent.isComposing || event.keyCode === 229)) event.preventDefault(); }}
       aria-label={group ? undefined : t('新记录标题', 'New record title')}
-      placeholder={group ? t('在「' + group.title + '」中新建…', 'New in ' + group.title + '…') : t('新建记录…', 'New row…')} />
+      placeholder={group ? t('在「' + group.title + '」中新建…', 'New in ' + group.title + '…') : t('新建行…', 'New row…')} />
   </form>;
 }

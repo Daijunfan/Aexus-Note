@@ -1,5 +1,7 @@
+import { loadLibrary } from '../sidebar/sidebarApi';
+import { indexTree, itemKey } from '../sidebar/model';
 import { isEnglishDocument } from '../common/useLanguage';
-import { mapRequest as request } from './storeLifetime';
+import { mapRequest as request, subscribeMapStore } from './storeLifetime';
 import { publishMapSummary } from './metadata';
 import type { DetachedNote, MapDocument, MapFolder, MapKind, MapNode, MapSummary, NoteBinding, NoteSummary, ParsedTopology } from './types';
 import { getTopicBinding, walkTopics } from './mindmapTypes';
@@ -14,7 +16,9 @@ export function requireEntityToken(updatedAt: unknown): number {
   }
   return updatedAt;
 }
-function normalizeBinding(binding: NoteBinding | undefined): NoteBinding {
+function normalizeBinding(binding: NoteBinding | { kind: 'note'; noteId: string } | undefined): NoteBinding {
+  // Topology documents can use either spelling for a workspace note.
+  if (binding?.kind === 'note' && binding.noteId) return { kind: 'linkedNote', noteId: binding.noteId };
   if (binding?.kind === 'linkedNote' && binding.noteId) return binding;
   if (binding?.kind === 'detachedMapNote' && binding.mapNoteId) return binding;
   return { kind: 'none' };
@@ -36,6 +40,26 @@ function normalizeMap(document: MapDocument): MapDocument {
     })),
   };
 }
+export const detachedIds = (map: MapDocument): Set<string> => {
+  const ids = new Set(map.nodes.flatMap(node =>
+    node.noteBinding.kind === 'detachedMapNote' ? [node.noteBinding.mapNoteId] : []));
+  const collect = (topic: Parameters<typeof getTopicBinding>[0]) => {
+    const b = getTopicBinding(topic);
+    if (b.kind === 'detachedMapNote') ids.add(b.mapNoteId);
+  };
+  if (map.mindmap?.root) walkTopics(map.mindmap.root, collect);
+  for (const floating of map.mindmap?.floating ?? []) walkTopics(floating, collect);
+  return ids;
+};
+// Sidebar renames and moves also use topology.update. Keep the editor's
+// retention list on those writes until the owning history is released.
+const retainedByMap = new Map<string, string[]>();
+subscribeMapStore(() => retainedByMap.clear());
+
+function unsupportedHistoryOperation(error: unknown) {
+  return /unknown detached note operation|(?:unknown|unsupported).*topology\.detached\.(?:restore|prune)/i.test(errorText(error));
+}
+
 export const mapApi = {
   list: (): Promise<MapSummary[]> => request('topology.list'),
   allDocuments: async (): Promise<MapDocument[]> => {
@@ -62,8 +86,12 @@ export const mapApi = {
       edges: [],
     })),
   reorder: (orderedIds: string[]): Promise<unknown> => request('topology.reorder', { orderedIds }),
-  patch: async (id: string, patch: MapPatch, expectedUpdatedAt: number): Promise<MapDocument> => {
-    const saved = normalizeMap(await request<MapDocument>('topology.update', { id, ...patch, expectedUpdatedAt: requireEntityToken(expectedUpdatedAt) }));
+  patch: async (id: string, patch: MapPatch, expectedUpdatedAt: number, retainDetachedIds = retainedByMap.get(id)): Promise<MapDocument> => {
+    const saved = normalizeMap(await request<MapDocument>('topology.update', {
+      id, ...patch, expectedUpdatedAt: requireEntityToken(expectedUpdatedAt), retainDetachedIds,
+    }));
+    if (retainDetachedIds?.length) retainedByMap.set(id, retainDetachedIds);
+    else retainedByMap.delete(id);
     publishMapSummary(saved, expectedUpdatedAt); return saved;
   },
   copyDraft: async (map: MapDocument, notes: DetachedNote[], title: string): Promise<MapDocument> =>
@@ -82,20 +110,21 @@ export const mapApi = {
     request('topology.folder.update', { id, parentId, sortOrder, expectedUpdatedAt: requireEntityToken(expectedUpdatedAt) }),
   removeFolder: (id: string, expectedUpdatedAt: number): Promise<unknown> =>
     request('topology.folder.delete', { id, expectedUpdatedAt: requireEntityToken(expectedUpdatedAt) }),
-  notes: (): Promise<NoteSummary[]> => request('note.list', { projection: 'sidebar' }),
+  notes: async (): Promise<NoteSummary[]> => {
+    const library = await loadLibrary();
+    const tree = indexTree(library);
+    const names = new Map(library.folders.map(f => [itemKey('folder', f.id), f.name]));
+    for (const [key, entry] of tree.entries) names.set(key, entry.isLocked ? '🔒' : entry.title);
+    return library.notes.map(({ id, title, isLocked, isDeleted }) => {
+      const path = [...tree.ancestorsOf(itemKey('notes', id))].reverse().map(key => names.get(key)).filter(Boolean).join(' / ');
+      return { id, title, isLocked, isDeleted, path };
+    });
+  },
   createNote: (title: string): Promise<NoteSummary> => request('note.create', { title, text: title }),
   detachedNotes: (mapId?: string): Promise<DetachedNote[]> => request('topology.detached.list', mapId ? { mapId } : {}),
   detachedNote: (id: string): Promise<DetachedNote> => request('topology.detached.get', { id }),
   referencedDetached: async (map: MapDocument): Promise<DetachedNote[]> => {
-    const ids = new Set(map.nodes.flatMap(node => node.noteBinding.kind === 'detachedMapNote' ? [node.noteBinding.mapNoteId] : []));
-    const collectDetached = (topic: Parameters<typeof walkTopics>[0]) => {
-      walkTopics(topic, item => {
-        const b = getTopicBinding(item);
-        if (b.kind === 'detachedMapNote') ids.add(b.mapNoteId);
-      });
-    };
-    if (map.mindmap?.root) collectDetached(map.mindmap.root);
-    for (const floating of map.mindmap?.floating ?? []) collectDetached(floating);
+    const ids = detachedIds(map);
     if (!ids.size) return [];
     const listed = await request<DetachedNote[]>('topology.detached.list', { mapId: map.id });
     const byId = new Map<string, DetachedNote>();
@@ -113,13 +142,21 @@ export const mapApi = {
   },
   createDetached: (mapId: string, title: string, document?: unknown, id?: string): Promise<DetachedNote> =>
     request('topology.detached.create', { mapId, title, ...(document === undefined ? {} : { document }), ...(id ? { id } : {}) }),
+  restoreDetached: async (id: string): Promise<DetachedNote | null> => {
+    try { return await request<DetachedNote>('topology.detached.restore', { id }); }
+    catch (error) {
+      if (unsupportedHistoryOperation(error)) return null;
+      throw error;
+    }
+  },
+  pruneDetached: async (mapId: string): Promise<void> => {
+    retainedByMap.delete(mapId);
+    try { await request('topology.detached.prune', { mapId }); }
+    catch (error) { if (!unsupportedHistoryOperation(error)) throw error; }
+  },
   saveDetached: (id: string, document: unknown, expectedUpdatedAt: number): Promise<DetachedNote> =>
     request('topology.detached.update', { id, document, expectedUpdatedAt: requireEntityToken(expectedUpdatedAt) }),
-  restoreDetached: (id: string, expectedUpdatedAt: number): Promise<DetachedNote> =>
-    request('topology.detached.restore', { id, expectedUpdatedAt: requireEntityToken(expectedUpdatedAt) }),
-  retainDetached: (id: string, expectedUpdatedAt: number): Promise<unknown> =>
-    request('topology.detached.delete', { id, expectedUpdatedAt: requireEntityToken(expectedUpdatedAt), ifUnreferenced: true, preserveForUndo: true }),
-  removeDetached: (id: string, expectedUpdatedAt: number): Promise<unknown> =>
+  removeDetached: (id: string, expectedUpdatedAt: number): Promise<{ deleted: boolean }> =>
     request('topology.detached.delete', { id, expectedUpdatedAt: requireEntityToken(expectedUpdatedAt), ifUnreferenced: true }),
   parseCode: (source: string, existingMap: MapDocument | null, notes: NoteSummary[]): Promise<ParsedTopology> =>
     request('topology.dsl.parse', { source, existingMap, noteIdsByTitle: Object.fromEntries(notes.map(note => [note.title, note.id])) }),

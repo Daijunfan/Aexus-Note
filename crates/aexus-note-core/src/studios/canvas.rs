@@ -3,7 +3,9 @@ use serde_json::{json,Value};
 use crate::{util,Client,Error,Result};
 
 const COLUMNS:&str="id,folder_id,title,xml_content,svg_preview,icon,accent_hex,is_pinned,auto_bind_new_nodes,
-    sync_edges_to_links,node_count,edge_count,page_count,sort_order,created_at,updated_at,pad_folder_id,parent_diagram_id,pad_kind,diagram_type,code_source";
+    sync_edges_to_links,node_count,edge_count,page_count,sort_order,created_at,updated_at,pad_folder_id,parent_diagram_id,pad_kind,diagram_type,code_source,
+    (SELECT json_group_array(id) FROM (SELECT child.id FROM drawio_diagrams child
+      WHERE child.parent_diagram_id=drawio_diagrams.id ORDER BY child.sort_order,child.id))";
 const BLANK_XML:&str=r#"<mxfile host="AexusNotes" version="32.7.4" type="device">
   <diagram id="page-1" name="Page-1">
     <mxGraphModel dx="1420" dy="860" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="0" pageScale="1" pageWidth="1600" pageHeight="1000" math="1" shadow="0">
@@ -19,43 +21,8 @@ fn row(r:&rusqlite::Row<'_>)->rusqlite::Result<Value>{
         "autoBindNewNodes":r.get::<_,bool>(8)?,"syncEdgesToNoteLinks":r.get::<_,bool>(9)?,
         "nodeCount":r.get::<_,i64>(10)?,"edgeCount":r.get::<_,i64>(11)?,"pageCount":r.get::<_,i64>(12)?,
         "sortOrder":r.get::<_,i64>(13)?,"createdAt":r.get::<_,f64>(14)?,"updatedAt":r.get::<_,f64>(15)?,
-        "padFolderId":r.get::<_,Option<String>>(16)?,"parentDiagramId":r.get::<_,Option<String>>(17)?,
-        "padKind":r.get::<_,String>(18)?,"diagramType":r.get::<_,Option<String>>(19)?,"codeSource":r.get::<_,Option<String>>(20)?}))
-}
-
-fn validate_parent_diagram(conn: &Connection, id: &str, parent_id: Option<&str>) -> Result<Option<String>> {
-    let Some(parent) = parent_id else { return Ok(None); };
-    if parent == id {
-        return Err(Error::Message("A pad cannot be nested inside itself".into()));
-    }
-    let mut cursor = Some(parent.to_owned());
-    let mut seen = std::collections::HashSet::new();
-    let mut inherited_folder: Option<String> = None;
-    let mut first = true;
-    while let Some(curr) = cursor {
-        if !seen.insert(curr.clone()) {
-            return Err(Error::Message("Circular pad nesting is not allowed".into()));
-        }
-        let row: Option<(Option<String>, Option<String>)> = conn
-            .query_row(
-                "SELECT parent_diagram_id, pad_folder_id FROM drawio_diagrams WHERE id=?1",
-                [&curr],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()?;
-        let Some((next_parent, folder)) = row else {
-            return Err(util::not_found("Parent diagram", &curr));
-        };
-        if first {
-            inherited_folder = folder;
-            first = false;
-        }
-        if next_parent.as_deref() == Some(id) {
-            return Err(Error::Message("Cannot nest a pad inside its own descendant".into()));
-        }
-        cursor = next_parent;
-    }
-    Ok(inherited_folder)
+        "padFolderId":r.get::<_,Option<String>>(16)?,"parentDiagramId":r.get::<_,Option<String>>(17)?,"childDiagramIds":super::parse_json(r,21)?,
+        "padKind":r.get::<_,Option<String>>(18)?.as_deref().unwrap_or("drawio"),"diagramType":r.get::<_,Option<String>>(19)?,"codeSource":r.get::<_,Option<String>>(20)?}))
 }
 
 fn propagate_pad_folder(conn: &Connection, root_id: &str, folder_id: Option<&str>) -> Result<()> {
@@ -170,6 +137,7 @@ pub(super) fn save_for(conn:&Connection,p:&Value,creating:bool,client:Client)->R
         .is_some_and(|xml| Some(xml) != value["xmlContent"].as_str());
     let previous_edges=if !studio||creating||value["syncEdgesToNoteLinks"].as_bool()!=Some(true){json!([])}
         else{value["directedEdges"].clone()};
+    let was_code = value["padKind"] == "code";
     let previous_pad_folder = value["padFolderId"].as_str().map(str::to_owned);
     for key in ["folderId","padFolderId","parentDiagramId","padKind","diagramType","codeSource","title","xmlContent","svgPreview","icon","accentHex","isPinned",
         "autoBindNewNodes","syncEdgesToNoteLinks","sortOrder"]{
@@ -181,16 +149,16 @@ pub(super) fn save_for(conn:&Connection,p:&Value,creating:bool,client:Client)->R
     {
         value["parentDiagramId"] = Value::Null;
     }
-    if let Some(parent_id) = value["parentDiagramId"].as_str().map(str::to_owned) {
-        let inherited = validate_parent_diagram(conn, &id, Some(&parent_id))?;
-        value["padFolderId"] = json!(inherited);
-    }
+
     let pad_kind = match value["padKind"].as_str() {
         None | Some("drawio") => "drawio",
         Some("code") => "code",
         Some(other) => return Err(Error::Message(format!("Invalid padKind: {other}"))),
     };
     value["padKind"] = json!(pad_kind);
+    let parent = value["parentDiagramId"].as_str();
+    let inherited = super::Hierarchy::Pad.placement(conn, &id, parent, pad_kind == "code", !creating && !was_code)?;
+    if parent.is_some() { value["padFolderId"] = json!(inherited); }
     if let Some(xml)=util::optional_str(p,"xml"){value["xmlContent"]=json!(xml);}
     let skip_xml_pipeline = pad_kind == "code" && !xml_changed;
     let (mut inspection, reindex) = if skip_xml_pipeline {

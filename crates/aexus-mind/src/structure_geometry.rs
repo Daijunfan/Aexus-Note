@@ -23,6 +23,10 @@ pub struct Decoration {
     pub points: Vec<P>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rect: Option<LayoutRect>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub width: Option<f64>,
 }
 pub struct Scene {
     pub connections: Vec<Connection>,
@@ -37,6 +41,8 @@ impl Scene {
                 kind,
                 points,
                 rect: None,
+                color: None,
+                width: None,
             });
         }
     }
@@ -46,6 +52,8 @@ impl Scene {
             kind,
             points: vec![],
             rect: Some(rect),
+            color: None,
+            width: None,
         });
     }
 }
@@ -429,8 +437,8 @@ fn matrix(
     }
 }
 
-/// Return one connection per visible tree edge. The older layout drawing list
-/// also contains self-edges used to paint table headers; these are decorations.
+/// Return one connection per visible tree edge. Parent-owned table headers
+/// and fishbone spines are decorations, not additional child connections.
 pub fn compute(layout: &SheetLayout, compact: bool) -> Scene {
     compute_parts(&layout.nodes, &layout.edges, compact)
 }
@@ -456,7 +464,23 @@ pub(super) fn compute_parts(
     let mut tables = HashSet::new();
     for (index, e) in layout_edges.iter().enumerate() {
         if e.from_id == e.to_id {
-            if let Some(cell) = frame(&e.points) {
+            if e.kind == "fishbone" {
+                if let [start, tip] = e.points.as_slice() {
+                    let fin = if compact { 5.0 } else { 8.0 };
+                    let x = tip.x + (tip.x - start.x).signum() * fin;
+                    let fork = vec![P::new(x, tip.y - fin), *tip, P::new(x, tip.y + fin)];
+                    for points in [e.points.clone(), fork] {
+                        scene.decorations.push(Decoration {
+                            owner: e.from_id.clone(),
+                            kind: "spine",
+                            points,
+                            rect: None,
+                            color: Some(e.color.clone()),
+                            width: Some(e.width),
+                        });
+                    }
+                }
+            } else if let Some(cell) = frame(&e.points) {
                 scene.cell(&e.from_id, "matrixHeader", cell);
                 tables.insert(e.from_id.clone());
             }
@@ -550,33 +574,6 @@ pub(super) fn compute_parts(
                 if last_y > start.y {
                     scene.line(&parent.id, "bus", vec![start, p(x, last_y)]);
                 }
-            }
-            FishboneLeft | FishboneRight => {
-                let axis = ax(true, if mode == FishboneLeft { 1. } else { -1. });
-                let start = axis.face(rect(parent), true);
-                let mut tail = start.x;
-                for &(i, child, e) in kids {
-                    if let Some(mid) = e.points.get(1) {
-                        let x = start.x + axis.sign * ((mid.x - start.x) * axis.sign).max(0.);
-                        let join = p(x, start.y);
-                        scene.connections[i].points = vec![join, boundary(rect(child), join)];
-                        tail = start.x
-                            + axis.sign
-                                * ((x - start.x) * axis.sign).max((tail - start.x) * axis.sign);
-                    }
-                }
-                let end = tail + axis.sign * if compact { 14. } else { 23. };
-                let fin = if compact { 5. } else { 8. };
-                scene.line(&parent.id, "spine", vec![start, p(end, start.y)]);
-                scene.line(
-                    &parent.id,
-                    "spine",
-                    vec![
-                        p(end + axis.sign * fin, start.y - fin),
-                        p(end, start.y),
-                        p(end + axis.sign * fin, start.y + fin),
-                    ],
-                );
             }
             TimelineHorizontal
             | TimelineHorizontalUp

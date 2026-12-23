@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import type { CSSProperties } from 'react';
 import { CircleAlert, CircleCheck, X } from 'lucide-react';
 import { resolveSidebarMetrics } from './styles/theme';
-import { dispatchWorkspaceCommand, nodeFlowDisplayLabel, nodeFlowReturnIndex, resolveInspectorMode, useWorkspaceStore, WORKSPACE_LAYOUT } from './store';
+import { dispatchWorkspaceCommand, nodeFlowDisplayLabel, resolveInspectorMode, useWorkspaceStore, WORKSPACE_LAYOUT } from './store';
 import Sidebar, { ActivityRail } from './components/sidebar';
 import type { LibraryData } from './components/sidebar/model';
 import { useSidebarProjection } from './components/sidebar/useSidebarProjection';
@@ -77,8 +77,7 @@ function WorkspaceApp() {
     for (const id of app.visibleNoteIds) if (noteSearchIds.has(id)) scoped.add(id);
     return scoped;
   }, [noteSearchIds, app.visibleNoteIds]);
-  const returnIndex = nodeFlowReturnIndex(state);
-  const nodeFlowOrigin = returnIndex === state.historyIndex - 1 ? state.navigationHistory[returnIndex]?.nodeFlowOrigin : undefined;
+  const nodeFlowOrigin = state.navigationHistory[state.historyIndex - 1]?.nodeFlowOrigin;
   const host = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(window.innerWidth);
   const sidebarHost = useRef<HTMLElement>(null);
@@ -184,7 +183,10 @@ function WorkspaceApp() {
       if (target?.closest('input, textarea, [contenteditable="true"]')) return;
       event.preventDefault();
     }}>
-    <Toolbar sidebarVisible={sidebarVisible} inspectorVisible={section === 'pad' ? padSplitVisible : inspectorVisible} canEdit={canEdit} showEditorTools={showEditor && (section !== 'tags' || !!session.note)} showInspectorToggle={section === 'pad' || inspectorApplicable} showNewNote={section !== 'pages' || !sidebarVisible} zoomScale={preferences.value.zoomScale} searchOpen={state.isGlobalSearchOpen} searchQuery={activeQuery} searchCount={scopedNoteSearchIds?.size ?? 0} onClearSearch={() => setSearchQuery('')} canGoBack={state.canNavigateBack} nodeFlowLabel={nodeFlowOrigin ? nodeFlowDisplayLabel(nodeFlowOrigin) || t('节点流图', 'Node Flow') : undefined} onSidebar={app.toggleSidebar} onInspector={toggleInspector} onBack={app.goBack} onNew={() => app.run(() => app.create('notes'))} onSearch={app.toggleSearch} onEditorCommand={app.command} onConvertToPage={() => app.run(app.noteActions.convertToPage)} onCompileToPad={() => app.run(app.noteActions.compileToPad)} canConvertToPage={canEdit && !session.note?.isLocked && !session.revalidatingMask} moreItems={more} />
+    <Toolbar sidebarVisible={sidebarVisible} inspectorVisible={section === 'pad' ? padSplitVisible : inspectorVisible} canEdit={canEdit} showEditorTools={showEditor && (section !== 'tags' || !!session.note)} showInspectorToggle={section === 'pad' || inspectorApplicable} showNewNote={section !== 'pages' || !sidebarVisible} zoomScale={preferences.value.zoomScale} searchOpen={state.isGlobalSearchOpen} searchQuery={activeQuery} searchCount={scopedNoteSearchIds?.size ?? 0} onClearSearch={() => setSearchQuery('')}
+      canGoBack={state.canNavigateBack} canGoForward={state.canNavigateForward} onBack={() => app.run(app.goBack)} onForward={() => app.run(app.goForward)}
+      onEditHistory={id => app.run(() => dispatchWorkspaceCommand(id))}
+      nodeFlowLabel={nodeFlowOrigin ? nodeFlowDisplayLabel(nodeFlowOrigin) || t('节点流图', 'Node Flow') : undefined} onSidebar={app.toggleSidebar} onInspector={toggleInspector} onNew={() => app.run(() => app.create('notes'))} onSearch={app.toggleSearch} onEditorCommand={app.command} onCompileToPad={() => app.run(app.noteActions.compileToPad)} moreItems={more} />
     <div className="ax-workspace ax-shell-client">
       {!state.focusMode && <div className="ax-rail-host" inert={drawerOpen} style={{ width: metrics.railWidth }} data-workspace-focus="sidebar"><ActivityRail language={preferences.value.language} onLanguageChange={language => preferences.update({ language })} section={section} sidebarExpanded={sidebarVisible} onSectionChange={app.selectRail} onSettings={app.openSettings} onError={app.onError} updateVersion={updateVersion} /></div>}
       <aside ref={sidebarHost} className="ax-sidebar-host" hidden={!sidebarVisible} inert={!sidebarVisible || drawerOpen} aria-hidden={!sidebarVisible} style={{ '--ax-sidebar-width': `${metrics.width}px` } as CSSProperties} data-workspace-focus="sidebar"><Sidebar library={library} onLibraryChange={setLibrary} section={section} attachmentKind={app.filter.attachmentKind ?? null} selectedId={selectedId} revision={state.revision} onSelect={app.onOpen} onReserveSectionIntent={app.reserveSectionIntent} onSectionChange={app.changeSection} onChanged={state.refresh} onError={app.onError} onFilterChange={app.setFilter} onBeforeMutation={app.beforeMutation} onCreationDestinationChange={app.setCreationDestination} onVisibleNotesChange={app.setVisibleNoteIds} defaultSort={preferences.value.defaultSort} sortDirection={preferences.value.sortDirection} newNoteStartsWith={preferences.value.newNoteStartsWith} noteQuery={searchQuery} noteSearchIds={noteSearchIds} onNoteQueryChange={setSearchQuery} onNoteDestinationChange={setNotesDestination} /></aside>

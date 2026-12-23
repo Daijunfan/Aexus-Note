@@ -20,11 +20,11 @@ import type { MindMapCanvasHandle } from './MindMapCanvas';
 import { errorText, mapApi } from './mapApi';
 import {
   addChildTopicToSheet, addSiblingTopicToSheet, countSheetTopics, createDefaultMindSheet,
-  findTopic, findTopicIdByNoteId, getTopicBinding, mapTopicTree, MIND_SKELETON_GROUPS,
+  findTopicInSheet, findTopicIdByNoteId, getTopicBinding, mapSheetTopics, walkSheetTopics, MIND_SKELETON_GROUPS, MIND_STARTERS, withMindPreset, layoutSheet,
   MIND_THEME_PRESETS, removeTopicFromSheet, reparentTopicInSheet, updateTopicInSheet,
   walkTopics, withTopicBinding,
 } from './mindmapTypes';
-import type { MindSheet, MindSheetLayout, MindSkeletonKey, MindTopic } from './mindmapTypes';
+import type { MindSheet, MindSheetLayout, MindPreset, MindTopic } from './mindmapTypes';
 import { acknowledgeMapFocus, subscribeMapFocus } from './navigation';
 import { bindingId, NODE_COLORS } from './types';
 import type { DetachedNote, MapDocument, MapNode, NoteBinding, NoteSummary, Point, Translate } from './types';
@@ -47,10 +47,12 @@ interface MindMapWorkspaceProps {
     canUndo: boolean;
     canRedo: boolean;
     notes: DetachedNote[];
-    mutate: (recipe: (current: MapDocument) => MapDocument, options?: { detached?: DetachedNote }) => Promise<unknown>;
+    mutate: (recipe: (current: MapDocument) => MapDocument) => Promise<unknown>;
     undo: () => Promise<unknown>;
     redo: () => Promise<unknown>;
+    current: () => MapDocument | null;
     registerDetached: (note: DetachedNote) => void;
+    discardCreated: (note: DetachedNote) => Promise<void>;
     retry: () => Promise<unknown>;
     reload: () => Promise<unknown>;
   };
@@ -132,6 +134,7 @@ export function MindMapWorkspace({
   const [renamingMap, setRenamingMap] = useState(false);
   const [popover, setPopover] = useState<PopoverState | null>(null);
   const [linkingFromId, setLinkingFromId] = useState<string | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState<{ topicId: string; linked: number; local: number; signature: string } | null>(null);
   const [confirmUnbind, setConfirmUnbind] = useState<{ topic: MindTopic; choice: BindingChoice } | null>(null);
   const [calloutTarget, setCalloutTarget] = useState<{ topicId: string; draft: string } | null>(null);
   const [codeDialog, setCodeDialog] = useState<{ format: 'markdown' | 'mermaid'; text: string; error?: string | null } | null>(null);
@@ -165,6 +168,8 @@ export function MindMapWorkspace({
   // Reset UI selection when switching MindMaps
   useEffect(() => {
     setSelectedTopicId(sheet.root.id);
+    setConfirmDelete(null);
+    setConfirmUnbind(null);
     setEditingTopicId(null);
     setOpenTopicId(null);
     setPopover(null);
@@ -180,7 +185,7 @@ export function MindMapWorkspace({
     const seq = ++layoutSeq.current;
     const hostPaper = isDark ? '#1c1b18' : '#FAF8F4';
     const hostInk = isDark ? '#F3EFE6' : '#1F1D19';
-    void mapApi.mindLayout(sheet, { dark: isDark, hostPaper, hostInk })
+    void mapApi.mindLayout(layoutSheet(sheet), { dark: isDark, hostPaper, hostInk })
       .then(result => {
         if (active && seq === layoutSeq.current) setLayout(result);
       })
@@ -211,32 +216,32 @@ export function MindMapWorkspace({
     return () => { active = false; unsubscribe(); };
   }, [isMapActive, masked, state.loading, sheet, flush, run]);
 
-  const mutateSheet = useCallback((recipe: (prev: MindSheet) => MindSheet, options?: { detached?: DetachedNote }) => {
+  const mutateSheet = useCallback((recipe: (prev: MindSheet) => MindSheet) => {
     return state.mutate(doc => {
       const base = doc.mindmap && doc.mindmap.root ? doc.mindmap : createDefaultMindSheet(doc.title, isChinese);
       const nextSheet = recipe(base);
       if (nextSheet === base) return doc;
       return { ...doc, mapKind: 'mindmap', mindmap: nextSheet };
-    }, options);
+    });
   }, [state, isChinese]);
 
   const selectedTopic = useMemo(
-    () => (selectedTopicId ? findTopic(sheet.root, selectedTopicId) : null),
-    [sheet.root, selectedTopicId],
+    () => (selectedTopicId ? findTopicInSheet(sheet, selectedTopicId) : null),
+    [sheet, selectedTopicId],
   );
   const openTopic = useMemo(() => {
     if (!openTopicId) return null;
-    const topic = findTopic(sheet.root, openTopicId);
+    const topic = findTopicInSheet(sheet, openTopicId);
     if (!topic || getTopicBinding(topic).kind === 'none') return null;
     return topic;
-  }, [sheet.root, openTopicId]);
+  }, [sheet, openTopicId]);
   const paneNode = useMemo(() => (openTopic ? topicAsMapNode(openTopic) : null), [openTopic]);
 
   const noteTitlesByTopicId = useMemo(() => {
     const byNoteId = new Map(notes.map(n => [n.id.toUpperCase(), n]));
     const byDetached = new Map(state.notes.map(n => [n.id.toUpperCase(), n]));
     const out = new Map<string, { label: string; isDetached: boolean; isRedacted?: boolean }>();
-    walkTopics(sheet.root, topic => {
+    walkSheetTopics(sheet, topic => {
       const b = getTopicBinding(topic);
       if (b.kind === 'linkedNote') {
         const note = byNoteId.get(b.noteId.toUpperCase());
@@ -254,7 +259,7 @@ export function MindMapWorkspace({
       }
     });
     return out;
-  }, [sheet.root, notes, state.notes, t]);
+  }, [sheet, notes, state.notes, t]);
 
   const stats = useMemo(() => countSheetTopics(sheet), [sheet]);
   const hasOpenPane = Boolean(paneNode);
@@ -277,23 +282,38 @@ export function MindMapWorkspace({
     setEditingTopicId(newId);
   }, [mutateSheet, run, t]);
 
-  const handleDeleteTopic = useCallback((topicId: string) => {
-    if (topicId === sheet.root.id) return;
-    let fallback: string | null = null;
-    run(flush().then(() => mutateSheet(prev => {
-      const res = removeTopicFromSheet(prev, topicId);
-      if (!res) return prev;
-      fallback = res.fallbackId;
-      return res.sheet;
-    })).then(() => {
-      if (!store.current()) return;
-      if (openTopicId === topicId) setOpenTopicId(null);
-      if (fallback) setSelectedTopicId(fallback);
-    }));
+  const handleDeleteTopic = useCallback((topicId: string, confirmed?: string) => {
+    if (topicId === sheet.root.id || masked || busyRef.current) return;
     setEditingTopicId(null);
     setEditingInitialText(null);
     setPopover(null);
-  }, [sheet.root.id, flush, mutateSheet, openTopicId, run, store]);
+    run(flush().then(async () => {
+      const current = state.current();
+      if (current?.id !== map.id || visibility !== mapVisibility() || !current.mindmap) return;
+      const target = findTopicInSheet(current.mindmap, topicId);
+      if (!target) return;
+      const local = new Set<string>(), linked = new Set<string>();
+      let closesPane = false;
+      walkTopics(target, topic => {
+        if (topic.id === openTopicId) closesPane = true;
+        const binding = getTopicBinding(topic);
+        if (binding.kind === 'detachedMapNote') local.add(binding.mapNoteId);
+        if (binding.kind === 'linkedNote') linked.add(binding.noteId);
+      });
+      const signature = JSON.stringify([[...local], [...linked]]);
+      if ((local.size || linked.size) && signature !== confirmed) {
+        setConfirmDelete({ topicId, local: local.size, linked: linked.size, signature });
+        return;
+      }
+      setConfirmDelete(null);
+      const result = removeTopicFromSheet(current.mindmap, topicId);
+      if (!result) return;
+      await mutateSheet(() => result.sheet);
+      if (!store.current() || state.current()?.id !== map.id) return;
+      if (closesPane) setOpenTopicId(null);
+      setSelectedTopicId(result.fallbackId);
+    }));
+  }, [sheet.root.id, masked, flush, state, map.id, visibility, openTopicId, mutateSheet, run, store]);
 
   const handleCommitEdit = useCallback((topicId: string, title: string) => {
     setEditingTopicId(null);
@@ -301,15 +321,15 @@ export function MindMapWorkspace({
     if (masked || visibility !== mapVisibility()) return;
     const trimmed = title.trim();
     if (!trimmed) return;
-    const existing = findTopic(sheet.root, topicId);
+    const existing = findTopicInSheet(sheet, topicId);
     if (existing?.isRedacted) return;
     if (existing && existing.title === trimmed) return;
     run(mutateSheet(prev => {
-      const curr = findTopic(prev.root, topicId);
+      const curr = findTopicInSheet(prev, topicId);
       if (!curr || curr.isRedacted || curr.title === trimmed) return prev;
       return updateTopicInSheet(prev, topicId, topic => ({ ...topic, title: trimmed }));
     }));
-  }, [masked, visibility, sheet.root, mutateSheet, run]);
+  }, [masked, visibility, sheet, mutateSheet, run]);
 
   const handleCancelEdit = useCallback(() => {
     setEditingTopicId(null);
@@ -326,10 +346,13 @@ export function MindMapWorkspace({
 
   const bindTopic = async (topicId: string, choice: BindingChoice, confirmed = false) => {
     if (busyRef.current) return;
-    const topic = findTopic(sheet.root, topicId);
+    const topic = findTopicInSheet(sheet, topicId);
     if (!topic) return;
     const existing = getTopicBinding(topic);
-    if (existing.kind === 'detachedMapNote' && !confirmed) {
+    if (choice.kind === 'existing' && existing.kind === 'linkedNote' && existing.noteId === choice.noteId) {
+      setPopover(null); return;
+    }
+    if (existing.kind !== 'none' && !confirmed) {
       setConfirmUnbind({ topic, choice });
       setPopover(null);
       return;
@@ -357,13 +380,15 @@ export function MindMapWorkspace({
         state.registerDetached(created);
         noteBinding = { kind: 'detachedMapNote', mapNoteId: created.id };
       }
+      if (state.current()?.id !== map.id) return;
       const wasRedacted = Boolean(topic.isRedacted);
       const fallbackUnboundTitle = t('已解除绑定的主题', 'Unbound Topic');
       await state.mutate(doc => {
         const base = doc.mindmap && doc.mindmap.root ? doc.mindmap : createDefaultMindSheet(doc.title, isChinese);
+        if (!findTopicInSheet(base, topicId)) throw new Error(t('主题已删除。', 'Topic was removed.'));
         // Inspect projection ONLY for target topicId when catalog is ready; never persist projected copies of untouched topics.
         const projectedTarget = catalogReady && doc.mindmap?.root
-          ? findTopic(projectMap(doc, notes).mindmap?.root ?? doc.mindmap.root, topicId)
+          ? findTopicInSheet(projectMap(doc, notes).mindmap ?? doc.mindmap, topicId)
           : null;
         const shouldSanitize = wasRedacted || Boolean(projectedTarget?.isRedacted);
         const nextSheet = updateTopicInSheet(base, topicId, item => {
@@ -384,7 +409,7 @@ export function MindMapWorkspace({
           return next;
         });
         return { ...doc, mapKind: 'mindmap', mindmap: nextSheet };
-      }, createdDetached ? { detached: createdDetached } : undefined);
+      });
       committedDetached = true;
       setPopover(null);
       setConfirmUnbind(null);
@@ -395,7 +420,7 @@ export function MindMapWorkspace({
       if (store.current()) setMessage(errorText(cause));
     } finally {
       if (createdDetached && !committedDetached) {
-        await mapApi.removeDetached(createdDetached.id, createdDetached.updatedAt).catch(() => undefined);
+        await state.discardCreated(createdDetached).catch(cause => { if (store.current()) setMessage(errorText(cause)); });
       }
       busyRef.current = false;
       if (store.current()) setBusy(false);
@@ -409,7 +434,7 @@ export function MindMapWorkspace({
     canvasRef.current?.commitEdit();
     setEditingTopicId(null);
     setEditingInitialText(null);
-    const topic = findTopic(sheet.root, topicId);
+    const topic = findTopicInSheet(sheet, topicId);
     if (!topic) return;
     const binding = getTopicBinding(topic);
     if (binding.kind !== 'none') {
@@ -418,7 +443,7 @@ export function MindMapWorkspace({
       // One-click 1-to-1 Note creation & binding (adjacent "Link" button opens the full binding picker)
       void bindTopicRef.current(topicId, { kind: 'detached' });
     }
-  }, [sheet.root, flush, run]);
+  }, [sheet, flush, run]);
 
   // Commit & close inline topic editor whenever a toolbar popover opens or global structure/theme changes
   useEffect(() => {
@@ -433,24 +458,21 @@ export function MindMapWorkspace({
     canvasRef.current?.commitEdit();
     setEditingTopicId(null);
     setEditingInitialText(null);
-  }, [sheet.skeleton, sheet.theme]);
+  }, [sheet.skeleton, sheet.skeletonKey, sheet.theme]);
 
   const hasRedactedTopics = useCallback((target: MindSheet) => {
     let found = false;
     const visit = (topic: MindTopic) => {
       if (topic.isRedacted) found = true;
     };
-    walkTopics(target.root, visit);
-    for (const floating of target.floating ?? []) {
-      walkTopics(floating, visit);
-    }
+    walkSheetTopics(target, visit);
     return found;
   }, []);
 
   const exportSvg = async () => {
     if (masked || visibility !== mapVisibility()) return;
     const startVis = mapVisibility();
-    const { svg } = await mapApi.mindExportSvg(sheet, isDark);
+    const { svg } = await mapApi.mindExportSvg(layoutSheet(sheet), isDark);
     if (!store.current() || maskedRef.current || startVis !== mapVisibility()) return;
     await downloadTextFile(`${map.title || 'mindmap'}.svg`, svg, 'image/svg+xml;charset=utf-8');
   };
@@ -458,7 +480,7 @@ export function MindMapWorkspace({
   const exportXmind = async () => {
     if (masked || visibility !== mapVisibility()) return;
     const startVis = mapVisibility();
-    const { base64 } = await mapApi.mindExportXmind(sheet);
+    const { base64 } = await mapApi.mindExportXmind(layoutSheet(sheet));
     if (!store.current() || maskedRef.current || startVis !== mapVisibility()) return;
     const bin = atob(base64);
     const bytes = new Uint8Array(bin.length);
@@ -632,11 +654,18 @@ export function MindMapWorkspace({
     return () => registrations.forEach(unregister => unregister());
   }, [store]);
 
-  const bindingTopic = popover?.kind === 'binding' ? findTopic(sheet.root, popover.topicId) : null;
-  const contextTopic = popover?.kind === 'context' ? findTopic(sheet.root, popover.topicId) : null;
-  const activeSkeleton: MindSkeletonKey = popover?.kind === 'structure' && popover.branchOnly && selectedTopic
+  const bindingTopic = popover?.kind === 'binding' ? findTopicInSheet(sheet, popover.topicId) : null;
+  const bindingNodes = useMemo(() => {
+    if (!bindingTopic) return [];
+    const nodes = [...map.nodes];
+    const collect = (topic: MindTopic) => { if (getTopicBinding(topic).kind === 'linkedNote') nodes.push(topicAsMapNode(topic)); };
+    walkSheetTopics(sheet, collect);
+    return nodes;
+  }, [bindingTopic, map.nodes, sheet]);
+  const contextTopic = popover?.kind === 'context' ? findTopicInSheet(sheet, popover.topicId) : null;
+  const activeSkeleton: MindPreset = popover?.kind === 'structure' && popover.branchOnly && selectedTopic
     ? (selectedTopic.skeleton ?? sheet.skeleton)
-    : sheet.skeleton;
+    : sheet.skeletonKey ?? sheet.skeleton;
 
   return <section className="aexus-map-theme mind-workspace" aria-label={t('思维导图工作区', 'Mind Map Workspace')}>
     {!masked && <header className="mind-header">
@@ -733,7 +762,7 @@ export function MindMapWorkspace({
           linkingFromId={linkingFromId}
           onSelectTopic={setSelectedTopicId}
           onStartEdit={(topicId, initialChar) => {
-            const topic = findTopic(sheet.root, topicId);
+            const topic = findTopicInSheet(sheet, topicId);
             if (topic?.isRedacted) return;
             setEditingInitialText(initialChar ?? null);
             setEditingTopicId(topicId);
@@ -859,14 +888,17 @@ export function MindMapWorkspace({
           <div className="mind-popover-section">
             {popover.branchOnly ? t('当前分支骨架（混排）', 'Selected Branch Structure') : t('全局骨架结构', 'Sheet Structure')}
           </div>
-          {MIND_SKELETON_GROUPS.map(item => (
+          {(popover.branchOnly ? MIND_SKELETON_GROUPS : [
+            ...MIND_STARTERS, ...MIND_SKELETON_GROUPS.filter(item => !MIND_STARTERS.some(start => start.key === item.key)),
+          ]).map(item => (
             <button key={item.key} type="button"
               className={'mind-struct-card' + (activeSkeleton === item.key ? ' is-active' : '')}
               onClick={() => {
-                if (popover.branchOnly && selectedTopicId && selectedTopicId !== sheet.root.id) {
-                  run(mutateSheet(prev => updateTopicInSheet(prev, selectedTopicId, topic => ({ ...topic, skeleton: item.key }))));
+                const key = item.key;
+                if (key !== 'block' && popover.branchOnly && selectedTopicId && selectedTopicId !== sheet.root.id) {
+                  run(mutateSheet(prev => updateTopicInSheet(prev, selectedTopicId, topic => ({ ...topic, skeleton: key }))));
                 } else {
-                  run(mutateSheet(prev => ({ ...prev, skeleton: item.key })));
+                  run(mutateSheet(prev => withMindPreset(prev, key)));
                 }
                 setPopover(null);
               }}>
@@ -930,7 +962,7 @@ export function MindMapWorkspace({
           <GitBranch size={14} /><span>{t('添加概要（Summary）', 'Add Summary')}</span>
         </button>
         <button className="map-menu-row" onClick={() => {
-          const cur = findTopic(sheet.root, popover.topicId);
+          const cur = findTopicInSheet(sheet, popover.topicId);
           setCalloutTarget({ topicId: popover.topicId, draft: cur?.callout ?? '' });
           setPopover(null);
         }}>
@@ -964,7 +996,7 @@ export function MindMapWorkspace({
     {!masked && popover?.kind === 'binding' && bindingTopic && (
       <MapBindingPopover
         anchor={popover.anchor}
-        node={topicAsMapNode(bindingTopic)}
+        node={topicAsMapNode(bindingTopic)} nodes={bindingNodes}
         notes={notes}
         busy={busy}
         translate={t}
@@ -1011,7 +1043,7 @@ export function MindMapWorkspace({
         <button className="map-menu-row" onClick={() => { setPopover(null); run(exportSvg()); }}><Download size={14} /><span>{t('导出为 .svg 矢量图', 'Export .svg')}</span></button>
         <div className="map-menu-divider" />
         <button className="map-menu-row" onClick={() => {
-          run(mutateSheet(prev => ({ ...prev, root: mapTopicTree(prev.root, item => ({ ...item, collapsed: false })) })));
+          run(mutateSheet(prev => mapSheetTopics(prev, item => ({ ...item, collapsed: false }))));
           setPopover(null);
         }}><ChevronsUpDown size={14} /><span>{t('展开全部分支', 'Expand All')}</span></button>
         <button className="map-menu-row" onClick={() => {
@@ -1081,13 +1113,21 @@ export function MindMapWorkspace({
     )}
 
     {/* Confirm Unbind Detached Note */}
+    {!masked && confirmDelete && <MapConfirmDialog
+      title={t('删除主题及其全部子主题？', 'Delete this topic and its descendants?')}
+      message={t(
+        `将解除 ${confirmDelete.linked} 篇笔记库笔记的关联，原笔记会保留。将删除 ${confirmDelete.local} 篇 Map 独立笔记及其附件。`,
+        `Notes to unlink: ${confirmDelete.linked}. Originals stay in Notes. Map-local notes to delete with attachments: ${confirmDelete.local}.`)}
+      confirmLabel={t('删除主题', 'Delete topic')} translate={t} busy={busy}
+      onConfirm={() => handleDeleteTopic(confirmDelete.topicId, confirmDelete.signature)}
+      onClose={() => setConfirmDelete(null)} />}
     {!masked && confirmUnbind && (
       <MapConfirmDialog
-        title={confirmUnbind.choice.kind === 'none'
-          ? t('解除绑定并删除独立脑图笔记？', 'Unbind & Delete Decoupled Note?')
-          : t('替换绑定并删除原独立脑图笔记？', 'Replace Binding & Delete Decoupled Note?')}
-        message={t('该独立笔记仅存于当前脑图，解除或替换绑定后会删除未被引用的原独立笔记。', 'This detached note belongs to this mind map only and will be deleted if unreferenced.')}
-        confirmLabel={confirmUnbind.choice.kind === 'none' ? t('解除并删除', 'Unbind & Delete') : t('替换绑定', 'Replace Binding')}
+        title={confirmUnbind.choice.kind === 'none' ? t('解除笔记绑定？', 'Unbind note?') : t('更改笔记绑定？', 'Change note binding?')}
+        message={getTopicBinding(confirmUnbind.topic).kind === 'detachedMapNote'
+          ? t('原 Map 独立笔记在失去最后一个引用时会随附件一起删除。', 'The previous Map-local note and its attachments will be deleted after the last reference is removed.')
+          : t('仅解除主题关联，笔记库中的原笔记会保留。', 'Only the link will be removed. The original note stays in Notes.')}
+        confirmLabel={confirmUnbind.choice.kind === 'none' ? t('解除绑定', 'Unbind') : t('替换绑定', 'Replace Binding')}
         translate={t}
         busy={busy}
         onConfirm={() => { void bindTopic(confirmUnbind.topic.id, confirmUnbind.choice, true); }}

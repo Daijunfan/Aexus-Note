@@ -11,7 +11,7 @@
     <img src="https://img.shields.io/badge/Windows-x64-28292c?style=flat-square" alt="Windows x64" />
     <img src="https://img.shields.io/badge/Rust-Tauri%20v2-28292c?style=flat-square" alt="Rust + Tauri v2" />
     <img src="https://img.shields.io/badge/SQLite-WAL%20%2B%20FTS5-28292c?style=flat-square" alt="SQLite WAL + FTS5" />
-    <img src="https://img.shields.io/badge/release-v2.1.4-936500?style=flat-square" alt="v2.1.4" />
+    <img src="https://img.shields.io/badge/release-v2.2.0-936500?style=flat-square" alt="v2.2.0" />
   </p>
   <p>
     <a href="https://github.com/Daijunfan/Aexus-Note/releases/latest/download/Aexus-Note-macos-arm64.dmg"><img src="https://img.shields.io/badge/Download%20for%20macOS-DMG-936500?style=for-the-badge" alt="Download the Apple Silicon DMG" /></a>
@@ -97,37 +97,29 @@
   </tr>
 </table>
 
+## Workspace Logic & Topology · 产品逻辑拓扑
+
+**Notes 是知识中枢。** 在一篇笔记里，用 `/` 插入 Pad，画出想法的内部结构。跨越多篇笔记时，用 Map 连接它们。点击可视化链接直达目标，用顶栏的 ← → 回到刚才的文档。
+
+**Notes is the knowledge core.** Use `/` to embed a Pad and sketch the structure of a single note. Use Map to connect different notes. Follow a visual link, then use ← → to retrace your path.
+
+[![Aexus-Note 工作区逻辑拓扑 · Notes connects Pad and Map, with six document types, nesting rules and separate navigation and edit histories.](./docs/aexus-logic-topology.png)](./docs/aexus-logic-topology.svg)
+
 ## Core Capabilities · 核心能力
 
-<table>
-  <thead><tr><th align="left">Workspace</th><th align="left">What you can do</th></tr></thead>
-  <tbody>
-    <tr>
-      <td nowrap><strong>Notes · 笔记</strong></td>
-      <td>Evaluate expressions as you type, typeset LaTeX and keep code, images and reminders together.</td>
-    </tr>
-    <tr>
-      <td nowrap><strong>Pages · 页面</strong></td>
-      <td>Nest pages inside notes, switch a database between six views and preview HTML, Markdown, SVG, LaTeX, slides and data.</td>
-    </tr>
-    <tr>
-      <td nowrap><strong>Pad · 画板</strong></td>
-      <td>Draw offline with Draw.io and link architecture nodes to their design notes.</td>
-    </tr>
-    <tr>
-      <td nowrap><strong>Map · 导图</strong></td>
-      <td>Expand a topic into a linked note, change the layout or exchange maps with XMind.</td>
-    </tr>
-    <tr>
-      <td nowrap><strong>Search · 检索</strong></td>
-      <td>Press <code>⌘K</code> on macOS or <code>Ctrl+K</code> on Windows to search your workspace.</td>
-    </tr>
-    <tr>
-      <td nowrap><strong>CLI · 自动化</strong></td>
-      <td>Run <code>aexus</code> in a shell or connect an agent to the same database over <code>rpc-stdio</code>.</td>
-    </tr>
-  </tbody>
-</table>
+| Workspace · 工作区 | What you can do · 核心能力 |
+| --- | --- |
+| **Note · 超级笔记** | Combine rich text, math, tables and attachments. Use `/` commands to insert content and place visual links anywhere.<br>用富文本、公式、表格和附件记录想法，通过斜杠命令插入内容，在任意位置放置可视化链接。 |
+| **Database · 内联数据库** | View the same records as a table, board, timeline, list, calendar or gallery.<br>在笔记内切换表格、看板、时间轴、列表、日历和画廊，共享同一组数据。 |
+| **Page · 实时渲染页** | Preview sandboxed HTML with anchors, Markdown + KaTeX, SVG, LaTeX papers, slide decks or JSON / CSV data.<br>六类页面支持即时预览，涵盖带锚点的沙箱网页、数学笔记、矢量图、论文、演示文稿和结构化数据。 |
+| **Pad · 自由画板** | Draw offline in Draw.io. Nest diagrams and place clickable links to notes, pads and diagrams on the canvas.<br>在离线画板中自由绘制，嵌套子图表，拖放链接卡片直达笔记、画板或图表。 |
+| **Diagram · 代码图表** | Render 20 diagram types offline with Mermaid and a UML use case renderer. Edit source alongside the preview and export SVG or PNG.<br>软件工程 11 类、工程规划与协议 3 类、产品与数据分析 6 类。分屏编辑代码并导出矢量图或位图。 |
+| **Map · 关系图谱** | Bind nodes and notes one-to-one within each map. Removing a node keeps its **Workspace** note. Unreferenced **Map-local** notes and attachments are reclaimed once undo protection ends.<br>同一图谱内，节点与笔记一对一绑定。删节点仅解除工作区笔记的关联。独立笔记失去引用后，在撤销保护结束时由事务清理笔记与附件。 |
+| **XMind · 思维导图** | Switch between eight layouts — Mind Map, Logic, Block, Fishbone, Tree, Org, Timeline and Bracket.<br>在放射导图、逻辑图、框图、鱼骨图、树状图、组织架构图、时间轴和括号图之间切换。 |
+| **Nesting · 嵌套规则** | **Right ⊅ Left** applies to all three pairs. Page cannot contain Note, Diagram cannot contain Pad, and XMind cannot contain Map.<br>每组左侧类型可嵌套两类文档，右侧类型只能嵌套同类。两类文档可以同级排列。 |
+| **History · 历史** | Use **← →** to move between views and subpages. Use **↶ ↷** to undo or redo edits in the active editor.<br>顶栏后退与前进跨视图、跨子页穿梭。撤销与重做独立作用于当前编辑器。 |
+| **Search · 检索** | Search the workspace with `⌘K` on macOS or `Ctrl+K` on Windows.<br>通过快捷键检索整个工作区。 |
+| **CLI · 自动化** | Run `aexus` in a shell or connect an agent via `rpc-stdio`. The desktop app and CLI share one local SQLite database in WAL mode.<br>桌面应用、命令行与智能体接口共用一个本地 SQLite WAL 数据库。 |
 
 A cross-platform desktop workspace for macOS and Windows, built with Tauri v2, Rust, React/TypeScript, and SQLite WAL/FTS5. It preserves the Schema v7 storage format (the legacy macOS-only Swift implementation remains tagged at `v1.0.0` in Git history).
 
@@ -150,7 +142,7 @@ Both installers bundle the offline Draw.io Pad engine and the matching `aexus` C
 | `crates/aexus-note-cli` | `aexus` command adapters and persistent JSON-lines RPC using the same core |
 | `src-tauri/src` | Thin IPC routing, native lifecycle/menu/window integration, offline Draw.io protocol and native platform services |
 | `src/api`, `src/types`, `src/store`, `src/styles` | Shared typed contracts, durable-save barrier, navigation state and Light Paper / Dark Aqua theme tokens |
-| `src/components` | Notes editor and Inspector; Pad; Map; block Pages and Table/Board/Timeline/List/Calendar/Gallery database views |
+| `src/components` | Notes and Inspector, inline databases, live Pages, Pad and Diagram, Map and XMind |
 | `Resources/drawio-webapp`, `Resources/drawio-bridge` | Bundled offline Draw.io distribution and bridge overlay |
 | `scripts/cross` | Isolated real-backend, CLI contract, native and 2x screenshot acceptance tools |
 
@@ -183,7 +175,7 @@ Run `npm run tauri -- dev` for interactive desktop development.
 - **macOS**:
   ```sh
   ./scripts/build-app.sh --install
-  ./scripts/build-dmg.sh /Applications/Aexus-Note.app /tmp/Aexus-Note-2.1.4-macos-arm64.dmg
+  ./scripts/build-dmg.sh /Applications/Aexus-Note.app /tmp/Aexus-Note-2.2.0-macos-arm64.dmg
   ```
   Produces `Aexus-Note.app` with `Contents/MacOS/aexus` bundled, verifies an ad-hoc signature, installs to `/Applications/Aexus-Note.app` and `~/.local/bin/aexus`, and creates a verified compressed DMG.
 - **Windows** (PowerShell on Windows):

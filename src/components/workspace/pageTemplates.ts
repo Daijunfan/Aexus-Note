@@ -1,6 +1,6 @@
 import { workspaceRequest } from './api';
-import type { BlockPage, PageBlock, WorkspaceDatabase } from './domain';
-import { normalizeBlock, normalizeDatabase, normalizePage, object } from './domain';
+import type { PageBlock } from './domain';
+import { normalizeBlock, object } from './domain';
 import { afterWrites, token } from './persistence';
 
 export interface PageTemplate {
@@ -8,8 +8,6 @@ export interface PageTemplate {
   coverPreset?: string | null; previewBlocks: PageBlock[]; defaultProperties: Record<string, string>;
   createsStandaloneDatabase: boolean; embedsInlineDatabase: boolean;
 }
-export type AppliedPageTemplate = { kind: 'page'; entity: BlockPage } | { kind: 'database'; entity: WorkspaceDatabase };
-
 function normalizeTemplate(value: unknown): PageTemplate {
   const raw = object(value);
   if (typeof raw.id !== 'string' || !raw.id) throw new Error('The page template has no identifier.');
@@ -25,10 +23,8 @@ function normalizeTemplate(value: unknown): PageTemplate {
 export async function listPageTemplates(): Promise<PageTemplate[]> {
   return (await workspaceRequest<unknown[]>('pages.template.list')).map(normalizeTemplate);
 }
-export async function applyPageTemplate(templateId: string, options: { folderId?: string | null; parentPageId?: string | null; title?: string; targetPageId?: string } = {}): Promise<AppliedPageTemplate> {
-  const payload = { templateId, ...options };
-  const raw = object(options.targetPageId
-    ? await afterWrites('page', options.targetPageId, current => workspaceRequest('pages.template.apply', { ...payload, expectedUpdatedAt: token(current.updatedAt) }))
-    : await workspaceRequest('pages.template.apply', payload));
-  return Array.isArray(raw.columns) ? { kind: 'database', entity: normalizeDatabase(raw) } : { kind: 'page', entity: normalizePage(raw) };
+export async function applyPageTemplate(templateId: string, targetPageId: string) {
+  await afterWrites('page', targetPageId, current => workspaceRequest('pages.template.apply', {
+    templateId, targetPageId, expectedUpdatedAt: token(current.updatedAt),
+  }));
 }

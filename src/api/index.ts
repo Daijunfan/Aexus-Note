@@ -32,3 +32,5 @@ export {
   listenAppUpdateProgress,
 } from './updater';
 export type { AppUpdateInfo, AppUpdateProgress, AppUpdateStage, AppUpdateInstallResult } from './updater';
+export { fetchEntityPreviews } from './entity-preview';
+export { createHtmlPreviewUrl, mountHtmlPreview, openExternalUrl } from './html-preview';

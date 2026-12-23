@@ -1057,6 +1057,10 @@ pub(crate) fn updater_cancel(state: State<'_, UpdaterState>) -> Result<(), Strin
 pub(crate) fn updater_open_release_page(url: Option<String>) -> Result<(), String> {
     let target = url.as_deref().unwrap_or(DEFAULT_RELEASE_PAGE);
     let validated = validate_url(target, false)?;
+    open_browser(&validated)
+}
+
+pub(crate) fn open_browser(validated: &reqwest::Url) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
         Command::new("/usr/bin/open")

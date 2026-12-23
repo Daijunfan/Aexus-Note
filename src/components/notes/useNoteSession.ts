@@ -6,11 +6,12 @@ import { flushSync } from 'react-dom';
 import { request, WorkspaceRequestError } from '../../api';
 import type { NoteVisibilityInvalidation } from '../../api';
 import { message, noteRecord } from '../common/models';
+import { linkedPads } from '../editor/visualTargets';
 import { isEnglishDocument } from '../common/useLanguage';
 import type { NoteRecord } from '../common/models';
 
 export type RecoverAccess = (id: string, credential: DraftRecoveryCredential) => Promise<void> | null;
-interface Draft { document: unknown; version: number; expectedUpdatedAt?: number; protected: boolean; }
+interface Draft { originalPads: string[]; document: unknown; version: number; expectedUpdatedAt?: number; protected: boolean; }
 function editable(note: NoteRecord) {
   return !note.isDeleted && !note.isRedacted && (!note.isLocked || note.isUnlocked);
 }
@@ -143,6 +144,21 @@ export function useNoteSession(id: string | null, revision: number, onSaved: () 
           if (drafts.current.get(noteId)?.version === draft.version) drafts.current.delete(noteId);
           const latest = drafts.current.get(noteId);
           if (latest && typeof saved.updatedAt === 'number') latest.expectedUpdatedAt = saved.updatedAt;
+          // Publish reverse references only after a committed document change. This relation
+          // never replaces existing node bindings or links owned by other editors.
+          const pads = linkedPads(draft.document);
+          if (latest) latest.originalPads = pads;
+          if (!draft.protected && pads.join() !== draft.originalPads.join()) {
+            await request('cross-link.replaceOutgoing', {
+              sourceKind: 'note', sourceId: noteId, relationType: 'noteVisualLink',
+              targets: pads.map(id => ({ kind: 'drawioDiagram', id })),
+            }).catch(reason => {
+              window.dispatchEvent(new CustomEvent('aexus:toast', { detail: {
+                message: (english ? 'Note saved. Could not sync Pad links: ' : '笔记已保存，画板反向链接未同步：') + message(reason),
+              } }));
+            });
+            if (storeEpoch.current !== workspace || visibilityEpoch.current !== visibility) return false;
+          }
           // Preserve CAS acknowledgement above even if an unscoped global eviction landed mid-save,
           // without caching or painting until the revalidation note.get confirms the note survived.
           if (globalEvictEpoch.current !== globalEvict) {
@@ -187,7 +203,7 @@ export function useNoteSession(id: string | null, revision: number, onSaved: () 
     if (reloadingDiscard.current?.id === noteId) return;
     const previous = drafts.current.get(noteId);
     if (previous?.protected && !source.isLocked) return;
-    drafts.current.set(noteId, { document, version: ++editVersion.current, protected: source.isLocked, expectedUpdatedAt: previous?.expectedUpdatedAt ?? acknowledged.current.get(noteId) });
+    drafts.current.set(noteId, { document, originalPads: previous?.originalPads ?? linkedPads(source.document), version: ++editVersion.current, protected: source.isLocked, expectedUpdatedAt: previous?.expectedUpdatedAt ?? acknowledged.current.get(noteId) });
     startTransition(() => {
       setNote((current) => current?.id === noteId && editable(current) ? { ...current, document } : current);
     });

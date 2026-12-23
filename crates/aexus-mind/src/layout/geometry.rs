@@ -2,6 +2,11 @@
 
 use crate::model::Point2D;
 
+// Horizontal run for a rib's vertical rise, shared by placement and routing.
+pub(super) fn fishbone_run(rise: f64) -> f64 {
+    rise.abs() * 0.65
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub(super) struct Rect {
     pub(super) left: f64,

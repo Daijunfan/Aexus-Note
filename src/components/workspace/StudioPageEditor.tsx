@@ -1,13 +1,15 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent, PointerEvent, ReactElement } from 'react';
-import DOMPurify from 'dompurify';
-import katex from 'katex';
+import 'katex/dist/katex.min.css';
+import { renderMarkdownToHtml, renderLatexPaperToHtml, splitSlides } from './studioRender';
+import { filterJson, formatCsv, parseStudioData } from './studioData';
+import { cleanSvg, HtmlPreview, SvgSurface } from './StudioPreview';
 import {
   Braces, Check, ChevronLeft, ChevronRight, Code2, Columns2, Copy, Download,
   Eye, FileCode, Grid2X2, Laptop, Maximize2, Minimize2, Minus, MoreHorizontal,
   PenTool, Plus, Presentation, RefreshCw, Sigma, Smartphone, Tablet, Trash2, WrapText,
 } from 'lucide-react';
-import { registerWorkspaceFlush } from '../../store/transitions';
+import { isTextEditingTarget, isWorkspaceInert, registerWorkspaceCommand, registerWorkspaceFlush, useWorkspaceStore } from '../../store';
 import { writeClipboardText } from '../common/clipboard';
 import {
   downloadTextFile, exportSvgMarkupToPng, handleCodeTextareaKeyDown, parseSvgIntrinsicSize, useWheelZoom,
@@ -24,6 +26,7 @@ import type { StudioPageKind } from './studioPageCatalog';
 import { MenuRow, Modal, Popover, errorText, t } from './ui';
 import './studioPage.css';
 
+type SourceEdit = { source: string; start: number; end: number };
 type ViewMode = 'split' | 'code' | 'preview';
 type HtmlViewport = 'full' | 'tablet' | 'mobile';
 type SvgBg = 'grid' | 'light' | 'dark';
@@ -39,289 +42,8 @@ export interface StudioPageEditorProps {
   onError?: (error: unknown) => void;
 }
 
-function escapeHtml(text: string): string {
-  return text
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
-}
-
-function renderKatex(tex: string, displayMode: boolean): string {
-  try {
-    return katex.renderToString(tex.trim(), {
-      displayMode,
-      throwOnError: false,
-      strict: 'ignore',
-    });
-  } catch {
-    return `<code>${escapeHtml(tex)}</code>`;
-  }
-}
-
-function renderInlineMarkdown(line: string): string {
-  const stash: string[] = [];
-  const pushToken = (html: string) => {
-    const idx = stash.length;
-    stash.push(html);
-    return `\u0000TOK${idx}\u0000`;
-  };
-  let s = line.replace(/`([^`\n]+)`/g, (_, code: string) => pushToken(`<code>${escapeHtml(code)}</code>`));
-  s = s.replace(/\$([^$\n]+?)\$/g, (_, expr: string) => pushToken(renderKatex(expr, false)));
-  s = escapeHtml(s);
-  s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
-  s = s.replace(/__([^_]+)__/g, '<strong>$1</strong>');
-  s = s.replace(/\*([^*]+)\*/g, '<em>$1</em>');
-  s = s.replace(/~~([^~]+)~~/g, '<del>$1</del>');
-  s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noreferrer">$1</a>');
-  s = s.replace(/\u0000TOK(\d+)\u0000/g, (_, idx: string) => stash[Number(idx)] ?? '');
-  return s;
-}
-
-function renderMarkdownToHtml(source: string): string {
-  const lines = source.replace(/\r\n/g, '\n').split('\n');
-  const out: string[] = [];
-  let i = 0;
-
-  while (i < lines.length) {
-    const line = lines[i];
-    if (!line.trim()) {
-      i += 1;
-      continue;
-    }
-    // Display math block $$ ... $$
-    if (line.trim().startsWith('$$')) {
-      const rest = line.trim().slice(2);
-      if (rest.endsWith('$$') && rest.length > 2) {
-        out.push(`<div class="ax-studio-math-block">${renderKatex(rest.slice(0, -2), true)}</div>`);
-        i += 1;
-        continue;
-      }
-      const buf: string[] = [];
-      if (rest) buf.push(rest);
-      i += 1;
-      while (i < lines.length && !lines[i].trim().endsWith('$$')) {
-        buf.push(lines[i]);
-        i += 1;
-      }
-      if (i < lines.length) {
-        const tail = lines[i].trim().slice(0, -2);
-        if (tail) buf.push(tail);
-        i += 1;
-      }
-      out.push(`<div class="ax-studio-math-block">${renderKatex(buf.join('\n'), true)}</div>`);
-      continue;
-    }
-    // Fenced code block (supports any language info string like c++, c#, ts title="x", or 3+ backticks)
-    const fenceMatch = line.match(/^(`{3,})(.*)$/);
-    if (fenceMatch) {
-      const fence = fenceMatch[1];
-      const lang = (fenceMatch[2] || '').trim().split(/\s+/)[0] || '';
-      const buf: string[] = [];
-      i += 1;
-      while (i < lines.length && !lines[i].startsWith(fence)) {
-        buf.push(lines[i]);
-        i += 1;
-      }
-      if (i < lines.length) i += 1;
-      out.push(`<pre><code class="language-${escapeHtml(lang)}">${escapeHtml(buf.join('\n'))}</code></pre>`);
-      continue;
-    }
-    // Headings (h1..h6, including empty heading prefix like "# " while typing)
-    const headingMatch = line.match(/^(#{1,6})\s+(.*)$/);
-    if (headingMatch) {
-      const level = headingMatch[1].length;
-      out.push(`<h${level}>${renderInlineMarkdown(headingMatch[2])}</h${level}>`);
-      i += 1;
-      continue;
-    }
-    // Horizontal rule
-    if (/^(\*{3,}|-{3,}|_{3,})\s*$/.test(line.trim())) {
-      out.push('<hr />');
-      i += 1;
-      continue;
-    }
-    // Blockquote / GFM Callout ([!NOTE], [!TIP], [!IMPORTANT], [!WARNING], [!CAUTION])
-    if (line.trim().startsWith('>')) {
-      const buf: string[] = [];
-      while (i < lines.length && lines[i].trim().startsWith('>')) {
-        buf.push(lines[i].trim().replace(/^>\s?/, ''));
-        i += 1;
-      }
-      const firstMatch = buf[0]?.trim().match(/^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]$/i);
-      if (firstMatch) {
-        const calloutType = firstMatch[1].toLowerCase();
-        const label = firstMatch[1].charAt(0).toUpperCase() + firstMatch[1].slice(1).toLowerCase();
-        const body = buf.slice(1).map(renderInlineMarkdown).join('<br />');
-        out.push(`<blockquote class="ax-studio-callout is-${calloutType}"><div class="ax-studio-callout-title">${escapeHtml(label)}</div><div>${body}</div></blockquote>`);
-      } else {
-        out.push(`<blockquote>${buf.map(renderInlineMarkdown).join('<br />')}</blockquote>`);
-      }
-      continue;
-    }
-    // GFM Table
-    if (line.includes('|') && i + 1 < lines.length && /^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)+\|?\s*$/.test(lines[i + 1])) {
-      const parseCells = (row: string) => row.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(c => c.trim());
-      const headers = parseCells(line);
-      i += 2;
-      const bodyRows: string[][] = [];
-      while (i < lines.length && lines[i].includes('|') && lines[i].trim()) {
-        bodyRows.push(parseCells(lines[i]));
-        i += 1;
-      }
-      const headHtml = headers.map(c => `<th>${renderInlineMarkdown(c)}</th>`).join('');
-      const bodyHtml = bodyRows.map(r => `<tr>${headers.map((_, idx) => `<td>${renderInlineMarkdown(r[idx] ?? '')}</td>`).join('')}</tr>`).join('');
-      out.push(`<table><thead><tr>${headHtml}</tr></thead><tbody>${bodyHtml}</tbody></table>`);
-      continue;
-    }
-    // Unordered / task list
-    if (/^\s*[-*+]\s+/.test(line)) {
-      const items: string[] = [];
-      while (i < lines.length && /^\s*[-*+]\s+/.test(lines[i])) {
-        const raw = lines[i].replace(/^\s*[-*+]\s+/, '');
-        const task = raw.match(/^\[(x|X| )\]\s+(.*)$/);
-        if (task) {
-          const checked = task[1].toLowerCase() === 'x';
-          items.push(`<li class="ax-studio-task-item">${checked ? '☑' : '☐'} ${renderInlineMarkdown(task[2])}</li>`);
-        } else {
-          items.push(`<li>${renderInlineMarkdown(raw)}</li>`);
-        }
-        i += 1;
-      }
-      out.push(`<ul>${items.join('')}</ul>`);
-      continue;
-    }
-    // Ordered list
-    if (/^\s*\d+\.\s+/.test(line)) {
-      const items: string[] = [];
-      while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
-        items.push(`<li>${renderInlineMarkdown(lines[i].replace(/^\s*\d+\.\s+/, ''))}</li>`);
-        i += 1;
-      }
-      out.push(`<ol>${items.join('')}</ol>`);
-      continue;
-    }
-    // Paragraph (always consume at least one line to guarantee loop termination)
-    const para: string[] = [];
-    while (
-      i < lines.length
-      && lines[i].trim()
-      && (para.length === 0 || (
-        !lines[i].trim().startsWith('$$')
-        && !lines[i].startsWith('```')
-        && !/^#{1,6}\s+/.test(lines[i])
-        && !lines[i].trim().startsWith('>')
-        && !/^\s*[-*+]\s+/.test(lines[i])
-        && !/^\s*\d+\.\s+/.test(lines[i])
-      ))
-    ) {
-      para.push(lines[i]);
-      i += 1;
-    }
-    out.push(`<p>${para.map(renderInlineMarkdown).join('<br />')}</p>`);
-  }
-
-  return DOMPurify.sanitize(out.join('\n'), { ADD_ATTR: ['target', 'rel'] });
-}
-
-function renderLatexPaperToHtml(source: string): string {
-  const blocks: string[] = [];
-  let text = source.replace(/\r\n/g, '\n');
-
-  // Extract theorem/proof/lemma environments into clean cards
-  text = text.replace(
-    /\\begin\{(theorem|lemma|proposition|corollary|definition|proof)\}([\s\S]*?)\\end\{\1\}/g,
-    (_, env: string, body: string) => {
-      const label = env.charAt(0).toUpperCase() + env.slice(1);
-      const inner = renderLatexFragment(body.trim());
-      const token = `\u0000ENV${blocks.length}\u0000`;
-      blocks.push(`<div class="ax-studio-latex-theorem"><div class="ax-studio-latex-theorem-title">${escapeHtml(label)}</div>${inner}</div>`);
-      return `\n\n${token}\n\n`;
-    },
-  );
-
-  const html = renderLatexFragment(text).replace(/\u0000ENV(\d+)\u0000/g, (_, idx: string) => blocks[Number(idx)] ?? '');
-  return DOMPurify.sanitize(html);
-}
-
-function renderLatexFragment(raw: string): string {
-  const tokens: string[] = [];
-  const stash = (html: string) => {
-    const id = tokens.length;
-    tokens.push(html);
-    return `\u0000TOK${id}\u0000`;
-  };
-
-  let s = raw;
-  // Display equations: $$...$$, \[...\], \begin{equation|align|gather}...\end{...}
-  s = s.replace(/\$\$([\s\S]*?)\$\$/g, (_, tex: string) => stash(`<div class="ax-studio-math-block">${renderKatex(tex, true)}</div>`));
-  s = s.replace(/\\\[([\s\S]*?)\\\]/g, (_, tex: string) => stash(`<div class="ax-studio-math-block">${renderKatex(tex, true)}</div>`));
-  s = s.replace(/\\begin\{(equation\*?|align\*?|gather\*?)\}([\s\S]*?)\\end\{\1\}/g, (_, env: string, tex: string) => {
-    const wrapped = env.startsWith('align') ? `\\begin{aligned}${tex}\\end{aligned}` : tex;
-    return stash(`<div class="ax-studio-math-block">${renderKatex(wrapped, true)}</div>`);
-  });
-  // Inline math: $...$ and \(...\)
-  s = s.replace(/\\\(([\s\S]*?)\\\)/g, (_, tex: string) => stash(renderKatex(tex, false)));
-  s = s.replace(/\$([^$\n]+?)\$/g, (_, tex: string) => stash(renderKatex(tex, false)));
-
-  // Structural LaTeX macros
-  s = s.replace(/\\section\*?\{([^}]+)\}/g, (_, title: string) => `\n\n${stash(`<h1>${escapeHtml(title)}</h1>`)}\n\n`);
-  s = s.replace(/\\subsection\*?\{([^}]+)\}/g, (_, title: string) => `\n\n${stash(`<h2>${escapeHtml(title)}</h2>`)}\n\n`);
-  s = s.replace(/\\subsubsection\*?\{([^}]+)\}/g, (_, title: string) => `\n\n${stash(`<h3>${escapeHtml(title)}</h3>`)}\n\n`);
-
-  const paragraphs = s.split(/\n{2,}/).map(part => part.trim()).filter(Boolean);
-  const rendered = paragraphs.map(part => {
-    if (/^\u0000TOK\d+\u0000$/.test(part)) return part;
-    let p = escapeHtml(part);
-    p = p.replace(/\\textbf\{([^}]+)\}/g, '<strong>$1</strong>');
-    p = p.replace(/\\textit\{([^}]+)\}/g, '<em>$1</em>');
-    p = p.replace(/\\emph\{([^}]+)\}/g, '<em>$1</em>');
-    p = p.replace(/\\texttt\{([^}]+)\}/g, '<code>$1</code>');
-    p = p.replace(/\n/g, '<br />');
-    return `<p>${p}</p>`;
-  });
-
-  return rendered.join('\n').replace(/\u0000TOK(\d+)\u0000/g, (_, idx: string) => tokens[Number(idx)] ?? '');
-}
-
-function parseCsv(text: string): string[][] {
-  const rows: string[][] = [];
-  let row: string[] = [];
-  let cell = '';
-  let inQuotes = false;
-  for (let i = 0; i < text.length; i += 1) {
-    const ch = text[i];
-    if (inQuotes) {
-      if (ch === '"' && text[i + 1] === '"') {
-        cell += '"';
-        i += 1;
-      } else if (ch === '"') {
-        inQuotes = false;
-      } else {
-        cell += ch;
-      }
-    } else if (ch === '"') {
-      inQuotes = true;
-    } else if (ch === ',') {
-      row.push(cell);
-      cell = '';
-    } else if (ch === '\n' || ch === '\r') {
-      if (ch === '\r' && text[i + 1] === '\n') i += 1;
-      row.push(cell);
-      if (row.some(c => c.trim().length > 0)) rows.push(row);
-      row = [];
-      cell = '';
-    } else {
-      cell += ch;
-    }
-  }
-  row.push(cell);
-  if (row.some(c => c.trim().length > 0)) rows.push(row);
-  return rows;
-}
-
-function JsonTreeNode({ name, value, depth }: { name?: string; value: unknown; depth: number }) {
-  const [open, setOpen] = useState(depth < 2);
+function JsonTreeNode({ name, value, depth, expand }: { name?: string; value: unknown; depth: number; expand: boolean | null }) {
+  const [open, setOpen] = useState(expand ?? depth < 2);
   const isArray = Array.isArray(value);
   const isObj = value !== null && typeof value === 'object' && !isArray;
 
@@ -357,7 +79,7 @@ function JsonTreeNode({ name, value, depth }: { name?: string; value: unknown; d
       {open && (
         <>
           {entries.map(([k, v]) => (
-            <JsonTreeNode key={k} name={isArray ? undefined : k} value={v} depth={depth + 1} />
+            <JsonTreeNode expand={expand} key={k} name={isArray ? undefined : k} value={v} depth={depth + 1} />
           ))}
           <div>{closeBracket}</div>
         </>
@@ -409,6 +131,9 @@ export function StudioPageEditor({
   const [slideFullscreen, setSlideFullscreen] = useState(false);
   const [csvSort, setCsvSort] = useState<{ col: number; asc: boolean } | null>(null);
 
+  const [filter, setFilter] = useState('');
+  const [expand, setExpand] = useState<boolean | null>(null);
+  const [treeVersion, resetTree] = useState(0);
   const aliveRef = useRef(true);
   const deletingRef = useRef(false);
   const editSeqRef = useRef(0);
@@ -429,15 +154,46 @@ export function StudioPageEditor({
     setTitle(nextTitle);
   }, []);
 
-  const updateSource = useCallback((nextSource: string) => {
+  // A controlled textarea's native history does not include Tab, formatting or template changes.
+  const sourceField = useRef<HTMLTextAreaElement>(null);
+  const undo = useRef<SourceEdit[]>([]);
+  const redo = useRef<SourceEdit[]>([]);
+  const selection = useRef({ start: 0, end: 0 });
+  const typing = useRef({ kind: '', time: 0, caret: 0 });
+  const resetSourceHistory = () => {
+    undo.current = [];
+    redo.current = [];
+    typing.current.kind = '';
+    selection.current = { start: 0, end: 0 };
+  };
+  const rememberSelection = useCallback((field: HTMLTextAreaElement) => {
+    selection.current = { start: field.selectionStart, end: field.selectionEnd };
+  }, []);
+  const writeSource = useCallback((nextSource: string) => {
     latestDraftRef.current = { ...latestDraftRef.current, source: nextSource };
     setSource(nextSource);
   }, []);
+  const updateSource = (nextSource: string, inputType = '') => {
+    const previous = latestDraftRef.current.source;
+    if (previous === nextSource) return;
+    const { start, end } = selection.current;
+    const now = performance.now();
+    const group = /^(insertText|insertCompositionText|deleteContentBackward|deleteContentForward)$/.test(inputType) ? inputType : '';
+    if (!group || group !== typing.current.kind || now - typing.current.time > 700 || start !== end || start !== typing.current.caret) {
+      undo.current.push({ source: previous, start, end });
+      if (undo.current.length > 80) undo.current.shift();
+    }
+    redo.current = [];
+    if (sourceField.current) rememberSelection(sourceField.current);
+    typing.current = { kind: group, time: now, caret: selection.current.end };
+    writeSource(nextSource);
+  };
 
   // Sync if external page changes when not dirty
   useEffect(() => {
     if (dirtyRef.current) return;
     const nextSrc = extractStudioSource(page);
+    if (latestDraftRef.current.source !== nextSrc) resetSourceHistory();
     latestDraftRef.current = { title: page.title, source: nextSrc };
     setTitle(page.title);
     setSource(nextSrc);
@@ -501,6 +257,47 @@ export function StudioPageEditor({
     }, 550);
   }, []);
 
+  const travelSource = useCallback((direction: 'undo' | 'redo') => {
+    const edit = (direction === 'undo' ? undo : redo).current.pop();
+    if (!edit) return;
+    (direction === 'undo' ? redo : undo).current.push({ source: latestDraftRef.current.source, ...selection.current });
+    typing.current.kind = '';
+    selection.current = { start: edit.start, end: edit.end };
+    writeSource(edit.source);
+    setDebouncedSource(edit.source);
+    scheduleSave();
+    requestAnimationFrame(() => {
+      if (latestDraftRef.current.source === edit.source) sourceField.current?.setSelectionRange(edit.start, edit.end);
+    });
+  }, [writeSource, scheduleSave]);
+
+  useEffect(() => {
+    const field = sourceField.current;
+    if (!field) return;
+    const beforeInput = (event: InputEvent) => {
+      if (event.inputType === 'historyUndo' || event.inputType === 'historyRedo') {
+        event.preventDefault();
+        travelSource(event.inputType === 'historyUndo' ? 'undo' : 'redo');
+      } else {
+        rememberSelection(field);
+      }
+    };
+    field.addEventListener('beforeinput', beforeInput);
+    return () => field.removeEventListener('beforeinput', beforeInput);
+  }, [viewMode, slideFullscreen, travelSource, rememberSelection]);
+
+  useEffect(() => {
+    const when = () => {
+      const state = useWorkspaceStore.getState(), focused = document.activeElement;
+      return state.section === 'pages' && state.selectedId === page.id && !state.isComposing
+        && !isWorkspaceInert() && !document.querySelector('[aria-modal="true"]')
+        && (focused === sourceField.current || !isTextEditingTarget(focused));
+    };
+    const offUndo = registerWorkspaceCommand('edit.undo', () => travelSource('undo'), { when, priority: 40 });
+    const offRedo = registerWorkspaceCommand('edit.redo', () => travelSource('redo'), { when, priority: 40 });
+    return () => { offUndo(); offRedo(); };
+  }, [page.id, travelSource]);
+
   const retryFailedSave = async () => {
     try {
       setSaveState('saving');
@@ -540,6 +337,7 @@ export function StudioPageEditor({
       const nextPage = restored ? restored as BlockPage : latestPageRef.current;
       latestPageRef.current = nextPage;
       const nextSrc = extractStudioSource(nextPage);
+      resetSourceHistory();
       latestDraftRef.current = { title: nextPage.title, source: nextSrc };
       if (aliveRef.current) {
         setTitle(nextPage.title);
@@ -582,12 +380,20 @@ export function StudioPageEditor({
     kind === 'svg',
     factor => {
       svgUserZoomedRef.current = true;
-      setSvgCam(c => ({ ...c, zoom: Math.max(0.2, Math.min(6, c.zoom * factor)) }));
+      setSvgCam(c => ({ ...c, zoom: Math.max(0.01, Math.min(6, c.zoom * factor)) }));
     },
     [kind, viewMode],
   );
 
   const handleEditorKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+    rememberSelection(event.currentTarget);
+    const key = event.key.toLowerCase();
+    if ((event.metaKey || event.ctrlKey) && !event.altKey && (key === 'z' || (event.ctrlKey && key === 'y'))) {
+      event.preventDefault();
+      travelSource(event.shiftKey || key === 'y' ? 'redo' : 'undo');
+      return;
+    }
     handleCodeTextareaKeyDown(event, latestDraftRef.current.source, updateSource, () => { void persistNowRef.current(false); }, scheduleSave);
   };
   const lineCount = useMemo(() => {
@@ -610,18 +416,16 @@ export function StudioPageEditor({
 
   const handleExport = () => {
     const safeName = (title.trim() || spec.titleEn).replace(/[\\/:*?"<>|]/g, '_');
-    const isCsv = kind === 'data' && parsedData?.mode === 'csv';
-    const ext = isCsv ? 'csv' : spec.fileExt;
     const mime = isCsv ? 'text/csv;charset=utf-8' : spec.mimeType;
-    void downloadTextFile(`${safeName}.${ext}`, source, mime)
+    void downloadTextFile(`${safeName}.${exportExt}`, source, mime)
       .then(exported => {
-        if (exported) onNotice?.(t(`已导出 ${safeName}.${ext}`, `Exported ${safeName}.${ext}`));
+        if (exported) onNotice?.(t(`已导出 ${safeName}.${exportExt}`, `Exported ${safeName}.${exportExt}`));
       })
       .catch(cause => onError?.(cause));
   };
 
   const handleExportSvgPng = () => {
-    const clean = DOMPurify.sanitize(source, { USE_PROFILES: { svg: true, svgFilters: true }, FORBID_TAGS: ['script', 'foreignObject'] });
+    const clean = cleanSvg(source);
     void exportSvgMarkupToPng(clean, title.trim() || 'graphic', svgBg === 'dark' ? '#1c1b18' : '#ffffff')
       .then(outcome => {
         if (outcome === 'png') onNotice?.(t('已导出高清 PNG', 'Exported PNG (2x)'));
@@ -641,7 +445,7 @@ export function StudioPageEditor({
   );
   const sanitizedSvg = useMemo(
     () => (kind === 'svg'
-      ? DOMPurify.sanitize(debouncedSource, { USE_PROFILES: { svg: true, svgFilters: true }, FORBID_TAGS: ['script', 'foreignObject'] })
+      ? cleanSvg(debouncedSource)
       : ''),
     [kind, debouncedSource],
   );
@@ -649,28 +453,27 @@ export function StudioPageEditor({
     () => (kind === 'svg' ? (parseSvgIntrinsicSize(sanitizedSvg) ?? { width: 640, height: 360 }) : { width: 640, height: 360 }),
     [kind, sanitizedSvg],
   );
-  const svgSandboxSrcDoc = useMemo(() => {
-    if (kind !== 'svg' || !sanitizedSvg.trim()) return '';
-    return `<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:transparent;display:flex;align-items:center;justify-content:center}svg{display:block;max-width:100%;max-height:100%}</style></head><body>${sanitizedSvg}</body></html>`;
-  }, [kind, sanitizedSvg]);
-  const renderedSlides = useMemo(() => {
-    if (kind !== 'slides') return [];
-    const parts = debouncedSource.replace(/\r\n/g, '\n').split(/\n---\s*\n/).map(s => s.trim()).filter(Boolean);
-    const list = parts.length ? parts : [debouncedSource];
-    return list.map(slideMd => renderMarkdownToHtml(slideMd));
-  }, [kind, debouncedSource]);
+  const renderedSlides = useMemo(() => kind === 'slides' ? splitSlides(debouncedSource).map(renderMarkdownToHtml) : [], [kind, debouncedSource]);
   const safeSlideIndex = Math.max(0, Math.min(slideIndex, Math.max(0, renderedSlides.length - 1)));
+
+  const slideCard = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (slideCard.current) {
+      slideCard.current.scrollTop = 0;
+      slideCard.current.scrollLeft = 0;
+    }
+  }, [safeSlideIndex, slideGrid, page.id]);
 
   // Slides keyboard navigation (ArrowLeft / ArrowRight / Escape to exit Present mode)
   useEffect(() => {
     if (kind !== 'slides' || viewMode === 'code') return;
     const onKey = (event: globalThis.KeyboardEvent) => {
-      if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || studioSectionRef.current?.closest('[hidden],[inert]')) return;
       if (document.querySelector('[aria-modal="true"], [role="menu"]')) return;
       const target = event.target as HTMLElement | null;
       if (target && (target.tagName === 'TEXTAREA' || target.tagName === 'INPUT' || target.isContentEditable)) return;
       if (!slideFullscreen && (!target || !studioSectionRef.current?.contains(target))) return;
-      if (event.key === 'ArrowRight' || event.key === 'PageDown' || (slideFullscreen && event.key === ' ')) {
+      if (event.key === 'ArrowRight' || event.key === 'PageDown' || (event.key === ' ' && (slideFullscreen || !target?.closest('button')))) {
         event.preventDefault();
         setSlideIndex(i => Math.min(Math.max(0, renderedSlides.length - 1), i + 1));
       } else if (event.key === 'ArrowLeft' || event.key === 'PageUp') {
@@ -685,48 +488,24 @@ export function StudioPageEditor({
     return () => window.removeEventListener('keydown', onKey);
   }, [kind, viewMode, slideFullscreen, renderedSlides.length]);
 
-  const parsedData = useMemo(() => {
-    if (kind !== 'data') return null;
-    const trimmed = debouncedSource.trim();
-    if (!trimmed) return { mode: 'empty' as const };
-    if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
-      try {
-        return { mode: 'json' as const, value: JSON.parse(trimmed) as unknown };
-      } catch (err) {
-        return { mode: 'error' as const, message: errorText(err) };
-      }
-    }
-    const rows = parseCsv(trimmed);
-    if (rows.length >= 1) {
-      return { mode: 'csv' as const, headers: rows[0], rows: rows.slice(1) };
-    }
-    return { mode: 'empty' as const };
-  }, [kind, debouncedSource]);
-
+  const parsedData = useMemo(() => kind === 'data' ? parseStudioData(debouncedSource) : null, [kind, debouncedSource]);
+  useEffect(() => { setCsvSort(null); }, [page.id, debouncedSource]);
+  const term = filter.trim().toLowerCase();
+  const visibleJson = useMemo(() => parsedData?.mode === 'json' ? filterJson(parsedData.value, term) : undefined, [parsedData, term]);
   const sortedCsvRows = useMemo(() => {
-    if (!parsedData || parsedData.mode !== 'csv') return [];
-    if (!csvSort) return parsedData.rows;
+    if (parsedData?.mode !== 'csv') return [];
+    const rows = term ? parsedData.rows.filter(row => row.some(cell => cell.toLowerCase().includes(term))) : parsedData.rows;
+    if (!csvSort || csvSort.col >= parsedData.headers.length) return rows;
     const { col, asc } = csvSort;
-    return [...parsedData.rows].sort((a, b) => {
-      const av = a[col] ?? '';
-      const bv = b[col] ?? '';
-      const an = Number(av), bn = Number(bv);
-      const cmp = Number.isFinite(an) && Number.isFinite(bn) && av !== '' && bv !== ''
-        ? an - bn
-        : av.localeCompare(bv);
-      return asc ? cmp : -cmp;
-    });
-  }, [parsedData, csvSort]);
+    const compare = new Intl.Collator(undefined, { numeric: true });
+    return [...rows].sort((a, b) => (asc ? 1 : -1) * compare.compare(a[col], b[col]));
+  }, [parsedData, csvSort, term]);
 
-  const formatJson = (pretty: boolean) => {
-    try {
-      const obj = JSON.parse(source);
-      const next = pretty ? JSON.stringify(obj, null, 2) : JSON.stringify(obj);
-      updateSource(next);
-      scheduleSave();
-    } catch (cause) {
-      onError?.(cause);
-    }
+  const formatData = (pretty: boolean) => {
+    const data = parseStudioData(source);
+    if (data.mode !== 'json' && data.mode !== 'csv') return;
+    updateSource(data.mode === 'csv' ? formatCsv([data.headers, ...data.rows]) : JSON.stringify(data.value, null, pretty ? 2 : 0));
+    scheduleSave();
   };
 
   const fitSvgToStage = useCallback((force = false) => {
@@ -741,7 +520,7 @@ export function StudioPageEditor({
     const ih = svgIntrinsicSize.height;
     if (iw <= 0 || ih <= 0) return;
     const pad = 28;
-    const fitZoom = Number(Math.max(0.2, Math.min(1, (sw - pad * 2) / iw, (sh - pad * 2) / ih)).toFixed(3));
+    const fitZoom = Number(Math.max(0.01, Math.min(1, (sw - pad * 2) / iw, (sh - pad * 2) / ih)).toFixed(3));
     setSvgCam(prev => (prev.x === 0 && prev.y === 0 && prev.zoom === fitZoom ? prev : { x: 0, y: 0, zoom: fitZoom }));
   }, [kind, svgIntrinsicSize.width, svgIntrinsicSize.height]);
 
@@ -796,10 +575,11 @@ export function StudioPageEditor({
   };
 
   const iframeMaxWidth = htmlViewport === 'mobile' ? '390px' : htmlViewport === 'tablet' ? '768px' : '100%';
-  const exportExt = kind === 'data' && parsedData?.mode === 'csv' ? 'csv' : spec.fileExt;
+  const isCsv = parsedData?.mode === 'csv';
+  const exportExt = isCsv ? 'csv' : spec.fileExt;
 
   return (
-    <section ref={studioSectionRef} className="ax-studio-page" aria-label={t(spec.titleZh, spec.titleEn)}>
+    <section ref={studioSectionRef} className={'ax-studio-page' + (slideFullscreen ? ' is-presenting' : '')} aria-label={t(spec.titleZh, spec.titleEn)}>
       {navigation && (
         <div className="ax-studio-breadcrumb-bar">
           <PageBreadcrumbs
@@ -807,7 +587,6 @@ export function StudioPageEditor({
             ancestors={relations.ancestors}
             onNavigate={navigation.onNavigate}
             onOpenNote={navigation.onOpenNote}
-            onError={cause => onError?.(cause)}
           />
         </div>
       )}
@@ -906,15 +685,15 @@ export function StudioPageEditor({
         </div>
       )}
 
-      <div className="ax-studio-body">
+      <div className="ax-studio-body"><div className="ax-studio-split">
         {viewMode !== 'preview' && !slideFullscreen && (
-          <div className={'ax-studio-code-pane' + (viewMode === 'code' ? ' is-solo' : '')}>
+          <div className={'ax-studio-pane ax-studio-code-pane' + (viewMode === 'code' ? ' is-solo' : '')}>
             <div className="ax-studio-subbar">
-              <span>{t('源代码', 'Source')} · {spec.codeLanguage.toUpperCase()}</span>
+              <span>{t(isCsv ? '源码' : '源代码', 'Source')} · {isCsv ? 'CSV' : spec.codeLanguage.toUpperCase()}</span>
               <div className="ax-studio-subbar-actions">
                 {kind === 'data' && <>
-                  <button type="button" className="ax-studio-mini-btn" onClick={() => formatJson(true)}>{t('格式化', 'Format')}</button>
-                  <button type="button" className="ax-studio-mini-btn" onClick={() => formatJson(false)}>{t('压缩', 'Minify')}</button>
+                  <button type="button" className="ax-studio-mini-btn" onClick={() => formatData(true)}>{t('格式化', 'Format')}</button>
+                  {parsedData?.mode === 'json' && <button type="button" className="ax-studio-mini-btn" onClick={() => formatData(false)}>{t('压缩', 'Minify')}</button>}
                 </>}
                 <button
                   type="button"
@@ -928,13 +707,14 @@ export function StudioPageEditor({
               </div>
             </div>
             <div className="ax-studio-editor-wrap">
-              <textarea
+              <textarea ref={sourceField}
+                onSelect={event => rememberSelection(event.currentTarget)}
                 className={'ax-studio-textarea' + (wordWrap ? ' is-wrapped' : '')}
                 spellCheck={false}
                 value={source}
                 aria-label={t('源码编辑器', 'Source Code Editor')}
                 onChange={e => {
-                  updateSource(e.currentTarget.value);
+                  updateSource(e.currentTarget.value, (e.nativeEvent as InputEvent).inputType);
                   scheduleSave();
                 }}
                 onKeyDown={handleEditorKeyDown}
@@ -944,10 +724,14 @@ export function StudioPageEditor({
         )}
 
         {viewMode !== 'code' && (
-          <div className={'ax-studio-preview-pane' + (viewMode === 'preview' || slideFullscreen ? ' is-solo' : '')}>
+          <div className={'ax-studio-pane ax-studio-preview-pane' + (viewMode === 'preview' || slideFullscreen ? ' is-solo' : '')}>
             <div className="ax-studio-subbar">
               <span>{t('实时渲染预览', 'Live Preview')}</span>
               <div className="ax-studio-subbar-actions">
+                {kind === 'data' && parsedData?.mode === 'json' && <>
+                  {[true, false].map(open => <button key={String(open)} type="button" className="ax-studio-mini-btn"
+                    onClick={() => { setExpand(open); resetTree(v => v + 1); }}>{open ? t('全部展开', 'Expand all') : t('全部折叠', 'Collapse all')}</button>)}
+                </>}
                 {kind === 'html' && <>
                   <button type="button" className={'ax-studio-mini-btn' + (htmlViewport === 'full' ? ' is-active' : '')} onClick={() => setHtmlViewport('full')} title={t('桌面视口', 'Desktop')}><Laptop size={12} /></button>
                   <button type="button" className={'ax-studio-mini-btn' + (htmlViewport === 'tablet' ? ' is-active' : '')} onClick={() => setHtmlViewport('tablet')} title={t('平板视口', 'Tablet')}><Tablet size={12} /></button>
@@ -961,7 +745,7 @@ export function StudioPageEditor({
                   <button
                     type="button"
                     className="ax-studio-mini-btn"
-                    onClick={() => { svgUserZoomedRef.current = true; setSvgCam(c => ({ ...c, zoom: Math.max(0.2, Number((c.zoom / 1.2).toFixed(3))) })); }}
+                    onClick={() => { svgUserZoomedRef.current = true; setSvgCam(c => ({ ...c, zoom: Math.max(0.01, Number((c.zoom / 1.2).toFixed(3))) })); }}
                     title={t('缩小', 'Zoom Out')}
                     aria-label={t('缩小', 'Zoom Out')}
                   ><Minus size={12} /></button>
@@ -976,7 +760,7 @@ export function StudioPageEditor({
                 </>}
                 {kind === 'slides' && <>
                   <button type="button" className={'ax-studio-mini-btn' + (slideGrid ? ' is-active' : '')} onClick={() => setSlideGrid(g => !g)}><Grid2X2 size={12} /><span>{t('总览', 'Grid')}</span></button>
-                  <button type="button" className={'ax-studio-mini-btn' + (slideFullscreen ? ' is-active' : '')} onClick={() => setSlideFullscreen(f => !f)}>
+                  <button type="button" className={'ax-studio-mini-btn' + (slideFullscreen ? ' is-active' : '')} onClick={() => { setSlideGrid(false); setSlideFullscreen(f => !f); }}>
                     {slideFullscreen ? <Minimize2 size={12} /> : <Maximize2 size={12} />}
                     <span>{slideFullscreen ? t('退出放映', 'Exit') : t('放映', 'Present')}</span>
                   </button>
@@ -987,14 +771,7 @@ export function StudioPageEditor({
             {kind === 'html' && (
               <div className={'ax-studio-html-stage' + (htmlViewport !== 'full' ? ' is-framed' : '')}>
                 {debouncedSource.trim() ? (
-                  <iframe
-                    key={iframeNonce}
-                    className="ax-studio-html-iframe"
-                    style={{ maxWidth: iframeMaxWidth }}
-                    title={title || 'HTML Live Preview'}
-                    sandbox="allow-scripts allow-forms allow-popups"
-                    srcDoc={debouncedSource}
-                  />
+                  <HtmlPreview key={iframeNonce} source={debouncedSource} maxWidth={iframeMaxWidth} title={title || 'HTML Live Preview'} />
                 ) : (
                   <div className="ax-studio-empty-preview">
                     <p>{t('源代码为空，输入 HTML 后将在此实时渲染。', 'Source is empty. Type or paste HTML to render a live preview.')}</p>
@@ -1036,21 +813,8 @@ export function StudioPageEditor({
                 onPointerCancel={onSvgPointerUp}
                 onLostPointerCapture={onSvgPointerUp}
               >
-                {svgSandboxSrcDoc ? (
-                  <div
-                    className="ax-studio-svg-surface"
-                    style={{ transform: `translate(${svgCam.x}px, ${svgCam.y}px) scale(${svgCam.zoom})` }}
-                  >
-                    <iframe
-                      className="ax-studio-svg-iframe"
-                      title={title || 'SVG Live Preview'}
-                      sandbox=""
-                      width={svgIntrinsicSize.width}
-                      height={svgIntrinsicSize.height}
-                      style={{ width: svgIntrinsicSize.width, height: svgIntrinsicSize.height }}
-                      srcDoc={svgSandboxSrcDoc}
-                    />
-                  </div>
+                {sanitizedSvg ? (
+                  <SvgSurface svg={sanitizedSvg} {...svgCam} />
                 ) : (
                   <div className="ax-studio-empty-preview">
                     <p>{t('源代码为空，输入 SVG 代码后将在此实时渲染。', 'Source is empty. Paste SVG markup to render a live preview.')}</p>
@@ -1076,7 +840,7 @@ export function StudioPageEditor({
                   </div>
                 ) : (
                   <>
-                    <div className="ax-studio-slide-card">
+                    <div ref={slideCard} className="ax-studio-slide-card" tabIndex={0}>
                       <article className="ax-studio-doc-inner" dangerouslySetInnerHTML={{ __html: renderedSlides[safeSlideIndex] ?? '' }} />
                     </div>
                     <div className="ax-studio-slides-nav">
@@ -1094,8 +858,13 @@ export function StudioPageEditor({
             )}
 
             {kind === 'data' && (
+              <>
+              <input className="ax-studio-filter" type="search" value={filter}
+                placeholder={isCsv ? t('筛选行与列…', 'Filter rows and columns…') : t('筛选键或值…', 'Filter keys and values…')}
+                onChange={event => { setFilter(event.target.value); setExpand(event.target.value ? true : null); }} />
               <div className="ax-studio-data-stage">
-                {parsedData?.mode === 'json' && <JsonTreeNode value={parsedData.value} depth={0} />}
+                {parsedData?.mode === 'json' && (visibleJson === undefined ? t('无匹配结果', 'No matches')
+                  : <JsonTreeNode key={treeVersion + ':' + term} value={visibleJson} depth={0} expand={expand} />)}
                 {parsedData?.mode === 'csv' && (
                   <table className="ax-csv-table">
                     <thead>
@@ -1119,11 +888,11 @@ export function StudioPageEditor({
                 {parsedData?.mode === 'error' && (
                   <div className="ax-studio-error-bar">{parsedData.message}</div>
                 )}
-              </div>
+              </div></>
             )}
           </div>
         )}
-      </div>
+      </div></div>
       {confirmDelete && (
         <Modal
           title={t('移到最近删除', 'Move to Recently Deleted')}

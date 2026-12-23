@@ -3,7 +3,7 @@ import { canonicalEditorTextColor, EDITOR_HIGHLIGHTS, EDITOR_TEXT_COLORS } from 
 import { editorText } from "./localization";
 
 export const SEGMENT_KINDS: readonly SegmentKind[] = [
-  "richText", "table", "attachment", "sketch", "audio", "bookmark", "divider", "database", "drawioDiagram", "latex",
+  "richText", "noteBlocks", "table", "attachment", "sketch", "audio", "bookmark", "divider", "database", "drawioDiagram", "latex",
 ];
 export const HIGHLIGHTS: Readonly<Record<string, string>> = EDITOR_HIGHLIGHTS;
 export const HIGHLIGHT_RGB: Readonly<Record<string, readonly [number, number, number]>> = {
@@ -44,6 +44,9 @@ export function readDocument(value: unknown): DecodedDocument {
 export interface DecodedSegment { kind: string; data: JsonRecord; wrapper: JsonRecord; id: string }
 export function readSegment(value: unknown, fallbackId = ""): DecodedSegment {
   const wrapper = record(value);
+  if (typeof wrapper.type === "string" && ["visualLink", "toggle", "columns", "toc", "callout", "bookmark", "database"].includes(wrapper.type)) {
+    return { kind: wrapper.type, data: wrapper, wrapper, id: text(wrapper.id, fallbackId) };
+  }
   const kind = SEGMENT_KINDS.find(key => isRecord(wrapper[key]))
     ?? Object.keys(wrapper).find(key => isRecord(wrapper[key])) ?? "unknown";
   const data = record(wrapper[kind]);
@@ -51,6 +54,7 @@ export function readSegment(value: unknown, fallbackId = ""): DecodedSegment {
 }
 export function changeSegment(value: unknown, patch: JsonRecord): unknown {
   const segment = readSegment(value);
+  if (segment.data === segment.wrapper) return { ...segment.data, ...patch };
   return { ...segment.wrapper, [segment.kind]: { ...segment.data, ...patch } };
 }
 export function makeSegment(kind: SegmentKind, data: JsonRecord = {}): unknown {

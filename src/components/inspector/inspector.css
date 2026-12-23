@@ -157,7 +157,6 @@
   .ax-inspector-section-body, .ax-inspector-section-heading > svg:first-child { transition: none; }
 }
 
-.ax-note-inspector .ax-inspector-convert { gap: 7px; min-height: 16px; }
 [data-resolved-theme="dark"] .ax-note-inspector {
   --inspector-accent: var(--ax-accent, #e5a900);
   --inspector-accent-ink: var(--ax-accent-ink, #e5a900);

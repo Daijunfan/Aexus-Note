@@ -16,6 +16,10 @@ mod platform {
         Err("Revealing attachments requires macOS or Windows.".into())
     }
 
+    pub(super) async fn start_drag(_: &AppHandle, _: tauri::WebviewWindow, _: super::Reveal) -> Result<(), String> {
+        Err("Dragging attachments to other apps requires macOS or Windows.".into())
+    }
+
     pub(super) async fn file_icon(_: &AppHandle, _: PathBuf) -> Result<Vec<u8>, String> {
         Err("Native file icons require macOS or Windows.".into())
     }
@@ -245,6 +249,23 @@ pub(crate) async fn reveal_attachment(
     }
     let selection = Reveal { store, revision, path: source.path, file_id: source.file_id };
     platform::reveal(&app, selection).await
+}
+
+#[tauri::command]
+pub(crate) async fn start_attachment_drag(
+    app: AppHandle, window: WebviewWindow, id: String,
+) -> Result<(), String> {
+    #[cfg(debug_assertions)]
+    if crate::audit::is_active(&app) {
+        return Err("Dragging files is disabled during native audit.".into());
+    }
+    let store = session(&app, &window, &id)?;
+    let (source, revision) = authorized_source(&app, &store, &id).await?;
+    if lifecycle::is_global_barrier_pending(&app) {
+        return Err(unavailable());
+    }
+    let selection = Reveal { store, revision, path: source.path, file_id: source.file_id };
+    platform::start_drag(&app, window, selection).await
 }
 
 #[tauri::command]

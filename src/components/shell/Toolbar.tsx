@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
-import { ChevronLeft, CircleEllipsis, CircleX, ListChecks, Plus, Search, SquarePen, Table2, Paperclip, Link, PenTool, Mic, Sigma, Minus, List, Columns3, Workflow, Grid2X2, Undo2 } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Redo2, CircleEllipsis, CircleX, ListChecks, Plus, Search, SquarePen, Table2, Paperclip, Link, PenTool, Mic, Sigma, Minus, List, Columns3, Workflow, Undo2 } from 'lucide-react';
 import { SidebarLeftSymbol } from '../sidebar/ui';
 import { IconButton } from '../common/IconButton';
 import { Dropdown } from '../common/Dropdown';
@@ -11,8 +11,9 @@ import { useLanguage } from '../common/useLanguage';
 import type { EditorCommandName, FormatAnchor } from '../editor/types';
 
 interface Props {
-  sidebarVisible: boolean; inspectorVisible: boolean; canEdit: boolean; showEditorTools: boolean; canGoBack: boolean;
-  canConvertToPage: boolean; onConvertToPage: () => void; onCompileToPad: () => void;
+  sidebarVisible: boolean; inspectorVisible: boolean; canEdit: boolean; showEditorTools: boolean; canGoBack: boolean; canGoForward: boolean;
+  onForward: () => void; onEditHistory: (id: 'edit.undo' | 'edit.redo') => void;
+  onCompileToPad: () => void;
   showInspectorToggle?: boolean; showNewNote: boolean; zoomScale?: number; searchOpen?: boolean;
   searchQuery: string; searchCount: number; onClearSearch: () => void;
   nodeFlowLabel?: string;
@@ -22,9 +23,9 @@ interface Props {
 type SearchSize = 'full' | 'compact' | 'minimal';
 
 export function Toolbar({
-  sidebarVisible, inspectorVisible, canEdit, showEditorTools, canGoBack, canConvertToPage,
-  onConvertToPage, onCompileToPad, showInspectorToggle = showEditorTools, showNewNote, zoomScale = 1, searchOpen = false, searchQuery, searchCount, onClearSearch, nodeFlowLabel,
-  onSidebar, onInspector, onBack, onNew, onSearch, onEditorCommand, moreItems,
+  sidebarVisible, inspectorVisible, canEdit, showEditorTools, canGoBack, canGoForward,
+  onCompileToPad, showInspectorToggle = showEditorTools, showNewNote, zoomScale = 1, searchOpen = false, searchQuery, searchCount, onClearSearch, nodeFlowLabel,
+  onSidebar, onInspector, onBack, onForward, onEditHistory, onNew, onSearch, onEditorCommand, moreItems,
 }: Props) {
   const t = useLanguage(), modifier = modifierLabel(), mac = isMac();
   const toolbar = useRef<HTMLElement>(null), navigation = useRef<HTMLDivElement>(null), actions = useRef<HTMLDivElement>(null);
@@ -54,7 +55,7 @@ export function Toolbar({
     const observer = new ResizeObserver(measure);
     observer.observe(root); observer.observe(left); observer.observe(right);
     return () => observer.disconnect();
-  }, [canGoBack, showEditorTools, showInspectorToggle, showNewNote, scale]);
+  }, [showEditorTools, showInspectorToggle, showNewNote, scale]);
   const insert: MenuItem[] = [
     { id: 'media', section: t('内容与媒体', 'Content & Media') },
     { id: 'table', label: t('表格', 'Table'), icon: <Table2 size={12.5} />, shortcut: shortcutLabel('T', { alt: true }), onSelect: () => onEditorCommand('table') },
@@ -71,7 +72,6 @@ export function Toolbar({
     { id: 'db-table', label: t('嵌入数据表', 'Inline Table Database'), icon: <Table2 size={12.5} />, shortcut: '/database', onSelect: () => onEditorCommand('database', 'table') },
     { id: 'd2', separator: true }, { id: 'pad', section: t('Pad 与跨空间联动', 'Pad & Studios') },
     { id: 'diagram', label: t('嵌入节点流图', 'Embed Node Flow'), icon: <Workflow size={12.5} />, shortcut: '/pad', onSelect: () => onEditorCommand('drawioDiagram') },
-    { id: 'convert-page', label: t('转为块页面…', 'Convert to Block Page…'), icon: <Grid2X2 size={12.5} />, disabled: !canConvertToPage, onSelect: onConvertToPage },
     { id: 'compile-pad', label: t('编译为 Pad 节点流图…', 'Compile to Pad Diagram…'), icon: <Workflow size={12.5} />, disabled: !canEdit, onSelect: onCompileToPad },
   ];
   const searchLabel = searchLayout.size === 'full' ? t('搜索笔记、画板与图谱…', 'Search notes, Pad & Map…')
@@ -86,8 +86,18 @@ export function Toolbar({
     <div ref={navigation} className="ax-toolbar-navigation">
       <IconButton label={(sidebarVisible ? t('隐藏侧边栏', 'Hide Sidebar') : t('显示侧边栏', 'Show Sidebar')) + ' (' + shortcutLabel('S', { alt: true }) + ')'}
         active={sidebarVisible} onClick={onSidebar}><SidebarLeftSymbol size={16.5} strokeWidth={sidebarVisible ? 1.7 : 1.45} /></IconButton>
-      {(canGoBack || nodeFlowLabel) && <IconButton label={(nodeFlowLabel ? t('返回节点流图 · ', 'Back to Node Flow · ') + nodeFlowLabel : t('返回上一篇', 'Back')) + ' (' + modifier + '[)'}
-        active={!!nodeFlowLabel} disabled={!canGoBack} onClick={onBack}>{nodeFlowLabel ? <Undo2 size={16.5} strokeWidth={1.85} /> : <ChevronLeft size={17} strokeWidth={1.6} />}</IconButton>}
+      <div className="ax-toolbar-history" role="group" aria-label={t('导航', 'Navigation')}>
+        <IconButton label={t('后退', 'Back') + (mac ? ' (⌘[)' : ' (Alt+←)') + (nodeFlowLabel ? ' · ' + nodeFlowLabel : '')}
+          disabled={!canGoBack} onClick={onBack}><ArrowLeft size={17} strokeWidth={1.75} /></IconButton>
+        <IconButton label={t('前进', 'Forward') + (mac ? ' (⌘])' : ' (Alt+→)')}
+          disabled={!canGoForward} onClick={onForward}><ArrowRight size={17} strokeWidth={1.75} /></IconButton>
+      </div>
+      <div className="ax-toolbar-history" role="group" aria-label={t('编辑', 'Editing')}>
+        <IconButton preserveSelection label={t('撤销', 'Undo') + (mac ? ' (⌘Z)' : ' (Ctrl+Z)')}
+          onClick={() => onEditHistory('edit.undo')}><Undo2 size={17} strokeWidth={1.75} /></IconButton>
+        <IconButton preserveSelection label={t('重做', 'Redo') + (mac ? ' (⇧⌘Z)' : ' (Ctrl+Y)')}
+          onClick={() => onEditHistory('edit.redo')}><Redo2 size={17} strokeWidth={1.75} /></IconButton>
+      </div>
       <span className="ax-toolbar-window-title" data-tauri-drag-region>Aexus-Note</span>
     </div>
     <div className="ax-toolbar-search-slot">

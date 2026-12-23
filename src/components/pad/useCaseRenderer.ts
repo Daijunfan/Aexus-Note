@@ -1,3 +1,5 @@
+import type { DiagramTheme } from './diagramRenderer';
+
 /**
  * Authentic UML Use Case Diagram SVG renderer.
  * Supports clean, readable syntax:
@@ -22,6 +24,7 @@ interface UseCaseSpec {
 }
 
 interface RelationSpec {
+  line: number;
   from: string;
   to: string;
   dashed: boolean;
@@ -45,7 +48,7 @@ export function isUseCaseDsl(source: string): boolean {
   return Boolean(firstMeaningful && /^usecaseDiagram\b/i.test(firstMeaningful));
 }
 
-export function renderUseCaseDiagramSvg(source: string, dark = false): string {
+export function renderUseCaseDiagramSvg(source: string, theme: DiagramTheme = 'warm', id = 'uc'): string {
   let systemTitle = 'System';
   const actors: ActorSpec[] = [];
   const usecases: UseCaseSpec[] = [];
@@ -53,8 +56,8 @@ export function renderUseCaseDiagramSvg(source: string, dark = false): string {
   const seenActors = new Set<string>();
   const seenCases = new Set<string>();
 
-  for (const rawLine of source.split('\n')) {
-    const line = rawLine.trim();
+  for (const [index, rawLine] of source.split('\n').entries()) {
+    const line = rawLine.trim().replace(/[“”]/g, '"');
     if (!line || line.startsWith('%%') || line.startsWith('//') || /^usecaseDiagram\b/i.test(line)) {
       continue;
     }
@@ -73,10 +76,9 @@ export function renderUseCaseDiagramSvg(source: string, dark = false): string {
       const label = hasQuoted ? actorMatch[2] : id;
       const sideRaw = (hasQuoted ? actorMatch[3] : actorMatch[2])?.toLowerCase();
       const side: 'left' | 'right' = sideRaw === 'right' ? 'right' : 'left';
-      if (!seenActors.has(id)) {
-        seenActors.add(id);
-        actors.push({ id, label, side });
-      }
+      if (seenActors.has(id) || seenCases.has(id)) throw new Error('Line ' + (index + 1) + ' · Duplicate ID ' + id);
+      seenActors.add(id);
+      actors.push({ id, label, side });
       continue;
     }
 
@@ -85,24 +87,25 @@ export function renderUseCaseDiagramSvg(source: string, dark = false): string {
     if (ucMatch) {
       const id = ucMatch[1];
       const label = ucMatch[2].trim();
-      if (!seenCases.has(id)) {
-        seenCases.add(id);
-        usecases.push({ id, label });
-      }
+      if (seenActors.has(id) || seenCases.has(id)) throw new Error('Line ' + (index + 1) + ' · Duplicate ID ' + id);
+      seenCases.add(id);
+      usecases.push({ id, label });
       continue;
     }
 
-    const relMatch = line.match(/^([A-Za-z0-9_]+)\s*(-->|-->|--|\.\.>|\.\.)\s*([A-Za-z0-9_]+)(?:\s*:\s*(.+))?$/);
+    const relMatch = line.match(/^([A-Za-z0-9_]+)\s*(-->|--|\.\.>|\.\.)\s*([A-Za-z0-9_]+)(?:\s*:\s*(.+))?$/);
     if (relMatch) {
       const [, from, op, to, rawLabel] = relMatch;
       relations.push({
-        from,
+        line: index + 1, from,
         to,
         dashed: op.includes('.'),
         arrow: op.includes('>'),
         label: rawLabel ? rawLabel.trim().replace(/^<<(.+)>>$/, '«$1»') : '',
       });
+      continue;
     }
+    throw new Error('Line ' + (index + 1) + ' · Unknown use case statement');
   }
 
   if (actors.length === 0 && usecases.length === 0) {
@@ -113,17 +116,19 @@ export function renderUseCaseDiagramSvg(source: string, dark = false): string {
   const rightActors = actors.filter(a => a.side === 'right');
 
   const padX = 46;
-  const actorColW = 136;
+  const context = typeof document === 'undefined' ? null : document.createElement('canvas').getContext('2d');
+  if (context) context.font = '600 14px -apple-system, BlinkMacSystemFont, sans-serif';
+  const measure = (label: string) => Math.ceil(context?.measureText(label).width ?? label.length * 14);
+  const actorColW = Math.max(136, ...actors.map(a => measure(a.label) + 16));
   const hasLeft = leftActors.length > 0;
   const hasRight = rightActors.length > 0;
   const sysX = padX + (hasLeft ? actorColW + 44 : 0);
 
   // Measure widest usecase label to size ovals & system boundary cleanly
-  const maxLabelChars = usecases.reduce((acc, uc) => Math.max(acc, uc.label.length), 10);
-  const ovalRx = Math.max(84, Math.min(132, maxLabelChars * 6.4 + 28));
+  const ovalRx = Math.max(84, ...usecases.map(uc => measure(uc.label) / 2 + 24));
   const ovalRy = 26;
   const hasInternalRel = relations.some(r => seenCases.has(r.from) && seenCases.has(r.to));
-  const sysW = ovalRx * 2 + (hasInternalRel ? 180 : 108);
+  const sysW = Math.max(measure(systemTitle) + 44, ovalRx * 2 + (hasInternalRel ? 252 : 108));
   const sysXEnd = sysX + sysW;
   const totalW = sysXEnd + (hasRight ? actorColW + 44 : 0) + padX;
 
@@ -134,16 +139,13 @@ export function renderUseCaseDiagramSvg(source: string, dark = false): string {
   const sysH = Math.max(sysContentH, actorBandH);
   const totalH = sysTop + sysH + 36;
 
-  // Palette (warm paper vs dark)
-  const bg = dark ? '#1C1B18' : '#FAF8F4';
-  const sysFill = dark ? '#25231F' : '#FFFFFF';
-  const sysStroke = dark ? '#4A463E' : '#C9C0AE';
-  const ink = dark ? '#F3EFE6' : '#1F1D19';
-  const muted = dark ? '#A8A29E' : '#6B665E';
-  const ucFill = dark ? '#2F2B24' : '#FFFDF7';
-  const ucStroke = dark ? '#E5A900' : '#B47B12';
-  const lineColor = dark ? '#9C9486' : '#57534E';
-  const relColor = dark ? '#C084FC' : '#7C3AED';
+  const [bg, sysFill, sysStroke, ink, muted, ucFill, ucStroke, lineColor, relColor] = {
+    warm:    ['#FAF8F4', '#FFFFFF', '#C9C0AE', '#1F1D19', '#6B665E', '#FFFDF7', '#B47B12', '#57534E', '#7C3AED'],
+    dark:    ['#191C22', '#232A34', '#73849A', '#F5F5F4', '#C2CAD4', '#303946', '#ACC9F4', '#D1D5DB', '#C084FC'],
+    default: ['#FFFFFF', '#F8FAFC', '#94A3B8', '#172554', '#475569', '#E0ECFF', '#2563EB', '#475569', '#7C3AED'],
+    neutral: ['#FFFFFF', '#FAFAFA', '#A3A3A3', '#171717', '#525252', '#EEEEEE', '#404040', '#525252', '#262626'],
+    forest:  ['#FFFFFF', '#F4FBF6', '#76A48A', '#143524', '#40604F', '#DCFCE7', '#15803D', '#38664A', '#0F766E'],
+  }[theme];
 
   const coords = new Map<string, { x: number; y: number; rx: number; ry: number; kind: 'actor' | 'usecase' }>();
 
@@ -166,10 +168,10 @@ export function renderUseCaseDiagramSvg(source: string, dark = false): string {
   const parts: string[] = [];
   parts.push(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${totalW} ${totalH}" width="${totalW}" height="${totalH}">`);
   parts.push(`<defs>
-    <marker id="uc-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+    <marker id="${id}-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
       <path d="M 1 1.5 L 9 5 L 1 8.5" fill="none" stroke="${relColor}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
     </marker>
-    <marker id="uc-solid-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+    <marker id="${id}-solid-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
       <path d="M 1 1.5 L 9 5 L 1 8.5" fill="none" stroke="${lineColor}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
     </marker>
   </defs>`);
@@ -185,7 +187,7 @@ export function renderUseCaseDiagramSvg(source: string, dark = false): string {
   for (const rel of relations) {
     const a = coords.get(rel.from);
     const b = coords.get(rel.to);
-    if (!a || !b) continue;
+    if (!a || !b) throw new Error('Line ' + rel.line + ' · Unknown ID ' + (!a ? rel.from : rel.to));
 
     if (a.kind === 'usecase' && b.kind === 'usecase') {
       // Smooth right-side arc between two Use Cases inside the boundary
@@ -198,12 +200,12 @@ export function renderUseCaseDiagramSvg(source: string, dark = false): string {
       const cx = Math.max(sx, ex) + offset;
       const stroke = rel.dashed ? relColor : lineColor;
       const dash = rel.dashed ? 'stroke-dasharray="5 4"' : '';
-      const marker = rel.arrow ? (rel.dashed ? 'marker-end="url(#uc-arrow)"' : 'marker-end="url(#uc-solid-arrow)"') : '';
+      const marker = rel.arrow ? (rel.dashed ? `marker-end="url(#${id}-arrow)"` : `marker-end="url(#${id}-solid-arrow)"`) : '';
       parts.push(`<path d="M ${sx} ${sy} C ${cx} ${sy}, ${cx} ${ey}, ${ex} ${ey}" fill="none" stroke="${stroke}" stroke-width="1.5" ${dash} ${marker} />`);
       if (rel.label) {
         const lx = cx - 4;
         const ly = (sy + ey) / 2;
-        const pillW = Math.max(66, rel.label.length * 7.2 + 16);
+        const pillW = Math.max(66, measure(rel.label) + 16);
         parts.push(`<rect x="${lx - pillW / 2}" y="${ly - 10}" width="${pillW}" height="20" rx="10" fill="${sysFill}" stroke="${stroke}" stroke-opacity="0.35" stroke-width="1" />`);
         parts.push(`<text x="${lx}" y="${ly + 4}" text-anchor="middle" font-family="ui-monospace, Menlo, monospace" font-size="10.5" font-weight="600" fill="${stroke}">${escapeXml(rel.label)}</text>`);
       }
@@ -222,7 +224,7 @@ export function renderUseCaseDiagramSvg(source: string, dark = false): string {
     const ey = b.y - uy * (b.kind === 'actor' ? 10 : b.ry);
     const stroke = rel.dashed ? relColor : lineColor;
     const dash = rel.dashed ? 'stroke-dasharray="5 4"' : '';
-    const marker = rel.arrow ? (rel.dashed ? 'marker-end="url(#uc-arrow)"' : 'marker-end="url(#uc-solid-arrow)"') : '';
+    const marker = rel.arrow ? (rel.dashed ? `marker-end="url(#${id}-arrow)"` : `marker-end="url(#${id}-solid-arrow)"`) : '';
     parts.push(`<line x1="${sx.toFixed(1)}" y1="${sy.toFixed(1)}" x2="${ex.toFixed(1)}" y2="${ey.toFixed(1)}" stroke="${stroke}" stroke-width="1.5" ${dash} ${marker} />`);
     if (rel.label) {
       const mx = (sx + ex) / 2;

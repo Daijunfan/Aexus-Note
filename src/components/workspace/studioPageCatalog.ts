@@ -38,7 +38,7 @@ export const STUDIO_PAGE_SPECS: readonly StudioPageSpec[] = [
     icon: 'studio.markdown',
     titleZh: 'Markdown 实时文档',
     titleEn: 'Markdown Live Doc',
-    menuLabelZh: 'Markdown 实时渲染',
+    menuLabelZh: 'Markdown + 数学公式',
     menuLabelEn: 'Markdown + Math',
     descZh: 'GFM 排版、表格、任务清单与 KaTeX 数学公式',
     descEn: 'GFM typography, tables, checklists & KaTeX math',
@@ -52,7 +52,7 @@ export const STUDIO_PAGE_SPECS: readonly StudioPageSpec[] = [
     icon: 'studio.svg',
     titleZh: 'SVG 矢量画布',
     titleEn: 'SVG Vector Canvas',
-    menuLabelZh: 'SVG 矢量渲染',
+    menuLabelZh: 'SVG 矢量画布',
     menuLabelEn: 'SVG Vector Canvas',
     descZh: '直接贴入 SVG 代码预览、缩放与导出 PNG',
     descEn: 'Live SVG vector preview with zoom & PNG export',
@@ -64,9 +64,9 @@ export const STUDIO_PAGE_SPECS: readonly StudioPageSpec[] = [
   {
     kind: 'latex',
     icon: 'studio.latex',
-    titleZh: 'LaTeX 学术公式页',
+    titleZh: 'LaTeX / 数学论文页',
     titleEn: 'LaTeX Math Paper',
-    menuLabelZh: 'LaTeX 学术公式',
+    menuLabelZh: 'LaTeX / 数学论文',
     menuLabelEn: 'LaTeX / Math Paper',
     descZh: '实时渲染论文级数学公式、矩阵与定理证明',
     descEn: 'Live KaTeX equations, matrices & theorems',
@@ -159,133 +159,64 @@ export function withStudioSource(page: BlockPage, kind: StudioPageKind, source: 
 export function starterStudioSource(kind: StudioPageKind, isChinese: boolean): string {
   switch (kind) {
     case 'html':
-      return isChinese
-        ? `<!DOCTYPE html>
-<html lang="zh-CN">
+      return `<!DOCTYPE html>
+<html lang="${isChinese ? 'zh-CN' : 'en'}">
 <head>
   <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
   <style>
-    * { box-sizing: border-box; margin: 0; padding: 0; }
+    * { box-sizing: border-box; }
     body {
-      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
+      margin: 0;
+      padding: 24px clamp(12px, 5vw, 40px);
       background: #FAF8F4;
       color: #1F1D19;
-      padding: 36px 28px;
-      line-height: 1.6;
+      font: 15px/1.6 -apple-system, BlinkMacSystemFont, sans-serif;
     }
+    main { max-width: 640px; margin: auto; }
+    section { scroll-margin-top: 24px; }
+    #overview { min-height: calc(100vh - 24px); padding-bottom: 28px; }
     .card {
-      max-width: 640px;
-      margin: 0 auto;
-      background: #FFFFFF;
+      padding: clamp(18px, 5vw, 36px);
+      background: white;
       border: 1px solid #E8E3D8;
       border-radius: 16px;
-      padding: 28px;
-      box-shadow: 0 8px 28px rgba(31, 29, 25, 0.06);
+      box-shadow: 0 8px 28px #1F1D190A;
     }
-    .badge {
-      display: inline-block;
-      font-size: 11px;
-      font-weight: 600;
-      color: #9A6700;
-      background: #FEF3C7;
-      padding: 3px 10px;
-      border-radius: 999px;
-      margin-bottom: 12px;
-    }
-    h1 { font-size: 22px; margin-bottom: 8px; }
-    p { color: #5C584F; font-size: 14px; margin-bottom: 20px; }
-    .row { display: flex; gap: 10px; align-items: center; }
-    button {
-      background: #1F1D19;
-      color: #FAF8F4;
-      border: none;
-      padding: 9px 16px;
-      border-radius: 10px;
-      font-size: 13px;
-      font-weight: 600;
-      cursor: pointer;
-    }
-    button:hover { opacity: 0.88; }
-    .counter { font-variant-numeric: tabular-nums; font-weight: 700; color: #B45309; }
+    .badge { color: #9A6700; font-size: 11px; font-weight: 700; letter-spacing: .1em; }
+    h1, h2 { margin: 8px 0; font-size: clamp(20px, 4vw, 28px); line-height: 1.3; }
+    p, dd { color: #5C584F; margin: 0 0 18px; }
+    a { color: #865009; text-underline-offset: 4px; }
+    dl { margin: 24px 0 0; }
+    dt { padding-top: 14px; border-top: 1px solid #E8E3D8; font-weight: 600; }
+    .row { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; margin: 20px 0; }
+    button { background: #1F1D19; color: white; border: 0; padding: 10px 16px; border-radius: 9px; cursor: pointer; }
+    output { color: #9A5700; font-weight: 700; font-variant-numeric: tabular-nums; }
   </style>
 </head>
 <body>
-  <div class="card">
-    <span class="badge">HTML LIVE STUDIO</span>
-    <h1>直接贴入 HTML / CSS / JS 即时渲染</h1>
-    <p>支持完整 DOM、交互脚本、Canvas 与自适应视口预览，在沙箱中安全运行。</p>
-    <div class="row">
-      <button id="btn">点击测试交互</button>
-      <span>已触发 <span class="counter" id="count">0</span> 次</span>
-    </div>
-  </div>
-  <script>
-    let n = 0;
-    document.getElementById('btn').addEventListener('click', () => {
-      document.getElementById('count').textContent = String(++n);
-    });
-  </script>
-</body>
-</html>`
-        : `<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8" />
-  <style>
-    * { box-sizing: border-box; margin: 0; padding: 0; }
-    body {
-      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
-      background: #FAF8F4;
-      color: #1F1D19;
-      padding: 36px 28px;
-      line-height: 1.6;
-    }
-    .card {
-      max-width: 640px;
-      margin: 0 auto;
-      background: #FFFFFF;
-      border: 1px solid #E8E3D8;
-      border-radius: 16px;
-      padding: 28px;
-      box-shadow: 0 8px 28px rgba(31, 29, 25, 0.06);
-    }
-    .badge {
-      display: inline-block;
-      font-size: 11px;
-      font-weight: 600;
-      color: #9A6700;
-      background: #FEF3C7;
-      padding: 3px 10px;
-      border-radius: 999px;
-      margin-bottom: 12px;
-    }
-    h1 { font-size: 22px; margin-bottom: 8px; }
-    p { color: #5C584F; font-size: 14px; margin-bottom: 20px; }
-    .row { display: flex; gap: 10px; align-items: center; }
-    button {
-      background: #1F1D19;
-      color: #FAF8F4;
-      border: none;
-      padding: 9px 16px;
-      border-radius: 10px;
-      font-size: 13px;
-      font-weight: 600;
-      cursor: pointer;
-    }
-    button:hover { opacity: 0.88; }
-    .counter { font-variant-numeric: tabular-nums; font-weight: 700; color: #B45309; }
-  </style>
-</head>
-<body>
-  <div class="card">
-    <span class="badge">HTML LIVE STUDIO</span>
-    <h1>Paste HTML, CSS &amp; JS for Instant Preview</h1>
-    <p>Interactive web artifacts, dashboards, and UI prototypes render live inside an isolated sandbox.</p>
-    <div class="row">
-      <button id="btn">Test Interaction</button>
-      <span>Clicked <span class="counter" id="count">0</span> times</span>
-    </div>
-  </div>
+  <main>
+    <section id="overview">
+      <div class="card">
+        <span class="badge">HTML LIVE STUDIO</span>
+        <h1><a href="#interactive-demo">${isChinese ? '跳转到交互演示' : 'Jump to Interactive Demo'}</a></h1>
+        <p>${isChinese ? '在左侧编辑源码，右侧即时预览。点击标题，试试页内跳转。' : 'Edit the source and watch the preview update. Click the heading to jump down the page.'}</p>
+        <dl>
+          <dt>HTML</dt><dd>${isChinese ? '用标题和段落组织内容，用锚点连接不同章节。' : 'Organize sections with headings and paragraphs, then connect them with anchors.'}</dd>
+          <dt>CSS</dt><dd>${isChinese ? '切换桌面、平板和手机视口，观察卡片间距与文字换行。' : 'Switch between desktop, tablet and phone to see spacing and line breaks adapt.'}</dd>
+          <dt>JavaScript</dt><dd>${isChinese ? '下方的计数器在沙箱内运行。返回页首后再跳转，数字会保留。' : 'The counter runs inside the sandbox. Jump back and forth to see the count stay in place.'}</dd>
+        </dl>
+      </div>
+    </section>
+    <section id="interactive-demo" class="card">
+      <h2>${isChinese ? '交互演示' : 'Interactive Demo'}</h2>
+      <div class="row">
+        <button id="btn">${isChinese ? '点击测试交互' : 'Test Interaction'}</button>
+        <span>${isChinese ? '点击次数' : 'Clicks'} · <output id="count">0</output></span>
+      </div>
+      <a href="#overview">${isChinese ? '返回页首' : 'Back to top'}</a>
+    </section>
+  </main>
   <script>
     let n = 0;
     document.getElementById('btn').addEventListener('click', () => {
@@ -454,7 +385,7 @@ $$
 
 ## Clean Three-View Separation
 
-- **Notes & Pages**: Writing, Block Pages, HTML / Markdown / SVG / LaTeX Live Studios
+- **Notes & Pages**: Writing, inline databases, HTML / Markdown / SVG / LaTeX Live Studios
 - **Pad**: Interactive Canvas + Software Engineering Code Diagrams
 - **Map**: Knowledge Topology + Native Mind Map with 1-to-1 Note Binding
 

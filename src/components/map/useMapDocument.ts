@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { errorText, mapApi } from './mapApi';
+import { isTauri } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
+import type { NativeCloseRequest } from '../../api/native-close';
+import { detachedIds, errorText, mapApi } from './mapApi';
 import type { MapPatch } from './mapApi';
 import { isEnglishDocument } from '../common/useLanguage';
 import { readEntityConflict } from './conflicts';
@@ -9,22 +12,10 @@ import type { MapSnapshot } from './mapRecovery';
 import { registerWorkspaceFlush } from '../../store/transitions';
 import { useWorkspaceStore } from '../../store/workspace';
 import type { DetachedNote, MapDocument } from './types';
-import { getTopicBinding, walkTopics } from './mindmapTypes';
-import { subscribeMapStore, useMapStoreLease } from './storeLifetime';
+import { subscribeMapStore, trackMapOperation, useMapStoreLease } from './storeLifetime';
 import { mapVisibility, useMapVisibility } from './mapVisibility';
 
 interface History { undo: MapSnapshot[]; redo: MapSnapshot[] }
-const detachedIds = (map: MapDocument): Set<string> => {
-  const ids = new Set(map.nodes.flatMap(node =>
-    node.noteBinding.kind === 'detachedMapNote' ? [node.noteBinding.mapNoteId] : []));
-  const collect = (topic: Parameters<typeof getTopicBinding>[0]) => {
-    const b = getTopicBinding(topic);
-    if (b.kind === 'detachedMapNote') ids.add(b.mapNoteId);
-  };
-  if (map.mindmap?.root) walkTopics(map.mindmap.root, collect);
-  for (const floating of map.mindmap?.floating ?? []) walkTopics(floating, collect);
-  return ids;
-};
 function changedFields(before: MapDocument, next: MapDocument): MapPatch {
   return {
     ...(before.title !== next.title ? { title: next.title } : {}),
@@ -54,7 +45,7 @@ export function useMapDocument(id: string | null, revision: number) {
   const notesRef = useRef<DetachedNote[]>([]);
   const acknowledged = useRef(new Map<string, MapDocument>());
   const history = useRef(new Map<string, History>());
-  const retiredByMap = useRef(new Map<string, Set<string>>());
+  const pruned = useRef(new Set<string>());
   const currentId = useRef(id);
   const tail = useRef<Promise<unknown>>(Promise.resolve());
   const inFlightWrites = useRef(0);
@@ -70,7 +61,7 @@ export function useMapDocument(id: string | null, revision: number) {
     const reset = () => {
       epoch.current += 1; version.current += 1; currentId.current = null;
       mapRef.current = null; notesRef.current = []; acknowledged.current.clear(); history.current.clear();
-      retiredByMap.current.clear(); failedTokens.current.clear(); failure.current = null; tail.current = Promise.resolve(); inFlightWrites.current = 0;
+      pruned.current.clear(); failedTokens.current.clear(); failure.current = null; tail.current = Promise.resolve(); inFlightWrites.current = 0;
       setVerified(null); setMap(null); setNotes([]); setRecovery(null); setConflict(null); setError(null); setLoading(false); setSaving(false);
     };
     const unsubscribe = subscribeMapStore(reset);
@@ -86,6 +77,41 @@ export function useMapDocument(id: string | null, revision: number) {
     });
     return () => { mounted.current = false; unregister(); unsubscribe(); if (!store.current()) reset(); };
   }, [store, setRecovery]);
+  const releaseHistory = useCallback((mapId: string) => {
+    if (history.current.delete(mapId) && mounted.current) setHistoryVersion(value => value + 1);
+    // Serialize pruning after any pending delete/undo. Never operate on a replacement store.
+    const cleanup = tail.current.then(async () => {
+      if (store.current()) await mapApi.pruneDetached(mapId);
+    });
+    tail.current = trackMapOperation(cleanup).catch(cause => {
+      if (mounted.current && store.current()) setError(errorText(cause));
+    });
+    return cleanup;
+  }, [store]);
+  useEffect(() => {
+    if (!id) return;
+    const release = () => {
+      if (store.current() && acknowledged.current.has(id)) return releaseHistory(id);
+    };
+    // Complete cleanup inside the native close barrier, after editor and metadata writes.
+    let closing = false;
+    const listener = isTauri() && listen<NativeCloseRequest>('aexus://close-requested', ({ payload }) => {
+      closing = ['close', 'quit', 'replace'].includes(payload.action);
+    });
+    const unregister = registerWorkspaceFlush(() => {
+      if (!closing) return;
+      closing = false;
+      return release();
+    }, { priority: 200 });
+    window.addEventListener('pagehide', release);
+    return () => {
+      window.removeEventListener('pagehide', release);
+      unregister();
+      if (listener) void listener.then(stop => stop()).catch(cause => console.warn(errorText(cause)));
+      release();
+    };
+  }, [id, releaseHistory]);
+
   const isMapActive = useWorkspaceStore(state => state.section === 'map');
   const dirtyRef = useRef(true);
   const lastLoadKeyRef = useRef('');
@@ -147,8 +173,7 @@ export function useMapDocument(id: string | null, revision: number) {
             stack.undo = stack.undo.map(rebase);
             stack.redo = stack.redo.map(rebase);
           } else {
-            history.current.delete(nextMap.id);
-            setHistoryVersion(value => value + 1);
+            releaseHistory(nextMap.id);
           }
         }
       }
@@ -158,16 +183,34 @@ export function useMapDocument(id: string | null, revision: number) {
     }).catch((cause: unknown) => { if (active && store.current() && visibility === mapVisibility()) setError(errorText(cause)); })
       .finally(() => { if (active && store.current() && visibility === mapVisibility()) setLoading(false); });
     return () => { active = false; };
-  }, [id, revision, visibility, isMapActive, checkingVisibility, store]);
+  }, [id, revision, visibility, isMapActive, checkingVisibility, store, releaseHistory]);
 
   const registerDetached = useCallback((note: DetachedNote) => {
-    if (!store.current()) return;
+    if (!store.current() || note.mapId !== currentId.current) return;
     const next = [...notesRef.current.filter(item => item.id !== note.id), note];
     notesRef.current = next; setNotes(next);
   }, []);
+  const discardCreated = useCallback(async (note: DetachedNote) => {
+    store.assert();
+    const result = await mapApi.removeDetached(note.id, note.updatedAt);
+    if (!result.deleted) return;
+    pruned.current.add(note.id);
+    if (note.mapId === currentId.current) {
+      notesRef.current = notesRef.current.filter(item => item.id !== note.id);
+      setNotes(notesRef.current);
+    }
+  }, [store]);
   const persist = useCallback((next: MapDocument, before: MapDocument, restore: DetachedNote[] = [], retrying = false, baselineToken?: number): Promise<void> => {
     const writeVersion = ++version.current, writeEpoch = epoch.current;
     const patch = changedFields(before, next);
+    // Capture both stacks at enqueue time, including rapid Undo followed by Redo.
+    const stack = history.current.get(next.id);
+    const retain = new Set<string>();
+    if (stack) for (const entry of [...stack.undo, ...stack.redo]) {
+      for (const note of entry.notes) retain.add(note.id);
+    }
+    const needed = detachedIds(next);
+    for (const id of needed) retain.delete(id);
     setSaving(true);
     if (!failure.current) setError(null);
     const writeEpochCounted = writeEpoch;
@@ -179,31 +222,41 @@ export function useMapDocument(id: string | null, revision: number) {
       if (failure.current) throw failure.current;
       const latest = acknowledged.current.get(next.id);
       if (!latest) throw new Error(isEnglishDocument() ? 'Reload the map before editing.' : '请先重新载入图谱后再编辑。');
-      if (restore.length > 0) {
-        const beforeIds = detachedIds(before), needed = detachedIds(next);
-        for (const note of restore) {
-          if (needed.has(note.id) && !beforeIds.has(note.id)) {
-            const live = await mapApi.detachedNote(note.id);
-            registerDetached(await mapApi.restoreDetached(live.id, live.updatedAt));
-          }
-        }
-      }
+      const previous = detachedIds(latest);
       const expectedUpdatedAt = baselineToken ?? latest.updatedAt;
       failedTokens.current.set(next.id, expectedUpdatedAt);
-      const saved = await mapApi.patch(next.id, patch, expectedUpdatedAt);
-      acknowledged.current.set(saved.id, saved);
-      const oldIds = detachedIds(before), newIds = detachedIds(next);
-      const retired = retiredByMap.current.get(next.id) ?? new Set<string>();
-      oldIds.forEach(noteId => { if (!newIds.has(noteId)) retired.add(noteId); });
-      newIds.forEach(noteId => retired.delete(noteId));
-      retiredByMap.current.set(next.id, retired);
-      if (retired.size > 0) {
-        const existing = new Map((await mapApi.detachedNotes(next.id)).map(note => [note.id, note]));
-        for (const noteId of retired) {
-          const note = existing.get(noteId) ?? await mapApi.detachedNote(noteId).catch(() => null);
-          if (note) await mapApi.retainDetached(noteId, note.updatedAt);
-          retired.delete(noteId);
+      const recreated: DetachedNote[] = [];
+      let saved: MapDocument;
+      try {
+        for (const note of restore) {
+          if (!needed.has(note.id) || previous.has(note.id)) continue;
+          if (pruned.current.has(note.id)) {
+            // Legacy GC or a rolled-back creation explicitly removed this row.
+            const restored = await mapApi.createDetached(next.id, note.title, note.document, note.id);
+            recreated.push(restored);
+            registerDetached(restored);
+          } else {
+            const restored = await mapApi.restoreDetached(note.id);
+            if (restored) registerDetached(restored);
+          }
+          store.assert();
         }
+        saved = await mapApi.patch(next.id, patch, expectedUpdatedAt, [...retain]);
+      } catch (cause) {
+        for (const note of recreated) {
+          store.assert();
+          await mapApi.removeDetached(note.id, note.updatedAt);
+        }
+        throw cause;
+      }
+      acknowledged.current.set(saved.id, saved);
+      for (const note of recreated) pruned.current.delete(note.id);
+      // topology.update owns reference checks, asset cleanup and GC in the same transaction.
+      for (const id of saved.prunedDetachedNoteIds ?? []) pruned.current.add(id);
+      if (currentId.current === saved.id && mapRef.current) {
+        const live = detachedIds(version.current === writeVersion ? saved : mapRef.current);
+        notesRef.current = notesRef.current.filter(note => !previous.has(note.id) || live.has(note.id));
+        setNotes(notesRef.current);
       }
       failure.current = null;
       if (mounted.current && currentId.current === next.id && version.current === writeVersion) {
@@ -260,7 +313,7 @@ export function useMapDocument(id: string | null, revision: number) {
     const latest = current ? acknowledged.current.get(current.id) : null;
     const rejected = readEntityConflict(failure.current);
     const baseline = current && rejected && (!rejected.entity || rejected.entity === 'topology') ? failedTokens.current.get(current.id) : undefined;
-    return current && latest ? persist(current, latest, notesRef.current, true, baseline) : Promise.resolve();
+    return current && latest ? persist(current, latest, recovery?.notes ?? notesRef.current, true, baseline) : Promise.resolve();
   }, [persist]);
   const reload = useCallback(async (): Promise<void> => {
     const current = mapRef.current;
@@ -275,17 +328,18 @@ export function useMapDocument(id: string | null, revision: number) {
       const latest = await mapApi.get(current.id), latestNotes = await mapApi.referencedDetached(latest);
       if (!isCurrent()) return;
       epoch.current += 1; version.current += 1; failure.current = null;
-      acknowledged.current.set(latest.id, latest); history.current.delete(latest.id);
+      acknowledged.current.set(latest.id, latest); releaseHistory(latest.id);
       mapRef.current = latest; notesRef.current = latestNotes;
       setMap(latest); setNotes(latestNotes); setError(null); setConflict(null);
     } catch (cause) { if (isCurrent()) { setError(errorText(cause)); throw cause; } }
     finally { if (isCurrent()) setLoading(false); }
-  }, []);
+  }, [releaseHistory]);
   const clearRecovered = useCallback(() => {
+    if (currentId.current) releaseHistory(currentId.current);
     epoch.current += 1; failure.current = null; setRecovery(null); setError(null); setConflict(null);
-  }, []);
+  }, [releaseHistory]);
   const stack = map ? history.current.get(map.id) : undefined;
-  return { map, notes, loading, checkingVisibility, saving, error, conflict, recovery, mutate, replace, retry, reload, clearRecovered, registerDetached,
+  return { map, notes, loading, checkingVisibility, saving, error, conflict, recovery, mutate, replace, retry, reload, clearRecovered, registerDetached, discardCreated,
     canUndo: Boolean(stack?.undo.length), canRedo: Boolean(stack?.redo.length),
     undo: () => travel('undo'), redo: () => travel('redo'), current: () => mapRef.current };
 }

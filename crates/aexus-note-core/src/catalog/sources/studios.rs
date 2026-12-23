@@ -120,7 +120,7 @@ fn topology(conn: &Connection, visibility: &Visibility) -> Result<()> {
             if let Ok(sheet) = serde_json::from_str::<Value>(&mraw) {
                 fn collect_topics(topic: &Value, visibility: &Visibility, out: &mut Vec<String>) {
                     let is_private_linked = topic.get("extras").and_then(|e| e.get("noteBinding"))
-                        .filter(|b| b["kind"].as_str() == Some("linkedNote"))
+                        .filter(|b| matches!(b["kind"].as_str(), Some("linkedNote" | "note")))
                         .and_then(|b| b["noteId"].as_str())
                         .is_some_and(|nid| !visibility.linked_note(Some(nid)));
                     if !is_private_linked {
@@ -165,7 +165,7 @@ fn node_text(nodes: &Value, visibility: &Visibility, detached: &HashSet<String>,
     let mut stack: Vec<&Value> = nodes.as_array().into_iter().flatten().collect();
     while let Some(node) = stack.pop() {
         let linked = node["linkedNoteId"].as_str().or_else(|| {
-            (node["noteBinding"]["kind"].as_str()==Some("linkedNote")).then(|| node["noteBinding"]["noteId"].as_str()).flatten()
+            (matches!(node["noteBinding"]["kind"].as_str(), Some("linkedNote" | "note"))).then(|| node["noteBinding"]["noteId"].as_str()).flatten()
         });
         if node["isRedacted"].as_bool()==Some(true)
             || (!visibility.linked_note(linked) && !linked.is_some_and(|id| detached.contains(&id.to_ascii_uppercase()))) { continue; }
