@@ -159,6 +159,11 @@ pub(super) fn apply(connection: &mut Connection) -> Result<()> {
     )? == 1 {
         crate::page_tree::migrate_subpage_links(&transaction)?;
     }
+    if transaction.execute(
+        "INSERT OR IGNORE INTO metadata(key,value) VALUES('subpage_inline_links_math_format_v2',x'31')", [],
+    )? == 1 {
+        crate::page_tree::migrate_subpage_link_titles(&transaction)?;
+    }
     if existing.version < SCHEMA_VERSION {
         transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     }

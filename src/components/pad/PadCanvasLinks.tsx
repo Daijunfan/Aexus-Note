@@ -34,7 +34,7 @@ export function PadCanvasLinks({ controller, diagram, catalog, open, onClose, t 
     if (!placing || !current()) return;
     const title = Array.from(placing.title.trim() || t('未命名', 'Untitled'));
     const short = title.length > 20 ? title.slice(0, 19).join('') + '…' : title.join('');
-    const card = { aexusLinkTarget: placing.id, title: '↗ ' + short, subtitle: typeLabel(placing, t), width: 204, height: 56 };
+    const card = { aexusLinkTarget: placing.id, title: short, subtitle: typeLabel(placing, t), width: 204, height: 56 };
     await withWorkspaceWriteBarrier(async () => {
       if (!current()) return;
       const count = await controller.run('insertNotesOnCanvas', [[card], [], { x, y }]);

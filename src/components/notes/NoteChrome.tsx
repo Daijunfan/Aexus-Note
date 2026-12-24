@@ -5,6 +5,7 @@ import { request, shortcutLabel } from '../../api';
 import { dispatchWorkspaceCommand, nodeFlowDisplayLabel, useWorkspaceStore, withWorkspaceWriteBarrier } from '../../store';
 import type { NodeFlowOrigin } from '../../store';
 import { documentCounts, readingMinutes } from '../common/documentMetrics';
+import { formatForDisplay } from '../common/formulaDisplay';
 import { dateValue, items, message } from '../common/models';
 import type { NoteRecord } from '../common/models';
 import { useLanguage } from '../common/useLanguage';
@@ -26,7 +27,7 @@ function invokeCommand(id: string, onError: ChromeProps['onError']) {
 
 export function NodeFlowReturnBanner({ origin, previousTitle, onError }: { origin: NodeFlowOrigin; previousTitle?: string; onError: ChromeProps['onError'] }) {
   const t = useLanguage();
-  const title = nodeFlowDisplayLabel(origin) || t('节点流图', 'Node Flow');
+  const title = formatForDisplay(nodeFlowDisplayLabel(origin)) || t('节点流图', 'Node Flow');
   const go = (action: () => void) => { void withWorkspaceWriteBarrier(action).catch((failure: unknown) => onError(message(failure))); };
   const shortcut = shortcutLabel('[');
   const label = t(`返回「节点流图 · ${title}」`, `Back to Node Flow · ${title}`);
@@ -64,11 +65,11 @@ export function MapLinkButton({ bindings, onOpen, sidebar }: {
         if (!multi) open(bindings[0]);
         else setAnchor(anchor ? null : e.currentTarget.getBoundingClientRect());
       }}>
-      <Network size={13} />{!sidebar && <span>{multi ? t('导图', 'Maps') : bindings[0].mapTitle || t('导图', 'Map')}</span>}{multi && bindings.length}
+      <Network size={13} />{!sidebar && <span>{multi ? t('导图', 'Maps') : formatForDisplay(bindings[0].mapTitle) || t('导图', 'Map')}</span>}{multi && bindings.length}
     </button>
     {anchor && <FloatingPanel anchor={anchor} label={label} className="ax-link-picker" onClose={() => setAnchor(null)}>
       {bindings.map(ref => <button type="button" key={ref.mapId + ':' + ref.nodeId} onClick={() => open(ref)}>
-        <Network size={14} /><span>{ref.mapTitle} → {ref.nodeLabel || ref.nodeId}</span></button>)}
+        <Network size={14} /><span>{formatForDisplay(ref.mapTitle)} → {formatForDisplay(ref.nodeLabel) || ref.nodeId}</span></button>)}
     </FloatingPanel>}
   </span>;
 }
@@ -121,22 +122,22 @@ export function PadLinkPicker({ target, note, pairedPad, onChanged, onClose, onO
       {pads.data?.filter(p => p.padKind !== 'code').map(p => {
         const taken = !!p.pairedNoteId && p.pairedNoteId.toUpperCase() !== note.id.toUpperCase();
         return <button key={p.id} type="button" disabled={busy || taken} onClick={() => void pair(p)}>
-          <Workflow size={14} /><span>{p.title || t('无标题画板', 'Untitled Pad')}</span>{taken && <small>{t('已配对', 'Paired')}</small>}
+          <Workflow size={14} /><span>{formatForDisplay(p.title) || t('无标题画板', 'Untitled Pad')}</span>{taken && <small>{t('已配对', 'Paired')}</small>}
         </button>;
       })}
     </> : <>
       {cells.data?.map(cell => {
         const occupied = !!cell.boundElementId;
-        const boundLabel = occupied ? cell.boundElementLabel?.trim() : undefined;
+        const boundLabel = occupied && formatForDisplay(cell.boundElementLabel?.trim() ?? '');
         return <button key={JSON.stringify([cell.pageId, cell.cellId])} type="button" disabled={busy || occupied}
           title={boundLabel || undefined} onClick={() => void bind(cell)}>
           {cell.subDiagramId ? <b>{cell.subDiagramType || t('图表', 'Diagram')}</b> : <Workflow size={14} />}
-          <span>{cell.subDiagramTitle || cell.label || cell.cellId}</span>
-          <small>{occupied ? t('已绑定', 'Bound') + (boundLabel ? ' · ' + boundLabel : '') : cell.pageName}</small>
+          <span>{formatForDisplay(cell.subDiagramTitle || cell.label) || cell.cellId}</span>
+          <small>{occupied ? t('已绑定', 'Bound') + (boundLabel ? ' · ' + boundLabel : '') : formatForDisplay(cell.pageName)}</small>
         </button>;
       })}
       {cells.data?.length === 0 && <button type="button" onClick={() => { onClose(); onOpen(diagramId, 'drawio'); }}>
-        {t('暂无节点，打开画板添加', 'No nodes yet. Open Pad to add one')} ↗
+        {t('暂无节点，打开画板添加', 'No nodes yet. Open Pad to add one')}
       </button>}
     </>}
   </FloatingPanel>;
@@ -154,6 +155,7 @@ export function NoteTimestamp({ note, zoomScale, onError, folder, bindings, pair
   const locale = t('zh-CN', 'en-US');
   const formatter = useMemo(() => new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' }), [locale]);
   const formatted = date ? formatter.format(date) : '';
+  const padTitle = formatForDisplay(pairedPad?.title ?? '') || t('画板', 'Pad');
   return <div className="ax-note-date" style={{ fontSize: 12 * Math.max(.85, Math.min(1.25, zoomScale)) }}>
     <button type="button" title={t('切换创建时间与编辑时间', 'Toggle created / edited timestamp')}
       onClick={() => setTimestamp(created ? 'edited' : 'created')}>
@@ -165,8 +167,8 @@ export function NoteTimestamp({ note, zoomScale, onError, folder, bindings, pair
     </span>}
     <div className="ax-note-linkage">
       {!!bindings?.length && <MapLinkButton bindings={bindings} onOpen={onOpen} />}
-      {pairedPad ? <button type="button" className="ax-xview-chip" title={pairedPad.title}
-        onClick={() => onOpen(pairedPad.id, 'drawio')}><Workflow size={13} /><span>{pairedPad.title || t('画板', 'Pad')}</span></button>
+      {pairedPad ? <button type="button" className="ax-xview-chip" title={padTitle}
+        onClick={() => onOpen(pairedPad.id, 'drawio')}><Workflow size={13} /><span>{padTitle}</span></button>
         : onPair && <button type="button" className="ax-pair-pad" onClick={e => onPair(e.currentTarget.getBoundingClientRect())}>
           <Plus size={13} />{t('配对画板', 'Pair Pad')}</button>}
     </div>

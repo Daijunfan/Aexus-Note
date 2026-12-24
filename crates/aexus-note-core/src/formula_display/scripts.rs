@@ -74,7 +74,7 @@ pub(super) fn convert(input: &str) -> String {
                 if numeric(chars[index+1]) {
                     let mut end = index+1;
                     while end < chars.len() && numeric(chars[end]) { end += 1; }
-                    if !subscript || end >= chars.len() || !letter(chars[end]) {
+                    if !subscript || end >= chars.len() || (!letter(chars[end]) && chars[end] != "_") {
                         output.push_str(&mapped(&chars[index+1..end].concat(),subscript));
                         index = end;
                         continue;

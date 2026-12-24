@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Check, FilePlus2, FileText, Link2Off, LockKeyhole, Search, StickyNote } from 'lucide-react';
 import { MapPopover } from './MapPopover';
+import { formatForDisplay } from '../common/formulaDisplay';
 import type { PopoverAnchor } from './MapPopover';
 import type { MapNode, NoteSummary, Translate } from './types';
 
@@ -19,11 +20,12 @@ export function MapBindingPopover({ anchor, node, nodes = [], notes, busy, trans
   for (const item of nodes) {
     if (item.id !== node.id && item.noteBinding.kind === 'linkedNote') owners.set(item.noteBinding.noteId.toUpperCase(), item.title);
   }
-  const matches = notes.filter(note => !note.isDeleted && (!needle || [note.path, note.title].join(' / ').toLocaleLowerCase().includes(needle)));
+  const matches = notes.filter(note => !note.isDeleted && (!needle ||
+    [note.path, note.title, formatForDisplay(note.title)].join(' / ').toLocaleLowerCase().includes(needle)));
   return <MapPopover anchor={anchor} onClose={onClose} className="map-binding-popover" label={t('节点笔记绑定', 'Node Note Binding')}>
     <h3>{node.noteBinding.kind === 'none' ? t('节点笔记绑定', 'Node Note Binding') : node.noteBinding.kind === 'linkedNote'
       ? t('笔记库联动', 'Notes-linked') : t('Map 独立笔记', 'Map-local')}</h3>
-    {linked && <p className="map-muted">{[linked.path, linked.title].filter(Boolean).join(' / ')}</p>}
+    {linked && <p className="map-muted">{[formatForDisplay(linked.path || ''), formatForDisplay(linked.title)].filter(Boolean).join(' / ')}</p>}
     <button className="map-binding-choice is-detached" disabled={busy} onClick={() => onChoose({ kind: 'detached' })}>
       <StickyNote size={17} /><span><strong>{t('新建 Map 独立笔记', 'New Map-local note')}</strong>
         <small>{t('由当前 Map 管理，不影响 Notes 页面', 'Managed by Map only, hidden from Notes')}</small></span>
@@ -38,12 +40,14 @@ export function MapBindingPopover({ anchor, node, nodes = [], notes, busy, trans
     <div className="map-binding-results" role="list">
       {matches.map(note => {
         const owner = owners.get(note.id.toUpperCase());
-        const path = [note.path, note.title].filter(Boolean).join(' / ');
-        return <button key={note.id} title={path} disabled={busy || owner !== undefined} className={'map-menu-row ' + (linkedId === note.id ? 'is-selected' : '')}
+        const title = formatForDisplay(note.title) || t('未命名笔记', 'Untitled Note');
+        const path = formatForDisplay(note.path || '');
+        const fullTitle = [path, title].filter(Boolean).join(' / ');
+        return <button key={note.id} title={fullTitle} disabled={busy || owner !== undefined} className={'map-menu-row ' + (linkedId === note.id ? 'is-selected' : '')}
         onClick={() => onChoose({ kind: 'existing', noteId: note.id })}>
-        {note.isLocked ? <LockKeyhole size={13} /> : <FileText size={13} />}<span>{note.title || t('未命名笔记', 'Untitled Note')}
-          {note.path && <small>{note.path}</small>}
-          {owner !== undefined && <small>{t('已绑定其他节点，请先解绑', 'Already bound. Unbind first')} · {owner}</small>}</span>
+        {note.isLocked ? <LockKeyhole size={13} /> : <FileText size={13} />}<span>{title}
+          {path && <small>{path}</small>}
+          {owner !== undefined && <small>{t('已绑定其他节点，请先解绑', 'Already bound. Unbind first')} · {formatForDisplay(owner)}</small>}</span>
         {linkedId === note.id && <Check size={12} />}
       </button>;
       })}

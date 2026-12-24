@@ -452,7 +452,6 @@
   transition: box-shadow var(--ax-link-motion, 140ms);
 }
 .mind-canvas-host button.mind-note-link.is-detached { background: var(--map-purple, #8045BF); }
-.mind-note-link.ax-xview-chip::after { content: none; }
 .mind-note-link svg { transition: transform var(--ax-link-motion, 140ms); }
 .mind-canvas-host button.mind-note-link:hover { box-shadow: 0 0 0 3px var(--ax-link-blue-wash-active, #0A66D624); }
 .mind-note-link:hover svg { transform: translate(1px, -1px); }

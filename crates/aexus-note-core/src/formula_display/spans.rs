@@ -26,7 +26,9 @@ pub(super) fn dollar_delimited(input: &str) -> String {
             });
             if let Some(end) = end.filter(|&end| end > start) {
                 let inner = chars[start..end].concat();
-                if !likely_currency(&inner) {
+                // In "$5–$10" the second dollar sign starts another price.
+                let prices = !double && numeric(chars[start]) && chars.get(end + 1).is_some_and(|c| numeric(c));
+                if !prices && !likely_currency(&inner) {
                     output.push_str(&math_fragment(&inner, true));
                     index = end + delimiter_len;
                     continue;

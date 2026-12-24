@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react';
+import { formatForDisplay } from '../common/formulaDisplay';
 import type { CSSProperties, ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { AlignLeft, FileText, Image, Search, Unlink, X } from 'lucide-react';
@@ -90,7 +91,8 @@ export function PadPairNoteDialog({ diagram, t, onClose, onPair }: PickerProps &
       else setError(conflict ? t('已配对：', 'Already paired to: ') + conflict.trim() : message);
     }).finally(() => setBusy(false));
   };
-  const rows = notes?.filter(n => n.title.toLowerCase().includes(query.trim().toLowerCase()));
+  const needle = query.trim().toLowerCase();
+  const rows = notes?.filter(n => n.title.toLowerCase().includes(needle) || formatForDisplay(n.title).toLowerCase().includes(needle));
   return <PadModal title={t('配对笔记', 'Pair Note')} closeLabel={t('关闭', 'Close')} onClose={() => { if (!busy) onClose(); }}>
     <div className="pad-note-picker pad-element-picker">
       {confirm ? <>
@@ -103,10 +105,11 @@ export function PadPairNoteDialog({ diagram, t, onClose, onPair }: PickerProps &
         <div className="pad-picker-list">
           {rows?.map(note => {
             const noteId = normId(note.id);
+            const title = formatForDisplay(note.title || t('无标题笔记', 'Untitled Note'));
             const current = !!currentPairedNoteId && currentPairedNoteId === noteId;
             const owner = owners.get(noteId);
-            return <button type="button" key={noteId} disabled={busy || current || owner !== undefined} onClick={() => choose(note.id.trim(), note.title)}>
-              <FileText size={14}/><span>{note.title || t('无标题笔记', 'Untitled Note')}</span>
+            return <button type="button" key={noteId} disabled={busy || current || owner !== undefined} onClick={() => choose(note.id.trim(), title)}>
+              <FileText size={14}/><span>{title}</span>
               {current ? <small>{t('当前配对', 'Current')}</small> : owner !== undefined && <small title={owner}>{t('已配对：', 'Paired: ') + owner}</small>}
             </button>;
           })}
@@ -135,11 +138,13 @@ export function PadElementPicker({ diagram, t, onClose, onPick }: PickerProps & 
     }).catch(reason => { if (active) setError(errorMessage(reason)); });
     return () => { active = false; };
   }, [diagram.pairedNoteId]);
+  const needle = query.trim().toLowerCase();
   const matches = items?.filter(item => (filter === 'all' || item.elementKind === filter)
-    && [item.label, item.preview, item.style, item.mimeType].join(' ').toLowerCase().includes(query.trim().toLowerCase()));
+    && (!needle || [item.label, item.preview, item.style, item.mimeType].some(value =>
+      value && (value.toLowerCase().includes(needle) || formatForDisplay(value).toLowerCase().includes(needle)))));
   return <PadModal title={t('绑定笔记元素', 'Bind Note Element')} closeLabel={t('关闭', 'Close')} onClose={() => { if (!busy) onClose(); }}>
     <div className="pad-note-picker pad-element-picker">
-      <label className="pad-search-field"><Search size={14}/><input autoFocus value={query} onChange={e => setQuery(e.target.value)} placeholder={diagram.pairedNoteTitle || t('搜索文字或图片', 'Find text or images')}/></label>
+      <label className="pad-search-field"><Search size={14}/><input autoFocus value={query} onChange={e => setQuery(e.target.value)} placeholder={formatForDisplay(diagram.pairedNoteTitle || t('搜索文字或图片', 'Find text or images'))}/></label>
       <div className="pad-element-filters">{(['all', 'text', 'image'] as const).map(kind =>
         <button key={kind} aria-pressed={filter === kind} onClick={() => setFilter(kind)}>{kind === 'all' ? t('全部', 'All') : kind === 'text' ? t('文字', 'Text') : t('图片', 'Images')}</button>)}</div>
       <div className="pad-picker-list">
@@ -148,7 +153,9 @@ export function PadElementPicker({ diagram, t, onClose, onPick }: PickerProps & 
           void onPick(item).then(onClose).catch(reason => setError(errorMessage(reason))).finally(() => setBusy(false));
         }}>
           {item.elementKind === 'image' ? <Image size={15}/> : <AlignLeft size={15}/>}
-          <span title={item.preview || item.label}>{item.elementKind === 'image' ? item.label || item.preview : item.preview || item.label}</span>
+          <span title={formatForDisplay(item.preview || item.label)}>
+            {formatForDisplay(item.elementKind === 'image' ? item.label || item.preview : item.preview || item.label)}
+          </span>
           <small>{item.elementKind === 'image' ? item.mimeType || t('图片', 'Image') : item.style || t('正文', 'Body')}</small>
         </button>)}
         {!error && !matches?.length && <p>{items ? t('无匹配元素', 'No matching elements') : t('读取中…', 'Loading…')}</p>}

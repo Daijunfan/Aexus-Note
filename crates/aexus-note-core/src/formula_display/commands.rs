@@ -47,8 +47,7 @@ pub(super) fn replace(input: &str) -> String {
             let next = chars[index + 1];
             if !letter(next) {
                 match next {
-                    "," | ";" | ":" | " " => output.push(' '),
-                    "!" => {}
+                    "," | ";" | ":" | "!" | " " => output.push(' '),
                     "\\" => output.push_str("; "),
                     "|" => output.push('‖'),
                     "{" | "}" | "%" | "&" | "_" | "#" | "$" => output.push_str(next),

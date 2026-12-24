@@ -274,6 +274,37 @@ pub(crate) fn migrate_subpage_links(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+// Borrow plain titles at insertion and leave unchanged runs untouched during repair.
+fn formatted_subpage_title(raw: &str) -> Option<String> {
+    if !raw.contains(['\\', '_', '^', '$']) { return None; }
+    let formatted = crate::format_formula_display(raw);
+    (!formatted.is_empty() && formatted != raw).then_some(formatted)
+}
+
+pub(crate) fn migrate_subpage_link_titles(conn: &Connection) -> Result<()> {
+    let mut statement = conn.prepare(
+        r#"SELECT id FROM notes WHERE is_locked=0 AND is_deleted=0
+           AND instr(CAST(document_json AS TEXT), '"subpageKind"')>0"#,
+    )?;
+    let ids = statement.query_map([], |row| row.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    for id in ids {
+        let mut doc = crate::notes::load(conn, &id)?["document"].take();
+        let mut changed = false;
+        let runs = doc["segments"].as_array_mut().into_iter().flatten()
+            .filter_map(|s| s.get_mut("richText")?.get_mut("paragraphs")?.as_array_mut()).flatten()
+            .filter_map(|p| p.get_mut("runs")?.as_array_mut()).flatten();
+        for run in runs {
+            if !matches!(run["subpageKind"].as_str(), Some("notes" | "notion")) { continue; }
+            if let Some(title) = run["text"].as_str().and_then(formatted_subpage_title) {
+                run["text"] = Value::String(title);
+                changed = true;
+            }
+        }
+        if changed { crate::notes::write_content(conn, &id, &doc, false)?; }
+    }
+    Ok(())
+}
+
 fn insert_subpage_links(conn: &Connection, parent: &str, only: Option<&Reference>) -> Result<bool> {
     let mut note = crate::notes::load(conn, parent)?;
     if note["isLocked"] == true || note["isDeleted"] == true { return Ok(false); }
@@ -303,7 +334,8 @@ fn insert_subpage_links(conn: &Connection, parent: &str, only: Option<&Reference
         let title = if child.locked { "Locked Note" } else if child.title.trim().is_empty() {
             if kind == Kind::Note { "New Note" } else { "Untitled Page" }
         } else { &child.title };
-        let mut paragraph = crate::document::paragraph(title, "body");
+        let formatted = formatted_subpage_title(title);
+        let mut paragraph = crate::document::paragraph(formatted.as_deref().unwrap_or(title), "body");
         let run = &mut paragraph["runs"][0];
         run["subpageKind"] = json!(kind.name());
         run["link"] = match kind {

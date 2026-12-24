@@ -1,6 +1,7 @@
 import { cloneBlock } from "../workspace/blockTreeModel";
 import type { PageBlock } from "../workspace/domain";
-import { array, changeSegment, inlineLinkHref, isRecord, makeRichText, newId, paragraphText, readSegment, record, text } from "./model";
+import { displayRunText } from "./codec";
+import { array, changeSegment, inlineLinkHref, isRecord, makeRichText, newId, readSegment, record, text } from "./model";
 import type { AttachmentReference, NoteEditorProps } from "./types";
 
 export const NOTE_SEGMENTS_CLIPBOARD_TYPE = "application/x-aexus-note-segments";
@@ -153,7 +154,7 @@ export function paragraphToHtml(paragraph: unknown): string {
   const style = text(p.style, "body");
   const runsHtml = array(p.runs).map(runVal => {
     const r = record(runVal);
-    let out = escapeHtml(text(r.text));
+    let out = escapeHtml(displayRunText(r));
     if (!out) return "";
     if (r.isInlineCode) out = `<code>${out}</code>`;
     if (r.isBold) out = `<strong>${out}</strong>`;
@@ -186,7 +187,7 @@ export function serializeNoteSegmentsForClipboard(
     const { kind, data } = readSegment(seg);
     if (kind === "richText") {
       const paragraphs = array(data.paragraphs);
-      const lines = paragraphs.map(paragraphText);
+      const lines = paragraphs.map(p => array(record(p).runs).map(run => displayRunText(record(run))).join(""));
       plainParts.push(lines.join("\n"));
       for (const p of paragraphs) htmlParts.push(paragraphToHtml(p));
     } else if (kind === "attachment") {

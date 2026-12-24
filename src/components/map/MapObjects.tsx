@@ -1,4 +1,6 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { Link2 } from 'lucide-react';
+import { formatForDisplay } from '../common/formulaDisplay';
 import { MapNoteSymbol } from './MapSymbols';
 import type { PointerEvent as ReactPointerEvent } from 'react';
 import { arrowPath, bezierPath, edgeGeometry, worldToScreen } from './geometry';
@@ -38,12 +40,13 @@ export const MapNodeCard = memo(function MapNodeCard(props: NodeCardProps) {
   const { node, translate: t } = props;
   const detached = node.noteBinding.kind === 'detachedMapNote';
   const label = detached ? t('独立笔记', 'Map-local') : t('笔记库', 'Workspace');
-  const title = node.isRedacted ? '' : props.bindingTitle?.title.trim();
-  const detail = title && title.toLowerCase() !== node.title.trim().toLowerCase() ? title : '';
+  const nodeTitle = node.noteBinding.kind === 'none' ? node.title : formatForDisplay(node.title);
+  const title = node.isRedacted ? '' : formatForDisplay(props.bindingTitle?.title.trim() || '');
+  const detail = title.toLowerCase() !== nodeTitle.trim().toLowerCase() ? title : '';
   const editable = canRenameNode(node), editing = editable && props.editScale !== null;
   return <div className={['map-node', props.selected ? 'is-selected' : '', props.target ? 'is-target' : '',
     props.connecting ? 'is-connecting' : '', editing ? 'is-editing' : ''].join(' ')}
-    data-node-id={node.id} data-link-pulse={props.pulsing || undefined} role="group" aria-label={node.title}
+    data-node-id={node.id} data-link-pulse={props.pulsing || undefined} role="group" aria-label={nodeTitle}
     style={{ left: node.x, top: node.y, transform: editing ? 'translate(-50%, -50%) scale(' + props.editScale + ')' : 'translate(-50%, -50%)' }}
     onPointerDown={props.onDrag}
     onClick={event => { event.stopPropagation(); props.onSelect(); }}
@@ -53,15 +56,15 @@ export const MapNodeCard = memo(function MapNodeCard(props: NodeCardProps) {
       {node.targetMapId && <button className="map-node-binding is-link" type="button"
         title={t('打开链接', 'Open link')} aria-label={t('打开链接', 'Open link')}
         onPointerDown={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}
-        onClick={event => { event.stopPropagation(); props.onOpenLink(); }}>↗</button>}
+        onClick={event => { event.stopPropagation(); props.onOpenLink(); }}><Link2 size={13}/></button>}
       {node.colorHex && <span className="map-node-dot" style={{ background: node.colorHex }} />}
       {editing ? <MapInlineField value={node.title} label={t('节点标题', 'Node title')} onCommit={props.onCommit} onCancel={props.onCancel} />
-        : <span>{node.title}</span>}
+        : <span>{nodeTitle}</span>}
     </div>
     {node.noteBinding.kind !== 'none' && <button type="button" className={'map-node-binding ' + (detached ? 'is-detached' : 'is-workspace ax-xview-chip') + (props.noteOpen ? ' is-open' : '')}
       onPointerDown={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}
       onClick={event => { event.stopPropagation(); props.onSelect(); props.onOpenNote(); }}
-      title={title ? [props.bindingTitle?.path, title].filter(Boolean).join(' / ') : t('打开绑定笔记', 'Open bound note')} aria-expanded={props.noteOpen}>
+      title={title ? [formatForDisplay(props.bindingTitle?.path || ''), title].filter(Boolean).join(' / ') : t('打开绑定笔记', 'Open bound note')} aria-expanded={props.noteOpen}>
       <span className="map-binding-kind"><MapNoteSymbol size={13} aria-hidden="true" />{label}</span>
       {detail && <span> · {detail}</span>}
     </button>}

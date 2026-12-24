@@ -1,6 +1,7 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from 'react';
 import { FileText } from 'lucide-react';
+import { formatForDisplay } from '../common/formulaDisplay';
 import { useArrivalPulse } from './navigation';
 import { walkSheetTopics, walkTopics } from './mindmapTypes';
 import type {
@@ -236,6 +237,16 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
     for (const node of layout?.nodes ?? []) map.set(node.id, node);
     return map;
   }, [layout]);
+
+  // Keep the raw topic titles for editing and format only once per layout.
+  const linkedTitles = useMemo(() => {
+    const titles = new Map<string, { title: string; label: string; isDetached: boolean }>();
+    for (const [id, binding] of noteTitlesByTopicId) {
+      const node = nodesById.get(id);
+      if (node) titles.set(id, { title: formatForDisplay(node.title), label: formatForDisplay(binding.label), isDetached: binding.isDetached });
+    }
+    return titles;
+  }, [nodesById, noteTitlesByTopicId]);
 
   const topicsById = useMemo(() => {
     const map = new Map<string, MindTopic>();
@@ -767,7 +778,7 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
           ctx.fillStyle = node.effectiveText || (darkCanvas ? '#F5F2EB' : '#1F1D19');
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
-          const lines = (node.title || '').split('\n');
+          const lines = (linkedTitles.get(node.id)?.title ?? node.title ?? '').split('\n');
           const lineH = fontSize * 1.32;
           const startY = y + node.height / 2 - ((lines.length - 1) * lineH) / 2;
           for (let li = 0; li < lines.length; li += 1) {
@@ -869,7 +880,7 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
           ctx.fillStyle = src.effectiveText || '#1F1D19';
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
-          ctx.fillText(src.title, activeDrag.currentWorld.x, activeDrag.currentWorld.y, src.width - 16);
+          ctx.fillText(linkedTitles.get(src.id)?.title ?? src.title, activeDrag.currentWorld.x, activeDrag.currentWorld.y, src.width - 16);
           ctx.restore();
         }
       }
@@ -894,7 +905,7 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
         liveRafRef.current = 0;
       }
     };
-  }, [layout, camera, viewport, selectedTopicId, hoveredId, editingTopicId, noteTitlesByTopicId, linkingFromId, nodesById, pulseTopicId]);
+  }, [layout, camera, viewport, selectedTopicId, hoveredId, editingTopicId, linkedTitles, linkingFromId, nodesById, pulseTopicId]);
 
   const hitTest = useCallback((worldPt: Point) => {
     if (!layout) return null;
@@ -1156,7 +1167,7 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
     <canvas ref={canvasRef} className="mind-canvas-el" />
     {pulsing && <div key={pulsing.id} ref={pulseBox} className="mind-arrival" data-link-pulse="true"
       style={{ width: pulsing.width, height: pulsing.height }}/>}
-    {!linkingFromId && Array.from(noteTitlesByTopicId, ([id, binding]) => nodesById.has(id) &&
+    {!linkingFromId && Array.from(linkedTitles, ([id, binding]) =>
       <button type="button" key={id} title={binding.label} aria-label={binding.label}
         className={'mind-note-link ax-xview-chip' + (binding.isDetached ? ' is-detached' : '')}
         ref={el => { if (el) badges.current.set(id, el); else badges.current.delete(id); }}

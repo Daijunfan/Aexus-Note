@@ -14,23 +14,18 @@
   --ax-link-blue-border: rgba(96, 165, 250, 0.30);
 }
 .ax-xview-inline-link {
-  color: var(--ax-link-blue); padding: 1px 4px; margin: 0 -2px; border-radius: 5px;
-  text-decoration: none; cursor: pointer; -webkit-box-decoration-break: clone; box-decoration-break: clone;
-  background: linear-gradient(currentColor,currentColor) left bottom / 0 1px no-repeat;
-  transition: background-size var(--ax-link-motion), background-color var(--ax-link-motion), color var(--ax-link-motion);
+  color: var(--ax-link-blue); padding: 1px 4px; margin: 0 -4px; border-radius: 5px;
+  cursor: pointer; -webkit-box-decoration-break: clone; box-decoration-break: clone;
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, currentColor 30%, transparent);
+  text-underline-offset: 3px; text-decoration-thickness: 1px;
+  transition: color var(--ax-link-motion), background-color var(--ax-link-motion), text-decoration-color var(--ax-link-motion);
 }
-.ax-xview-inline-link::before {
-  content: ""; display: inline-block; width: .62em; height: .8em; margin-right: .28em;
-  border: 1px solid currentColor; border-radius: 2px; vertical-align: -.04em;
-  background: linear-gradient(currentColor,currentColor) center 35% / 58% 1px no-repeat;
+.ax-xview-inline-link:hover {
+  background-color: var(--ax-link-blue-wash); color: var(--ax-link-blue-hover);
+  text-decoration-color: currentColor;
 }
-.ax-xview-inline-link:hover { background-size: 100% 1px; background-color: var(--ax-link-blue-wash); color: var(--ax-link-blue-hover); }
 .ax-xview-inline-link:active { background-color: var(--ax-link-blue-wash-active); }
-.ax-xview-inline-link::after, .ax-xview-chip::after {
-  content: "↗"; display: inline-block; margin-left: .18em; font-size: .88em;
-  transition: transform var(--ax-link-motion);
-}
-.ax-xview-inline-link:hover::after, .ax-xview-chip:hover::after { transform: translate(1.5px,-1.5px); }
 .ax-xview-chip, button.ax-xview-chip {
   display: inline-flex; align-items: center; gap: 4px; max-width: 100%; vertical-align: middle;
   color: var(--ax-link-blue); background: var(--ax-link-blue-wash); border: 1px solid var(--ax-link-blue-border);
@@ -50,5 +45,5 @@
 @media (prefers-reduced-motion: reduce) {
   :root { --ax-link-motion: 0ms; }
   [data-link-pulse="true"] { animation: none; outline: 2px solid var(--ax-link-blue-border); }
-  .ax-xview-chip:active, .ax-xview-inline-link:hover::after, .ax-xview-chip:hover::after { transform: none; }
+  .ax-xview-chip:active { transform: none; }
 }

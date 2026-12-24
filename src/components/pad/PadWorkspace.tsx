@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { formatForDisplay } from '../common/formulaDisplay';
 import type { CSSProperties } from 'react';
 import { AlignLeft, ChevronLeft, ChevronRight, FileText, Image, Workflow, Link2, LoaderCircle, LockKeyhole, Plus, RefreshCw, Shapes, Unlink, X } from 'lucide-react';
 import { renderVectorPdf } from '../../api';
@@ -396,7 +397,7 @@ function PadWorkspaceSession({ selectedId, onSelect, onOpenNote, onSplitVisibili
   } : null;
   const binding = cell && byCell.get(cell.pageId + ':' + cell.cellId);
   const bindingLabel = binding?.noteLocked ? t('已锁定笔记', 'Locked Note')
-    : binding?.elementExists ? binding.elementLabel || t('笔记元素', 'Note element') : t('元素已移除', 'Missing element');
+    : binding?.elementExists ? formatForDisplay(binding.elementLabel || t('笔记元素', 'Note element')) : t('元素已移除', 'Missing element');
   const bind = () => controller.patch({ bindingTarget: cell });
   const bindingControls = cell && <>
     {cell.aexusLinkTarget && <button type="button" className="ax-xview-chip" onClick={() => controller.openCanvasLink(cell.aexusLinkTarget!)}>

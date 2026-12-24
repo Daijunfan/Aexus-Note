@@ -631,3 +631,118 @@ fn encrypted_image_labels_stay_local_to_the_unlocked_session() -> Result<()> {
     );
     Ok(())
 }
+
+const RAW_TITLE: &str = r"x_1 = e_1, \quad x_2 = e_2, \quad x_3 = e_3, \quad x_4 = e_4";
+const DISPLAY_TITLE: &str = "x₁ = e₁, x₂ = e₂, x₃ = e₃, x₄ = e₄";
+
+#[test]
+fn subpage_labels_format_math_without_changing_the_child_or_plain_text() -> Result<()> {
+    let mut db = AexusStore::open(":memory:")?;
+    let parent = db.execute("note.create", json!({"title":"Algebra"}))?;
+    let chinese = "如果两个线性变换对每个基向量的作用都相同，那么这两个线性变换就相等。";
+    for (title, expected) in [
+        (RAW_TITLE, DISPLAY_TITLE),
+        (chinese, chinese),
+        ("复习题1.", "复习题1."),
+        ("New Note", "New Note"),
+        ("snake_case_identifier_v2", "snake_case_identifier_v2"),
+        ("x_1_label", "x_1_label"),
+        ("Budget is $10 and $20 total", "Budget is $10 and $20 total"),
+        ("Budget $5–$10", "Budget $5–$10"),
+        ("$10 and x_1", "$10 and x₁"),
+        (r"$a_{ij} \in \mathbb{R}$", "aᵢⱼ ∈ ℝ"),
+        (
+            r"$$\alpha^2 \leq \frac{a}{b} \Rightarrow \sqrt{x}$$",
+            "α² ≤ a/b ⇒ √x",
+        ),
+        (r"70711x_1 \to y^T70711", "x₁ → yᵀ"),
+        (
+            r"\mathbf{A}^T \, , \qquad \mathrm{B}^{-1}\!\text{test}",
+            "Aᵀ, B⁻¹ test",
+        ),
+    ] {
+        let child = db.execute(
+            "tree.create",
+            json!({
+                "kind":"notes","parentNoteId":parent["id"],"title":title
+            }),
+        )?;
+        assert_eq!(child["title"], title);
+        let stored = db.execute("note.get", json!({"id":parent["id"]}))?;
+        let run = &stored["document"]["segments"][0]["richText"]["paragraphs"][1]["runs"][0];
+        assert_eq!(run["text"], expected, "{title}");
+        assert_eq!(run["link"]["note"]["noteId"], child["id"]);
+        assert_eq!(run["subpageKind"], "notes");
+    }
+    Ok(())
+}
+
+#[test]
+fn math_label_migration_repairs_v1_once_without_rewriting_other_runs() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let path = tmp.path().join("v1.sqlite");
+    let mut db = AexusStore::open(&path)?;
+    let parent = db.execute("note.create", json!({"text":"Algebra\nx_1"}))?;
+    let get = json!({"id":parent["id"]});
+    db.execute(
+        "tree.create",
+        json!({"parentNoteId":parent["id"],"title":RAW_TITLE}),
+    )?;
+    db.execute(
+        "tree.create",
+        json!({"kind":"notion","parentNoteId":parent["id"],"title":"A^T"}),
+    )?;
+    let mut old = db.execute("note.get", get.clone())?["document"].take();
+    let ps = &mut old["segments"][0]["richText"]["paragraphs"];
+    ps[1]["runs"][0]["text"] = json!("A^T");
+    ps[2]["runs"][0]["text"] = json!(RAW_TITLE);
+    ps[2]["runs"][0]["isBold"] = json!(true);
+    let before = db.execute("note.update", json!({"id":parent["id"],"document":old}))?;
+
+    let plain = db.execute("note.create", json!({"title":"Other"}))?;
+    db.execute(
+        "tree.create",
+        json!({"parentNoteId":plain["id"],"title":"复习题1."}),
+    )?;
+    let other = json!({"id":plain["id"]});
+    let original = db.execute("note.get", other.clone())?;
+    drop(db);
+
+    let sql = Connection::open(&path)?;
+    assert_eq!(
+        sql.query_row(
+            "SELECT count(*) FROM metadata WHERE key='subpage_inline_links_migrated_v1'",
+            [],
+            |row| row.get::<_, i64>(0)
+        )?,
+        1
+    );
+    let marker = "subpage_inline_links_math_format_v2";
+    assert_eq!(sql.execute("DELETE FROM metadata WHERE key=?1", [marker])?, 1);
+    let mut db = AexusStore::open(&path)?;
+    let repaired = db.execute("note.get", get.clone())?;
+    let mut expected = old.clone();
+    expected["segments"][0]["richText"]["paragraphs"][1]["runs"][0]["text"] = json!("Aᵀ");
+    expected["segments"][0]["richText"]["paragraphs"][2]["runs"][0]["text"] = json!(DISPLAY_TITLE);
+    assert_eq!(repaired["document"], expected);
+    assert_eq!(
+        repaired["plainText"],
+        format!("Algebra\nAᵀ\n{DISPLAY_TITLE}\nx_1")
+    );
+    assert!(repaired["updatedAt"].as_f64() > before["updatedAt"].as_f64());
+    assert_eq!(db.execute("note.get", other)?, original);
+    assert_eq!(
+        sql.query_row("SELECT count(*) FROM metadata WHERE key=?1", [marker], |row| row
+            .get::<_, i64>(
+            0
+        ))?,
+        1
+    );
+
+    // A later manual edit must survive future opens, even if it looks like LaTeX.
+    let edited = db.execute("note.update", json!({"id":parent["id"],"document":old}))?;
+    drop(db);
+    let mut db = AexusStore::open(&path)?;
+    assert_eq!(db.execute("note.get", get)?, edited);
+    Ok(())
+}

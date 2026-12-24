@@ -71,8 +71,12 @@ function linkXml(xml: string, targets?: Set<string>, catalog?: PadDiagram[]) {
         if (matches?.length !== 1) continue;
         target = matches[0].id;
         const label = document.createElement('b');
-        label.textContent = '↗ ' + matches[0].title;
+        label.textContent = matches[0].title;
         cell.setAttribute('label', label.outerHTML + '<div data-aexus-spec="1">' + old[1] + '</div>');
+      } else {
+        // Earlier mini-nodes stored the decorative prefix in the label itself.
+        const label = cell.getAttribute('label');
+        if (label) cell.setAttribute('label', label.replace(/^(<b>)?↗ /, '$1'));
       }
       targets.add(target);
       cell.removeAttribute('aexusLinkTarget');
@@ -85,7 +89,11 @@ function linkXml(xml: string, targets?: Set<string>, catalog?: PadDiagram[]) {
 
 export function linkBridge(bridge: PadBridge, catalog: () => PadDiagram[]): PadBridge {
   const targets = new Set<string>();
-  const overlays = (notes: unknown[] = []) => notes.concat([...targets].map(id => ({ noteId: frameId(id), title: '↗' })));
+  const overlays = (notes: unknown[] = []) => {
+    if (!targets.size) return notes;
+    const titles = new Map(catalog().map(item => [item.id, item.title]));
+    return notes.concat([...targets].map(id => ({ noteId: frameId(id), title: titles.get(id) ?? '' })));
+  };
   return {
     dispose: () => bridge.dispose(),
     call<T>(method: string, ...args: unknown[]) {

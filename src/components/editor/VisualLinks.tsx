@@ -6,6 +6,7 @@ import { Code2, FileCode, FileText, LayoutPanelTop, Link2, Network, PanelsTopLef
 import { request } from "../../api";
 import { useWorkspaceStore, withWorkspaceWriteBarrier } from "../../store";
 import { Dialog } from "../common/Dialog";
+import { formatForDisplay } from "../common/formulaDisplay";
 import { useLanguage } from "../common/useLanguage";
 import { STUDIO_PAGE_SPECS, createStudioPageInit, type StudioPageKind } from "../workspace/studioPageCatalog";
 import { makeRun, record, text } from "./model";
@@ -87,12 +88,12 @@ export function VisualLink({ value, change }: { value: JsonRecord; change?: (mod
   const Icon = icons[kind];
   const mode = value.displayMode ?? "preview";
   const preview = mode === "preview";
-  const title = p?.deleted ? t("目标已删除", "Deleted") : p?.badge === "locked" ? t("已锁定的笔记", "Locked note") : p?.title || labels[kind];
+  const title = p?.deleted ? t("目标已删除", "Deleted") : p?.badge === "locked" ? t("已锁定的笔记", "Locked note") : formatForDisplay(p?.title ?? "") || labels[kind];
   const svg = preview && p?.svgPreview;
   return <span className={"ax-visual-link is-" + mode} contentEditable={false} onMouseDown={e => e.preventDefault()}>
     <button type="button" className="ax-visual-open" disabled={p?.deleted} onClick={() => open(target)} title={title}>
       {svg ? <img alt="" src={"data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg)} /> : mode !== "inline" && <Icon size={preview ? 22 : 15} />}
-      <span><strong>{title}</strong>{preview && <small>{[labels[kind], p?.subtitle || p?.skeletonKey || p?.pageKind].filter(Boolean).join(" · ")}</small>}</span>
+      <span><strong>{title}</strong>{preview && <small>{[labels[kind], formatForDisplay(p?.subtitle ?? "") || p?.skeletonKey || p?.pageKind].filter(Boolean).join(" · ")}</small>}</span>
     </button>
     {change && <span className="ax-visual-modes">{modes(t).map(([key, label, Glyph]) =>
       <button key={key} type="button" title={label} aria-label={label} aria-pressed={key === mode} onClick={() => change(key)}><Glyph size={14} /></button>)}</span>}
@@ -193,7 +194,7 @@ export function LinkPicker({ noteId, initial, onPick, onClose, onCatalogChange }
         {kind === "page" && STUDIO_PAGE_SPECS.map(spec => <button type="button" key={spec.kind} onClick={() => void create("page", spec.kind)}>
           <Plus size={16} />{t(spec.menuLabelZh, spec.menuLabelEn)}</button>)}
         {matches?.map(row => { const Icon = icons[row.kind]; return <button type="button" key={row.kind + row.id} onClick={() => onPick(referenceRun(row, mode))}>
-          <Icon size={16} /><span>{row.title || t("无标题", "Untitled")}</span><small>{labels[row.kind]}</small></button>; })}
+          <Icon size={16} /><span>{formatForDisplay(row.title) || t("无标题", "Untitled")}</span><small>{labels[row.kind]}</small></button>; })}
         {!error && !matches?.length && <small>{rows ? t("无匹配项", "No matches") : t("正在读取…", "Loading…")}</small>}
       </div>
     </fieldset>

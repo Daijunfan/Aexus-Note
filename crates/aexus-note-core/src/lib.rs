@@ -23,6 +23,7 @@ mod document;
 mod export_paths;
 mod folders;
 mod formula;
+mod formula_display;
 mod history;
 mod localization;
 mod managed_store;
@@ -44,6 +45,7 @@ mod entity_preview;
 mod error;
 pub use backups::{inspect_backup_manifest, PendingImport};
 pub use error::{Error, Result};
+pub use formula_display::format_formula_display;
 pub use localization::system_prefers_english;
 pub use managed_store::ImportFileId;
 

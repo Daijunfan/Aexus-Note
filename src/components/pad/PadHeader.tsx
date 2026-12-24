@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { formatForDisplay } from '../common/formulaDisplay';
 import { registerWorkspaceFlush } from '../../store';
 import { FileText, Link2, Workflow, Flame, Grid2X2, PanelRight, Pencil, Play, Plus, Redo2, Undo2, Upload } from 'lucide-react';
 import { EllipsisSymbol } from '../sidebar/ui';
@@ -31,6 +32,7 @@ interface Props {
 export function PadHeader({ controller, state, t, shortcut, noteVisible, heatmap, walkthrough, onRename, onCreate, onImport, onPair, onOpenNote, onPlace, onNote, onHeatmap, onWalkthrough, onSynthesize, run }: Props) {
   const diagram = state.diagram;
   const pairedId = diagram?.pairedNoteId?.trim();
+  const pairedTitle = formatForDisplay(diagram?.pairedNoteTitle || t('配对笔记', 'Paired Note'));
   const unavailable = isPadUnavailable(diagram) || state.privacyPending;
   const disabled = unavailable || !state.visualReady || state.loading;
   const [renaming, setRenaming] = useState(false);
@@ -87,8 +89,8 @@ export function PadHeader({ controller, state, t, shortcut, noteVisible, heatmap
       : <h2 title={diagram?.title} onDoubleClick={startRename}>{diagram?.title || t('画板', 'Pad')}</h2>}
     {diagram && !unavailable && <div className="pad-pair-control">
       {pairedId ? <>
-        <button type="button" className="ax-xview-chip" title={diagram.pairedNoteTitle || t('配对笔记', 'Paired Note')}
-          onClick={() => onOpenNote(pairedId)}><FileText size={13}/><span>{diagram.pairedNoteTitle || t('配对笔记', 'Paired Note')}</span></button>
+        <button type="button" className="ax-xview-chip" title={pairedTitle}
+          onClick={() => onOpenNote(pairedId)}><FileText size={13}/><span>{pairedTitle}</span></button>
         <button type="button" className="pad-icon-button" onClick={onPair} title={t('更换或解除配对', 'Change or remove pairing')}><Link2 size={14}/></button>
       </> : <button type="button" className="pad-header-action" onClick={onPair}><Plus size={13}/>{t('配对笔记', 'Pair Note…')}</button>}
     </div>}

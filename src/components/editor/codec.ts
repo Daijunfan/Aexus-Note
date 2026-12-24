@@ -1,4 +1,5 @@
 import type { JSONContent } from "@tiptap/core";
+import { formatForDisplay } from "../common/formulaDisplay";
 import { array, isRecord, jsonKey, makeParagraph, makeRun, newId, number, record, text } from "./model";
 import type { JsonRecord } from "./types";
 
@@ -35,6 +36,11 @@ function isPlainEmptyRun(value: JsonRecord): boolean {
   return value.link === undefined || value.link === null;
 }
 
+export function displayRunText(run: JsonRecord): string {
+  const rawText = text(run.text);
+  return isRecord(run.link) && run.subpageKind ? formatForDisplay(rawText) || rawText : rawText;
+}
+
 function runContent(value: unknown): JSONContent | null {
   if (!isRecord(value)) return { type: "aexusOpaqueInline", attrs: { raw: value } };
   if (isRecord(value.visualLink)) return { type: "aexusVisualLink", attrs: { raw: value } };
@@ -46,7 +52,7 @@ function runContent(value: unknown): JSONContent | null {
   if (typeof value.text !== "string" || value.text.length === 0) {
     return { type: "aexusOpaqueInline", attrs: { raw: value, empty: value.text === "" }, marks };
   }
-  return { type: "text", text: value.text, marks };
+  return { type: "text", text: displayRunText(value), marks };
 }
 
 /** The original record travels through the editor; unknown fields never get reconstructed away. */
@@ -89,6 +95,8 @@ function encodedRun(node: JSONContent): unknown {
   else delete result.link;
   if (link?.subpageKind) result.subpageKind = link.subpageKind;
   else delete result.subpageKind;
+  // Keep an untouched legacy label lossless when saving edits elsewhere.
+  if (node.type === "text" && result.subpageKind && node.text === displayRunText(raw)) result.text = raw.text;
   if (node.type === "aexusMath") {
     const expression = text(node.attrs?.expression);
     result.latexExpression = expression;

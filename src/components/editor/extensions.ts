@@ -5,6 +5,7 @@ import { Plugin, PluginKey } from "@tiptap/pm/state";
 import type { EditorState } from "@tiptap/pm/state";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
 import { ReactNodeViewRenderer } from "@tiptap/react";
+import { formatForDisplay } from "../common/formulaDisplay";
 import { InlineMathView } from "./MathView";
 import { adaptiveTextColor, HIGHLIGHTS, HIGHLIGHT_RGB, inlineLinkHref, isList, makeRun, newId, entityLinkDestination, linkAttributes, number, record, safeColor, text } from "./model";
 import { backspaceParagraph, changeIndent, headingFoldLevel, moveParagraphs, setParagraphStyle, splitParagraph } from "./commands";
@@ -331,7 +332,7 @@ export const AexusInteractions = Extension.create<InteractionOptions>({
             open.type = "button";
             open.className = "ax-xview-chip";
             const label = document.createElement("span");
-            label.textContent = open.title = binding.subDiagramTitle || binding.cellLabel || binding.cellId;
+            label.textContent = open.title = formatForDisplay(binding.subDiagramTitle || binding.cellLabel) || binding.cellId;
             open.append(label);
             open.onclick = () => options.padActions?.().onOpenPadCell?.(binding);
             chip.append(open);

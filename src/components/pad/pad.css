@@ -302,7 +302,6 @@ button.pad-danger-button { color: white; background: #e63d34; }
 .pad-binding-pill.pad-element-actions { width: max-content; height: auto; }
 .pad-binding-pill .ax-xview-chip span { max-width: min(26cqw, 210px); }
 .pad-element-actions .ax-xview-chip:disabled { color: var(--pad-secondary); background: var(--pad-hover); border-color: var(--pad-line); opacity: 1; }
-.pad-element-actions .ax-xview-chip:disabled::after { content: none; }
 .pad-element-picker .pad-picker-list { max-height: min(45vh, 340px); }
 .pad-element-picker .pad-picker-list button {
   display: flex; align-items: center; width: 100%; gap: 7px; padding: 9px 7px; border-radius: 7px; text-align: left; font-size: 12px;

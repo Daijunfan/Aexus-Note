@@ -10,6 +10,7 @@ import { entityLinkDestination, readSegment, record, safeURL, text } from "./mod
 import { SketchBlock } from "./SketchBlock";
 import { TableBlock, tableData } from "./TableBlock";
 import { writeClipboardText } from "../common/clipboard";
+import { formatForDisplay } from "../common/formulaDisplay";
 import { useLanguage } from "../common/useLanguage";
 import { editorText } from "./localization";
 import type { OpenEntity, PadElementActions } from "../../types/cross-links";
@@ -355,7 +356,7 @@ function MediaBlock(props: BlockSegmentProps) {
       </div>
       {isImage && !!bindings?.length && <div className="ax-image-bindings">
         {bindings.map(binding => {
-          const label = binding.subDiagramTitle || binding.cellLabel || binding.cellId;
+          const label = formatForDisplay(binding.subDiagramTitle || binding.cellLabel) || binding.cellId;
           return <span key={binding.id} className="ax-pad-binding">
             <button type="button" className="ax-xview-chip" title={label}
               onClick={() => props.onOpenPadCell?.(binding)}><span>{label}</span></button>

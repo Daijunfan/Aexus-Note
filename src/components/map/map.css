@@ -217,4 +217,3 @@
 .aexus-map-theme button.map-node-binding.ax-xview-chip:is(:hover, .is-open) { background: var(--ax-link-blue-wash-active, #0A66D624); }
 .map-node-binding.ax-xview-chip .map-binding-kind { padding: 0; background: transparent; box-shadow: none; }
 .map-node-binding.ax-xview-chip .map-binding-kind + span { flex: 0 1 auto; min-width: 0; }
-.map-node-binding.ax-xview-chip::after { flex: none; }
