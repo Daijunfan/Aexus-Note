@@ -1,5 +1,5 @@
 import { Fragment, useCallback, useEffect, useRef } from "react";
-import { Bookmark, BookOpen, ChevronRight, Lightbulb, Network, Paperclip, RefreshCw, AudioLines, CircleCheck, Code2, Columns3, Command, FileText, FolderCog, Grid2X2, Hash, Heading1, Heading2, Heading3, Link2, List, ListChecks, ListOrdered, Minus, PenLine, PlusCircle, Quote, Sigma, SquareMinus, Table2, Workflow } from "lucide-react";
+import { Bookmark, BookOpen, ChevronRight, Lightbulb, Network, Paperclip, RefreshCw, AudioLines, CircleCheck, Code2, Columns3, FileText, FolderCog, Grid2X2, Hash, Heading1, Heading2, Heading3, Link2, List, ListChecks, ListOrdered, Minus, PenLine, PlusCircle, Quote, Sigma, SquareMinus, Table2, Workflow } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { FloatingPanel } from "./FloatingPanel";
 import { useLanguage } from "../common/useLanguage";
@@ -9,12 +9,13 @@ import type { SmartTrigger } from "./smartInput";
 interface SlashCommand { key: string; label: string; labelEn: string; description: string; descriptionEn: string; command: EditorCommandName; value?: unknown; keywords: string; icon: LucideIcon }
 export interface SlashItem extends SlashCommand { categoryId: string; categoryLabel: string; categoryLabelEn: string }
 
-function category(categoryId: string, categoryLabel: string, categoryLabelEn: string, commands: SlashCommand[]): SlashItem[] {
-  return commands.map(command => ({ ...command, categoryId, categoryLabel, categoryLabelEn }));
+function category<Id extends string>(id: Id, label: string, labelEn: string, commands: SlashCommand[]) {
+  const items: SlashItem[] = commands.map(command => ({ ...command, categoryId: id, categoryLabel: label, categoryLabelEn: labelEn }));
+  return { id, label, labelEn, items };
 }
 
 const slashGroups = [
-  category("structure", "文本与结构", "Text & Structure", [
+  category("text", "文本", "Text", [
     { key: "title", label: "大标题", labelEn: "Title", description: "笔记标题", descriptionEn: "Note title", command: "title", keywords: "h1", icon: Heading1 },
     { key: "heading", label: "标题", labelEn: "Heading", description: "章节标题", descriptionEn: "Section heading", command: "heading", keywords: "h2", icon: Heading2 },
     { key: "subheading", label: "副标题", labelEn: "Subheading", description: "小节标题", descriptionEn: "Subsection heading", command: "subheading", keywords: "h3", icon: Heading3 },
@@ -23,34 +24,36 @@ const slashGroups = [
     { key: "callout", label: "标注块", labelEn: "Callout", description: "选择图标与底色", descriptionEn: "Highlight with an icon and tint", command: "noteBlocks", value: "callout", keywords: "tip info alert", icon: Lightbulb },
     { key: "toggle", label: "折叠列表", labelEn: "Toggle", description: "收起或展开子内容", descriptionEn: "Collapsible blocks", command: "noteBlocks", value: "toggle", keywords: "collapse fold", icon: ChevronRight },
     { key: "divider", label: "分割线", labelEn: "Divider", description: "水平视觉分割线", descriptionEn: "Horizontal rule", command: "divider", keywords: "hr line", icon: SquareMinus },
-    { key: "columns", label: "两栏布局", labelEn: "Two Columns", description: "并排编辑", descriptionEn: "Edit side by side", command: "noteBlocks", value: "columnList", keywords: "2col split", icon: Columns3 },
-    { key: "3col", label: "三栏布局", labelEn: "Three Columns", description: "并排编辑", descriptionEn: "Edit side by side", command: "noteBlocks", value: "3col", keywords: "columns", icon: Columns3 },
-    { key: "toc", label: "目录", labelEn: "Table of Contents", description: "按标题导航", descriptionEn: "Navigate headings", command: "noteBlocks", value: "tableOfContents", keywords: "outline contents", icon: BookOpen },
   ]),
-  category("lists", "列表与任务", "Lists & Tasks", [
+  category("lists", "列表", "Lists", [
     { key: "checklist", label: "清单", labelEn: "Checklist", description: "按分类和到期日管理清单", descriptionEn: "Group tasks and set due dates", command: "checklist", keywords: "check", icon: ListChecks },
     { key: "todo", label: "待办 / 任务", labelEn: "Todo / Task", description: "设置任务优先级与到期日", descriptionEn: "Set priority and due date", command: "checklist", keywords: "task", icon: CircleCheck },
     { key: "bullet", label: "项目符号列表", labelEn: "Bulleted List", description: "简洁的无序项目符号列表", descriptionEn: "Simple bullet points", command: "bullet", keywords: "ul list", icon: List },
     { key: "dashed", label: "短划线列表", labelEn: "Dashed List", description: "短划线列表项", descriptionEn: "Dashed list items", command: "dashed", keywords: "dash", icon: Minus },
     { key: "numbered", label: "编号列表", labelEn: "Numbered List", description: "有序编号步骤列表", descriptionEn: "Numbered steps", command: "numbered", keywords: "ol order", icon: ListOrdered },
   ]),
-  category("data", "数据库、公式与代码", "Database, Math & Code", [
+  category("layout", "排版", "Layout", [
+    { key: "columns", label: "两栏布局", labelEn: "Two Columns", description: "并排编辑", descriptionEn: "Edit side by side", command: "noteBlocks", value: "columnList", keywords: "2col split", icon: Columns3 },
+    { key: "3col", label: "三栏布局", labelEn: "Three Columns", description: "并排编辑", descriptionEn: "Edit side by side", command: "noteBlocks", value: "3col", keywords: "columns", icon: Columns3 },
+    { key: "toc", label: "目录", labelEn: "Table of Contents", description: "按标题导航", descriptionEn: "Navigate headings", command: "noteBlocks", value: "tableOfContents", keywords: "outline contents", icon: BookOpen },
+    { key: "sync", label: "同步块", labelEn: "Synced Block", description: "共享一份内容", descriptionEn: "Reuse a shared source", command: "noteBlocks", value: "syncedBlock", keywords: "synced mirror", icon: RefreshCw },
+  ]),
+  category("data", "数据代码", "Data & Code", [
     { key: "database", label: "数据库", labelEn: "Database", description: "嵌入结构化数据库视图块", descriptionEn: "Embed a database", command: "database", keywords: "db", icon: Grid2X2 },
     { key: "board", label: "看板", labelEn: "Kanban Board", description: "嵌入任务看板视图", descriptionEn: "Embed a board view of tasks", command: "database", value: "board", keywords: "kanban", icon: Columns3 },
     { key: "table", label: "表格", labelEn: "Table", description: "结构化可编辑表格", descriptionEn: "Structured editable grid", command: "table", keywords: "grid", icon: Table2 },
     { key: "latex", label: "LaTeX 公式", labelEn: "LaTeX Equation", description: "独立数学公式", descriptionEn: "Display a math formula", command: "latex", keywords: "tex math equation formula", icon: Sigma },
     { key: "code", label: "代码块", labelEn: "Code Block", description: "等宽语法高亮代码块", descriptionEn: "Code with syntax highlighting", command: "noteBlocks", value: "codeBlock", keywords: "snippet", icon: Code2 },
     { key: "mono", label: "等宽段落", labelEn: "Monospaced", description: "等宽文本", descriptionEn: "Monospaced paragraph", command: "monostyled", keywords: "monostyled", icon: Code2 },
-    { key: "sync", label: "同步块", labelEn: "Synced Block", description: "共享一份内容", descriptionEn: "Reuse a shared source", command: "noteBlocks", value: "syncedBlock", keywords: "synced mirror", icon: RefreshCw },
   ]),
-  category("media", "媒体与附件", "Media & Files", [
+  category("media", "媒体", "Media", [
     { key: "attachment", label: "附件", labelEn: "Attachment", description: "插入图片或文件", descriptionEn: "Insert an image or file", command: "attachment", keywords: "image file", icon: Paperclip },
     { key: "sketch", label: "手绘涂鸦", labelEn: "Sketch", description: "页内手绘涂鸦画布", descriptionEn: "Inline drawing canvas", command: "sketch", keywords: "draw canvas", icon: PenLine },
     { key: "audio", label: "语音录音", labelEn: "Audio", description: "语音录制与自动转写", descriptionEn: "Voice recording & transcript", command: "audio", keywords: "voice record", icon: AudioLines },
     { key: "bookmark", label: "网页书签", labelEn: "Web Bookmark", description: "添加网址及说明", descriptionEn: "Add a URL and description", command: "bookmark", keywords: "web", icon: Bookmark },
     { key: "url", label: "链接", labelEn: "Link", description: "链接到笔记或网页", descriptionEn: "Link to a note or webpage", command: "link", keywords: "url wiki", icon: Link2 },
   ]),
-  category("workspace", "工作区与可视化链接", "Workspace & Visual Links", [
+  category("workspace", "工作区", "Links", [
     { key: "link", label: "可视化链接", labelEn: "Visual Link", description: "预览卡片、图文或文字链接", descriptionEn: "Card, inline or text link", command: "visualLink", value: "all", keywords: "wiki", icon: Link2 },
     { key: "note", label: "笔记链接", labelEn: "Note Link", description: "关联另一篇笔记", descriptionEn: "Reference another note", command: "visualLink", value: "note", keywords: "notes", icon: FileText },
     { key: "page", label: "页面链接", labelEn: "Page Link", description: "选择页面或新建子页面", descriptionEn: "Link or create a subpage", command: "visualLink", value: "page", keywords: "subpage child", icon: FileText },
@@ -60,11 +63,15 @@ const slashGroups = [
     { key: "xmind", label: "思维导图骨架", labelEn: "Mind Map", description: "关联 XMind 骨架", descriptionEn: "Link an XMind structure", command: "visualLink", value: "mindmap", keywords: "mindmap", icon: Network },
   ]),
 ];
-export const SLASH_ITEMS: readonly SlashItem[] = slashGroups.flat();
+const slashTabs = [{ id: "all", label: "全部", labelEn: "All" } as const, ...slashGroups];
+export const slashCategories = slashTabs.map(tab => tab.id);
+export type SlashCategory = typeof slashCategories[number];
+export const SLASH_ITEMS: readonly SlashItem[] = slashGroups.flatMap(group => group.items);
 
-export function matchingSlashItems(query: string): readonly SlashItem[] {
+export function matchingSlashItems(query: string, category: SlashCategory = "all"): readonly SlashItem[] {
   const needle = query.trim().toLowerCase();
-  if (!needle) return SLASH_ITEMS;
+  const groups = category === "all" ? slashGroups : slashGroups.filter(group => group.id === category);
+  if (!needle) return category === "all" ? SLASH_ITEMS : groups[0].items;
   const rank = (item: SlashItem) => {
     if (item.key === needle) return 0;
     const terms = [item.key, item.label.toLowerCase(), item.labelEn.toLowerCase(), ...item.keywords.split(" ")];
@@ -73,14 +80,14 @@ export function matchingSlashItems(query: string): readonly SlashItem[] {
     return [...terms, item.description.toLowerCase(), item.descriptionEn.toLowerCase()].some(term => term.includes(needle)) ? 3 : Infinity;
   };
   // Rank whole groups by their best result so a category never appears twice.
-  return slashGroups.map(group => group.map(item => ({ item, rank: rank(item) }))
+  return groups.map(group => group.items.map(item => ({ item, rank: rank(item) }))
     .filter(hit => Number.isFinite(hit.rank)).sort((a, b) => a.rank - b.rank))
     .filter(group => group.length).sort((a, b) => a[0].rank - b[0].rank)
     .flatMap(group => group.map(hit => hit.item));
 }
 export interface SmartMenuItem { id: string; categoryId?: string; categoryLabel?: string; title: string; subtitle?: string; shortcut?: string; badge?: string; icon?: LucideIcon; color?: string; activate: () => void }
-interface SmartMenuProps { anchor: DOMRect | null; contextElement: HTMLElement; getCaret: () => DOMRect | null; kind: SmartTrigger["kind"]; query: string; items: SmartMenuItem[]; selected: number; onSelect: (index: number) => void; onClose: () => void }
-export function SmartMenu({ anchor, contextElement, getCaret, kind, query, items, selected, onSelect, onClose }: SmartMenuProps) {
+interface SmartMenuProps { anchor: DOMRect | null; contextElement: HTMLElement; getCaret: () => DOMRect | null; kind: SmartTrigger["kind"]; slashCategory: SlashCategory; onCategory: (category: SlashCategory) => void; query: string; items: SmartMenuItem[]; selected: number; onSelect: (index: number) => void; onClose: () => void }
+export function SmartMenu({ anchor, contextElement, getCaret, kind, slashCategory, onCategory, query, items, selected, onSelect, onClose }: SmartMenuProps) {
   const t = useLanguage();
   const list = useRef<HTMLDivElement>(null);
   const attachList = useCallback((host: HTMLDivElement | null) => {
@@ -98,7 +105,7 @@ export function SmartMenu({ anchor, contextElement, getCaret, kind, query, items
       observer.disconnect();
       host.removeEventListener("scroll", updateFade);
     };
-  }, [kind, query, items.length]);
+  }, [kind, slashCategory, query, items.length]);
   useEffect(() => {
     const frame = requestAnimationFrame(() => {
       const host = list.current;
@@ -111,7 +118,7 @@ export function SmartMenu({ anchor, contextElement, getCaret, kind, query, items
       if (adjustment) host.scrollBy({ top: adjustment, behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
     });
     return () => cancelAnimationFrame(frame);
-  }, [selected, items.length, query, anchor]);
+  }, [selected, items.length, query, slashCategory, anchor]);
   const title = kind === "note" ? t("链接到笔记", "Link to Note") : kind === "tag" ? t("标签", "Tags") : kind === "category" ? t("任务分类", "Task Category") : t("快捷命令", "Commands");
   const empty = {
     slash: t("没有匹配的命令", "No matching command"),
@@ -119,17 +126,30 @@ export function SmartMenu({ anchor, contextElement, getCaret, kind, query, items
     note: t("输入笔记标题…", "Type a note title…"),
     tag: t("输入标签名称…", "Type a tag name…"),
   }[kind];
-  const HeadingIcon = { slash: Command, category: FolderCog, note: Link2, tag: Hash }[kind];
+  const HeadingIcon = kind === "category" ? FolderCog : kind === "tag" ? Hash : Link2;
   return <FloatingPanel anchor={anchor} contextElement={contextElement} getCaret={getCaret} onClose={onClose} focus={false} label={title}
-    placementOffset={5} className={kind === "slash" ? "ax-editor-smart-menu is-slash" : "ax-editor-smart-menu"}>
-    <div className="ax-editor-menu-heading"><span><HeadingIcon size={12} />{title}</span><kbd>{kind === "slash" ? "↑↓ · ↵" : "↵"}</kbd></div>
-    <div className="ax-editor-smart-rows" data-kind={kind} ref={attachList}>
+    role={kind === "slash" ? "dialog" : "listbox"} placementOffset={5} className={kind === "slash" ? "ax-editor-smart-menu is-slash" : "ax-editor-smart-menu"}>
+    {kind === "slash" ? (
+      <div className="ax-editor-slash-tabs" role="tablist" aria-label={t("命令分类", "Command categories")}>
+        {slashTabs.map(tab => (
+          <button key={tab.id} type="button" tabIndex={-1} role="tab" aria-selected={slashCategory === tab.id}
+            onMouseDown={event => event.preventDefault()} onClick={() => {
+              if (list.current) list.current.scrollTop = 0;
+              onCategory(tab.id);
+            }}>{t(tab.label, tab.labelEn)}</button>
+        ))}
+      </div>
+    ) : (
+      <div className="ax-editor-menu-heading"><span><HeadingIcon size={12} />{title}</span><kbd>↵</kbd></div>
+    )}
+    <div className="ax-editor-smart-rows" data-kind={kind} data-category={kind === "slash" ? slashCategory : undefined} ref={attachList}
+      role={kind === "slash" ? "listbox" : undefined} aria-label={kind === "slash" ? title : undefined}>
       {items.length === 0 ? <p className="ax-editor-menu-empty">{empty}</p> : items.map((item, index) => {
         const Icon = item.icon ?? (kind === "note" ? FileText : PlusCircle);
         return <Fragment key={item.id}>
-          {item.categoryId && items[index - 1]?.categoryId !== item.categoryId &&
+          {slashCategory === "all" && item.categoryId && items[index - 1]?.categoryId !== item.categoryId &&
             <div role="presentation" className="ax-editor-smart-group">{item.categoryLabel}</div>}
-          <button type="button" role="option" aria-selected={index === selected}
+          <button type="button" tabIndex={kind === "slash" ? -1 : undefined} role="option" aria-selected={index === selected}
             data-smart-index={index} className={"ax-editor-smart-row" + (index === selected ? " is-selected" : "")}
             onMouseDown={event => event.preventDefault()} onMouseMove={() => onSelect(index)} onClick={item.activate}>
             {kind === "category" && item.color && <i className="ax-editor-category-dot" style={{ background: item.color }} />}
@@ -143,5 +163,12 @@ export function SmartMenu({ anchor, contextElement, getCaret, kind, query, items
         </Fragment>;
       })}
     </div>
+    {kind === "slash" && <div className="ax-editor-slash-legend">
+      <span><kbd>↑↓</kbd>{t("选择", "Select")}</span>
+      <span><kbd>←→</kbd>{t("分类", "Category")}</span>
+      <span><kbd>↵</kbd>{t("插入", "Insert")}</span>
+      <span><kbd>Esc</kbd>{t("关闭", "Close")}</span>
+      <strong aria-live="polite">{items.length}</strong>
+    </div>}
   </FloatingPanel>;
 }

@@ -327,17 +327,55 @@ button.ax-editor-display-math { cursor:pointer; }
 }
 .ax-editor-smart-rows { --ax-editor-smart-height:220px; max-height:min(var(--ax-editor-smart-height),calc(100vh - 64px)); overflow:auto; padding:0 6px 6px; }
 .ax-editor-smart-rows[data-kind="tag"] { --ax-editor-smart-height:200px; }
-/* One group heading and eight complete commands on a full-height panel. */
-.ax-editor-smart-menu.is-slash { width:364px; padding-bottom:6px; overflow:hidden; }
-.is-slash .ax-editor-menu-heading { height:32px; }
+.ax-editor-smart-menu.is-slash {
+  width:min(420px,calc(100vw - 16px)); container-type:inline-size;
+  display:flex; flex-direction:column; overflow:hidden;
+}
+.ax-editor-slash-tabs, .ax-editor-slash-legend {
+  display:flex; flex:none; align-items:center; padding-inline:2cqw; white-space:nowrap;
+  background:var(--smart-surface); color:var(--smart-alias);
+}
+.ax-editor-slash-tabs { height:40px; gap:.5cqw; border-bottom:1px solid var(--ax-divider); }
+.ax-editor-slash-tabs button {
+  flex:1 0 auto; height:26px; padding-inline:.7cqw; text-align:center;
+  font-size:min(11.5px,2.95cqw); font-weight:600; line-height:1.2;
+}
+.ax-editor-slash-tabs button[aria-selected="true"],
+.ax-editor-slash-tabs button[aria-selected="true"]:hover:not(:disabled) {
+  color:var(--ax-accent-ink); background:color-mix(in srgb,var(--ax-accent) 16%,var(--smart-surface));
+  box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--ax-accent) 34%,transparent);
+}
+.ax-editor-slash-legend {
+  height:32px; gap:2.6cqw; border-top:1px solid var(--ax-divider);
+  font-size:min(10.5px,2.65cqw); font-weight:500;
+}
+.ax-editor-slash-legend span { display:inline-flex; align-items:center; gap:1cqw; }
+.ax-editor-slash-legend kbd, .ax-editor-slash-legend strong {
+  padding:2px 1.2cqw; border-radius:5px; background:var(--ax-surface);
+  box-shadow:inset 0 0 0 1px var(--ax-divider); font:inherit; font-weight:600;
+}
+.ax-editor-slash-legend strong {
+  margin-inline-start:auto; border-radius:20px; padding-inline:1.8cqw; font-variant-numeric:tabular-nums;
+}
 .ax-editor-smart-rows[data-kind="slash"] {
-  --ax-editor-smart-height:394px;
-  max-height:clamp(72px,calc(var(--ax-floating-height, 434px) - 40px),394px);
-  overflow-x:hidden; overscroll-behavior:contain; padding-bottom:0;
+  /* Reserve both fixed bars and the panel border. */
+  --room:calc(var(--ax-floating-height, 476px) - 74px);
+  max-height:clamp(82px,var(--room),402px);
+  overflow-x:hidden; overscroll-behavior:contain; padding-block:4px;
   scrollbar-width:thin; scrollbar-color:var(--ax-divider) transparent;
 }
 .ax-editor-smart-rows[data-kind="slash"] .ax-editor-smart-row {
-  height:44px; gap:10px; line-height:16px;
+  height:44px; padding-block:2px; gap:10px; line-height:16px;
+}
+/* Fit the active category above or below the caret before resorting to scrolling. */
+.ax-editor-smart-rows[data-category]:not([data-category="all"]) {
+  display:flex; flex-direction:column;
+}
+.ax-editor-smart-rows[data-category]:not([data-category="all"]) .ax-editor-smart-row {
+  container:slash-command / size; min-height:28px;
+}
+@container slash-command (height < 32px) {
+  .ax-editor-smart-text > small { display:none; }
 }
 .ax-editor-smart-group {
   display:flex; align-items:center; height:28px; padding:0 8px;
@@ -346,7 +384,7 @@ button.ax-editor-display-math { cursor:pointer; }
 .ax-editor-smart-row + .ax-editor-smart-group { margin-top:5px; border-top:1px solid var(--ax-divider); }
 .ax-editor-smart-rows[data-kind="slash"] .ax-editor-smart-text > small { font-size:11px; line-height:15px; }
 .ax-editor-smart-menu.is-slash:has([data-more])::after {
-  content:""; position:absolute; inset:auto 8px 0; height:12px; pointer-events:none;
+  content:""; position:absolute; inset:auto 8px 32px; height:10px; pointer-events:none;
   background:linear-gradient(transparent,var(--smart-surface));
 }
 .ax-editor-smart-menu .ax-editor-smart-row {

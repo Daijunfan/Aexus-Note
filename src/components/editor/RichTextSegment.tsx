@@ -32,11 +32,11 @@ import { readClipboardText, writeClipboardText } from "../common/clipboard";
 import { looksLikeMarkdownOrLaTeX, parseMarkdownDocument } from "./markdown";
 import { BREAK_HISTORY_META, matchSmartTrigger } from "./smartInput";
 import type { SmartTrigger } from "./smartInput";
-import { matchingSlashItems, SmartMenu } from "./SmartMenu";
+import { matchingSlashItems, slashCategories, SmartMenu } from "./SmartMenu";
 import { useLanguage } from "../common/useLanguage";
 import { editorText } from "./localization";
 import { categoryIcon } from "./taskCategories";
-import type { SmartMenuItem } from "./SmartMenu";
+import type { SlashCategory, SmartMenuItem } from "./SmartMenu";
 import type { EditorCommandName, JsonRecord, NoteEditorProps } from "./types";
 
 const CLIPBOARD_TYPE = "com.aexus.notes.paragraphs";
@@ -238,6 +238,8 @@ function currentTrigger(editor: Editor, expected: SmartTrigger): SmartTrigger | 
   return live?.kind === expected.kind && live.query === expected.query ? live : null;
 }
 
+type MenuTrigger = SmartTrigger & { slashCategory: SlashCategory };
+
 export function RichTextSegment(props: RichTextSegmentProps) {
   const t = useLanguage();
   const latest = useRef(props); latest.current = props;
@@ -251,7 +253,7 @@ export function RichTextSegment(props: RichTextSegmentProps) {
   const compositionTimer = useRef<number | null>(null);
   const pendingBeforeSel = useRef<{ from: number; to: number } | null>(null);
   const typing = useRef<"insert" | "backspace" | "delete" | "color-preview" | null>(null);
-  const [trigger, setTrigger] = useState<SmartTrigger | null>(null);
+  const [trigger, setTrigger] = useState<MenuTrigger | null>(null);
   const [anchor, setAnchor] = useState<DOMRect | null>(null);
   const [selected, setSelected] = useState(0);
   const [ctxMenu, setCtxMenu] = useState<{
@@ -354,7 +356,7 @@ export function RichTextSegment(props: RichTextSegmentProps) {
       setSelBar(snap);
     });
   };
-  const triggerRef = useRef<SmartTrigger | null>(null);
+  const triggerRef = useRef<MenuTrigger | null>(null);
   const applyingExternalRef = useRef(false);
   const preDocSelection = useRef<{ from: number; to: number }>({ from: 1, to: 1 });
   const lastLiveDocRef = useRef<ProseMirrorNode | null>(null);
@@ -364,13 +366,26 @@ export function RichTextSegment(props: RichTextSegmentProps) {
   // Direction changes also flush transaction.before, so track each transient snapshot.
   const titleCommands = useRef(new WeakSet<ProseMirrorNode>());
   const closeTrigger = () => { triggerRef.current = null; setTrigger(null); setAnchor(null); };
+  const selectItem = (index: number) => { selectedRef.current = index; setSelected(index); };
+  const showTrigger = (next: SmartTrigger, slashCategory: SlashCategory) => {
+    if (slashCategory !== "all" && next.query.trim() && !matchingSlashItems(next.query, slashCategory).length
+        && matchingSlashItems(next.query).length) slashCategory = "all";
+    const menu = { ...next, slashCategory };
+    triggerRef.current = menu;
+    setTrigger(menu);
+  };
+  const switchCategory = (category: SlashCategory) => {
+    if (triggerRef.current?.kind !== "slash") return;
+    selectItem(0);
+    showTrigger(triggerRef.current, category);
+  };
   const updateTrigger = (editor: Editor, allowOpening: boolean) => {
     if (!allowOpening && !triggerRef.current) return;
     const next = matchSmartTrigger(editor.view);
     if (!next) { if (triggerRef.current) dismissTrigger(); return; }
-    if (next.kind !== triggerRef.current?.kind || next.query !== triggerRef.current?.query) {
-      setSelected(0); selectedRef.current = 0;
-    }
+    const previous = triggerRef.current;
+    const sameMenu = next.kind === previous?.kind && next.from === previous.from;
+    if (!sameMenu || next.query !== previous.query) selectItem(0);
     // The store derives the title from the first non-empty line. Keep a
     // command-only title local until it becomes text or a block is inserted.
     if (next.kind === "slash" && latest.current.firstSegment) {
@@ -380,8 +395,7 @@ export function RichTextSegment(props: RichTextSegmentProps) {
         titleCommands.current.add(doc);
       }
     }
-    triggerRef.current = next;
-    setTrigger(next);
+    showTrigger(next, sameMenu ? previous.slashCategory : "all");
     setAnchor(caretBounds(editor, next.to));
   };
   const clearPendingEmit = () => {
@@ -655,9 +669,17 @@ export function RichTextSegment(props: RichTextSegmentProps) {
         }
         const items = itemsRef.current;
         if (event.key === "Escape") { event.preventDefault(); dismissTrigger(); return true; }
+        if (triggerRef.current.kind === "slash" && !triggerRef.current.query.trim()
+            && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
+          const index = slashCategories.indexOf(triggerRef.current.slashCategory);
+          const step = event.key === "ArrowRight" ? 1 : -1;
+          switchCategory(slashCategories[(index + step + slashCategories.length) % slashCategories.length]);
+          event.preventDefault();
+          return true;
+        }
         if ((event.key === "ArrowDown" || event.key === "ArrowUp") && items.length) {
           const index = (selectedRef.current + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
-          selectedRef.current = index; setSelected(index); event.preventDefault(); return true;
+          selectItem(index); event.preventDefault(); return true;
         }
         if (event.key === "Enter" || event.key === "Tab") {
           const onlyNewTagFallback = event.key === "Enter" && triggerRef.current.kind === "tag"
@@ -927,7 +949,7 @@ export function RichTextSegment(props: RichTextSegmentProps) {
   if (trigger && editor) {
     const target = trigger, query = target.query.trim().toLowerCase();
     if (target.kind === "slash") {
-      for (const item of matchingSlashItems(query)) {
+      for (const item of matchingSlashItems(query, target.slashCategory)) {
         items.push({ id: item.key, categoryId: item.categoryId, categoryLabel: t(item.categoryLabel, item.categoryLabelEn),
           title: t(item.label, item.labelEn), shortcut: "/" + item.key, subtitle: t(item.description, item.descriptionEn), icon: item.icon, activate: () => {
           const range = currentTrigger(editor, target);
@@ -1136,7 +1158,7 @@ export function RichTextSegment(props: RichTextSegmentProps) {
     <EditorContent editor={editor} />
     {trigger && editor && !editor.isDestroyed && !props.readOnly && <SmartMenu anchor={anchor}
       contextElement={editor.view.dom} getCaret={() => caretBounds(editor, trigger.to)} kind={trigger.kind} query={trigger.query} items={items} selected={selected}
-      onSelect={index => { selectedRef.current = index; setSelected(index); }} onClose={dismissTrigger} />}
+      slashCategory={trigger.slashCategory} onCategory={switchCategory} onSelect={selectItem} onClose={dismissTrigger} />}
     {selBar && !ctxMenu && !colorPicker && !trigger && editor && !editor.isDestroyed && !props.readOnly && !props.suppressSelectionBar && <SelectionFormatBar
       rect={selBar.rect}
       boundsElement={editor.view.dom.closest<HTMLElement>(".ax-note-editor") ?? editor.view.dom}
