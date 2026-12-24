@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { DragEvent as ReactDragEvent, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent } from "react";
 import { isTauri } from "@tauri-apps/api/core";
-import { Check, Copy, ExternalLink, File, Link2, Maximize2, Minimize2, Sigma, SlidersHorizontal, Trash2, Workflow } from "lucide-react";
+import { Check, Copy, ExternalLink, File, Link2, Maximize2, Minimize2, RotateCcw, Sigma, SlidersHorizontal, Trash2, Workflow } from "lucide-react";
 import { revealAttachment, startAttachmentDrag } from "../../api/attachment-output";
 import { VisualLink } from "./VisualLinks";
 import { AudioBlock } from "./AudioBlock";
@@ -76,10 +76,10 @@ function MediaBlock(props: BlockSegmentProps) {
   const { kind, data } = readSegment(props.segment);
   const id = text(data.attachmentId);
   const { source, loading, failure } = useAttachment(id, props.resolveAttachment, props.onError);
-  const outerRef = useRef<HTMLDivElement>(null);
+  const cardRef = useRef<HTMLDivElement>(null);
   const imgRef = useRef<HTMLImageElement>(null);
-  const [outerWidth, setOuterWidth] = useState<number>(680);
-  const [measuredWidth, setMeasuredWidth] = useState<number | null>(null);
+  const [maxWidth, setMaxWidth] = useState(680);
+  const [currentWidth, setCurrentWidth] = useState(0);
   const [dragWidth, setDragWidth] = useState<number | null>(null);
   const resizeRef = useRef<{
     mode: "right" | "bottom" | "corner";
@@ -87,33 +87,43 @@ function MediaBlock(props: BlockSegmentProps) {
     startX: number;
     startY: number;
     startWidth: number;
-    startHeight: number;
+    aspect: number;
     maxWidth: number;
   } | null>(null);
 
-  const measureContainerWidth = () => {
-    const el = outerRef.current;
-    if (!el) return outerWidth;
-    const container = el.closest<HTMLElement>(".ax-editor-segments");
-    if (container && container.clientWidth > 0) {
-      return Math.max(240, Math.floor(container.clientWidth - 76));
+  const isImage = source?.mimeType?.startsWith("image/") || /\.(png|jpe?g|gif|webp|svg|avif|heic)$/i.test(source?.name ?? "");
+
+  useLayoutEffect(() => {
+    const card = cardRef.current;
+    if (!isImage || !card) return;
+    const container = card.closest(".ax-editor-segments");
+    const measureContainer = (width: number) => {
+      // Reserve the block's 26px + 22px gutters inside the editor content box.
+      if (width > 0) setMaxWidth(Math.max(IMAGE_MIN_WIDTH, Math.floor(width - 48)));
+    };
+    if (container) {
+      const style = getComputedStyle(container);
+      measureContainer(container.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight));
     }
-    return Math.max(240, Math.floor(el.clientWidth || outerWidth));
-  };
+    setCurrentWidth(card.offsetWidth);
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(entries => {
+      for (const entry of entries) {
+        if (entry.target === container) measureContainer(entry.contentRect.width);
+      }
+      if (!resizeRef.current) setCurrentWidth(card.offsetWidth);
+    });
+    if (container) observer.observe(container);
+    observer.observe(card);
+    return () => observer.disconnect();
+  }, [isImage]);
 
   useEffect(() => {
-    const el = outerRef.current;
-    if (!el || typeof ResizeObserver === "undefined") return;
-    const target = el.closest<HTMLElement>(".ax-editor-segments") ?? el;
-    const update = () => {
-      const w = target === el ? Math.floor(el.clientWidth) : Math.floor(target.clientWidth - 76);
-      if (w > 0) setOuterWidth(Math.max(240, w));
-    };
-    update();
-    const ro = new ResizeObserver(update);
-    ro.observe(target);
-    return () => ro.disconnect();
-  }, []);
+    if (props.readOnly) {
+      resizeRef.current = null;
+      setDragWidth(null);
+    }
+  }, [props.readOnly]);
 
   if (kind === "audio") return <AudioBlock noteId={props.noteId} data={data} source={source} sourceLoading={loading} sourceError={failure} readOnly={props.readOnly}
     onChange={props.onChange} onCreateAttachment={props.onCreateAttachment} onError={props.onError}
@@ -122,31 +132,13 @@ function MediaBlock(props: BlockSegmentProps) {
   const savedWidth = typeof data.displayWidth === "number" && Number.isFinite(data.displayWidth) && data.displayWidth >= IMAGE_MIN_WIDTH
     ? Math.round(data.displayWidth)
     : null;
-  const maxWidth = Math.max(240, outerWidth);
-  const effectiveDefaultWidth = small ? IMAGE_MIN_SNAP_WIDTH : null;
-  const activeWidth = dragWidth ?? savedWidth ?? effectiveDefaultWidth;
-  const currentWidth = Math.min(maxWidth, activeWidth ?? measuredWidth ?? Math.min(maxWidth, 420));
-  const isAtMin = currentWidth <= IMAGE_MIN_SNAP_WIDTH + 6;
-  const isAtMax = currentWidth >= maxWidth - 12;
-  const isImage = source?.mimeType?.startsWith("image/") || /\.(png|jpe?g|gif|webp|svg|avif|heic)$/i.test(source?.name ?? "");
+  const activeWidth = dragWidth ?? savedWidth ?? (small ? IMAGE_MIN_SNAP_WIDTH : null);
+  const visibleWidth = activeWidth === null ? currentWidth : Math.min(activeWidth, maxWidth);
   const isVideo = source?.mimeType?.startsWith("video/");
 
-  const getBounds = () => {
-    const containerWidth = measureContainerWidth();
-    const rect = imgRef.current?.getBoundingClientRect();
-    const renderedWidth = Math.max(IMAGE_MIN_WIDTH, Math.round(rect?.width ?? currentWidth));
-    const renderedHeight = Math.max(48, Math.round(rect?.height ?? Math.round(renderedWidth * 0.6)));
-    return { minWidth: IMAGE_MIN_WIDTH, maxWidth: containerWidth, renderedWidth, renderedHeight };
-  };
-
   const commitWidth = (nextWidth: number | null) => {
-    if (nextWidth === null) {
-      props.onChange({ displayWidth: null, displaySize: "large" });
-      return;
-    }
-    const { minWidth, maxWidth: limit } = getBounds();
-    const clamped = Math.max(minWidth, Math.min(limit, Math.round(nextWidth)));
-    props.onChange({ displayWidth: clamped, displaySize: clamped <= IMAGE_MIN_SNAP_WIDTH + 6 ? "small" : "large" });
+    const width = nextWidth === null ? null : Math.max(IMAGE_MIN_WIDTH, Math.min(maxWidth, Math.round(nextWidth)));
+    props.onChange({ displayWidth: width, displaySize: width !== null && width <= IMAGE_MIN_SNAP_WIDTH + 6 ? "small" : "large" });
   };
 
   const computeDragWidth = (
@@ -156,7 +148,7 @@ function MediaBlock(props: BlockSegmentProps) {
   ): number => {
     const dx = clientX - state.startX;
     const dy = clientY - state.startY;
-    const aspect = state.startWidth / Math.max(1, state.startHeight);
+    const aspect = state.aspect;
     let delta: number;
     if (state.mode === "right") {
       delta = dx;
@@ -169,20 +161,23 @@ function MediaBlock(props: BlockSegmentProps) {
   };
 
   const startResize = (mode: "right" | "bottom" | "corner", event: ReactPointerEvent<HTMLElement>) => {
-    if (props.readOnly || event.button !== 0) return;
+    const card = cardRef.current, image = imgRef.current;
+    if (!card || !image || props.readOnly || event.button !== 0 || resizeRef.current) return;
+    const startWidth = card.offsetWidth;
+    const rect = image.getBoundingClientRect();
+    if (startWidth <= 0 || rect.width <= 0 || rect.height <= 0) return;
     event.preventDefault();
     event.stopPropagation();
-    const { renderedWidth, renderedHeight, maxWidth: limit } = getBounds();
     resizeRef.current = {
       mode,
       pointerId: event.pointerId,
       startX: event.clientX,
       startY: event.clientY,
-      startWidth: activeWidth ?? renderedWidth,
-      startHeight: renderedHeight,
-      maxWidth: limit,
+      startWidth,
+      aspect: rect.width / rect.height,
+      maxWidth,
     };
-    setDragWidth(activeWidth ?? renderedWidth);
+    setDragWidth(startWidth);
     event.currentTarget.setPointerCapture(event.pointerId);
   };
 
@@ -204,16 +199,17 @@ function MediaBlock(props: BlockSegmentProps) {
     }
     const finalWidth = computeDragWidth(state, event.clientX, event.clientY);
     setDragWidth(null);
-    commitWidth(finalWidth);
+    if (finalWidth !== state.startWidth) commitWidth(finalWidth);
   };
 
-  const onResizePointerCancel = () => {
+  const onResizePointerCancel = (event: ReactPointerEvent<HTMLElement>) => {
+    if (event.pointerId !== resizeRef.current?.pointerId) return;
     resizeRef.current = null;
     setDragWidth(null);
   };
 
   const onImageDragStart = (event: ReactDragEvent<HTMLImageElement>) => {
-    if (!source || dragWidth !== null) {
+    if (!source || resizeRef.current) {
       event.preventDefault();
       return;
     }
@@ -260,10 +256,20 @@ function MediaBlock(props: BlockSegmentProps) {
     window.open(source.url, "_blank", "noopener,noreferrer");
   };
 
-  return <div ref={outerRef} className={"ax-editor-attachment-outer" + (isImage ? " is-image-outer" : "")}>
+  const handles = [
+    ["right", t("左右拖拽调整图片宽度", "Drag right edge to resize width")],
+    ["bottom", t("上下拖拽调整图片高度", "Drag bottom edge to resize height")],
+    ["corner", t("拖拽外部右下角自由缩放（双击恢复默认）", "Drag outer bottom-right corner to resize freely (double-click to reset)")],
+  ] as const;
+  const shrink = t("缩小到最小尺寸", "Shrink to Minimum");
+  const expand = t("放大到最大尺寸", "Expand to Maximum");
+  const reset = t("恢复默认尺寸", "Reset image size");
+
+  return <div className={"ax-editor-attachment-outer" + (isImage ? " is-image-outer" : "")}>
     <div
+      ref={cardRef}
       className={"ax-editor-attachment" + (isImage ? " is-image" : "") + (small && !activeWidth ? " is-small" : "") + (dragWidth !== null ? " is-resizing" : "")}
-      style={isImage && activeWidth ? { width: `${Math.min(maxWidth, activeWidth)}px` } : undefined}
+      style={isImage && activeWidth ? { width: visibleWidth } : undefined}
       onContextMenu={props.onBlockContextMenu}
     >
       {source && isImage && (
@@ -282,88 +288,40 @@ function MediaBlock(props: BlockSegmentProps) {
             loading="lazy"
             draggable={!props.readOnly && dragWidth === null}
             onDragStart={onImageDragStart}
-            onLoad={event => {
-              const rect = event.currentTarget.getBoundingClientRect();
-              if (rect.width > 0) setMeasuredWidth(Math.round(rect.width));
-            }}
           />
-          {dragWidth !== null && (
-            <span className="ax-image-size-badge" aria-live="polite">{dragWidth}px</span>
-          )}
-          {!props.readOnly && (
-            <div className="ax-image-corner-controls" onClick={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}>
-              {!isAtMin && (
-                <button
-                  type="button"
-                  className="ax-image-corner-btn"
-                  title={t("缩放到最小", "Shrink to Minimum")}
-                  aria-label={t("缩放到最小", "Shrink to Minimum")}
-                  onMouseDown={event => event.preventDefault()}
-                  onClick={() => commitWidth(IMAGE_MIN_SNAP_WIDTH)}
-                >
-                  <Minimize2 size={13} />
-                </button>
-              )}
-              {!isAtMax && (
-                <button
-                  type="button"
-                  className="ax-image-corner-btn"
-                  title={t("缩放到最大", "Expand to Maximum")}
-                  aria-label={t("缩放到最大", "Expand to Maximum")}
-                  onMouseDown={event => event.preventDefault()}
-                  onClick={() => commitWidth(maxWidth)}
-                >
-                  <Maximize2 size={13} />
-                </button>
-              )}
-              <button
-                type="button"
-                className="ax-image-resize-handle"
-                title={t("拖拽右下角自由缩放（双击恢复默认）", "Drag to resize freely (double-click to reset)")}
-                aria-label={t("拖拽调整图片大小", "Drag to resize image")}
-                onPointerDown={event => startResize("corner", event)}
-                onPointerMove={onResizePointerMove}
-                onPointerUp={onResizePointerUp}
-                onPointerCancel={onResizePointerCancel}
-                onDoubleClick={event => { event.stopPropagation(); commitWidth(null); }}
-              >
-                <span className="ax-image-resize-grip" aria-hidden="true" />
-              </button>
-            </div>
-          )}
         </div>
       )}
-      {source && isImage && !props.readOnly && (
-        <>
-          <div
-            className="ax-image-edge-right"
-            title={t("左右拖拽调整图片宽度", "Drag right edge to resize width")}
-            onPointerDown={event => startResize("right", event)}
-            onPointerMove={onResizePointerMove}
-            onPointerUp={onResizePointerUp}
-            onPointerCancel={onResizePointerCancel}
-          />
-          <div
-            className="ax-image-edge-bottom"
-            title={t("上下拖拽调整图片高度", "Drag bottom edge to resize height")}
-            onPointerDown={event => startResize("bottom", event)}
-            onPointerMove={onResizePointerMove}
-            onPointerUp={onResizePointerUp}
-            onPointerCancel={onResizePointerCancel}
-          />
-          <div
-            className="ax-image-edge-corner"
-            title={t("拖拽右下角自由缩放（双击恢复默认）", "Drag corner to resize freely (double-click to reset)")}
-            onPointerDown={event => startResize("corner", event)}
-            onPointerMove={onResizePointerMove}
-            onPointerUp={onResizePointerUp}
-            onPointerCancel={onResizePointerCancel}
-            onDoubleClick={event => { event.stopPropagation(); commitWidth(null); }}
-          />
-        </>
-      )}
+      {isImage && !props.readOnly && handles.map(([mode, label]) => (
+        <div
+          key={mode}
+          className={`ax-image-edge ax-image-edge-${mode}`}
+          role="separator"
+          aria-orientation={mode === "right" ? "vertical" : "horizontal"}
+          title={label}
+          aria-label={label}
+          onClick={event => event.stopPropagation()}
+          onPointerDown={event => startResize(mode, event)}
+          onPointerMove={onResizePointerMove}
+          onPointerUp={onResizePointerUp}
+          onPointerCancel={onResizePointerCancel}
+          onLostPointerCapture={onResizePointerCancel}
+          onDoubleClick={mode === "corner" ? event => { event.stopPropagation(); commitWidth(null); } : undefined}
+        />
+      ))}
       {source && isVideo && <video src={source.url} controls preload="metadata" />}
-      <div className="ax-editor-media-heading"><File size={17} /><strong>{source?.name || t("附件", "Attachment")}</strong>
+      <div className="ax-editor-media-heading">
+        <File size={17} />
+        {dragWidth !== null
+          ? <span className="ax-image-size-badge" aria-live="polite">{dragWidth}px</span>
+          : <strong title={source?.name}>{source?.name || t("附件", "Attachment")}</strong>}
+        {isImage && !props.readOnly && <>
+          {dragWidth === null && savedWidth !== null && <button type="button" className="ax-image-reset" title={reset} aria-label={reset}
+            onClick={() => commitWidth(null)}><RotateCcw size={14} /></button>}
+          <button type="button" title={shrink} aria-label={shrink} disabled={visibleWidth <= IMAGE_MIN_WIDTH}
+            onClick={() => commitWidth(IMAGE_MIN_WIDTH)}><Minimize2 size={14} /></button>
+          <button type="button" title={expand} aria-label={expand} disabled={visibleWidth >= maxWidth}
+            onClick={() => commitWidth(maxWidth)}><Maximize2 size={14} /></button>
+        </>}
         {source && <button type="button" className="ax-editor-icon-button" onClick={() => void openAttachment()} aria-label={t("打开附件", "Open Attachment")} title={t("打开附件", "Open Attachment")}><ExternalLink size={14} /></button>}
         {!props.readOnly && !isImage && <button type="button" title={small ? t("以大图显示", "View as Large") : t("以小图显示", "View as Small")} aria-label={small ? t("以大图显示", "View as Large") : t("以小图显示", "View as Small")}
           onClick={() => props.onChange({ displaySize: small ? "large" : "small" })}>{small ? <Maximize2 size={13} /> : <Minimize2 size={13} />}</button>}

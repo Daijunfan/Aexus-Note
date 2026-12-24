@@ -1,5 +1,5 @@
 //! Recursive folder import, preserving the reference's sorted depth-first order.
-use crate::document;
+use super::import_export::import_with_options;
 use crate::util::{expanded_path, optional_str, required_str};
 use crate::{Error, Result};
 use rusqlite::Connection;
@@ -26,6 +26,15 @@ pub(super) fn execute(conn: &Connection, p: &Value) -> Result<Value> {
         root.file_name().and_then(|name|name.to_str()).unwrap_or("Imported Notes").to_owned()
     });
     let parent = optional_str(p,"parentFolderId").or_else(||optional_str(p,"folderId"));
+    // CLI dispatches every directory here, including single RTFD packages.
+    if root.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("rtfd")) {
+        let mut options = p.clone();
+        if let Some(id) = parent { options["folderId"] = json!(id); }
+        let note = import_with_options(conn, &options, false)?;
+        return Ok(json!({"folderId":note["folderId"],"foldersCreated":0,"notesImported":1,
+            "folders":[],"notes":[{"id":note["id"],"title":note["title"],"folderId":note["folderId"],
+            "sourcePath":root}],"skipped":[]}));
+    }
     let root_folder = crate::folders::execute(conn,"folder.create",&json!({"name":root_name,"parentId":parent}))?;
     let root_id = required_str(&root_folder,"id")?.to_owned();
     let mut folders = vec![root_folder];
@@ -56,11 +65,15 @@ pub(super) fn execute(conn: &Connection, p: &Value) -> Result<Value> {
             skipped.push(json!({"path":path.to_string_lossy(),"reason":"unsupportedExtension"}));
             continue;
         }
-        let note = if extension=="rtf" || extension=="rtfd" {
-            native_document(conn,p,&root,&path,&folder_id)?
-        } else {
-            super::import_export::import_with_options(conn,&json!({"path":path.to_string_lossy(),"folderId":folder_id}),true)?
-        };
+        let mut options = json!({"path":path.to_string_lossy(),"folderId":folder_id});
+        if matches!(extension.as_str(), "rtf" | "rtfd") {
+            let relative = path.strip_prefix(&root).map_err(|_|Error::Message("Import path leaves its selected directory.".into()))?
+                .to_string_lossy().replace('\\',"/");
+            if let Some(converted) = p["convertedDocuments"].get(&relative) {
+                options["convertedDocument"] = converted.clone();
+            }
+        }
+        let note = import_with_options(conn, &options, true)?;
         notes.push(json!({"id":note["id"],"title":note["title"],"folderId":folder_id,"sourcePath":path.to_string_lossy()}));
     }
     let imported_refs: Vec<(&str, Option<&str>, Option<&str>)> = notes
@@ -73,19 +86,4 @@ pub(super) fn execute(conn: &Connection, p: &Value) -> Result<Value> {
     super::indexes::refresh_links_batch(conn, &imported_refs, true)?;
     Ok(json!({"folderId":root_id,"foldersCreated":folders.len(),"notesImported":notes.len(),
         "folders":folders,"notes":notes,"skipped":skipped}))
-}
-
-fn native_document(conn: &Connection, p: &Value, root: &Path, path: &Path, folder_id: &str) -> Result<Value> {
-    let relative = path.strip_prefix(root).map_err(|_|Error::Message("Import path leaves its selected directory.".into()))?
-        .to_string_lossy().replace('\\',"/");
-    let Some(converted) = p.get("convertedDocuments").and_then(|values|values.get(&relative)) else {
-        return super::import_export::import_with_options(conn,
-            &json!({"path":path.to_string_lossy(),"folderId":folder_id}), true);
-    };
-    let mut document = converted.get("document").unwrap_or(converted).clone();
-    document::validate(&document)?;
-    if document::analyze(&document)?["title"].as_str()==Some("New Note") {
-        if let Some(name)=path.file_stem().and_then(|name|name.to_str()) { document::set_title(&mut document,name)?; }
-    }
-    super::create_with_options(conn,&json!({"folderId":folder_id,"document":document}), true)
 }

@@ -15,7 +15,7 @@ use std::sync::OnceLock;
 use unicode_segmentation::UnicodeSegmentation;
 
 pub fn from_text(text: &str) -> Value {
-    let normalized = text.replace("\r\n", "\n");
+    let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
     let paragraphs: Vec<Value> = normalized.split('\n').map(|line| paragraph(line, "body")).collect();
     json!({"schemaVersion":1,"segments":[{"richText":{"id":new_id(),"paragraphs":paragraphs}}]})
 }
@@ -308,6 +308,34 @@ pub(crate) fn rewrite_tag(document: &mut Value, old: &str, replacement: Option<&
             }
         }
     }
+}
+
+/// Blank paragraphs can precede a matching H1, but a table or other block is content.
+pub(crate) fn first_import_paragraph(document: &mut Value, skip: usize) -> Option<&mut Value> {
+    document.get_mut("segments")?.as_array_mut()?.iter_mut()
+        .map_while(|s| s.get_mut("richText")?.get_mut("paragraphs")?.as_array_mut())
+        .flatten().skip(skip).find(|p| !paragraph_text(p).trim().is_empty())
+}
+
+/// Prepend an import title without replacing any source runs. Returns whether one was added.
+pub(crate) fn apply_import_title(document: &mut Value, title: &str) -> Result<bool> {
+    let title = title.trim();
+    if title.is_empty() { return Ok(false); }
+    if first_import_paragraph(document, 0).is_some_and(|p| {
+        p["style"] == "title" && paragraph_text(p).trim().to_lowercase() == title.to_lowercase()
+    }) {
+        return Ok(false);
+    }
+    let segments = document["segments"].as_array_mut()
+        .ok_or_else(|| Error::Message("A note document requires a segments array.".into()))?;
+    let heading = paragraph(title, "title");
+    if let Some(paragraphs) = segments.first_mut().and_then(|s| s.get_mut("richText"))
+        .and_then(|rich| rich["paragraphs"].as_array_mut()) {
+        paragraphs.insert(0, heading);
+    } else {
+        segments.insert(0, json!({"richText":{"id":new_id(),"paragraphs":[heading]}}));
+    }
+    Ok(true)
 }
 
 pub(crate) fn set_title(document: &mut Value, title: &str) -> Result<()> {

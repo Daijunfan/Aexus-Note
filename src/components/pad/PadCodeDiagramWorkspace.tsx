@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent, MutableRefObject, PointerEvent } from 'react';
 import { createPortal } from 'react-dom';
 import {
@@ -15,7 +15,7 @@ import {
   appendPadDiagramSnippet, getPadDiagramSpec, PAD_CODE_DIAGRAM_SPECS, PAD_DIAGRAM_CATEGORIES, starterPadDiagramCode,
 } from './padDiagramCatalog';
 import type { PadCodeDiagramType } from './padDiagramCatalog';
-import { renderDiagram, type DiagramTheme } from './diagramRenderer';
+import { diagramBackground, renderDiagram, type DiagramTheme } from './diagramRenderer';
 import type { PadDiagram, Translate } from './types';
 import './padCodeDiagram.css';
 
@@ -58,7 +58,7 @@ export function PadCodeDiagramWorkspace({
   const [pendingConfirm, setPendingConfirm] = useState<{ kind: 'switch'; nextType: PadCodeDiagramType } | { kind: 'reset' } | null>(null);
 
   const [cam, setCam] = useState({ x: 0, y: 0, zoom: 1 });
-  const cameraMode = useRef<'read' | 'fit' | 'manual'>('read');
+  const cameraMode = useRef<'fit' | 'manual'>('fit');
   const panRef = useRef<{ x: number; y: number; sx: number; sy: number } | null>(null);
   const viewportRef = useRef<HTMLDivElement>(null);
   const svgWrapRef = useRef<HTMLDivElement>(null);
@@ -342,35 +342,24 @@ export function PadCodeDiagramWorkspace({
   const fitView = useCallback(() => {
     const vp = viewportRef.current;
     const svg = svgWrapRef.current?.querySelector('svg');
-    if (!vp || !svg) {
-      setCam({ x: 0, y: 0, zoom: 1 });
-      return;
-    }
+    if (!vp || !svg || !vp.clientWidth || !vp.clientHeight) return;
     const { width, height } = svg.viewBox.baseVal;
     if (!width || !height) return;
     const availableWidth = Math.max(1, vp.clientWidth - 40);
     const availableHeight = Math.max(1, vp.clientHeight - 84);
-    const widthScale = availableWidth / width;
-    const fit = Math.min(1.35, widthScale, availableHeight / height);
-    // Start wide diagrams at the first column. Explicit Fit always shows the entire SVG.
-    const zoom = cameraMode.current === 'read' && widthScale < .65 ? .65 : fit;
-    setCam({
-      x: Math.max(0, width * zoom - availableWidth) / 2,
-      y: Math.max(0, height * zoom - availableHeight) / 2 - 20,
-      zoom,
-    });
+    // A minimum zoom would crop wide diagrams in a narrow split pane.
+    const zoom = Math.min(1.35, availableWidth / width, availableHeight / height);
+    setCam({ x: 0, y: -20, zoom });
   }, []);
 
-  // Auto-fit strictly AFTER the newly rendered SVG for (diagramId:diagramType) has mounted in DOM
-  const lastFittedKeyRef = useRef('');
-  useEffect(() => {
-    if (!rendered.svg || !rendered.key) return;
-    if (lastFittedKeyRef.current !== rendered.key) {
-      lastFittedKeyRef.current = rendered.key;
-      cameraMode.current = 'read';
-      fitView();
-    }
-  }, [rendered, fitView]);
+  // A theme change can alter SVG dimensions, but should preserve manual pan/zoom.
+  useLayoutEffect(() => {
+    cameraMode.current = 'fit';
+  }, [diagramId, diagramType]);
+
+  useLayoutEffect(() => {
+    if (rendered.svg && viewMode !== 'code' && cameraMode.current === 'fit') fitView();
+  }, [rendered.svg, viewMode, fitView]);
 
   // Re-fit when viewport resizes (e.g. toggling Split <-> Preview or resizing window) unless user manually zoomed/panned
   useEffect(() => {
@@ -388,7 +377,7 @@ export function PadCodeDiagramWorkspace({
       if (raf) cancelAnimationFrame(raf);
       observer.disconnect();
     };
-  }, [viewMode, fitView, rendered.svg]);
+  }, [viewMode, fitView]);
 
   useEffect(() => {
     const viewport = viewportRef.current;
@@ -546,7 +535,7 @@ export function PadCodeDiagramWorkspace({
     if (!rendered.svg) return;
     try {
       setActionError(null);
-      const outcome = await exportSvgMarkupToPng(rendered.svg, title.trim() || spec.defaultTitleEn, theme === 'dark' ? '#171614' : '#FAF8F4');
+      const outcome = await exportSvgMarkupToPng(rendered.svg, title.trim() || spec.defaultTitleEn, diagramBackground(theme));
       if (outcome === 'svg') setActionError(t('PNG 转换失败，已改为导出 SVG。', 'PNG conversion failed. Exported SVG instead.'));
     } catch (cause) {
       setActionError(cause instanceof Error ? cause.message : String(cause));

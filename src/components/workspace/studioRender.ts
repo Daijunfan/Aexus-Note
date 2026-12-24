@@ -1,5 +1,20 @@
 import DOMPurify from 'dompurify';
 import katex from 'katex';
+import { common, createLowlight } from 'lowlight';
+
+const highlighter = createLowlight(common);
+
+function renderCode(lang: string, code: string): string {
+  if (!highlighter.registered(lang)) return escapeHtml(code);
+  // Lowlight emits a tree of spans and literal text. Only serialize those two shapes.
+  function token(node: ReturnType<typeof highlighter.highlight>['children'][number]): string {
+    if (node.type === 'text') return escapeHtml(node.value);
+    if (node.type !== 'element') return '';
+    const classes = node.properties.className;
+    return `<span class="${Array.isArray(classes) ? classes.join(' ') : ''}">${node.children.map(token).join('')}</span>`;
+  }
+  return highlighter.highlight(lang, code).children.map(token).join('');
+}
 
 function escapeHtml(text: string): string {
   return text
@@ -70,7 +85,7 @@ function markdown(source: string): string {
         i += 1;
       }
       if (i < lines.length) i += 1;
-      out.push(`<pre><code class="language-${escapeHtml(lang)}">${escapeHtml(buf.join('\n'))}</code></pre>`);
+      out.push(`<pre><code class="language-${escapeHtml(lang)}">${renderCode(lang.toLowerCase(), buf.join('\n'))}</code></pre>`);
       continue;
     }
     // Headings (h1..h6, including empty heading prefix like "# " while typing)
@@ -177,7 +192,7 @@ function paper(source: string): string {
 
   // Extract theorem/proof/lemma environments into clean cards
   text = text.replace(
-    /\\begin\{(theorem|lemma|proposition|corollary|definition|proof)\}([\s\S]*?)\\end\{\1\}/g,
+    /\\begin\{(abstract|theorem|lemma|proposition|corollary|definition|proof)\}([\s\S]*?)\\end\{\1\}/g,
     (_, env: string, body: string) => {
       const label = env.charAt(0).toUpperCase() + env.slice(1);
       const inner = renderLatexFragment(body.trim());
@@ -200,7 +215,8 @@ function renderLatexFragment(raw: string): string {
   };
 
   // Walk balanced groups so nested macros and escaped braces stay inside the heading.
-  const section = /\\((?:sub){0,2}section)\*?\s*\{/g;
+  const hasTitle = /\\title\s*\{/.test(raw);
+  const section = /\\(title|(?:sub){0,2}section)\*?\s*\{/g;
   let s = '', cursor = 0, match;
   while ((match = section.exec(raw))) {
     const start = section.lastIndex;
@@ -212,16 +228,17 @@ function renderLatexFragment(raw: string): string {
       else if (ch === '}') depth--;
     }
     if (depth) break;
-    const tag = match[1] === 'section' ? 'h1' : match[1] === 'subsection' ? 'h2' : 'h3';
+    const level = ['section', 'subsection', 'subsubsection'].indexOf(match[1]);
+    const tag = level < 0 ? 'h1' : 'h' + (level + (hasTitle ? 2 : 1));
     const title = escapeHtml(raw.slice(start, end - 1));
     s += raw.slice(cursor, match.index) + '\n\n' + stash(`<${tag}>${title}</${tag}>`) + '\n\n';
     cursor = section.lastIndex = end;
   }
   s += raw.slice(cursor);
 
-  const paragraphs = s.split(/\n{2,}/).map(part => part.trim()).filter(Boolean);
+  const paragraphs = s.replace(/\\maketitle\b/g, '').split(/\n{2,}/).map(part => part.trim()).filter(Boolean);
   const rendered = paragraphs.map(part => {
-    if (/^\u0000TOK\d+\u0000$/.test(part)) return part;
+    if (/^\u0000(?:TOK|ENV)\d+\u0000$/.test(part)) return part;
     let p = escapeHtml(part);
     p = p.replace(/\\textbf\{([^}]+)\}/g, '<strong>$1</strong>');
     p = p.replace(/\\textit\{([^}]+)\}/g, '<em>$1</em>');
@@ -236,17 +253,20 @@ function renderLatexFragment(raw: string): string {
 
 // Skip literal code before extracting math. Restore tokens only in text nodes,
 // never in attributes, and never sanitize KaTeX's positioning markup.
-const mathTokens = /(^[ \t]*(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:^[ \t]*\2[ \t]*$|(?![\s\S]))|`[^`\n]*`|\\\$)|\$\$([\s\S]*?)\$\$|\\\[([\s\S]*?)\\\]|\\begin\{(equation|align|gather)\*?\}([\s\S]*?)\\end\{\5\*?\}|\\\(([\s\S]*?)\\\)|\$((?:\\\$|[^$\n])+?)\$/gm;
+const mathTokens = /(^[ \t]*(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:^[ \t]*\2[ \t]*$|(?![\s\S]))|`[^`\n]*`|\\\$)|\$\$([\s\S]*?)\$\$|\\\[([\s\S]*?)\\\]|\\begin\{(equation|align|gather)(\*?)\}([\s\S]*?)\\end\{\5\6\}|\\\(([\s\S]*?)\\\)|\$((?:\\\$|[^$\n])+?)\$/gm;
 
 function typeset(source: string, format: (text: string) => string) {
   const formulas: { tex: string; display: boolean }[] = [];
-  const prefix = 'AXM' + crypto.randomUUID().replaceAll('-', '');
+  // Live previews can run outside a secure context, where randomUUID is unavailable.
+  const prefix = 'AXM' + crypto.getRandomValues(new Uint32Array(4)).join('');
+  let equation = 0;
   const prepared = source.replace(/\r\n?/g, '\n').replace(mathTokens,
-    (raw, literal, _fence, dollars, brackets, env, body, parens, inline) => {
+    (raw, literal, _fence, dollars, brackets, env, star, body, parens, inline) => {
       if (literal) return raw;
       const display = parens === undefined && inline === undefined;
       const wrapper = env === 'align' ? 'aligned' : env === 'gather' ? 'gathered' : null;
-      const tex = wrapper ? `\\begin{${wrapper}}${body}\\end{${wrapper}}` : dollars ?? brackets ?? body ?? parens ?? inline;
+      let tex = wrapper ? `\\begin{${wrapper}}${body}\\end{${wrapper}}` : dollars ?? brackets ?? body ?? parens ?? inline;
+      if (env === 'equation' && !star && !/\\(?:tag|notag|nonumber)\b/.test(body)) tex += `\\tag{${++equation}}`;
       const token = prefix + formulas.push({ tex, display }) + 'Z';
       return display ? '\n\n' + token + '\n\n' : token;
     });

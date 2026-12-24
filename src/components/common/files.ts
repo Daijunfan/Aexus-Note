@@ -59,7 +59,7 @@ async function importNote(payload: Record<string, unknown>, folderId?: string): 
 
 export async function importNotePath(path: string, folderId?: string): Promise<string> {
   const conversion = /\.(rtf|rtfd)$/i.test(path) ? { convertedDocument: await decodeRichTextFile(path) } : {};
-  return importNote({ path, ...conversion }, folderId);
+  return importNote({ path, filename: path.split(/[\\/]/).at(-1), ...conversion }, folderId);
 }
 
 export async function importNoteFiles(folderId?: string, onImported?: (lastId: string) => void | Promise<void>): Promise<string[]> {
@@ -81,7 +81,7 @@ export async function importNoteFiles(folderId?: string, onImported?: (lastId: s
     for (const file of files) {
       const format = importFormat(file.name);
       if (!format) { failures.push(file.name + (english ? ': Unsupported file format.' : ': 不支持的文件格式。')); continue; }
-      try { await importOne({ content: await file.text(), format }, file.name); }
+      try { await importOne({ filename: file.name, content: await file.text(), format }, file.name); }
       catch (failure) { failures.push(file.name + ': ' + String(failure)); }
     }
   }

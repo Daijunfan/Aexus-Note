@@ -27,24 +27,22 @@ fn format_name(raw: &str) -> Result<&'static str> {
     }
 }
 
-fn imported_text(text: &str) -> Value {
-    let mut doc = document::from_text(text);
-    if let Some(paragraphs) = doc["segments"][0]["richText"]["paragraphs"].as_array_mut() {
-        if let Some(first) = paragraphs.iter_mut().find(|paragraph| !document::paragraph_text(paragraph).trim().is_empty()) {
-            first["style"] = json!("title");
-        }
-    }
-    doc
+fn file_stem(path: &Path) -> Option<&str> {
+    path.file_stem()?.to_str().map(str::trim).filter(|s| !s.is_empty())
 }
 
 pub(super) fn import_with_options(conn: &Connection, p: &Value, defer_incoming: bool) -> Result<Value> {
-    for key in ["path", "format", "content", "title"] {
+    for key in ["path", "filename", "format", "content", "title"] {
         if p.get(key).is_some_and(|value| !value.is_string()) {
             return Err(Error::Message(format!("Import {key} must be a string.")));
         }
     }
     let path = optional_str(p,"path").map(expanded_path).transpose()?;
-    let inferred = path.as_ref().and_then(|path| path.extension()).and_then(|extension| extension.to_str()).unwrap_or("text");
+    let filename = optional_str(p, "filename").map(str::trim).filter(|s| !s.is_empty()).map(Path::new);
+    let title = optional_str(p, "title").map(str::trim).filter(|s| !s.is_empty());
+    let stem = filename.and_then(file_stem).or_else(|| path.as_deref().and_then(file_stem));
+    let inferred = filename.and_then(Path::extension).or_else(|| path.as_deref().and_then(Path::extension))
+        .and_then(|extension| extension.to_str()).unwrap_or("text");
     let raw_format = optional_str(p,"format").unwrap_or(inferred).to_ascii_lowercase();
     let format = match raw_format.as_str() { "rtf" => "rtf", "rtfd" => "rtfd", other => format_name(other)? };
     let mut doc = if let Some(converted) = p.get("convertedDocument") {
@@ -65,11 +63,26 @@ pub(super) fn import_with_options(conn: &Connection, p: &Value, defer_incoming: 
             Error::Message(format!("Cannot import {source}: {error}"))
         })?
     };
-    if let Some(title) = optional_str(p,"title").filter(|title| !title.trim().is_empty()) {
-        document::set_title(&mut doc,title)?;
-    } else if document::analyze(&doc)?["title"].as_str() == Some("New Note") {
-        if let Some(fallback) = path.as_ref().and_then(|path| path.file_stem()).and_then(|name| name.to_str()).filter(|name| !name.is_empty()) {
-            document::set_title(&mut doc,fallback)?;
+    if format == "json" {
+        // A portable document already carries its own title.
+        if let Some(title) = title {
+            document::set_title(&mut doc, title)?;
+        } else if document::analyze(&doc)?["title"] == "New Note" {
+            if let Some(name) = stem { document::set_title(&mut doc, name)?; }
+        }
+    } else if let Some(name) = title.or(stem) {
+        if document::apply_import_title(&mut doc, name)? {
+            // Markdown H1s and native RTF conversions can already have a title style.
+            if let Some(first) = document::first_import_paragraph(&mut doc, 1) {
+                if first["style"] == "title" {
+                    first["style"] = json!(if format == "markdown" { "heading" } else { "body" });
+                }
+            }
+        }
+    } else if format != "markdown" && p.get("convertedDocument").is_none() {
+        // Unnamed plain-text imports retain the original first-line title convention.
+        if let Some(first) = document::first_import_paragraph(&mut doc, 0) {
+            first["style"] = json!("title");
         }
     }
     let mut payload = json!({"document":doc});
@@ -85,23 +98,21 @@ fn import(conn: &Connection, p: &Value) -> Result<Value> {
 
 fn decode_import(bytes: &[u8], format: &str) -> Result<Value> {
     if format == "rtf" || format == "rtfd" {
-        return Ok(imported_text(&document::rtf::decode(bytes)?));
+        return Ok(document::from_text(&document::rtf::decode(bytes)?));
     }
     let content = std::str::from_utf8(bytes)
         .map_err(|_| Error::Message(format!("{format} import requires valid UTF-8.")))?;
+    let content = content.strip_prefix('\u{feff}').unwrap_or(content);
     match format {
         "markdown" => Ok(document::from_markdown(content)),
-        "html" => {
-            let html = document::html::from_html(content);
-            Ok(imported_text(document::analyze(&html)?["plainText"].as_str().unwrap_or("")))
-        }
+        "html" => Ok(document::html::from_html(content)),
         "json" => {
             let value: Value = serde_json::from_str(content)?;
             let doc = value.get("document").unwrap_or(&value).clone();
             document::validate(&doc)?;
             Ok(doc)
         }
-        "text" => Ok(imported_text(content)),
+        "text" => Ok(document::from_text(content)),
         _ => Err(Error::Message(format!("Unsupported note import format: {format}"))),
     }
 }

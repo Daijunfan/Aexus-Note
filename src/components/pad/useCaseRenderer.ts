@@ -175,12 +175,12 @@ export function renderUseCaseDiagramSvg(source: string, theme: DiagramTheme = 'w
       <path d="M 1 1.5 L 9 5 L 1 8.5" fill="none" stroke="${lineColor}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
     </marker>
   </defs>`);
-  parts.push(`<rect x="0" y="0" width="${totalW}" height="${totalH}" rx="12" fill="${bg}" />`);
+  parts.push(`<rect x="0" y="0" width="${totalW}" height="${totalH}" rx="12" fill="${bg}" stroke="none" />`);
 
   // System Boundary box
   parts.push(`<rect x="${sysX}" y="${sysTop}" width="${sysW}" height="${sysH}" rx="14" fill="${sysFill}" stroke="${sysStroke}" stroke-width="1.75" />`);
   parts.push(`<text x="${sysX + sysW / 2}" y="${sysTop + 26}" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="14" font-weight="700" fill="${ink}">${escapeXml(systemTitle)}</text>`);
-  parts.push(`<line x1="${sysX + 18}" y1="${sysTop + 38}" x2="${sysXEnd - 18}" y2="${sysTop + 38}" stroke="${sysStroke}" stroke-opacity="0.5" stroke-width="1" />`);
+  parts.push(`<line fill="none" x1="${sysX + 18}" y1="${sysTop + 38}" x2="${sysXEnd - 18}" y2="${sysTop + 38}" stroke="${sysStroke}" stroke-opacity="0.5" stroke-width="1" />`);
 
   // Relations
   let internalIdx = 0;
@@ -191,7 +191,7 @@ export function renderUseCaseDiagramSvg(source: string, theme: DiagramTheme = 'w
 
     if (a.kind === 'usecase' && b.kind === 'usecase') {
       // Smooth right-side arc between two Use Cases inside the boundary
-      const offset = 38 + (internalIdx % 3) * 32;
+      const offset = 72 + (internalIdx % 3) * 22;
       internalIdx += 1;
       const sx = a.x + a.rx;
       const sy = a.y;
@@ -203,7 +203,7 @@ export function renderUseCaseDiagramSvg(source: string, theme: DiagramTheme = 'w
       const marker = rel.arrow ? (rel.dashed ? `marker-end="url(#${id}-arrow)"` : `marker-end="url(#${id}-solid-arrow)"`) : '';
       parts.push(`<path d="M ${sx} ${sy} C ${cx} ${sy}, ${cx} ${ey}, ${ex} ${ey}" fill="none" stroke="${stroke}" stroke-width="1.5" ${dash} ${marker} />`);
       if (rel.label) {
-        const lx = cx - 4;
+        const lx = sx + 0.75 * offset;
         const ly = (sy + ey) / 2;
         const pillW = Math.max(66, measure(rel.label) + 16);
         parts.push(`<rect x="${lx - pillW / 2}" y="${ly - 10}" width="${pillW}" height="20" rx="10" fill="${sysFill}" stroke="${stroke}" stroke-opacity="0.35" stroke-width="1" />`);
@@ -218,14 +218,18 @@ export function renderUseCaseDiagramSvg(source: string, theme: DiagramTheme = 'w
     const dist = Math.hypot(dx, dy) || 1;
     const ux = dx / dist;
     const uy = dy / dist;
-    const sx = a.x + ux * (a.kind === 'actor' ? 24 : a.rx);
-    const sy = a.y + uy * (a.kind === 'actor' ? 10 : a.ry);
-    const ex = b.x - ux * (b.kind === 'actor' ? 24 : b.rx);
-    const ey = b.y - uy * (b.kind === 'actor' ? 10 : b.ry);
+    // Intersect the ray with the ellipse, including for diagonal arrows.
+    const radius = (p: typeof a) => dist / (Math.hypot(dx / p.rx, dy / p.ry) || 1);
+    const start = radius(a);
+    const end = radius(b);
+    const sx = a.x + ux * start;
+    const sy = a.y + uy * start;
+    const ex = b.x - ux * end;
+    const ey = b.y - uy * end;
     const stroke = rel.dashed ? relColor : lineColor;
     const dash = rel.dashed ? 'stroke-dasharray="5 4"' : '';
     const marker = rel.arrow ? (rel.dashed ? `marker-end="url(#${id}-arrow)"` : `marker-end="url(#${id}-solid-arrow)"`) : '';
-    parts.push(`<line x1="${sx.toFixed(1)}" y1="${sy.toFixed(1)}" x2="${ex.toFixed(1)}" y2="${ey.toFixed(1)}" stroke="${stroke}" stroke-width="1.5" ${dash} ${marker} />`);
+    parts.push(`<line fill="none" x1="${sx.toFixed(1)}" y1="${sy.toFixed(1)}" x2="${ex.toFixed(1)}" y2="${ey.toFixed(1)}" stroke="${stroke}" stroke-width="1.5" ${dash} ${marker} />`);
     if (rel.label) {
       const mx = (sx + ex) / 2;
       const my = (sy + ey) / 2 - 6;

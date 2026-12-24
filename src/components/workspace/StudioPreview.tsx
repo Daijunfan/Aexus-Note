@@ -58,11 +58,16 @@ export function cleanSvg(source: string) {
   });
   const root = clean?.querySelector('svg');
   if (!root) return '';
-  root.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
-  const size = parseSvgIntrinsicSize(root.outerHTML) ?? { width: 640, height: 360 };
+  // HTML serialization can emit &nbsp; and other entities that fail XML sizing and PNG export.
+  const xml = new XMLSerializer();
+  const size = parseSvgIntrinsicSize(xml.serializeToString(root)) ?? { width: 640, height: 360 };
+  if (!root.hasAttribute('viewBox')) root.setAttribute('viewBox', `0 0 ${size.width} ${size.height}`);
+  // The stage controls scaling. Relative root styles otherwise override its intrinsic bounds.
+  root.style.removeProperty('width');
+  root.style.removeProperty('height');
   root.setAttribute('width', String(size.width));
   root.setAttribute('height', String(size.height));
-  return root.outerHTML;
+  return xml.serializeToString(root);
 }
 
 // Keep SVG styles and ids local to the surface. The parent handles pan and zoom.

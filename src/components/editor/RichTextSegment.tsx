@@ -928,7 +928,8 @@ export function RichTextSegment(props: RichTextSegmentProps) {
     const target = trigger, query = target.query.trim().toLowerCase();
     if (target.kind === "slash") {
       for (const item of matchingSlashItems(query)) {
-        items.push({ id: item.key, title: t(item.label, item.labelEn), shortcut: "/" + item.key, subtitle: t(item.description, item.descriptionEn), icon: item.icon, activate: () => {
+        items.push({ id: item.key, categoryId: item.categoryId, categoryLabel: t(item.categoryLabel, item.categoryLabelEn),
+          title: t(item.label, item.labelEn), shortcut: "/" + item.key, subtitle: t(item.description, item.descriptionEn), icon: item.icon, activate: () => {
           const range = currentTrigger(editor, target);
           closeTrigger();
           if (!range) return;

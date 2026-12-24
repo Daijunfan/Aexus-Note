@@ -157,264 +157,297 @@ export function withStudioSource(page: BlockPage, kind: StudioPageKind, source: 
 }
 
 export function starterStudioSource(kind: StudioPageKind, isChinese: boolean): string {
+  const t = (zh: string, en: string) => isChinese ? zh : en;
   switch (kind) {
     case 'html':
-      return `<!DOCTYPE html>
-<html lang="${isChinese ? 'zh-CN' : 'en'}">
+      return `<!doctype html>
+<html lang="${t('zh-CN', 'en')}">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <style>
-    * { box-sizing: border-box; }
-    body {
-      margin: 0;
-      padding: 24px clamp(12px, 5vw, 40px);
-      background: #FAF8F4;
-      color: #1F1D19;
-      font: 15px/1.6 -apple-system, BlinkMacSystemFont, sans-serif;
-    }
-    main { max-width: 640px; margin: auto; }
-    section { scroll-margin-top: 24px; }
-    #overview { min-height: calc(100vh - 24px); padding-bottom: 28px; }
-    .card {
-      padding: clamp(18px, 5vw, 36px);
-      background: white;
-      border: 1px solid #E8E3D8;
-      border-radius: 16px;
-      box-shadow: 0 8px 28px #1F1D190A;
-    }
-    .badge { color: #9A6700; font-size: 11px; font-weight: 700; letter-spacing: .1em; }
-    h1, h2 { margin: 8px 0; font-size: clamp(20px, 4vw, 28px); line-height: 1.3; }
-    p, dd { color: #5C584F; margin: 0 0 18px; }
-    a { color: #865009; text-underline-offset: 4px; }
-    dl { margin: 24px 0 0; }
-    dt { padding-top: 14px; border-top: 1px solid #E8E3D8; font-weight: 600; }
-    .row { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; margin: 20px 0; }
-    button { background: #1F1D19; color: white; border: 0; padding: 10px 16px; border-radius: 9px; cursor: pointer; }
-    output { color: #9A5700; font-weight: 700; font-variant-numeric: tabular-nums; }
-  </style>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${t('边缘推理观测台', 'Edge inference monitor')}</title>
+<style>
+  :root { color-scheme: light dark; --bg:#f5f6f8; --panel:#fff; --ink:#172337; --muted:#54647a; --line:#dce2eb; --signal:#007564 }
+  @media (prefers-color-scheme:dark) {
+    :root { --bg:#10141c; --panel:#191f29; --ink:#f2f5fa; --muted:#adbbcf; --line:#344050; --signal:#68e0bf }
+  }
+  * { box-sizing:border-box }
+  body { margin:0; background:var(--bg); color:var(--ink); font:14px/1.5 system-ui,sans-serif; font-variant-numeric:tabular-nums }
+  main { max-width:900px; margin:auto; padding:clamp(12px,4vw,36px) }
+  header, .line { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap }
+  header { margin-bottom:18px }
+  h1, h2, p { margin:0 }
+  h1 { font-size:clamp(22px,4vw,34px); letter-spacing:-.035em }
+  h2 { font-size:16px }
+  small, p, th { color:var(--muted) }
+  a, b { color:var(--signal); text-underline-offset:4px }
+  .metrics { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px }
+  article, section { background:var(--panel); border:1px solid var(--line); border-radius:14px; padding:clamp(10px,2.5vw,20px) }
+  strong { display:block; font-size:clamp(18px,4.4vw,36px); letter-spacing:-.04em }
+  section { margin:12px 0; scroll-margin:12px }
+  svg { display:block; width:100%; margin:14px 0 4px; color:var(--signal) }
+  button { background:var(--ink); color:var(--bg); font:inherit; padding:7px 12px; border:0; border-radius:20px; cursor:pointer }
+  .scroll { overflow:auto; margin:8px 0 }
+  table { border-collapse:collapse; width:100%; white-space:nowrap }
+  td, th { padding:10px 6px; border-bottom:1px solid var(--line); text-align:right }
+  td:first-child, th:first-child { text-align:left }
+  @media (max-width:390px) { .metrics { grid-template-columns:1fr } article { display:flex; align-items:center; justify-content:space-between } }
+</style>
 </head>
 <body>
-  <main>
-    <section id="overview">
-      <div class="card">
-        <span class="badge">HTML LIVE STUDIO</span>
-        <h1><a href="#interactive-demo">${isChinese ? '跳转到交互演示' : 'Jump to Interactive Demo'}</a></h1>
-        <p>${isChinese ? '在左侧编辑源码，右侧即时预览。点击标题，试试页内跳转。' : 'Edit the source and watch the preview update. Click the heading to jump down the page.'}</p>
-        <dl>
-          <dt>HTML</dt><dd>${isChinese ? '用标题和段落组织内容，用锚点连接不同章节。' : 'Organize sections with headings and paragraphs, then connect them with anchors.'}</dd>
-          <dt>CSS</dt><dd>${isChinese ? '切换桌面、平板和手机视口，观察卡片间距与文字换行。' : 'Switch between desktop, tablet and phone to see spacing and line breaks adapt.'}</dd>
-          <dt>JavaScript</dt><dd>${isChinese ? '下方的计数器在沙箱内运行。返回页首后再跳转，数字会保留。' : 'The counter runs inside the sandbox. Jump back and forth to see the count stay in place.'}</dd>
-        </dl>
-      </div>
-    </section>
-    <section id="interactive-demo" class="card">
-      <h2>${isChinese ? '交互演示' : 'Interactive Demo'}</h2>
-      <div class="row">
-        <button id="btn">${isChinese ? '点击测试交互' : 'Test Interaction'}</button>
-        <span>${isChinese ? '点击次数' : 'Clicks'} · <output id="count">0</output></span>
-      </div>
-      <a href="#overview">${isChinese ? '返回页首' : 'Back to top'}</a>
-    </section>
-  </main>
-  <script>
-    let n = 0;
-    document.getElementById('btn').addEventListener('click', () => {
-      document.getElementById('count').textContent = String(++n);
-    });
-  </script>
+<main id="overview">
+  <header>
+    <div><b>HELIOS / ${t('模拟数据', 'Sample data')}</b><h1>${t('边缘推理观测台', 'Edge inference')}</h1></div>
+    <a href="#interactive-demo">${t('查看节点延迟', 'Inspect nodes')} ↓</a>
+  </header>
+  <div class="metrics">
+    <article>${t('吞吐量', 'Throughput')}<strong>8,000</strong><small>tokens/s</small></article>
+    <article>${t('首词延迟', 'First token')}<strong>23.8</strong><small>p95 · ms</small></article>
+    <article>${t('缓存命中', 'Cache hits')}<strong>94.2%</strong><small>KV cache</small></article>
+  </div>
+  <section>
+    <div class="line"><h2>${t('生成速率', 'Token throughput')}</h2><b>+25% · 1 h</b></div>
+    <svg viewBox="0 0 600 156" role="img" aria-label="${t('每秒生成量从 6400 增至 8000', 'Throughput grew from 6,400 to 8,000 tokens per second')}">
+      <defs><linearGradient id="wash" x2="0" y2="1">
+        <stop stop-color="currentColor" stop-opacity=".3"/><stop offset="1" stop-color="currentColor" stop-opacity="0"/>
+      </linearGradient></defs>
+      <path d="M0 20H600M0 76H600M0 132H600" stroke="var(--line)" stroke-dasharray="5 5"/>
+      <path d="M4 132L55 98 91 110 160 71 211 82 248 48 316 73 377 56 426 68 460 28 530 42 594 20" fill="none" stroke="currentColor" stroke-width="4" stroke-linejoin="round"/>
+      <path d="M4 132L55 98 91 110 160 71 211 82 248 48 316 73 377 56 426 68 460 28 530 42 594 20V156H4Z" fill="url(#wash)"/>
+      <circle cx="594" cy="20" r="6" fill="currentColor"/>
+    </svg>
+    <div class="line"><small>09:00 · 6,400</small><small>10:00 · 8,000</small></div>
+  </section>
+  <section id="interactive-demo">
+    <div class="line">
+      <h2>${t('节点延迟', 'Node latency')}</h2>
+      <button id="btn" aria-pressed="false">${t('只看超时节点', 'Above budget')} · &gt; 25 ms</button>
+    </div>
+    <div class="scroll">
+      <table>
+        <thead><tr><th>${t('节点', 'Pool')}</th><th>tokens/s</th><th>p95 (ms)</th><th>${t('命中率', 'Hit rate')}</th></tr></thead>
+        <tbody>
+          <tr><td>Tokyo</td><td>2,600</td><td>18.4</td><td>97%</td></tr>
+          <tr><td>Singapore</td><td>2,200</td><td>22.0</td><td>94%</td></tr>
+          <tr><td>Frankfurt</td><td>1,800</td><td>26.7</td><td>93%</td></tr>
+          <tr><td>Oregon</td><td>1,400</td><td>28.1</td><td>91%</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="line"><output id="count" aria-live="polite"></output><a href="#overview">↑ ${t('返回概览', 'Overview')}</a></div>
+  </section>
+</main>
+<script>
+  const button = document.getElementById('btn');
+  const rows = [...document.querySelectorAll('tbody tr')];
+  function filter(active) {
+    button.setAttribute('aria-pressed', String(active));
+    rows.forEach(row => { row.hidden = active && Number(row.cells[2].textContent) <= 25; });
+    const visible = rows.filter(row => !row.hidden).length;
+    document.getElementById('count').textContent = visible + ' / ' + rows.length + ' ${t('个节点', 'pools')}';
+  }
+  button.onclick = () => filter(button.getAttribute('aria-pressed') !== 'true');
+  filter(false);
+</script>
 </body>
 </html>`;
 
     case 'markdown':
-      return isChinese
-        ? `# 技术设计备忘
+      return String.raw`# ${t('RFC · 缩短长上下文的首词延迟', 'RFC · Faster first tokens')}
 
-> [!TIP]
-> 支持 **GFM 表格**、任务清单、代码块以及行内与块级 KaTeX 公式（如 $E = mc^2$）。
+${t('对 8,192 个输入词元复用前缀缓存。每层有 $h=16$ 个头，每个头的宽度为 $d_k=64$。', 'Reuse the prefix cache for an 8,192-token prompt with $h=16$ heads of width $d_k=64$ per layer.')}
 
-## 核心指标
+> [!IMPORTANT]
+> ${t('只有模型版本、词元序列和位置编码完全一致，才能复用键值对。', 'Reuse keys and values only when model revision, token sequence and position encoding all match.')}
 
-| 模块 | 延迟 (P95) | 状态 |
-| --- | :---: | --- |
-| 本地索引引擎 | 4.2 ms | 已上线 |
-| 实时公式排版 | 1.8 ms | 已上线 |
+## ${t('对照实验', 'Replay benchmark')}
 
-## 关键公式
+${t('示例数据取自同一组 1,000 次请求的模拟回放。', 'Illustrative data for the same 1,000 simulated requests.')}
 
-$$
-\\text{Attention}(Q, K, V) = \\text{softmax}\\left(\\frac{QK^\\top}{\\sqrt{d_k}}\\right) V
-$$
+| ${t('策略', 'Policy')} | p50 | p95 | ${t('命中率', 'Hits')} |
+| :--- | ---: | ---: | ---: |
+| ${t('无缓存', 'Cold')} | 42 ms | 83 ms | 0% |
+| LRU | 21 ms | 49 ms | 62% |
+| ${t('前缀树', 'Radix')} | **12 ms** | **28 ms** | **91%** |
 
-## 待办事项
-
-- [x] 完成左侧栏与新建菜单统一
-- [ ] 补充端到端可视化测试`
-        : `# Technical Design Note
-
-> [!TIP]
-> Supports **GFM tables**, checklists, code blocks, and inline & block KaTeX math (e.g. $E = mc^2$).
-
-## Benchmarks
-
-| Module | P95 Latency | Status |
-| --- | :---: | --- |
-| Local FTS5 Index | 4.2 ms | Ready |
-| Live Math Layout | 1.8 ms | Ready |
-
-## Core Equation
+## ${t('注意力与误差', 'Attention and error')}
 
 $$
-\\text{Attention}(Q, K, V) = \\text{softmax}\\left(\\frac{QK^\\top}{\\sqrt{d_k}}\\right) V
+\operatorname{Attention}(Q,K,V)=
+\operatorname{softmax}\!\left(\frac{QK^\top}{\sqrt{d_k}}\right)V
 $$
 
-## Checklist
+${t('下式展示两个词元的因果掩码。用累计误差 $E(T)$ 检查近似输出。', 'Mask future tokens with $M$ and measure accumulated error $E(T)$ against the full run.')}
 
-- [x] Unified Notes / Pad / Map sidebars
-- [ ] Run end-to-end visual verification`;
+$$
+M=\begin{pmatrix}0&-\infty\\0&0\end{pmatrix}
+\qquad E(T)=\int_0^T \|y(t)-\hat y(t)\|_2^2\,dt
+$$
+
+## ${t('键值缓存预算', 'KV memory budget')}
+
+~~~ts
+function cacheBytes(tokens: number, layers: number) {
+  const heads = 16, width = 64, bytes = 2;
+  return 2 * tokens * layers * heads * width * bytes;
+}
+~~~
+
+- [x] ${t('核算 32 层的 FP16 缓存占用（1 GiB）', 'Check the FP16 footprint for 32 layers (1 GiB)')}
+- [x] ${t('验证 p95 低于 30 ms', 'Verify p95 stays below 30 ms')}
+- [ ] ${t('回放模型版本切换时的缓存失效过程', 'Replay invalidation across model revisions')}`;
 
     case 'svg':
-      return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 320" width="640" height="320">
+      return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 600" width="900" height="600" role="img">
+  <title>${t('本地检索引擎分层剖面', 'Local search engine · exploded view')}</title>
   <defs>
-    <linearGradient id="accent" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#F59E0B" />
-      <stop offset="100%" stop-color="#D97706" />
+    <linearGradient id="slate" x1="0" x2="1" y1="0" y2="1">
+      <stop stop-color="#445774"/><stop offset="1" stop-color="#182339"/>
     </linearGradient>
+    <linearGradient id="glass" x1="0" x2="0.9" y1="1" y2="0">
+      <stop stop-color="#6bc9c7"/><stop offset="1" stop-color="#d6f4ec"/>
+    </linearGradient>
+    <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1.2" fill="#9faab6"/>
+    </pattern>
   </defs>
-  <rect x="16" y="16" width="608" height="288" rx="20" fill="#FFFFFF" stroke="#E5DFD2" stroke-width="2" />
-  <rect x="64" y="108" width="144" height="84" rx="14" fill="#FEF3C7" stroke="#D97706" stroke-width="2" />
-  <text x="136" y="146" text-anchor="middle" font-family="sans-serif" font-size="14" font-weight="700" fill="#92400E">Input</text>
-  <text x="136" y="168" text-anchor="middle" font-family="sans-serif" font-size="12" fill="#78350F">Markdown / SVG</text>
-
-  <rect x="248" y="108" width="144" height="84" rx="14" fill="url(#accent)" />
-  <text x="320" y="146" text-anchor="middle" font-family="sans-serif" font-size="14" font-weight="700" fill="#FFFFFF">Aexus Core</text>
-  <text x="320" y="168" text-anchor="middle" font-family="sans-serif" font-size="12" fill="#FEF3C7">Vector Engine</text>
-
-  <rect x="432" y="108" width="144" height="84" rx="14" fill="#ECFDF5" stroke="#059669" stroke-width="2" />
-  <text x="504" y="146" text-anchor="middle" font-family="sans-serif" font-size="14" font-weight="700" fill="#065F46">Output</text>
-  <text x="504" y="168" text-anchor="middle" font-family="sans-serif" font-size="12" fill="#047857">SVG / 2x PNG</text>
-
-  <path d="M208 150 L242 150" stroke="#9A8F7D" stroke-width="2.5" stroke-linecap="round" />
-  <polygon points="242,145 250,150 242,155" fill="#9A8F7D" />
-  <path d="M392 150 L426 150" stroke="#9A8F7D" stroke-width="2.5" stroke-linecap="round" />
-  <polygon points="426,145 434,150 426,155" fill="#9A8F7D" />
+  <rect width="900" height="600" rx="22" fill="#f4f4f1"/>
+  <rect x="36" y="110" width="522" height="432" fill="url(#grid)"/>
+  <g font-family="system-ui, sans-serif" fill="#182339">
+    <text x="46" y="73" font-size="32" font-weight="700">${t('本地检索 · 分层剖面', 'Local search stack')}</text>
+    <text x="852" y="70" text-anchor="end" font-size="17" letter-spacing="2">AEXUS / INDEX</text>
+    <path d="M46 96H854M46 550H854" stroke="#a1aab2"/>
+    <path d="M90 191V436M306 122V508M522 191V436" stroke="#6b7786" stroke-width="2" stroke-dasharray="5 7"/>
+${[
+        [430, '#202c42', 'url(#slate)', 'SQLite · WAL', t('持久化文档与变更', 'Documents and commits')],
+        [310, '#157975', 'url(#glass)', 'FTS5', t('倒排索引与相关度排序', 'Postings and ranking')],
+        [190, '#b2bbc6', '#ffffff', t('工作区查询', 'Workspace query'), t('分词与范围过滤', 'Tokens and scope')],
+      ].map(([y, edge, face, title, detail]) => `    <g transform="translate(306 ${y})">
+      <path d="M-216 0L0 68 216 0V14L0 82 -216 14Z" fill="${edge}"/>
+      <path d="M-216 0L0 -68 216 0 0 68Z" fill="${face}" stroke="${edge}" stroke-width="2"/>
+      <path d="M-114 0L0 -36 114 0 0 36Z" fill="none" stroke="${y === 430 ? '#9cb2cd' : '#40747b'}" stroke-width="2"/>
+      <path d="M-30 0L0 -10 30 0 0 10Z" fill="#e89b30"/>
+      <path d="M216 0H276" stroke="#42526b" stroke-width="2"/>
+      <circle cx="276" r="4" fill="#182339"/>
+      <text x="296" y="-6" font-size="23" font-weight="700">${title}</text>
+      <text x="296" y="22" font-size="17" fill="#516077">${detail}</text>
+    </g>`).join('\n')}
+    <text x="46" y="581" font-size="16" fill="#516077">${t('查询 → 索引 → 存储', 'Query → Index → Storage')}</text>
+  </g>
 </svg>`;
 
     case 'latex':
-      return isChinese
-        ? `\\section{梯度流与收敛性分析}
+      return String.raw`\title{${t('二次模型的最优固定步长', 'Optimal steps for a quadratic model')}}
 
-考虑光滑强凸目标函数 $f: \\mathbb{R}^d \\to \\mathbb{R}$，其梯度满足 $L$-Lipschitz 连续性：
+\begin{abstract}
+${t('我们用二维二次函数说明曲率如何限制梯度下降步长，并求出使最慢方向收敛最快的固定步长。', 'A two-dimensional example shows how curvature limits gradient descent. We minimize the worst contraction across the two principal directions.')}
+\end{abstract}
 
-$$
-\\|\\nabla f(x) - \\nabla f(y)\\|_2 \\le L \\|x - y\\|_2, \\quad \\forall x, y \\in \\mathbb{R}^d
-$$
+\section{${t('模型与曲率', 'Model and curvature')}}
 
-\\begin{theorem}
-若步长满足 $0 < \\eta \\le \\frac{1}{L}$，且 $f$ 为 $\\mu$-强凸函数，则梯度下降迭代 $x_{t+1} = x_t - \\eta \\nabla f(x_t)$ 满足线性收敛：
-$$
-\\|x_t - x^*\\|_2^2 \\le (1 - \\eta \\mu)^t \\|x_0 - x^*\\|_2^2
-$$
-\\end{theorem}
+${t('设 $x=(u,v)^\\top\\in\\mathbb{R}^2$，目标函数为', 'For $x=(u,v)^\\top\\in\\mathbb{R}^2$, take')}
 
-\\subsection{海森矩阵形式}
+\begin{equation}
+f(x)=2u^2+uv+2v^2.
+\end{equation}
 
-$$
-H(x) = \\begin{pmatrix}
-\\frac{\\partial^2 f}{\\partial x_1^2} & \\cdots & \\frac{\\partial^2 f}{\\partial x_1 \\partial x_d} \\\\
-\\vdots & \\ddots & \\vdots \\\\
-\\frac{\\partial^2 f}{\\partial x_d \\partial x_1} & \\cdots & \\frac{\\partial^2 f}{\\partial x_d^2}
-\\end{pmatrix} \\succeq \\mu I_d
-$$`
-        : `\\section{Gradient Flow and Convergence}
+${t('海森矩阵的特征值是 $3$ 与 $5$，故唯一极小点为 $x^*=0$。', 'The Hessian has eigenvalues $3$ and $5$, so the unique minimizer is $x^*=0$.')}
 
-Consider a smooth strongly convex objective $f: \\mathbb{R}^d \\to \\mathbb{R}$ with $L$-Lipschitz gradient:
+\begin{equation}
+H=\nabla^2 f=\begin{pmatrix}4&1\\1&4\end{pmatrix},
+\quad 3I\preceq H\preceq 5I.
+\end{equation}
 
-$$
-\\|\\nabla f(x) - \\nabla f(y)\\|_2 \\le L \\|x - y\\|_2, \\quad \\forall x, y \\in \\mathbb{R}^d
-$$
+\begin{theorem}
+${t('令 $x_{k+1}=x_k-\\eta\\nabla f(x_k)$。最优固定步长为 $\\eta=1/4$，此时', 'For $x_{k+1}=x_k-\\eta\\nabla f(x_k)$, the optimal constant step is $\\eta=1/4$, giving')}
 
-\\begin{theorem}
-For step size $0 < \\eta \\le \\frac{1}{L}$ and $\\mu$-strong convexity, gradient descent $x_{t+1} = x_t - \\eta \\nabla f(x_t)$ converges linearly:
-$$
-\\|x_t - x^*\\|_2^2 \\le (1 - \\eta \\mu)^t \\|x_0 - x^*\\|_2^2
-$$
-\\end{theorem}
+\begin{equation}
+\|x_k\|_2 \le 4^{-k}\|x_0\|_2.
+\end{equation}
+\end{theorem}
 
-\\subsection{Hessian Characterization}
+\begin{proof}
+${t('对称矩阵可正交对角化。沿两个主方向分解迭代，即得', 'Diagonalize the symmetric Hessian in an orthonormal basis. The iteration satisfies')}
 
-$$
-H(x) = \\begin{pmatrix}
-\\frac{\\partial^2 f}{\\partial x_1^2} & \\cdots & \\frac{\\partial^2 f}{\\partial x_1 \\partial x_d} \\\\
-\\vdots & \\ddots & \\vdots \\\\
-\\frac{\\partial^2 f}{\\partial x_d \\partial x_1} & \\cdots & \\frac{\\partial^2 f}{\\partial x_d^2}
-\\end{pmatrix} \\succeq \\mu I_d
-$$`;
+\begin{align*}
+x_{k+1} &= (I-\eta H)x_k,\\
+\rho(\eta)&=\|I-\eta H\|_2\\
+&=\max\{|1-3\eta|,|1-5\eta|\}.
+\end{align*}
+
+${t('当 $1-3\\eta=5\\eta-1$ 时，两项的最大值最小，等于 $1/4$。逐次应用即证。', 'Balancing $1-3\\eta=5\\eta-1$ minimizes the maximum at $1/4$. Iterate the bound to conclude.')} $\square$
+\end{proof}`;
 
     case 'slides':
-      return isChinese
-        ? `# Aexus Note 架构演进
-## 本地优先 · 多模态知识台
+      return String.raw`# ${t('离线检索的延迟预算', 'Search without a network')}
 
-> 用 \`---\` 分隔每一页幻灯片，支持键盘左右翻页与演示模式
+**${t('工程评审 · 本地索引', 'Design review · Local indexing')}**
 
----
-
-## 核心三视图解耦
-
-- **Notes & Pages**：写作、富文本、HTML / Markdown / SVG / LaTeX 实时渲染
-- **Pad**：交互画板 + 软件工程代码绘图（时序 / 架构 / 流程 / 用例 / ER）
-- **Map**：知识拓扑图谱 + 原生思维导图（单节点直连笔记分屏编排）
+> ${t('目标是在十万篇笔记中，把检索的 p95 控制在 50 ms 以内。', 'Target a search p95 below 50 ms across 100,000 notes.')}
 
 ---
 
-## 数学与工程并重
+## ${t('架构取舍', 'Architecture trade-offs')}
 
-$$
-\\mathcal{L}(\\theta) = \\mathbb{E}_{(x,y) \\sim \\mathcal{D}} \\left[ -\\log p_\\theta(y \\mid x) \\right]
-$$
-
-- 离线零依赖，毫秒级 SQLite WAL 持久化
-- 全链路无限层级嵌套与跨视图联动`
-        : `# Aexus Note Architecture
-## Local-First Multimodal Knowledge Workbench
-
-> Separate slides with \`---\`. Use Left / Right arrows or Present mode.
+| ${t('方案', 'Approach')} | ${t('读取', 'Read path')} | ${t('写入成本', 'Write cost')} |
+| --- | --- | --- |
+| ${t('全表扫描', 'Scan')} | ${t('逐篇比对', 'All rows')} | ${t('仅正文', 'Body only')} |
+| FTS5 | ${t('倒排列表', 'Postings')} | ${t('同步索引', 'Index update')} |
+| FTS5 + WAL | ${t('快照读取', 'Snapshot')} | ${t('追加日志', 'Log append')} |
 
 ---
 
-## Clean Three-View Separation
+## ${t('一次查询的预算', 'Budget per query')}
 
-- **Notes & Pages**: Writing, inline databases, HTML / Markdown / SVG / LaTeX Live Studios
-- **Pad**: Interactive Canvas + Software Engineering Code Diagrams
-- **Map**: Knowledge Topology + Native Mind Map with 1-to-1 Note Binding
+${t('按串行阶段分配时间，预留 $5\\,\\mathrm{ms}$ 余量。', 'Split the serial work and reserve $5\\,\\mathrm{ms}$ of headroom.')}
+
+$$
+\begin{aligned}
+T &= T_{\rm parse}+T_{\rm rank}+T_{\rm paint}\\
+  &= (3+24+18)\,\mathrm{ms}=45\,\mathrm{ms}
+\end{aligned}
+$$
 
 ---
 
-## Built for Math & Systems
+## ${t('验证计划', 'Validation plan')}
 
-$$
-\\mathcal{L}(\\theta) = \\mathbb{E}_{(x,y) \\sim \\mathcal{D}} \\left[ -\\log p_\\theta(y \\mid x) \\right]
-$$
+- [x] ${t('建立十万篇文档的离线样本', 'Build a local corpus of 100k notes')}
+- [x] ${t('比较冷启动与热缓存', 'Compare cold and warm caches')}
+- [ ] ${t('回放批量写入期间的查询', 'Replay queries during bulk edits')}
+- [ ] ${t('测量端到端 p95', 'Measure end-to-end p95')}
 
-- 100% offline-capable with SQLite WAL persistence
-- Infinite nesting across Notes, Pads, and Maps`;
+---
+
+## ${t('评审结论', 'Key takeaways')}
+
+**${t('用 FTS5 检索，在同一事务中更新正文和索引。', 'Use FTS5 and commit text with its index.') }**
+
+> ${t('发版前在真实设备上测量完整查询路径，不能直接相加各阶段的 p95。', 'Measure the full path on device. Individual stage percentiles do not add up.')}`;
 
     case 'data':
-      return JSON.stringify(
-        {
-          workspace: 'Aexus Note',
-          version: '2.0.5',
-          views: [
-            { id: 'notes', label: isChinese ? '笔记与页面' : 'Notes & Pages', formats: ['note', 'page', 'html', 'markdown', 'svg', 'latex', 'slides', 'data'] },
-            { id: 'pad', label: isChinese ? '画板与代码绘图' : 'Pads & Code Diagrams', formats: ['drawio', 'sequence', 'architecture', 'flowchart', 'usecase', 'class', 'er', 'state'] },
-            { id: 'map', label: isChinese ? '图谱与思维导图' : 'Maps & Mind Maps', formats: ['topology', 'mindmap'] },
-          ],
-          metrics: { localOnly: true, infiniteNesting: true, latencyMs: 3.4 },
+      return JSON.stringify({
+        workspace: t('北辰 · 研发工作区', 'Polaris · Engineering'),
+        version: '2.2.1',
+        snapshot: { sample: true, capturedAt: '2026-12-24T08:00:00Z', intervalSec: 300 },
+        metrics: {
+          notes: 12840, pages: 312, diagrams: 86, queries: 2400,
+          searchMs: { p50: 6.4, p95: 23.8, p99: 41.2 },
+          index: { engine: 'FTS5', sizeMiB: 38.6, pending: 0, lastError: null },
         },
-        null,
-        2,
-      );
+        storage: { engine: 'SQLite', journal: 'WAL', localOnly: true, busyTimeoutMs: 2500 },
+        features: { livePreview: true, math: true, inlineDatabase: true, remoteTelemetry: false },
+        regions: [
+          { region: 'ap-northeast', queries: 1200, p95Ms: 18.4, cacheHit: 0.97 },
+          { region: 'eu-central', queries: 740, p95Ms: 26.7, cacheHit: 0.93 },
+          { region: 'us-west', queries: 460, p95Ms: 28.1, cacheHit: 0.91 },
+        ],
+        views: [
+          { id: 'notes', label: t('笔记与页面', 'Notes & Pages'), formats: STUDIO_PAGE_SPECS.map(spec => spec.kind) },
+          { id: 'pad', label: t('画板', 'Pad'), formats: ['drawio', 'sequence', 'architecture', 'er'] },
+          { id: 'map', label: t('导图', 'Map'), formats: ['topology', 'mindmap'] },
+        ],
+      }, null, 2);
   }
 }
 

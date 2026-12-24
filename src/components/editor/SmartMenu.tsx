@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef } from "react";
+import { Fragment, useCallback, useEffect, useRef } from "react";
 import { Bookmark, BookOpen, ChevronRight, Lightbulb, Network, Paperclip, RefreshCw, AudioLines, CircleCheck, Code2, Columns3, Command, FileText, FolderCog, Grid2X2, Hash, Heading1, Heading2, Heading3, Link2, List, ListChecks, ListOrdered, Minus, PenLine, PlusCircle, Quote, Sigma, SquareMinus, Table2, Workflow } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { FloatingPanel } from "./FloatingPanel";
@@ -6,53 +6,79 @@ import { useLanguage } from "../common/useLanguage";
 import type { EditorCommandName } from "./types";
 import type { SmartTrigger } from "./smartInput";
 
-export interface SlashItem { key: string; label: string; labelEn: string; description: string; descriptionEn: string; command: EditorCommandName; value?: unknown; keywords: string; icon: LucideIcon }
-export const SLASH_ITEMS: readonly SlashItem[] = [
-  { key: "title", label: "大标题", labelEn: "Title", description: "笔记标题", descriptionEn: "Note title", command: "title", keywords: "h1", icon: Heading1 },
-  { key: "heading", label: "标题", labelEn: "Heading", description: "章节标题", descriptionEn: "Section heading", command: "heading", keywords: "h2", icon: Heading2 },
-  { key: "subheading", label: "副标题", labelEn: "Subheading", description: "小节标题", descriptionEn: "Subsection heading", command: "subheading", keywords: "h3", icon: Heading3 },
-  { key: "checklist", label: "清单", labelEn: "Checklist", description: "按分类和到期日管理清单", descriptionEn: "Group tasks and set due dates", command: "checklist", keywords: "check", icon: ListChecks },
-  { key: "todo", label: "待办 / 任务", labelEn: "Todo / Task", description: "设置任务优先级与到期日", descriptionEn: "Set priority and due date", command: "checklist", keywords: "task", icon: CircleCheck },
-  { key: "bullet", label: "项目符号列表", labelEn: "Bulleted List", description: "简洁的无序项目符号列表", descriptionEn: "Simple bullet points", command: "bullet", keywords: "ul list", icon: List },
-  { key: "dashed", label: "短划线列表", labelEn: "Dashed List", description: "短划线列表项", descriptionEn: "Dashed list items", command: "dashed", keywords: "dash", icon: Minus },
-  { key: "numbered", label: "编号列表", labelEn: "Numbered List", description: "有序编号步骤列表", descriptionEn: "Numbered steps", command: "numbered", keywords: "ol order", icon: ListOrdered },
-  { key: "table", label: "表格", labelEn: "Table", description: "结构化可编辑表格", descriptionEn: "Structured editable grid", command: "table", keywords: "grid", icon: Table2 },
-  { key: "sketch", label: "手绘涂鸦", labelEn: "Sketch", description: "页内手绘涂鸦画布", descriptionEn: "Inline drawing canvas", command: "sketch", keywords: "draw canvas", icon: PenLine },
-  { key: "audio", label: "语音录音", labelEn: "Audio", description: "语音录制与自动转写", descriptionEn: "Voice recording & transcript", command: "audio", keywords: "voice record", icon: AudioLines },
-  { key: "code", label: "代码块", labelEn: "Code Block", description: "等宽语法高亮代码块", descriptionEn: "Code with syntax highlighting", command: "noteBlocks", value: "codeBlock", keywords: "snippet", icon: Code2 },
-  { key: "mono", label: "等宽段落", labelEn: "Monospaced", description: "等宽文本", descriptionEn: "Monospaced paragraph", command: "monostyled", keywords: "monostyled", icon: Code2 },
-  { key: "latex", label: "LaTeX 公式", labelEn: "LaTeX Equation", description: "独立数学公式", descriptionEn: "Display a math formula", command: "latex", keywords: "tex math equation formula", icon: Sigma },
-  { key: "text", label: "正文", labelEn: "Text", description: "普通段落", descriptionEn: "Body paragraph", command: "body", keywords: "paragraph body", icon: FileText },
-  { key: "toggle", label: "折叠列表", labelEn: "Toggle", description: "收起或展开子内容", descriptionEn: "Collapsible blocks", command: "noteBlocks", value: "toggle", keywords: "collapse fold", icon: ChevronRight },
-  { key: "callout", label: "标注块", labelEn: "Callout", description: "选择图标与底色", descriptionEn: "Highlight with an icon and tint", command: "noteBlocks", value: "callout", keywords: "tip info alert", icon: Lightbulb },
-  { key: "columns", label: "两栏布局", labelEn: "Two Columns", description: "并排编辑", descriptionEn: "Edit side by side", command: "noteBlocks", value: "columnList", keywords: "2col split", icon: Columns3 },
-  { key: "3col", label: "三栏布局", labelEn: "Three Columns", description: "并排编辑", descriptionEn: "Edit side by side", command: "noteBlocks", value: "3col", keywords: "columns", icon: Columns3 },
-  { key: "sync", label: "同步块", labelEn: "Synced Block", description: "共享一份内容", descriptionEn: "Reuse a shared source", command: "noteBlocks", value: "syncedBlock", keywords: "synced mirror", icon: RefreshCw },
-  { key: "toc", label: "目录", labelEn: "Table of Contents", description: "按标题导航", descriptionEn: "Navigate headings", command: "noteBlocks", value: "tableOfContents", keywords: "outline contents", icon: BookOpen },
-  { key: "bookmark", label: "网页书签", labelEn: "Web Bookmark", description: "添加网址及说明", descriptionEn: "Add a URL and description", command: "bookmark", keywords: "web", icon: Bookmark },
-  { key: "attachment", label: "附件", labelEn: "Attachment", description: "插入图片或文件", descriptionEn: "Insert an image or file", command: "attachment", keywords: "image file", icon: Paperclip },
-  { key: "link", label: "可视化链接", labelEn: "Visual Link", description: "预览卡片、图文或文字链接", descriptionEn: "Card, inline or text link", command: "visualLink", value: "all", keywords: "wiki", icon: Link2 },
-  { key: "note", label: "笔记链接", labelEn: "Note Link", description: "关联另一篇笔记", descriptionEn: "Reference another note", command: "visualLink", value: "note", keywords: "notes", icon: FileText },
-  { key: "page", label: "页面链接", labelEn: "Page Link", description: "选择页面或新建子页面", descriptionEn: "Link or create a subpage", command: "visualLink", value: "page", keywords: "subpage child", icon: FileText },
-  { key: "pad", label: "画板", labelEn: "Pad", description: "选择或新建 Draw.io 画板", descriptionEn: "Link or create a Draw.io pad", command: "visualLink", value: "pad", keywords: "drawio flow", icon: Workflow },
-  { key: "diagram", label: "代码图表", labelEn: "Diagram", description: "选择或新建代码图表", descriptionEn: "Link or create a code diagram", command: "visualLink", value: "diagram", keywords: "mermaid flowchart", icon: Code2 },
-  { key: "map", label: "导图", labelEn: "Map", description: "关联网络图或思维导图", descriptionEn: "Link a map or mind map", command: "visualLink", value: "map", keywords: "topology", icon: Network },
-  { key: "xmind", label: "思维导图骨架", labelEn: "Mind Map", description: "关联 XMind 骨架", descriptionEn: "Link an XMind structure", command: "visualLink", value: "mindmap", keywords: "mindmap", icon: Network },
-  { key: "quote", label: "引用块", labelEn: "Block Quote", description: "带强调竖线的缩进引用", descriptionEn: "Indented accented quote", command: "quote", keywords: "blockquote", icon: Quote },
-  { key: "divider", label: "分割线", labelEn: "Divider", description: "水平视觉分割线", descriptionEn: "Horizontal rule", command: "divider", keywords: "hr line", icon: SquareMinus },
-  { key: "database", label: "数据库", labelEn: "Database", description: "嵌入结构化数据库视图块", descriptionEn: "Embed a database", command: "database", keywords: "db", icon: Grid2X2 },
-  { key: "board", label: "看板", labelEn: "Kanban Board", description: "嵌入任务看板视图", descriptionEn: "Embed a board view of tasks", command: "database", value: "board", keywords: "kanban", icon: Columns3 },
-  { key: "url", label: "链接", labelEn: "Link", description: "链接到笔记或网页", descriptionEn: "Link to a note or webpage", command: "link", keywords: "url wiki", icon: Link2 },
+interface SlashCommand { key: string; label: string; labelEn: string; description: string; descriptionEn: string; command: EditorCommandName; value?: unknown; keywords: string; icon: LucideIcon }
+export interface SlashItem extends SlashCommand { categoryId: string; categoryLabel: string; categoryLabelEn: string }
+
+function category(categoryId: string, categoryLabel: string, categoryLabelEn: string, commands: SlashCommand[]): SlashItem[] {
+  return commands.map(command => ({ ...command, categoryId, categoryLabel, categoryLabelEn }));
+}
+
+const slashGroups = [
+  category("structure", "文本与结构", "Text & Structure", [
+    { key: "title", label: "大标题", labelEn: "Title", description: "笔记标题", descriptionEn: "Note title", command: "title", keywords: "h1", icon: Heading1 },
+    { key: "heading", label: "标题", labelEn: "Heading", description: "章节标题", descriptionEn: "Section heading", command: "heading", keywords: "h2", icon: Heading2 },
+    { key: "subheading", label: "副标题", labelEn: "Subheading", description: "小节标题", descriptionEn: "Subsection heading", command: "subheading", keywords: "h3", icon: Heading3 },
+    { key: "text", label: "正文", labelEn: "Text", description: "普通段落", descriptionEn: "Body paragraph", command: "body", keywords: "paragraph body", icon: FileText },
+    { key: "quote", label: "引用块", labelEn: "Block Quote", description: "带强调竖线的缩进引用", descriptionEn: "Indented accented quote", command: "quote", keywords: "blockquote", icon: Quote },
+    { key: "callout", label: "标注块", labelEn: "Callout", description: "选择图标与底色", descriptionEn: "Highlight with an icon and tint", command: "noteBlocks", value: "callout", keywords: "tip info alert", icon: Lightbulb },
+    { key: "toggle", label: "折叠列表", labelEn: "Toggle", description: "收起或展开子内容", descriptionEn: "Collapsible blocks", command: "noteBlocks", value: "toggle", keywords: "collapse fold", icon: ChevronRight },
+    { key: "divider", label: "分割线", labelEn: "Divider", description: "水平视觉分割线", descriptionEn: "Horizontal rule", command: "divider", keywords: "hr line", icon: SquareMinus },
+    { key: "columns", label: "两栏布局", labelEn: "Two Columns", description: "并排编辑", descriptionEn: "Edit side by side", command: "noteBlocks", value: "columnList", keywords: "2col split", icon: Columns3 },
+    { key: "3col", label: "三栏布局", labelEn: "Three Columns", description: "并排编辑", descriptionEn: "Edit side by side", command: "noteBlocks", value: "3col", keywords: "columns", icon: Columns3 },
+    { key: "toc", label: "目录", labelEn: "Table of Contents", description: "按标题导航", descriptionEn: "Navigate headings", command: "noteBlocks", value: "tableOfContents", keywords: "outline contents", icon: BookOpen },
+  ]),
+  category("lists", "列表与任务", "Lists & Tasks", [
+    { key: "checklist", label: "清单", labelEn: "Checklist", description: "按分类和到期日管理清单", descriptionEn: "Group tasks and set due dates", command: "checklist", keywords: "check", icon: ListChecks },
+    { key: "todo", label: "待办 / 任务", labelEn: "Todo / Task", description: "设置任务优先级与到期日", descriptionEn: "Set priority and due date", command: "checklist", keywords: "task", icon: CircleCheck },
+    { key: "bullet", label: "项目符号列表", labelEn: "Bulleted List", description: "简洁的无序项目符号列表", descriptionEn: "Simple bullet points", command: "bullet", keywords: "ul list", icon: List },
+    { key: "dashed", label: "短划线列表", labelEn: "Dashed List", description: "短划线列表项", descriptionEn: "Dashed list items", command: "dashed", keywords: "dash", icon: Minus },
+    { key: "numbered", label: "编号列表", labelEn: "Numbered List", description: "有序编号步骤列表", descriptionEn: "Numbered steps", command: "numbered", keywords: "ol order", icon: ListOrdered },
+  ]),
+  category("data", "数据库、公式与代码", "Database, Math & Code", [
+    { key: "database", label: "数据库", labelEn: "Database", description: "嵌入结构化数据库视图块", descriptionEn: "Embed a database", command: "database", keywords: "db", icon: Grid2X2 },
+    { key: "board", label: "看板", labelEn: "Kanban Board", description: "嵌入任务看板视图", descriptionEn: "Embed a board view of tasks", command: "database", value: "board", keywords: "kanban", icon: Columns3 },
+    { key: "table", label: "表格", labelEn: "Table", description: "结构化可编辑表格", descriptionEn: "Structured editable grid", command: "table", keywords: "grid", icon: Table2 },
+    { key: "latex", label: "LaTeX 公式", labelEn: "LaTeX Equation", description: "独立数学公式", descriptionEn: "Display a math formula", command: "latex", keywords: "tex math equation formula", icon: Sigma },
+    { key: "code", label: "代码块", labelEn: "Code Block", description: "等宽语法高亮代码块", descriptionEn: "Code with syntax highlighting", command: "noteBlocks", value: "codeBlock", keywords: "snippet", icon: Code2 },
+    { key: "mono", label: "等宽段落", labelEn: "Monospaced", description: "等宽文本", descriptionEn: "Monospaced paragraph", command: "monostyled", keywords: "monostyled", icon: Code2 },
+    { key: "sync", label: "同步块", labelEn: "Synced Block", description: "共享一份内容", descriptionEn: "Reuse a shared source", command: "noteBlocks", value: "syncedBlock", keywords: "synced mirror", icon: RefreshCw },
+  ]),
+  category("media", "媒体与附件", "Media & Files", [
+    { key: "attachment", label: "附件", labelEn: "Attachment", description: "插入图片或文件", descriptionEn: "Insert an image or file", command: "attachment", keywords: "image file", icon: Paperclip },
+    { key: "sketch", label: "手绘涂鸦", labelEn: "Sketch", description: "页内手绘涂鸦画布", descriptionEn: "Inline drawing canvas", command: "sketch", keywords: "draw canvas", icon: PenLine },
+    { key: "audio", label: "语音录音", labelEn: "Audio", description: "语音录制与自动转写", descriptionEn: "Voice recording & transcript", command: "audio", keywords: "voice record", icon: AudioLines },
+    { key: "bookmark", label: "网页书签", labelEn: "Web Bookmark", description: "添加网址及说明", descriptionEn: "Add a URL and description", command: "bookmark", keywords: "web", icon: Bookmark },
+    { key: "url", label: "链接", labelEn: "Link", description: "链接到笔记或网页", descriptionEn: "Link to a note or webpage", command: "link", keywords: "url wiki", icon: Link2 },
+  ]),
+  category("workspace", "工作区与可视化链接", "Workspace & Visual Links", [
+    { key: "link", label: "可视化链接", labelEn: "Visual Link", description: "预览卡片、图文或文字链接", descriptionEn: "Card, inline or text link", command: "visualLink", value: "all", keywords: "wiki", icon: Link2 },
+    { key: "note", label: "笔记链接", labelEn: "Note Link", description: "关联另一篇笔记", descriptionEn: "Reference another note", command: "visualLink", value: "note", keywords: "notes", icon: FileText },
+    { key: "page", label: "页面链接", labelEn: "Page Link", description: "选择页面或新建子页面", descriptionEn: "Link or create a subpage", command: "visualLink", value: "page", keywords: "subpage child", icon: FileText },
+    { key: "pad", label: "画板", labelEn: "Pad", description: "选择或新建 Draw.io 画板", descriptionEn: "Link or create a Draw.io pad", command: "visualLink", value: "pad", keywords: "drawio flow", icon: Workflow },
+    { key: "diagram", label: "代码图表", labelEn: "Diagram", description: "选择或新建代码图表", descriptionEn: "Link or create a code diagram", command: "visualLink", value: "diagram", keywords: "mermaid flowchart", icon: Code2 },
+    { key: "map", label: "导图", labelEn: "Map", description: "关联网络图或思维导图", descriptionEn: "Link a map or mind map", command: "visualLink", value: "map", keywords: "topology", icon: Network },
+    { key: "xmind", label: "思维导图骨架", labelEn: "Mind Map", description: "关联 XMind 骨架", descriptionEn: "Link an XMind structure", command: "visualLink", value: "mindmap", keywords: "mindmap", icon: Network },
+  ]),
 ];
+export const SLASH_ITEMS: readonly SlashItem[] = slashGroups.flat();
+
 export function matchingSlashItems(query: string): readonly SlashItem[] {
   const needle = query.trim().toLowerCase();
   if (!needle) return SLASH_ITEMS;
-  const matches = SLASH_ITEMS.filter(item => [item.key, item.label, item.labelEn, item.description, item.descriptionEn, item.keywords]
-    .some(value => value.toLowerCase().includes(needle)));
-  const exact = matches.find(item => item.key === needle) ?? matches.find(item => item.keywords.split(" ").includes(needle));
-  return exact ? [exact, ...matches.filter(item => item !== exact)] : matches;
+  const rank = (item: SlashItem) => {
+    if (item.key === needle) return 0;
+    const terms = [item.key, item.label.toLowerCase(), item.labelEn.toLowerCase(), ...item.keywords.split(" ")];
+    if (terms.includes(needle)) return 1;
+    if (terms.some(term => term.startsWith(needle))) return 2;
+    return [...terms, item.description.toLowerCase(), item.descriptionEn.toLowerCase()].some(term => term.includes(needle)) ? 3 : Infinity;
+  };
+  // Rank whole groups by their best result so a category never appears twice.
+  return slashGroups.map(group => group.map(item => ({ item, rank: rank(item) }))
+    .filter(hit => Number.isFinite(hit.rank)).sort((a, b) => a.rank - b.rank))
+    .filter(group => group.length).sort((a, b) => a[0].rank - b[0].rank)
+    .flatMap(group => group.map(hit => hit.item));
 }
-export interface SmartMenuItem { id: string; title: string; subtitle?: string; shortcut?: string; badge?: string; icon?: LucideIcon; color?: string; activate: () => void }
+export interface SmartMenuItem { id: string; categoryId?: string; categoryLabel?: string; title: string; subtitle?: string; shortcut?: string; badge?: string; icon?: LucideIcon; color?: string; activate: () => void }
 interface SmartMenuProps { anchor: DOMRect | null; contextElement: HTMLElement; getCaret: () => DOMRect | null; kind: SmartTrigger["kind"]; query: string; items: SmartMenuItem[]; selected: number; onSelect: (index: number) => void; onClose: () => void }
 export function SmartMenu({ anchor, contextElement, getCaret, kind, query, items, selected, onSelect, onClose }: SmartMenuProps) {
   const t = useLanguage();
@@ -79,11 +105,13 @@ export function SmartMenu({ anchor, contextElement, getCaret, kind, query, items
       const row = host?.querySelector<HTMLElement>("[data-smart-index='" + selected + "']");
       if (!host || !row) return;
       const bounds = host.getBoundingClientRect(), item = row.getBoundingClientRect();
-      const adjustment = item.top < bounds.top ? item.top - bounds.top : Math.max(0, item.bottom - bounds.bottom);
+      const previous = row.previousElementSibling;
+      const top = previous?.classList.contains("ax-editor-smart-group") ? previous.getBoundingClientRect().top : item.top;
+      const adjustment = top < bounds.top ? top - bounds.top : Math.max(0, item.bottom - bounds.bottom);
       if (adjustment) host.scrollBy({ top: adjustment, behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
     });
     return () => cancelAnimationFrame(frame);
-  }, [selected, items.length, anchor]);
+  }, [selected, items.length, query, anchor]);
   const title = kind === "note" ? t("链接到笔记", "Link to Note") : kind === "tag" ? t("标签", "Tags") : kind === "category" ? t("任务分类", "Task Category") : t("快捷命令", "Commands");
   const empty = {
     slash: t("没有匹配的命令", "No matching command"),
@@ -98,17 +126,21 @@ export function SmartMenu({ anchor, contextElement, getCaret, kind, query, items
     <div className="ax-editor-smart-rows" data-kind={kind} ref={attachList}>
       {items.length === 0 ? <p className="ax-editor-menu-empty">{empty}</p> : items.map((item, index) => {
         const Icon = item.icon ?? (kind === "note" ? FileText : PlusCircle);
-        return <button type="button" key={item.id} role="option" aria-selected={index === selected}
-          data-smart-index={index} className={"ax-editor-smart-row" + (index === selected ? " is-selected" : "")}
-          onMouseDown={event => event.preventDefault()} onMouseEnter={() => onSelect(index)} onClick={item.activate}>
-          {kind === "category" && item.color && <i className="ax-editor-category-dot" style={{ background: item.color }} />}
-          {kind !== "tag" && <i className="ax-editor-smart-icon" style={item.color ? { color: item.color } : undefined}><Icon size={14} /></i>}
-          <span className="ax-editor-smart-text">
-            <strong className="ax-editor-smart-title"><span>{item.title}</span>{item.shortcut && <code>{item.shortcut}</code>}</strong>
-            {item.subtitle && <small>{item.subtitle}</small>}
-          </span>
-          {item.badge && <small>{item.badge}</small>}
-        </button>;
+        return <Fragment key={item.id}>
+          {item.categoryId && items[index - 1]?.categoryId !== item.categoryId &&
+            <div role="presentation" className="ax-editor-smart-group">{item.categoryLabel}</div>}
+          <button type="button" role="option" aria-selected={index === selected}
+            data-smart-index={index} className={"ax-editor-smart-row" + (index === selected ? " is-selected" : "")}
+            onMouseDown={event => event.preventDefault()} onMouseMove={() => onSelect(index)} onClick={item.activate}>
+            {kind === "category" && item.color && <i className="ax-editor-category-dot" style={{ background: item.color }} />}
+            {kind !== "tag" && <i className="ax-editor-smart-icon" style={item.color ? { color: item.color } : undefined}><Icon size={14} /></i>}
+            <span className="ax-editor-smart-text">
+              <strong className="ax-editor-smart-title"><span>{item.title}</span>{item.shortcut && <code>{item.shortcut}</code>}</strong>
+              {item.subtitle && <small>{item.subtitle}</small>}
+            </span>
+            {item.badge && <small>{item.badge}</small>}
+          </button>
+        </Fragment>;
       })}
     </div>
   </FloatingPanel>;

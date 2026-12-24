@@ -71,7 +71,7 @@ export const PAD_CODE_DIAGRAM_SPECS: readonly PadCodeDiagramSpec[] = [
     descEn: 'Layered services, gateway, queue & storage topology',
     accentHex: '#0D9488',
     snippets: [
-      { labelZh: '+ 子域分层', labelEn: '+ Layer Group', code: '\n  group workers(cloud)[Workers]\n  service worker(server)[Worker] in workers' },
+      { labelZh: '+ 子域分层', labelEn: '+ Layer Group', code: '\n  group workers(cloud)[Workers]\n  service indexer(server)[Indexer] in workers' },
       { labelZh: '+ 数据库节点', labelEn: '+ Database', code: '\n  service store(database)[PostgreSQL]' },
     ],
   },
@@ -103,7 +103,7 @@ export const PAD_CODE_DIAGRAM_SPECS: readonly PadCodeDiagramSpec[] = [
     accentHex: '#7C3AED',
     snippets: [
       { labelZh: '+ 参与者', labelEn: '+ Actor', code: '\n  actor A3 "External Service" right' },
-      { labelZh: '+ 用例椭圆', labelEn: '+ Use Case', code: '\n  usecase UC6 "Export Report"' },
+      { labelZh: '+ 用例椭圆', labelEn: '+ Use Case', code: '\n  usecase UC8 "Export Report"' },
       { labelZh: '+ 包含关系', labelEn: '+ <<include>>', code: '\n  UC1 ..> UC3 : <<include>>' },
     ],
   },
@@ -134,7 +134,7 @@ export const PAD_CODE_DIAGRAM_SPECS: readonly PadCodeDiagramSpec[] = [
     descEn: 'Database entities, keys & cardinality',
     accentHex: '#0284C7',
     snippets: [
-      { labelZh: '+ 新数据表', labelEn: '+ Entity', code: '\n  TAG {\n    uuid id PK\n    string name UK\n  }' },
+      { labelZh: '+ 新数据表', labelEn: '+ Entity', code: '\n  NOTE ||--o{ COMMENT : receives\n  COMMENT {\n    uuid id PK\n    uuid note_id FK\n    string body\n  }' },
     ],
   },
   {
@@ -149,7 +149,7 @@ export const PAD_CODE_DIAGRAM_SPECS: readonly PadCodeDiagramSpec[] = [
     descEn: 'Finite state transitions & composite states',
     accentHex: '#EA580C',
     snippets: [
-      { labelZh: '+ 状态转换', labelEn: '+ Transition', code: '\n  Active --> Archived : archive' },
+      { labelZh: '+ 状态转换', labelEn: '+ Transition', code: '\n  Live --> Paused : pause' },
     ],
   },
   {
@@ -192,7 +192,7 @@ export const PAD_CODE_DIAGRAM_SPECS: readonly PadCodeDiagramSpec[] = [
     descEn: 'Branches, commits, merges & release tags',
     accentHex: '#B45309',
     snippets: [
-      { labelZh: '+ 新分支提交', labelEn: '+ Branch', code: '\n  branch hotfix\n  checkout hotfix\n  commit id: "fix"\n  checkout main\n  merge hotfix' },
+      { labelZh: '+ 新分支提交', labelEn: '+ Branch', code: '\n  branch docs\n  checkout docs\n  commit id: "manual"\n  checkout main\n  merge docs' },
     ],
   },
   {
@@ -346,448 +346,433 @@ export function getPadDiagramSpec(type: string | null | undefined): PadCodeDiagr
 }
 
 export function starterPadDiagramCode(type: PadCodeDiagramType, isChinese: boolean): string {
+  const t = (zh: string, en: string) => isChinese ? zh : en;
   switch (type) {
     case 'sequence':
-      return isChinese
-        ? `sequenceDiagram
+      return `sequenceDiagram
   autonumber
-  actor User as 用户
-  participant Client as 客户端 UI
-  participant Gateway as API 网关
-  participant Core as 核心引擎
+  actor User as ${t('作者', 'Author')}
+  participant Client as ${t('编辑器', 'Editor')}
+  participant Server as ${t('版本服务', 'Revision API')}
   participant DB as SQLite WAL
-
-  User->>Client: 保存文档
-  Client->>Gateway: 提交预期版本
-  Gateway->>Core: 校验权限与版本
-  alt 校验通过
-    Core->>DB: 提交写事务
-    DB-->>Core: 返回新版本号
-    Core-->>Gateway: 200 OK
-    Gateway-->>Client: 更新本地状态
-  else 版本冲突
-    Core-->>Client: 409 冲突，自动合并
-  end`
-        : `sequenceDiagram
-  autonumber
-  actor User as User
-  participant Client as Desktop UI
-  participant Gateway as RPC Gateway
-  participant Core as Core Engine
-  participant DB as SQLite WAL
-
-  User->>Client: Save document
-  Client->>Gateway: POST /rpc + revision
-  Gateway->>Core: Check access & lock
-  alt Valid
-    Core->>DB: Commit to WAL
-    DB-->>Core: New revision
-    Core-->>Gateway: 200 OK
-    Gateway-->>Client: Sync UI state
-  else Conflict
-    Core-->>Client: 409 Conflict · Reconcile
+  participant Index as FTS5
+  User->>Client: ${t('保存文档', 'Save document')}
+  Note over Client,Server: ${t('基准版本与请求标识', 'Base revision + request ID')}
+  Client->>Server: PUT /notes/42
+  Server->>DB: ${t('检查版本', 'Check revision')}
+  alt ${t('版本匹配', 'Valid revision')}
+    Server->>DB: ${t('写入新版本', 'Commit snapshot')}
+    DB-->>Server: ${t('提交成功', 'Committed')}
+    Server-->>Client: 200 OK
+    loop ${t('逐块更新', 'Per block')}
+      Server->>Index: ${t('更新索引', 'Index text')}
+    end
+    Client-->>User: ${t('已保存', 'Saved')}
+  else ${t('版本冲突', 'Conflict')}
+    Server-->>Client: 409 Conflict
+    Client->>Server: ${t('读取最新版本', 'Fetch latest')}
+    Server-->>Client: ${t('返回差异', 'Return patch')}
+    Client-->>User: ${t('确认合并', 'Review merge')}
   end`;
 
     case 'architecture':
-      return isChinese
-        ? `architecture-beta
-  group core(cloud)[核心服务]
-  service api(server)[网关] in core
-  service db(database)[数据库] in core
-  service disk(disk)[附件] in core
-  api:R -- L:db
-  api:B -- T:disk`
-        : `architecture-beta
-  group core(cloud)[Core Services]
-  service api(server)[Gateway] in core
-  service db(database)[Database] in core
-  service disk(disk)[Files] in core
-  api:R -- L:db
-  api:B -- T:disk`;
+      return `architecture-beta
+  group edge(cloud)[${t('接入层', 'Edge')}]
+  group data(cloud)[${t('推理集群', 'Inference')}]
+  group obs(cloud)[${t('可观测性', 'Telemetry')}]
+  service api(server)[${t('网关', 'Gateway')}] in edge
+  junction tap in edge
+  service router(server)[${t('路由', 'Router')}] in data
+  service worker(server)[${t('推理', 'Worker')}] in data
+  service logs(disk)[${t('日志', 'Logs')}] in obs
+  service collector(server)[${t('采集器', 'Collector')}] in obs
+  service metrics(database)[${t('指标', 'Metrics')}] in obs
+  api:R --> L:tap
+  tap:R -[RPC]-> L:router
+  router:R -[GPU]-> L:worker
+  tap:B --> T:collector
+  logs:R <-- L:collector
+  collector:R --> L:metrics`;
 
     case 'mindmap':
-      return isChinese
-        ? `mindmap
-  root((产品规划))
-    用户研究
-      访谈
-      问卷
-    原型设计
-      交互
-      视觉
-    发布`
-        : `mindmap
-  root((Product Plan))
-    Research
-      Interviews
-      Surveys
-    Prototype
-      Interaction
-      Visuals
-    Release`;
+      return `mindmap
+  root((${t('发布评审', 'Launch review')}))
+    ${t('可靠性', 'Reliability')}
+      ${t('故障演练', 'Failover')}
+      ${t('恢复时间', 'Recovery time')}
+    ${t('增长', 'Adoption')}
+      ${t('首次体验', 'First session')}
+      ${t('次周留存', 'Retention')}
+    ${t('性能', 'Latency')}
+      ${t('首字延迟', 'First token')}
+      ${t('峰值负载', 'Peak load')}
+    ${t('成本', 'Unit cost')}
+      ${t('缓存命中', 'Cache hits')}
+      ${t('推理预算', 'GPU budget')}`;
 
     case 'flowchart':
-      return isChinese
-        ? `flowchart TD
-  Start([开始请求]) --> Parse[解析输入与上下文]
-  Parse --> Valid{参数校验是否通过?}
-  Valid -- 否 --> Err[返回结构化错误码] --> End([结束])
-  Valid -- 是 --> Cache{命中本地缓存?}
-  Cache -- 是 --> Return[直接返回缓存结果] --> End
-  Cache -- 否 --> Compute[执行核心计算引擎]
-  Compute --> Persist[(写入本地存储)]
-  Persist --> Return`
-        : `flowchart TD
-  Start([Start Request]) --> Parse[Parse Input & Context]
-  Parse --> Valid{Validation Passed?}
-  Valid -- No --> Err[Return Structured Error] --> End([Done])
-  Valid -- Yes --> Cache{Cache Hit?}
-  Cache -- Yes --> Return[Return Cached Result] --> End
-  Cache -- No --> Compute[Run Core Engine]
-  Compute --> Persist[(Persist to SQLite)]
-  Persist --> Return`;
+      return `flowchart TB
+  subgraph Gate["${t('请求接入', 'Request gateway')}"]
+    Start([${t('收到请求', 'Receive query')}]) --> Auth{${t('令牌有效？', 'Valid token?')}}
+    Auth -->|${t('否', 'No')}| Reject[${t('拒绝访问', 'Reject 401')}]
+    Auth -->|${t('是', 'Yes')}| Key[${t('构造缓存键', 'Build cache key')}]
+  end
+  subgraph Engine["${t('检索与推理', 'Retrieval and inference')}"]
+    direction LR
+    Search[[${t('向量检索', 'Vector lookup')}]] --> Rank[${t('重排候选', 'Rerank results')}]
+    Rank --> Model[${t('生成回答', 'Draft answer')}]
+    Model --> Save[[${t('写入缓存', 'Write cache')}]]
+  end
+  Key --> Hit{${t('命中缓存？', 'Cache hit?')}}
+  Hit -->|${t('否', 'No')}| Engine
+  Hit -->|${t('是', 'Yes')}| Read[${t('读取快照', 'Read snapshot')}]
+  Read --> Reply([${t('返回答案', 'Stream answer')}])
+  Engine --> Reply
+  classDef decision stroke:#C08424,stroke-width:2px
+  classDef output stroke:#209382,stroke-width:2px
+  class Auth,Hit decision
+  class Start,Reply output`;
 
     case 'usecase':
-      return isChinese
-        ? `usecaseDiagram
-  system "Aexus 知识工作台"
+      return `usecaseDiagram
+  system "${t('研究资料工作台', 'Research workspace')}"
+  actor U1 "${t('研究员', 'Researcher')}" left
+  actor U2 "${t('审阅人', 'Reviewer')}" left
+  actor A1 "${t('协作者', 'Coauthor')}" right
+  actor A2 "${t('归档服务', 'Archive')}" right
 
-  actor U1 "知识创作者" left
-  actor U2 "研发工程师" left
-  actor A1 "AI 协作者" right
-
-  usecase UC1 "撰写笔记与公式"
-  usecase UC2 "绘制软件工程图表"
-  usecase UC3 "构建思维导图与拓扑"
-  usecase UC4 "本地加密与备份"
-  usecase UC5 "通过 CLI 检索与写入"
-
-  U1 -- UC1
-  U1 -- UC3
-  U2 -- UC2
-  U2 -- UC3
-  U2 -- UC5
-  A1 -- UC5
-  UC1 ..> UC4 : <<include>>
-  UC2 ..> UC1 : <<extend>>`
-        : `usecaseDiagram
-  system "Aexus Knowledge Workbench"
-
-  actor U1 "Researcher" left
-  actor U2 "Software Engineer" left
-  actor A1 "AI Agent" right
-
-  usecase UC1 "Author Notes & Math"
-  usecase UC2 "Render SE Diagrams"
-  usecase UC3 "Build Mind Maps"
-  usecase UC4 "Local Encryption & Backup"
-  usecase UC5 "Query & Sync via CLI"
+  usecase UC1 "${t('导入文献', 'Import sources')}"
+  usecase UC2 "${t('提取元数据', 'Extract metadata')}"
+  usecase UC3 "${t('撰写报告', 'Draft report')}"
+  usecase UC4 "${t('核对引用', 'Check citations')}"
+  usecase UC5 "${t('提交评审', 'Submit for review')}"
+  usecase UC6 "${t('申请修订', 'Request changes')}"
+  usecase UC7 "${t('归档已签署版本', 'Archive signed copy')}"
 
   U1 -- UC1
   U1 -- UC3
-  U2 -- UC2
-  U2 -- UC3
+  U2 -- UC4
   U2 -- UC5
-  A1 -- UC5
-  UC1 ..> UC4 : <<include>>
-  UC2 ..> UC1 : <<extend>>`;
+  U2 -- UC6
+  U2 -- UC7
+  A1 -- UC3
+  A2 -- UC7
+  UC1 ..> UC2 : <<include>>
+  UC5 ..> UC4 : <<include>>
+  UC6 ..> UC5 : <<extend>>`;
 
     case 'class':
       return `classDiagram
-  class WorkspaceDocument {
+  class Document {
     <<abstract>>
-    +String id
+    +UUID id
     +String title
-    +DateTime updatedAt
-    +save() Result
-    +duplicate() WorkspaceDocument
+    +save(int revision) Result
+    +preview() String*
   }
-  class NoteDocument {
-    +Segment[] segments
-    +Boolean isLocked
-    +renderPreview() String
+  class Note {
+    +Boolean locked
+    +append(Block item) void
   }
-  class CodeDiagramPad {
-    +String diagramType
-    +String codeSource
-    +renderSvg() String
+  class Diagram {
+    +String source
+    +render(Theme skin) SVG
   }
-  class MindMapSheet {
-    +Topic root
-    +String skeleton
-    +computeLayout() SheetLayout
+  class MindMap {
+    +String layout
+    +fold(UUID topic) void
   }
-  WorkspaceDocument <|-- NoteDocument
-  WorkspaceDocument <|-- CodeDiagramPad
-  WorkspaceDocument <|-- MindMapSheet
-  MindMapSheet "1" o-- "*" NoteDocument : binds`;
+  class Block {
+    +String text
+    +int position
+  }
+  class Topic {
+    +String label
+    +add(Topic child) void
+  }
+  class Theme {
+    +String name
+    +Color ink
+  }
+  Document <|-- Note
+  Document <|-- Diagram
+  Document <|-- MindMap
+  Note "1" *-- "1..*" Block : owns
+  Diagram ..> Theme : uses
+  MindMap "1" *-- "1..*" Topic : owns`;
 
     case 'er':
       return `erDiagram
+  WORKSPACE ||--o{ FOLDER : organizes
   FOLDER ||--o{ NOTE : contains
-  FOLDER ||--o{ PAD_DIAGRAM : organizes
-  PAD_DIAGRAM ||--o{ PAD_DIAGRAM : nests
-  TOPOLOGY_MAP ||--o{ TOPOLOGY_MAP : nests
-  TOPOLOGY_MAP }o--o{ NOTE : binds
-
+  NOTE ||--o{ REVISION : records
+  NOTE ||--o{ ATTACHMENT : embeds
+  NOTE ||--o{ NOTE_TAG : classified
+  TAG ||--o{ NOTE_TAG : labels
+  WORKSPACE {
+    uuid id PK
+    string slug UK
+  }
   FOLDER {
     uuid id PK
+    uuid workspace_id FK
     string name
-    uuid parent_id FK
   }
   NOTE {
     uuid id PK
+    uuid folder_id FK
     string title
-    boolean is_locked
-    float updated_at
+    datetime edited_at
   }
-  PAD_DIAGRAM {
+  REVISION {
     uuid id PK
-    string pad_kind
-    string diagram_type
-    text code_source
+    uuid note_id FK
+    int version
   }
-  TOPOLOGY_MAP {
+  ATTACHMENT {
     uuid id PK
-    string map_kind
-    text mindmap_json
+    uuid note_id FK
+    string mime
+  }
+  NOTE_TAG {
+    uuid note_id PK, FK
+    uuid tag_id PK, FK
+  }
+  TAG {
+    uuid id PK
+    string name UK
   }`;
 
     case 'state':
-      return isChinese
-        ? `stateDiagram-v2
-  [*] --> Draft : 新建草稿
-  Draft --> Reviewing : 提交评审
-  Reviewing --> Draft : 退回修改
-  Reviewing --> Approved : 审核通过
-  Approved --> Published : 正式发布
-  Published --> Archived : 归档封存
-  Archived --> [*]`
-        : `stateDiagram-v2
-  [*] --> Draft : Create
-  Draft --> Reviewing : Submit Review
-  Reviewing --> Draft : Request Changes
-  Reviewing --> Approved : Approve
-  Approved --> Published : Release
-  Published --> Archived : Archive
-  Archived --> [*]`;
+      return `stateDiagram-v2
+  [*] --> Draft
+  Draft --> Review : ${t('提交', 'submit')}
+  state Review {
+    [*] --> Lint
+    Lint --> Peer : [${t('检查通过', 'valid')}]
+    Peer --> Sign : [${t('两人同意', 'two approvals')}]
+    Sign --> [*]
+  }
+  Review --> Rejected : [${t('检查失败', 'failed')}]
+  Rejected --> [*]
+  Review --> Scheduled : [${t('签署完成', 'signed')}]
+  Scheduled --> Live : [${t('到达窗口', 'window open')}]
+  Live --> Rollback : [${t('错误超标', 'error budget spent')}]
+  Rollback --> Archive : ${t('保留故障快照', 'save incident')}
+  Live --> Archive : ${t('下线', 'retire')}
+  Archive --> [*]`;
 
     case 'c4':
       return `C4Context
-  title System Context - Aexus Platform
-  Person(user, "Knowledge Worker", "Creates notes and diagrams")
-  System(aexus, "Aexus Note", "Local knowledge base")
-  System_Ext(git, "Git / Cloud Sync", "Versioned backups")
-  Rel(user, aexus, "Uses")
-  Rel(aexus, git, "Syncs")`;
+  title ${t('模型发布平台', 'Model delivery platform')}
+  Person(dev, "${t('研究员', 'Researcher')}", "${t('训练与评估', 'Trains models')}")
+  System(hub, "${t('模型中心', 'Model hub')}", "${t('管理模型版本', 'Tracks versions')}")
+  System_Ext(blob, "${t('对象存储', 'Blob store')}", "${t('存储权重', 'Stores weights')}")
+  Person(ops, "${t('运维人员', 'Operator')}", "${t('监控发布', 'Monitors releases')}")
+  System(run, "${t('部署服务', 'Deployer')}", "${t('管理灰度流量', 'Rolls out builds')}")
+  System_Ext(gpu, "${t('推理集群', 'GPU fleet')}", "${t('提供推理', 'Serves requests')}")
+  Rel(dev, hub, "${t('提交', 'Push')}")
+  Rel(hub, blob, "${t('存储', 'Store')}")
+  Rel(hub, run, "${t('发布', 'Release')}")
+  Rel(ops, run, "${t('审批', 'Approve')}")
+  Rel(run, gpu, "${t('部署', 'Deploy')}")
+  UpdateLayoutConfig($c4ShapeInRow="3", $c4BoundaryInRow="1")`;
 
     case 'requirement':
       return `requirementDiagram
-  requirement offline_first {
-    id: 1
-    text: Diagrams render offline with zero network calls
-    risk: low
-    verifymethod: test
-  }
-  functionalRequirement infinite_nesting {
-    id: 2
-    text: Notes Pads and Maps support arbitrary nesting
-    risk: medium
+  requirement recovery {
+    id: R1
+    text: Restore local data
+    risk: high
     verifymethod: demonstration
   }
-  element diagram_studio {
+  functionalRequirement backup {
+    id: R2
+    text: Save a daily snapshot
+    risk: medium
+    verifymethod: test
+  }
+  performanceRequirement restore {
+    id: R3
+    text: Recover within 60 seconds
+    risk: high
+    verifymethod: test
+  }
+  element snapshot_job {
+    type: service
+  }
+  element replay_engine {
     type: component
   }
-  diagram_studio - satisfies -> offline_first
-  diagram_studio - satisfies -> infinite_nesting`;
+  element recovery_drill {
+    type: scenario
+  }
+  recovery - contains -> backup
+  recovery - contains -> restore
+  snapshot_job - satisfies -> backup
+  replay_engine - satisfies -> restore
+  recovery_drill - verifies -> restore`;
 
     case 'git':
       return `gitGraph
-  commit id: "init"
-  branch feat/mindmap
-  checkout feat/mindmap
-  commit id: "rust-engine"
-  commit id: "canvas-ui"
+  commit id: "base" tag: "v2.0"
+  branch feature
+  commit id: "FTS"
+  commit id: "API"
   checkout main
-  merge feat/mindmap tag: "v2.0.5"
-  branch feat/code-diagrams
-  checkout feat/code-diagrams
-  commit id: "mermaid-studio"
-  commit id: "uml-usecase"
+  merge feature id: "integrate"
+  branch release
+  commit id: "freeze" tag: "rc.1"
   checkout main
-  merge feat/code-diagrams tag: "v2.1.0"`;
+  branch hotfix
+  commit id: "repair"
+  checkout main
+  merge hotfix id: "patch"
+  checkout release
+  cherry-pick id: "repair"
+  commit id: "qa"
+  checkout main
+  merge release id: "ship" tag: "v2.1"`;
 
     case 'gantt':
-      return isChinese
-        ? `gantt
+      return `gantt
   todayMarker off
-  title 版本研发排期计划
+  title ${t('检索服务交付计划', 'Search rollout')}
   dateFormat YYYY-MM-DD
   axisFormat %m-%d
   tickInterval 3day
-  section 架构设计
-  数据模型与迁移      :done, a1, 2026-12-01, 3d
-  统一侧栏交互规范    :done, a2, after a1, 2d
-  section 核心实现
-  代码绘图工作台      :active, b1, after a2, 4d
-  HTML 与多格式渲染   :b2, after a2, 3d
-  section 验收发布
-  真实用户视觉验收    :c1, after b1, 2d
-  打包签名与安装      :milestone, after c1, 0d`
-        : `gantt
-  todayMarker off
-  title Release Delivery Schedule
-  dateFormat YYYY-MM-DD
-  axisFormat %m-%d
-  tickInterval 3day
-  section Architecture
-  Schema & Migrations   :done, a1, 2026-12-01, 3d
-  Unified Sidebar Spec  :done, a2, after a1, 2d
-  section Implementation
-  Code Diagram Studio   :active, b1, after a2, 4d
-  HTML & Live Studios   :b2, after a2, 3d
-  section Verification
-  Visual E2E Acceptance :c1, after b1, 2d
-  Build & Ship          :milestone, after c1, 0d`;
+  section ${t('设计', 'Design')}
+  ${t('基线测试', 'Baseline')} :done, base, 2026-12-01, 4d
+  ${t('数据契约', 'Schema')} :done, spec, after base, 3d
+  section ${t('开发', 'Build')}
+  ${t('增量索引', 'Indexer')} :crit, idx, after spec, 7d
+  ${t('查询接口', 'Query API')} :active, api, after spec, 5d
+  ${t('历史回填', 'Backfill')} :crit, fill, after idx, 4d
+  section ${t('验收', 'Validation')}
+  ${t('负载测试', 'Load test')} :crit, perf, after fill api, 4d
+  ${t('故障演练', 'Recovery')} :drill, after fill, 3d
+  section ${t('发布', 'Release')}
+  ${t('灰度流量', 'Canary')} :pilot, after perf drill, 4d
+  ${t('全量上线', 'Launch')} :milestone, go, after pilot, 0d`;
 
     case 'timeline':
-      return isChinese
-        ? `timeline
-  title Aexus Note 演进路线
-  2026 Q1 : SQLite 本地存储
-          : 富文本与公式
-  2026 Q2 : Draw.io 画板
-          : 多视图数据库
-  2026 Q3 : 图谱分屏编辑
-          : 原生思维导图
-  2026 Q4 : 跨视图嵌套
-          : 代码图与 HTML`
-        : `timeline
-  title Aexus Note Roadmap
-  2026 Q1 : Local SQLite
-          : Rich text & math
-  2026 Q2 : Interactive Pad
-          : Database views
-  2026 Q3 : Split map editing
-          : Native mind maps
-  2026 Q4 : Nested views
-          : Diagrams & HTML`;
+      return `timeline
+  title ${t('边缘搜索演进路线', 'Edge search roadmap')}
+  2026 Q1 : ${t('采集查询样本', 'Query samples')}
+          : ${t('建立延迟基线', 'Latency baseline')}
+          : ${t('设计索引格式', 'Index format')}
+  2026 Q2 : ${t('增量写入', 'Delta writes')}
+          : ${t('离线检索', 'Offline search')}
+          : ${t('崩溃恢复', 'Crash recovery')}
+  2026 Q3 : ${t('语义召回', 'Vector recall')}
+          : ${t('混合排序', 'Hybrid ranking')}
+          : ${t('灰度评估', 'Canary tests')}
+  2026 Q4 : ${t('多语言分词', 'Tokenizers')}
+          : ${t('成本审计', 'Cost audit')}
+          : ${t('全量发布', 'Full rollout')}`;
 
     case 'packet':
       return `packet-beta
-  0-15: "Source Port"
-  16-31: "Destination Port"
-  32-63: "Sequence Number"
-  64-95: "Acknowledgment Number"
+  0-15: "Source port"
+  16-31: "Destination port"
+  32-63: "Sequence number"
+  64-95: "Acknowledgment number"
   96-99: "Offset"
-  100-105: "Rsvd"
-  106-111: "Flags"
-  112-127: "Window"
+  100-103: "Rsvd"
+  104-111: "Flags"
+  112-127: "Window size"
   128-143: "Checksum"
-  144-159: "Urgent Pointer"`;
+  144-159: "Urgent pointer"
+  160-167: "Kind"
+  168-175: "Length"
+  176-191: "Maximum segment size"`;
 
     case 'block':
       return `block-beta
   columns 3
-  Frontend["React 19 UI"]:3
+  Desktop["${t('桌面端', 'Desktop')}"] Browser["${t('网页端', 'Browser')}"] Agent["${t('自动化代理', 'Agent')}"]
   space:3
-  Notes["Notes Studio"] Pad["Code Diagram Studio"] Map["MindMap & Topology"]
+  Gateway["${t('鉴权与请求路由', 'Identity and routing')}"]:3
   space:3
-  Core["Rust Core & aexus-mind Engine"]:3
+  Write["${t('文档写入', 'Writer')}"] Query["${t('全文检索', 'Search')}"] Media["${t('附件服务', 'Media')}"]
   space:3
-  SQLite[("SQLite WAL + FTS5")]:3
-  Frontend --> Notes
-  Frontend --> Pad
-  Frontend --> Map
-  Notes --> Core
-  Pad --> Core
-  Map --> Core
-  Core --> SQLite`;
+  DB["SQLite WAL"] Index["FTS5"] Files["${t('文件存储', 'Blob store')}"]
+  Desktop --> Gateway
+  Browser --> Gateway
+  Agent --> Gateway
+  Gateway --> Write
+  Gateway --> Query
+  Gateway --> Media
+  Write --> DB
+  Query --> Index
+  Media --> Files`;
 
     case 'journey':
-      return isChinese
-        ? `journey
-  title 工程师撰写架构文档旅程
-  section 收集与拆解
-    梳理导图: 5: 工程师
-    绑定笔记: 5: 工程师
-  section 图表与设计
-    选择图表模板: 5: 工程师
-    预览与导出: 5: 工程师
-  section 评审与交付
-    分享原型: 4: 工程师, 评审人`
-        : `journey
-  title Architecture Review
-  section Structure
-    Outline ideas: 5: Engineer
-    Link notes: 5: Engineer
-  section Diagrams
-    Pick a chart: 5: Engineer
-    Export chart: 5: Engineer
-  section Review
-    Share preview: 4: Engineer, Reviewer`;
+      return `journey
+  title ${t('从告警到复盘', 'Incident response')}
+  section ${t('发现', 'Detect')}
+    ${t('收到告警', 'Alert')}: 2: ${t('值班员', 'On call')}
+    ${t('确认范围', 'Triage')}: 3: ${t('值班员', 'On call')}, ${t('开发者', 'Developer')}
+  section ${t('定位', 'Diagnose')}
+    ${t('追踪请求', 'Trace')}: 2: ${t('开发者', 'Developer')}
+    ${t('复现故障', 'Reproduce')}: 4: ${t('开发者', 'Developer')}
+  section ${t('恢复', 'Recover')}
+    ${t('回滚版本', 'Rollback')}: 4: ${t('值班员', 'On call')}
+    ${t('验证服务', 'Verify')}: 5: ${t('值班员', 'On call')}, ${t('开发者', 'Developer')}
+  section ${t('复盘', 'Learn')}
+    ${t('补充监控', 'Add metrics')}: 4: ${t('开发者', 'Developer')}
+    ${t('演练恢复', 'Drill')}: 5: ${t('值班员', 'On call')}`;
 
     case 'quadrant':
-      return isChinese
-        ? `quadrantChart
-  title 功能价值与实现成本象限
-  x-axis 实现成本低 --> 实现成本高
-  y-axis 用户价值低 --> 用户价值高
-  quadrant-1 战略重点
-  quadrant-2 立即交付
-  quadrant-3 暂缓观察
-  quadrant-4 按需优化
-  HTML 实时渲染: [0.21, 0.84]
-  软件工程代码绘图: [0.32, 0.70]
-  统一无限嵌套: [0.22, 0.24]
-  原生思维导图: [0.72, 0.74]
-  协作冲突合并: [0.78, 0.22]`
-        : `quadrantChart
-  title Feature Impact vs Effort
-  x-axis Low Effort --> High Effort
-  y-axis Low Impact --> High Impact
-  quadrant-1 Strategic Bets
-  quadrant-2 Quick Wins
-  quadrant-3 Deprioritize
-  quadrant-4 Fill-ins
-  HTML Live Studio: [0.21, 0.84]
-  SE Code Diagrams: [0.32, 0.70]
-  Infinite Nesting: [0.22, 0.24]
-  Native Mind Map: [0.72, 0.74]
-  CRDT Sync: [0.78, 0.22]`;
+      return `quadrantChart
+  title ${t('搜索功能优先级', 'Search priorities')}
+  x-axis ${t('低成本', 'Low effort')} --> ${t('高成本', 'High effort')}
+  y-axis ${t('低收益', 'Low impact')} --> ${t('高收益', 'High impact')}
+  quadrant-1 ${t('重点投入', 'Strategic bets')}
+  quadrant-2 ${t('立即交付', 'Quick wins')}
+  quadrant-3 ${t('暂缓实施', 'Defer')}
+  quadrant-4 ${t('按需投入', 'Revisit')}
+  ${t('快捷键', 'Shortcuts')}: [0.16, 0.82]
+  ${t('筛选器', 'Filters')}: [0.34, 0.66]
+  ${t('混合排序', 'Hybrid rank')}: [0.67, 0.82]
+  ${t('多语言检索', 'Multilingual')}: [0.84, 0.66]
+  ${t('图标库', 'Icon sets')}: [0.16, 0.38]
+  ${t('搜索历史', 'History')}: [0.34, 0.22]
+  ${t('语音查询', 'Voice input')}: [0.67, 0.38]
+  ${t('三维图谱', '3D maps')}: [0.84, 0.22]`;
 
     case 'xychart':
       return `xychart-beta
-  title "Monthly Active Workflows"
-  x-axis [Jan, Feb, Mar, Apr, May, Jun]
-  y-axis "Sessions" 0 --> 1200
-  bar [320, 460, 590, 780, 940, 1120]
-  line [300, 430, 560, 740, 910, 1080]`;
+  title "${t('每月请求量与缓存命中量', 'Monthly requests and cache hits')}"
+  x-axis [Jan, Feb, Mar, Apr, May, Jun, Jul, Aug, Sep, Oct, Nov, Dec]
+  y-axis "${t('千次请求', 'Thousands')}" 0 --> 1600
+  bar [400, 470, 550, 610, 760, 830, 940, 1010, 1170, 1280, 1360, 1520]
+  line [160, 210, 252, 321, 415, 470, 563, 645, 790, 910, 1030, 1190]`;
 
+    // Mermaid 12.4.1 accepts only ASCII CSV fields in Sankey diagrams.
     case 'sankey':
       return `sankey-beta
-  Research,Notes,45
-  Research,MindMap,35
-  Research,Pad,20
-  Notes,DesignDoc,30
-  Notes,Slides,15
-  MindMap,Architecture,25
-  MindMap,DesignDoc,10
-  Pad,Architecture,20`;
+Web,Search,320
+Web,Generate,180
+Desktop,Search,240
+Desktop,Summarize,160
+API,Generate,220
+API,Summarize,80
+Search,Cache,410
+Search,CPU,150
+Generate,Cache,90
+Generate,GPU,310
+Summarize,CPU,60
+Summarize,GPU,180`;
 
     case 'pie':
-      return isChinese
-        ? `pie showData
-  title 知识库内容构成
-  "富文本笔记" : 42
-  "代码工程图 (Pad)" : 26
-  "思维导图与拓扑" : 20
-  "HTML / LaTeX 页面" : 12`
-        : `pie showData
-  title Knowledge Base Breakdown
-  "Notes & Pages" : 42
-  "Code Diagrams (Pad)" : 26
-  "Maps & Mind Maps" : 20
-  "HTML / LaTeX Studios" : 12`;
+      return `pie showData
+  title ${t('本地工作区存储占比', 'Workspace storage mix')}
+  "${t('图片', 'Images')}" : 32
+  "${t('文档', 'Documents')}" : 22
+  "${t('版本历史', 'Revisions')}" : 16
+  "${t('索引', 'Indexes')}" : 12
+  "${t('缩略图', 'Thumbnails')}" : 10
+  "${t('其他附件', 'Other files')}" : 8`;
   }
 }

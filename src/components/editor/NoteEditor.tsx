@@ -1106,7 +1106,7 @@ function NoteEditorSession(props: NoteEditorProps) {
   const handleSegmentsPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button !== 0 || !event.isPrimary) return;
     const target = event.target as HTMLElement | null;
-    if (!target || target.closest(".ax-editor-live-embed, .ax-note-blocks, .ax-visual-link, button, input, textarea, .ax-image-edge-right, .ax-image-edge-bottom, .ax-image-edge-corner, .ax-image-corner-controls, .ax-editor-segment-actions")) return;
+    if (!target || target.closest(".ax-editor-live-embed, .ax-note-blocks, .ax-visual-link, button, input, textarea, .ax-image-edge, .ax-editor-segment-actions")) return;
     // Allow dragging an <img> directly out of the app (to QQ / Chrome / Finder) without triggering text+image range select.
     if (target.tagName === "IMG") return;
     const segEl = target.closest<HTMLElement>("[data-segment-index]");
