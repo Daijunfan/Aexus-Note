@@ -3,7 +3,7 @@ import type { KeyboardEvent, MutableRefObject, PointerEvent } from 'react';
 import { createPortal } from 'react-dom';
 import {
   AlertCircle, Check, ChevronDown, Code2, Columns2, Copy, Download,
-  Eye, Maximize, Minus, Palette, Plus, RefreshCw, WrapText, X,
+  Eye, Maximize, Minus, Plus, RefreshCw, WrapText, X,
 } from 'lucide-react';
 import { isTextEditingTarget, isWorkspaceInert, registerWorkspaceCommand, registerWorkspaceFlush, useWorkspaceStore } from '../../store';
 import { writeClipboardText } from '../common/clipboard';
@@ -15,7 +15,7 @@ import {
   appendPadDiagramSnippet, getPadDiagramSpec, PAD_CODE_DIAGRAM_SPECS, PAD_DIAGRAM_CATEGORIES, starterPadDiagramCode,
 } from './padDiagramCatalog';
 import type { PadCodeDiagramType } from './padDiagramCatalog';
-import { diagramBackground, renderDiagram, type DiagramTheme } from './diagramRenderer';
+import { DIAGRAM_THEME_OPTIONS, diagramBackground, normalizeDiagramTheme, renderDiagram, type DiagramTheme } from './diagramRenderer';
 import type { PadDiagram, Translate } from './types';
 import './padCodeDiagram.css';
 
@@ -33,6 +33,19 @@ export interface PadCodeDiagramWorkspaceProps {
   onDiscardAndReload?: () => Promise<void>;
 }
 
+function ThemeSwatches({ colors }: { colors: readonly string[] }) {
+  return (
+    <span className="pad-theme-swatches" aria-hidden="true">
+      {colors.map((color, i) => <i key={i} style={{ backgroundColor: color }} />)}
+    </span>
+  );
+}
+
+function savedTheme(svg?: string | null) {
+  const name = svg?.match(/<svg\b[^>]*\bdata-diagram-theme=["']([^"']+)["']/i)?.[1];
+  return name ? normalizeDiagramTheme(name) : null;
+}
+
 export function PadCodeDiagramWorkspace({
   diagram, dark, t, draftActionsRef, onUpdate, onRetry, onSaveConflictCopy, onDiscardAndReload,
 }: PadCodeDiagramWorkspaceProps) {
@@ -47,7 +60,12 @@ export function PadCodeDiagramWorkspace({
   const [split, setSplit] = useState(40);
   const editorRef = useRef<HTMLTextAreaElement>(null);
   const [wordWrap, setWordWrap] = useState(true);
-  const [theme, setTheme] = useState<DiagramTheme>(() => (dark ? 'dark' : 'warm'));
+  const [selectedTheme, setSelectedTheme] = useState(() => savedTheme(diagram.svgPreview));
+  const theme = selectedTheme ?? (dark ? 'dark' : 'warm');
+  const activeTheme = DIAGRAM_THEME_OPTIONS.find(option => option.id === theme)!;
+  const themeTrigger = useRef<HTMLButtonElement>(null);
+  const [themeAnchor, setThemeAnchor] = useState<DOMRect | null>(null);
+  const pendingTheme = useRef<DiagramTheme | null>(null);
   const [rendered, setRendered] = useState<{ svg: string; key: string; source: string }>({ svg: '', key: '', source: '' });
   const [renderError, setRenderError] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -140,6 +158,8 @@ export function PadCodeDiagramWorkspace({
         const nextType = (cur.diagramType as PadCodeDiagramType | undefined) ?? 'sequence';
         const nextCode = cur.codeSource ?? starterPadDiagramCode(nextType, isChinese);
         setDiagramType(nextType);
+        pendingTheme.current = null;
+        setSelectedTheme(savedTheme(cur.svgPreview));
         setTitle(cur.title);
         setSource(nextCode);
         setDebouncedSource(nextCode);
@@ -176,6 +196,8 @@ export function PadCodeDiagramWorkspace({
       setTitle(diagram.title);
     }
     if (!dirtyRef.current) {
+      const restoredTheme = savedTheme(diagram.svgPreview);
+      if (restoredTheme && !pendingTheme.current) setSelectedTheme(restoredTheme);
       const nextType = (diagram.diagramType as PadCodeDiagramType | undefined) ?? 'sequence';
       const nextCode = diagram.codeSource ?? starterPadDiagramCode(nextType, isChinese);
       if (nextType !== latestDraftRef.current.diagramType || nextCode !== latestDraftRef.current.source) {
@@ -186,11 +208,7 @@ export function PadCodeDiagramWorkspace({
         setRendered({ svg: '', key: '', source: '' });
       }
     }
-  }, [diagram.id, diagram.updatedAt, diagram.title, diagram.codeSource, diagram.diagramType, isChinese]);
-
-  useEffect(() => {
-    setTheme(dark ? 'dark' : 'warm');
-  }, [dark]);
+  }, [diagram.id, diagram.updatedAt, diagram.title, diagram.codeSource, diagram.diagramType, diagram.svgPreview, isChinese]);
 
   // Debounce source rendering
   useEffect(() => {
@@ -328,6 +346,11 @@ export function PadCodeDiagramWorkspace({
     void renderDiagram(code, theme, () => active).then(svg => {
       if (!active || !svg) return;
       setRendered({ svg, key: renderKey, source: code });
+      // Persist a deliberate choice with its matching SVG, never on initial load.
+      if (pendingTheme.current === theme) {
+        pendingTheme.current = null;
+        scheduleSave();
+      }
       setRenderError(null);
     }).catch(err => {
       if (!active) return;
@@ -337,7 +360,7 @@ export function PadCodeDiagramWorkspace({
       setRenderError(line ? t('第 ' + (line + offset) + ' 行', 'Line ' + (line + offset)) + ' · ' + message : message);
     });
     return () => { active = false; };
-  }, [debouncedSource, theme, renderKey]);
+  }, [debouncedSource, theme, renderKey, scheduleSave]);
 
   const fitView = useCallback(() => {
     const vp = viewportRef.current;
@@ -345,11 +368,11 @@ export function PadCodeDiagramWorkspace({
     if (!vp || !svg || !vp.clientWidth || !vp.clientHeight) return;
     const { width, height } = svg.viewBox.baseVal;
     if (!width || !height) return;
-    const availableWidth = Math.max(1, vp.clientWidth - 40);
-    const availableHeight = Math.max(1, vp.clientHeight - 84);
+    const availableWidth = Math.max(1, vp.clientWidth - 72);
+    const availableHeight = Math.max(1, vp.clientHeight - 116);
     // A minimum zoom would crop wide diagrams in a narrow split pane.
-    const zoom = Math.min(1.35, availableWidth / width, availableHeight / height);
-    setCam({ x: 0, y: -20, zoom });
+    const zoom = Math.min(1.1, availableWidth / width, availableHeight / height);
+    setCam({ x: 0, y: -22, zoom });
   }, []);
 
   // A theme change can alter SVG dimensions, but should preserve manual pan/zoom.
@@ -398,20 +421,27 @@ export function PadCodeDiagramWorkspace({
     return () => viewport.removeEventListener('wheel', zoomAtPointer);
   }, [viewMode]);
 
-  // Close type dropdown on outside click / Escape
+  // Both toolbar popovers render outside the clipped studio header.
   useEffect(() => {
-    if (!typeMenuAnchor) return;
+    if (!typeMenuAnchor && !themeAnchor) return;
+    const closeMenu = () => {
+      setTypeMenuAnchor(null);
+      setThemeAnchor(null);
+    };
     const onDown = (e: MouseEvent) => {
-      const target = e.target as HTMLElement | null;
-      if (!target?.closest('.pad-code-type-popover') && !target?.closest('.pad-code-type-select')) {
-        setTypeMenuAnchor(null);
-      }
+      const target = e.target instanceof Element ? e.target : null;
+      if (!target?.closest('.pad-code-type-popover, .pad-code-type-select')) setTypeMenuAnchor(null);
+      if (!target?.closest('.pad-theme-popover, .pad-theme-trigger')) setThemeAnchor(null);
     };
     const onKey = (e: globalThis.KeyboardEvent) => {
       if (e.isComposing || e.keyCode === 229) return;
-      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); setTypeMenuAnchor(null); }
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        closeMenu();
+        if (themeAnchor) themeTrigger.current?.focus();
+      }
     };
-    const closeMenu = () => setTypeMenuAnchor(null);
     document.addEventListener('pointerdown', onDown);
     document.addEventListener('keydown', onKey);
     window.addEventListener('resize', closeMenu);
@@ -422,7 +452,7 @@ export function PadCodeDiagramWorkspace({
       window.removeEventListener('resize', closeMenu);
       window.removeEventListener('blur', closeMenu);
     };
-  }, [typeMenuAnchor]);
+  }, [typeMenuAnchor, themeAnchor]);
 
   // Keyboard & focus handling for replace-code confirmation dialog
   useEffect(() => {
@@ -578,20 +608,6 @@ export function PadCodeDiagramWorkspace({
 
   const svgContent = useMemo(() => ({ __html: rendered.svg }), [rendered.svg]);
   const canExport = Boolean(rendered.svg && rendered.key === renderKey && rendered.source === source.trim() && !renderError);
-  const cycleTheme = () => {
-    const order: DiagramTheme[] = ['warm', 'default', 'neutral', 'forest', 'dark'];
-    const idx = order.indexOf(theme);
-    setTheme(order[(idx + 1) % order.length]);
-  };
-
-  const themeLabels: Record<DiagramTheme, [string, string]> = {
-    warm: ['暖纸', 'Warm'],
-    default: ['经典', 'Default'],
-    neutral: ['极简', 'Neutral'],
-    forest: ['森林', 'Forest'],
-    dark: ['暗夜', 'Dark'],
-  };
-
   return (
     <section className="pad-code-studio" aria-label={t('代码绘图工作台', 'Code Diagram Studio')}>
       <header className="pad-code-header">
@@ -645,9 +661,17 @@ export function PadCodeDiagramWorkspace({
             </button>
           </div>
 
-          <button type="button" className="pad-code-btn" onClick={cycleTheme} title={t('切换配色主题', 'Switch Diagram Theme')}>
-            <Palette size={13} />
-            <span>{t(...themeLabels[theme])}</span>
+          <button
+            ref={themeTrigger} type="button" className="pad-code-btn pad-theme-trigger"
+            title={t('切换配色主题', 'Switch Diagram Theme')} aria-haspopup="menu" aria-expanded={!!themeAnchor}
+            onClick={e => {
+              setTypeMenuAnchor(null);
+              setThemeAnchor(themeAnchor ? null : e.currentTarget.getBoundingClientRect());
+            }}
+          >
+            <ThemeSwatches colors={activeTheme.swatches} />
+            {t(activeTheme.labelZh, activeTheme.labelEn)}
+            <ChevronDown size={12} />
           </button>
 
           <button type="button" className="pad-code-btn" onClick={() => void handleCopyCode()} title={t('复制图表代码', 'Copy Code')}>
@@ -826,6 +850,53 @@ export function PadCodeDiagramWorkspace({
           </div>
         )}
       </div>
+
+      {themeAnchor && createPortal(
+        <div
+          className="pad-theme-popover" role="menu" aria-label={t('配色主题', 'Diagram Theme')} data-dark={dark}
+          style={{
+            left: Math.max(8, Math.min(themeAnchor.right - 312, window.innerWidth - 320)),
+            top: Math.max(8, Math.min(themeAnchor.bottom + 6, window.innerHeight - 376)),
+          }}
+          onBlur={e => {
+            // In WebKit a mouse click on a button can blur without focusing
+            // the next button. Let the outside-pointer handler own that case.
+            const next = e.relatedTarget;
+            if (next instanceof Node && !e.currentTarget.contains(next) && next !== themeTrigger.current) setThemeAnchor(null);
+          }}
+          onKeyDown={e => {
+            if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return;
+            e.preventDefault();
+            const buttons = Array.from(e.currentTarget.querySelectorAll('button'));
+            const i = buttons.indexOf(document.activeElement as HTMLButtonElement);
+            const next = e.key === 'Home' ? 0 : e.key === 'End' ? buttons.length - 1
+              : (i + (e.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length;
+            buttons[next].focus();
+          }}
+        >
+          {DIAGRAM_THEME_OPTIONS.map(option => (
+            <button key={option.id} type="button" role="menuitemradio" aria-checked={option.id === theme}
+              autoFocus={option.id === theme}
+              onClick={() => {
+                if (option.id !== theme) {
+                  pendingTheme.current = option.id;
+                  setSelectedTheme(option.id);
+                }
+                setThemeAnchor(null);
+                themeTrigger.current?.focus();
+              }}
+            >
+              <ThemeSwatches colors={option.swatches} />
+              <span>
+                <strong>{t(option.labelZh, option.labelEn)}</strong>
+                <span className="pad-theme-alt">{t(option.labelEn, option.labelZh)}</span>
+                <small>{t(option.descZh, option.descEn)}</small>
+              </span>
+              {theme === option.id && <Check size={15} />}
+            </button>
+          ))}
+        </div>, document.body,
+      )}
 
       {typeMenuAnchor && createPortal(
         <div

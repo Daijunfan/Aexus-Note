@@ -1,4 +1,4 @@
-import type { DiagramTheme } from './diagramRenderer';
+import { normalizeDiagramTheme, type DiagramTheme } from './diagramRenderer';
 
 /**
  * Authentic UML Use Case Diagram SVG renderer.
@@ -48,7 +48,7 @@ export function isUseCaseDsl(source: string): boolean {
   return Boolean(firstMeaningful && /^usecaseDiagram\b/i.test(firstMeaningful));
 }
 
-export function renderUseCaseDiagramSvg(source: string, theme: DiagramTheme = 'warm', id = 'uc'): string {
+export function renderUseCaseDiagramSvg(source: string, theme: DiagramTheme | 'default' | 'forest' = 'warm', id = 'uc'): string {
   let systemTitle = 'System';
   const actors: ActorSpec[] = [];
   const usecases: UseCaseSpec[] = [];
@@ -140,12 +140,13 @@ export function renderUseCaseDiagramSvg(source: string, theme: DiagramTheme = 'w
   const totalH = sysTop + sysH + 36;
 
   const [bg, sysFill, sysStroke, ink, muted, ucFill, ucStroke, lineColor, relColor] = {
-    warm:    ['#FAF8F4', '#FFFFFF', '#C9C0AE', '#1F1D19', '#6B665E', '#FFFDF7', '#B47B12', '#57534E', '#7C3AED'],
-    dark:    ['#191C22', '#232A34', '#73849A', '#F5F5F4', '#C2CAD4', '#303946', '#ACC9F4', '#D1D5DB', '#C084FC'],
-    default: ['#FFFFFF', '#F8FAFC', '#94A3B8', '#172554', '#475569', '#E0ECFF', '#2563EB', '#475569', '#7C3AED'],
-    neutral: ['#FFFFFF', '#FAFAFA', '#A3A3A3', '#171717', '#525252', '#EEEEEE', '#404040', '#525252', '#262626'],
-    forest:  ['#FFFFFF', '#F4FBF6', '#76A48A', '#143524', '#40604F', '#DCFCE7', '#15803D', '#38664A', '#0F766E'],
-  }[theme];
+    paper:    ['#FFFFFF', '#FFFFFF', '#111111', '#111111', '#404040', '#F4F4F4', '#111111', '#111111', '#111111'],
+    warm:     ['#FAF8F4', '#FFFDF9', '#8C7A63', '#1C1917', '#57534E', '#F3EDE2', '#8C7A63', '#57534E', '#786047'],
+    academic: ['#FFFFFF', '#F8FAFC', '#1E3A5F', '#14263C', '#475569', '#EFF4FA', '#1E3A5F', '#1E3A5F', '#0F766E'],
+    nature:   ['#FFFFFF', '#FAFCFA', '#2D5A43', '#172D24', '#40604F', '#F1F6F3', '#2D5A43', '#284B3B', '#B45309'],
+    neutral:  ['#FFFFFF', '#FAFAFA', '#52525B', '#18181B', '#525252', '#F5F5F7', '#27272A', '#3F3F46', '#27272A'],
+    dark:     ['#16181D', '#22262F', '#748399', '#F8FAFC', '#CBD5E1', '#364457', '#E5A93B', '#D3DCE9', '#60A5FA'],
+  }[normalizeDiagramTheme(theme)];
 
   const coords = new Map<string, { x: number; y: number; rx: number; ry: number; kind: 'actor' | 'usecase' }>();
 
@@ -178,7 +179,7 @@ export function renderUseCaseDiagramSvg(source: string, theme: DiagramTheme = 'w
   parts.push(`<rect x="0" y="0" width="${totalW}" height="${totalH}" rx="12" fill="${bg}" stroke="none" />`);
 
   // System Boundary box
-  parts.push(`<rect x="${sysX}" y="${sysTop}" width="${sysW}" height="${sysH}" rx="14" fill="${sysFill}" stroke="${sysStroke}" stroke-width="1.75" />`);
+  parts.push(`<rect x="${sysX}" y="${sysTop}" width="${sysW}" height="${sysH}" rx="14" fill="${sysFill}" stroke="${sysStroke}" stroke-width="1.25" />`);
   parts.push(`<text x="${sysX + sysW / 2}" y="${sysTop + 26}" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="14" font-weight="700" fill="${ink}">${escapeXml(systemTitle)}</text>`);
   parts.push(`<line fill="none" x1="${sysX + 18}" y1="${sysTop + 38}" x2="${sysXEnd - 18}" y2="${sysTop + 38}" stroke="${sysStroke}" stroke-opacity="0.5" stroke-width="1" />`);
 
@@ -241,7 +242,7 @@ export function renderUseCaseDiagramSvg(source: string, theme: DiagramTheme = 'w
   for (const uc of usecases) {
     const pos = coords.get(uc.id);
     if (!pos) continue;
-    parts.push(`<ellipse cx="${pos.x}" cy="${pos.y}" rx="${pos.rx}" ry="${pos.ry}" fill="${ucFill}" stroke="${ucStroke}" stroke-width="1.65" />`);
+    parts.push(`<ellipse cx="${pos.x}" cy="${pos.y}" rx="${pos.rx}" ry="${pos.ry}" fill="${ucFill}" stroke="${ucStroke}" stroke-width="1.25" />`);
     parts.push(`<text x="${pos.x}" y="${pos.y + 4.5}" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="13" font-weight="600" fill="${ink}">${escapeXml(uc.label)}</text>`);
   }
 

@@ -281,9 +281,17 @@ function PadWorkspaceSession({ selectedId, onSelect, onOpenNote, onSplitVisibili
   useLayoutEffect(() => {
     const element = root.current;
     if (!element) return;
-    const observer = new ResizeObserver((entries) => { const value = entries[0]?.contentRect.width; if (value && value > 0) setWidth(value); });
+    let frame = 0;
+    const observer = new ResizeObserver(([entry]) => {
+      cancelAnimationFrame(frame);
+      const value = entry?.contentRect.width;
+      if (value > 0) frame = requestAnimationFrame(() => setWidth(value));
+    });
     observer.observe(element);
-    return () => observer.disconnect();
+    return () => {
+      observer.disconnect();
+      cancelAnimationFrame(frame);
+    };
   }, []);
 
   const lastRefitStateRef = useRef<{ base: string; panels: string } | null>(null);

@@ -357,7 +357,7 @@ export function starterPadDiagramCode(type: PadCodeDiagramType, isChinese: boole
   participant DB as SQLite WAL
   participant Index as FTS5
   User->>Client: ${t('保存文档', 'Save document')}
-  Note over Client,Server: ${t('基准版本与请求标识', 'Base revision + request ID')}
+  Note over Client,Server: ${t('基准版本与请求标识', 'Revision and ID')}
   Client->>Server: PUT /notes/42
   Server->>DB: ${t('检查版本', 'Check revision')}
   alt ${t('版本匹配', 'Valid revision')}
@@ -370,8 +370,6 @@ export function starterPadDiagramCode(type: PadCodeDiagramType, isChinese: boole
     Client-->>User: ${t('已保存', 'Saved')}
   else ${t('版本冲突', 'Conflict')}
     Server-->>Client: 409 Conflict
-    Client->>Server: ${t('读取最新版本', 'Fetch latest')}
-    Server-->>Client: ${t('返回差异', 'Return patch')}
     Client-->>User: ${t('确认合并', 'Review merge')}
   end`;
 
@@ -411,27 +409,29 @@ export function starterPadDiagramCode(type: PadCodeDiagramType, isChinese: boole
       ${t('推理预算', 'GPU budget')}`;
 
     case 'flowchart':
-      return `flowchart TB
-  subgraph Gate["${t('请求接入', 'Request gateway')}"]
-    Start([${t('收到请求', 'Receive query')}]) --> Auth{${t('令牌有效？', 'Valid token?')}}
+      return `flowchart LR
+  subgraph Ingress["${t('请求接入', 'Ingress')}"]
+    direction TB
+    Query([${t('收到请求', 'Query')}]) --> Parse[${t('解析令牌', 'Parse token')}]
+    Parse --> Auth{${t('鉴权通过？', 'Authorized?')}}
     Auth -->|${t('否', 'No')}| Reject[${t('拒绝访问', 'Reject 401')}]
-    Auth -->|${t('是', 'Yes')}| Key[${t('构造缓存键', 'Build cache key')}]
+    Auth -->|${t('是', 'Yes')}| Key[${t('计算缓存键', 'Cache key')}]
   end
-  subgraph Engine["${t('检索与推理', 'Retrieval and inference')}"]
-    direction LR
-    Search[[${t('向量检索', 'Vector lookup')}]] --> Rank[${t('重排候选', 'Rerank results')}]
-    Rank --> Model[${t('生成回答', 'Draft answer')}]
-    Model --> Save[[${t('写入缓存', 'Write cache')}]]
+  subgraph Lookup["${t('缓存与索引', 'Cache and index')}"]
+    direction TB
+    Fetch[${t('读取索引', 'Fetch index')}] --> Hit{${t('命中缓存？', 'Cache hit?')}} -->|${t('是', 'Yes')}| Read[${t('读取快照', 'Read snapshot')}]
+    Hit -->|${t('否', 'No')}| Embed[${t('查询向量化', 'Embed query')}]
+    Embed --> Search[[${t('向量检索', 'Vector lookup')}]]
+    Search --> Rank[${t('重排候选', 'Rerank results')}]
   end
-  Key --> Hit{${t('命中缓存？', 'Cache hit?')}}
-  Hit -->|${t('否', 'No')}| Engine
-  Hit -->|${t('是', 'Yes')}| Read[${t('读取快照', 'Read snapshot')}]
-  Read --> Reply([${t('返回答案', 'Stream answer')}])
-  Engine --> Reply
-  classDef decision stroke:#C08424,stroke-width:2px
-  classDef output stroke:#209382,stroke-width:2px
-  class Auth,Hit decision
-  class Start,Reply output`;
+  subgraph Output["${t('推理与响应', 'Inference and stream')}"]
+    direction TB
+    Route{${t('需要生成？', 'Generate?')}} -->|${t('是', 'Yes')}| Model[${t('模型推理', 'Run model')}]
+    Model --> Encode[${t('编码结果', 'Encode')}]
+    Route -->|${t('否', 'No')}| Encode
+    Encode --> Reply([${t('流式响应', 'Stream answer')}])
+  end
+  Ingress --> Lookup --> Output`;
 
     case 'usecase':
       return `usecaseDiagram
@@ -444,22 +444,19 @@ export function starterPadDiagramCode(type: PadCodeDiagramType, isChinese: boole
   usecase UC1 "${t('导入文献', 'Import sources')}"
   usecase UC2 "${t('提取元数据', 'Extract metadata')}"
   usecase UC3 "${t('撰写报告', 'Draft report')}"
-  usecase UC4 "${t('核对引用', 'Check citations')}"
-  usecase UC5 "${t('提交评审', 'Submit for review')}"
-  usecase UC6 "${t('申请修订', 'Request changes')}"
-  usecase UC7 "${t('归档已签署版本', 'Archive signed copy')}"
+  usecase UC4 "${t('提交评审', 'Submit for review')}"
+  usecase UC5 "${t('申请修订', 'Request changes')}"
+  usecase UC6 "${t('归档签署版本', 'Archive signed copy')}"
 
   U1 -- UC1
   U1 -- UC3
   U2 -- UC4
   U2 -- UC5
   U2 -- UC6
-  U2 -- UC7
   A1 -- UC3
-  A2 -- UC7
+  A2 -- UC6
   UC1 ..> UC2 : <<include>>
-  UC5 ..> UC4 : <<include>>
-  UC6 ..> UC5 : <<extend>>`;
+  UC5 ..> UC4 : <<extend>>`;
 
     case 'class':
       return `classDiagram
@@ -472,19 +469,20 @@ export function starterPadDiagramCode(type: PadCodeDiagramType, isChinese: boole
   }
   class Note {
     +Boolean locked
-    +append(Block item) void
+    +append(Block item, int index) void
   }
   class Diagram {
     +String source
-    +render(Theme skin) SVG
+    +render(Theme skin, int dpi) SVG
   }
   class MindMap {
     +String layout
-    +fold(UUID topic) void
+    +fold(UUID topic, bool deep) void
   }
   class Block {
     +String text
     +int position
+    +move(int offset) void
   }
   class Topic {
     +String label
@@ -493,6 +491,7 @@ export function starterPadDiagramCode(type: PadCodeDiagramType, isChinese: boole
   class Theme {
     +String name
     +Color ink
+    +contrast() float
   }
   Document <|-- Note
   Document <|-- Diagram
@@ -503,62 +502,55 @@ export function starterPadDiagramCode(type: PadCodeDiagramType, isChinese: boole
 
     case 'er':
       return `erDiagram
-  WORKSPACE ||--o{ FOLDER : organizes
-  FOLDER ||--o{ NOTE : contains
-  NOTE ||--o{ REVISION : records
-  NOTE ||--o{ ATTACHMENT : embeds
-  NOTE ||--o{ NOTE_TAG : classified
-  TAG ||--o{ NOTE_TAG : labels
-  WORKSPACE {
-    uuid id PK
-    string slug UK
-  }
-  FOLDER {
-    uuid id PK
-    uuid workspace_id FK
-    string name
-  }
+  FOLDER ||--o{ NOTE : ${t('包含', 'contains')}
+  NOTE ||--o{ REVISION : ${t('记录', 'records')}
+  NOTE }o--o{ TAG : ${t('标记', 'tagged')}
+  NOTE ||--o{ ATTACHMENT : ${t('嵌入', 'embeds')}
   NOTE {
     uuid id PK
     uuid folder_id FK
     string title
-    datetime edited_at
+  }
+  FOLDER {
+    uuid id PK
+    string path UK
+    string name
   }
   REVISION {
     uuid id PK
     uuid note_id FK
-    int version
+    datetime committed_at
   }
   ATTACHMENT {
     uuid id PK
     uuid note_id FK
-    string mime
-  }
-  NOTE_TAG {
-    uuid note_id PK, FK
-    uuid tag_id PK, FK
+    string content_type
   }
   TAG {
     uuid id PK
-    string name UK
+    string display_name UK
+    datetime created_at
   }`;
 
     case 'state':
       return `stateDiagram-v2
+  direction LR
   [*] --> Draft
   Draft --> Review : ${t('提交', 'submit')}
   state Review {
-    [*] --> Lint
+    direction TB
+    [*] --> Build
+    Build --> Lint : [${t('编译成功', 'compiled')}]
     Lint --> Peer : [${t('检查通过', 'valid')}]
-    Peer --> Sign : [${t('两人同意', 'two approvals')}]
-    Sign --> [*]
+    Peer --> Sign : [${t('两人同意', 'approved')}]
+    Sign --> Stage : [${t('校验通过', 'verified')}]
+    Stage --> [*]
   }
   Review --> Rejected : [${t('检查失败', 'failed')}]
-  Rejected --> [*]
-  Review --> Scheduled : [${t('签署完成', 'signed')}]
-  Scheduled --> Live : [${t('到达窗口', 'window open')}]
-  Live --> Rollback : [${t('错误超标', 'error budget spent')}]
-  Rollback --> Archive : ${t('保留故障快照', 'save incident')}
+  Rejected --> Draft : ${t('修订', 'revise')}
+  Review --> Live : [${t('签署完成', 'signed')}]
+  Live --> Rollback : ${t('故障', 'fault')}
+  Rollback --> Live : ${t('恢复服务', 'restored')}
   Live --> Archive : ${t('下线', 'retire')}
   Archive --> [*]`;
 
@@ -628,6 +620,7 @@ export function starterPadDiagramCode(type: PadCodeDiagramType, isChinese: boole
   commit id: "repair"
   checkout main
   merge hotfix id: "patch"
+  commit id: "verify"
   checkout release
   cherry-pick id: "repair"
   commit id: "qa"
@@ -648,11 +641,9 @@ export function starterPadDiagramCode(type: PadCodeDiagramType, isChinese: boole
   ${t('增量索引', 'Indexer')} :crit, idx, after spec, 7d
   ${t('查询接口', 'Query API')} :active, api, after spec, 5d
   ${t('历史回填', 'Backfill')} :crit, fill, after idx, 4d
-  section ${t('验收', 'Validation')}
-  ${t('负载测试', 'Load test')} :crit, perf, after fill api, 4d
-  ${t('故障演练', 'Recovery')} :drill, after fill, 3d
   section ${t('发布', 'Release')}
-  ${t('灰度流量', 'Canary')} :pilot, after perf drill, 4d
+  ${t('负载测试', 'Load test')} :crit, perf, after fill api, 5d
+  ${t('灰度流量', 'Canary')} :pilot, after perf, 4d
   ${t('全量上线', 'Launch')} :milestone, go, after pilot, 0d`;
 
     case 'timeline':
@@ -673,6 +664,7 @@ export function starterPadDiagramCode(type: PadCodeDiagramType, isChinese: boole
 
     case 'packet':
       return `packet-beta
+  title TCP segment with MSS option
   0-15: "Source port"
   16-31: "Destination port"
   32-63: "Sequence number"
@@ -743,9 +735,9 @@ export function starterPadDiagramCode(type: PadCodeDiagramType, isChinese: boole
 
     case 'xychart':
       return `xychart-beta
-  title "${t('每月请求量与缓存命中量', 'Monthly requests and cache hits')}"
+  title "${t('月请求量（柱）与缓存命中量（线）', 'Monthly requests (bars) and cache hits (line)')}"
   x-axis [Jan, Feb, Mar, Apr, May, Jun, Jul, Aug, Sep, Oct, Nov, Dec]
-  y-axis "${t('千次请求', 'Thousands')}" 0 --> 1600
+  y-axis "${t('请求量（千次）', 'Requests (thousands)')}" 0 --> 1600
   bar [400, 470, 550, 610, 760, 830, 940, 1010, 1170, 1280, 1360, 1520]
   line [160, 210, 252, 321, 415, 470, 563, 645, 790, 910, 1030, 1190]`;
 
