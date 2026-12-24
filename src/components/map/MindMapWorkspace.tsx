@@ -20,12 +20,12 @@ import type { MindMapCanvasHandle } from './MindMapCanvas';
 import { errorText, mapApi } from './mapApi';
 import {
   addChildTopicToSheet, addSiblingTopicToSheet, countSheetTopics, createDefaultMindSheet,
-  findTopicInSheet, findTopicIdByNoteId, getTopicBinding, mapSheetTopics, walkSheetTopics, MIND_SKELETON_GROUPS, MIND_STARTERS, withMindPreset, layoutSheet,
+  findTopic, findTopicInSheet, findTopicIdByNoteId, getTopicBinding, mapSheetTopics, walkSheetTopics, MIND_SKELETON_GROUPS, MIND_STARTERS, withMindPreset, layoutSheet,
   MIND_THEME_PRESETS, removeTopicFromSheet, reparentTopicInSheet, updateTopicInSheet,
   walkTopics, withTopicBinding,
 } from './mindmapTypes';
 import type { MindSheet, MindSheetLayout, MindPreset, MindTopic } from './mindmapTypes';
-import { acknowledgeMapFocus, subscribeMapFocus } from './navigation';
+import { acknowledgeMapFocus, subscribeMapFocus, useMapArrival } from './navigation';
 import { bindingId, NODE_COLORS } from './types';
 import type { DetachedNote, MapDocument, MapNode, NoteBinding, NoteSummary, Point, Translate } from './types';
 import { mapVisibility, projectMap, projectNoteSummary } from './mapVisibility';
@@ -126,6 +126,7 @@ export function MindMapWorkspace({
     [map.mindmap, fallbackSheet],
   );
 
+  const [revealId, setRevealId] = useState<string | null>(null);
   const [layout, setLayout] = useState<MindSheetLayout | null>(null);
   const [selectedTopicId, setSelectedTopicId] = useState<string | null>(null);
   const [editingTopicId, setEditingTopicId] = useState<string | null>(null);
@@ -168,6 +169,7 @@ export function MindMapWorkspace({
   // Reset UI selection when switching MindMaps
   useEffect(() => {
     setSelectedTopicId(sheet.root.id);
+    setRevealId(null);
     setConfirmDelete(null);
     setConfirmUnbind(null);
     setEditingTopicId(null);
@@ -179,13 +181,33 @@ export function MindMapWorkspace({
     setCalloutTarget(null);
   }, [map.id]);
 
+  const isMapActive = useWorkspaceStore(s => s.section === 'map');
+  const [arrival, setArrival] = useMapArrival(map.id, isMapActive && !masked && !state.loading);
+  // Reveal hidden ancestors for navigation without writing an edit to the sheet.
+  const displaySheet = useMemo(() => revealId ? mapSheetTopics(sheet, topic =>
+    topic.collapsed && topic.id !== revealId && findTopic(topic, revealId) ? { ...topic, collapsed: false } : topic
+  ) : sheet, [sheet, revealId]);
+  useEffect(() => {
+    if (!arrival || !findTopicInSheet(sheet, arrival.nodeId)) return;
+    setSelectedTopicId(arrival.nodeId);
+    if (!layout?.nodes.some(node => node.id === arrival.nodeId)) {
+      setRevealId(arrival.nodeId);
+      return;
+    }
+    const frame = requestAnimationFrame(() => {
+      canvasRef.current?.focusTopic(arrival.nodeId);
+      setArrival(null);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [arrival, sheet, layout, setArrival]);
+
   // Compute native Rust layout whenever sheet or theme changes
   useEffect(() => {
     let active = true;
     const seq = ++layoutSeq.current;
     const hostPaper = isDark ? '#1c1b18' : '#FAF8F4';
     const hostInk = isDark ? '#F3EFE6' : '#1F1D19';
-    void mapApi.mindLayout(layoutSheet(sheet), { dark: isDark, hostPaper, hostInk })
+    void mapApi.mindLayout(layoutSheet(displaySheet), { dark: isDark, hostPaper, hostInk })
       .then(result => {
         if (active && seq === layoutSeq.current) setLayout(result);
       })
@@ -193,9 +215,7 @@ export function MindMapWorkspace({
         if (active && seq === layoutSeq.current) setMessage(errorText(cause));
       });
     return () => { active = false; };
-  }, [sheet, isDark]);
-
-  const isMapActive = useWorkspaceStore(s => s.section === 'map');
+  }, [displaySheet, isDark]);
 
   // Support "Focus Note in Map" navigation for MindMap topics too
   useEffect(() => {
@@ -209,12 +229,12 @@ export function MindMapWorkspace({
           setSelectedTopicId(matchedId);
           setOpenTopicId(matchedId);
           acknowledgeMapFocus(noteId);
-          requestAnimationFrame(() => canvasRef.current?.fit());
+          setArrival({ mapId: map.id, nodeId: matchedId });
         }));
       }
     });
     return () => { active = false; unsubscribe(); };
-  }, [isMapActive, masked, state.loading, sheet, flush, run]);
+  }, [isMapActive, masked, state.loading, sheet, flush, run, map.id, setArrival]);
 
   const mutateSheet = useCallback((recipe: (prev: MindSheet) => MindSheet) => {
     return state.mutate(doc => {
@@ -337,8 +357,12 @@ export function MindMapWorkspace({
   }, []);
 
   const handleToggleCollapse = useCallback((topicId: string) => {
+    if (revealId && findTopicInSheet(sheet, topicId)?.collapsed && !findTopicInSheet(displaySheet, topicId)?.collapsed) {
+      setRevealId(null);
+      return;
+    }
     run(mutateSheet(prev => updateTopicInSheet(prev, topicId, topic => ({ ...topic, collapsed: !topic.collapsed }))));
-  }, [mutateSheet, run]);
+  }, [mutateSheet, run, revealId, sheet, displaySheet]);
 
   const handleReparent = useCallback((sourceId: string, targetId: string, placement: 'child' | 'before' | 'after') => {
     run(mutateSheet(prev => reparentTopicInSheet(prev, sourceId, targetId, placement) ?? prev));
@@ -753,7 +777,7 @@ export function MindMapWorkspace({
         )}
         <MindMapCanvas
           ref={canvasRef}
-          sheet={sheet}
+          sheet={displaySheet}
           layout={layout}
           selectedTopicId={selectedTopicId}
           editingTopicId={editingTopicId}

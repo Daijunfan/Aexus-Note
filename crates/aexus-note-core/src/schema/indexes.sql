@@ -13,3 +13,7 @@ CREATE INDEX IF NOT EXISTS idx_drawio_bindings_note_upper ON drawio_node_binding
 CREATE INDEX IF NOT EXISTS idx_drawio_diagrams_parent ON drawio_diagrams(parent_diagram_id);
 CREATE INDEX IF NOT EXISTS idx_drawio_diagrams_pad_folder ON drawio_diagrams(pad_folder_id);
 CREATE INDEX IF NOT EXISTS idx_topology_maps_parent ON topology_maps(parent_map_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_drawio_diagrams_paired_note_unique ON drawio_diagrams(UPPER(paired_note_id)) WHERE paired_note_id IS NOT NULL AND coalesce(pad_kind, 'drawio') <> 'code';
+CREATE INDEX IF NOT EXISTS idx_pad_elem_bindings_diagram ON pad_element_bindings(diagram_id);
+CREATE INDEX IF NOT EXISTS idx_pad_elem_bindings_note ON pad_element_bindings(UPPER(note_id));
+CREATE INDEX IF NOT EXISTS idx_pad_elem_bindings_element ON pad_element_bindings(UPPER(note_id), element_kind, element_id);

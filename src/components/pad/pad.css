@@ -275,8 +275,45 @@ button.pad-danger-button { color: white; background: #e63d34; }
 .pad-menu.pad-popover { padding: 0; }
 .pad-popover .pad-style-inspector { width: 100%; max-width: 100%; }
 
-.pad-canvas-area .pad-link-trigger { position: absolute; right: 16px; bottom: 65px; z-index: 4; width: 34px; height: 34px; justify-content: center; border-radius: 10px; background: var(--pad-surface); box-shadow: 0 1px 6px #0002; }
-.pad-canvas-area .pad-link-open { position: absolute; right: 56px; bottom: 65px; z-index: 4; display: flex; align-items: center; gap: 6px; padding: 0 10px; height: 34px; border-radius: 10px; background: var(--pad-surface); color: var(--pad-accent-ink); box-shadow: 0 1px 6px #0002; }
-.pad-link-search { margin: 4px; width: calc(100% - 8px); padding: 7px; border: 1px solid var(--pad-line); border-radius: 6px; color: inherit; background: var(--pad-hover); }
 .pad-canvas-area .pad-link-placement { position: absolute; inset: 0; z-index: 20; cursor: crosshair; background: transparent; }
 .pad-link-placement span { position: absolute; left: 50%; transform: translateX(-50%); bottom: 66px; background: var(--pad-surface); padding: 6px 12px; border-radius: 8px; box-shadow: 0 2px 12px #0002; pointer-events: none; }
+
+/* Paired Notes and element links */
+.pad-pair-control, .pad-workspace-header .pad-header-action, .pad-element-filters {
+  display: flex; align-items: center; gap: 4px; min-width: 0;
+}
+.pad-pair-control { max-width: min(30%, 260px); }
+.pad-pair-control .pad-icon-button { flex: none; }
+.pad-workspace-header .pad-header-action, .pad-element-filters button, .pad-style-section .pad-binding-chip {
+  display: inline-flex; align-items: center; gap: 4px; padding: 5px 8px; border-radius: 7px;
+  color: var(--ax-link-blue, #0A66D6); background: var(--ax-link-blue-wash, #0A66D610);
+  font-size: 12px; font-weight: 500; white-space: nowrap;
+}
+.pad-header-action:hover:not(:disabled), .pad-element-filters button[aria-pressed=true], .pad-style-section .pad-binding-chip:hover {
+  background: var(--ax-link-blue-wash-active, #0A66D624);
+}
+.pad-element-filters button[aria-pressed=false] { color: var(--pad-secondary); background: transparent; }
+.pad-element-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 5px; }
+.pad-style-section.pad-element-actions { justify-content: flex-start; }
+.pad-style-section.pad-element-actions h3 { width: 100%; }
+.pad-pair-control .ax-xview-chip, .pad-element-actions button.ax-xview-chip {
+  min-width: 0; max-width: 100%; color: var(--ax-link-blue, #0A66D6);
+}
+.pad-binding-pill.pad-element-actions { width: max-content; height: auto; }
+.pad-binding-pill .ax-xview-chip span { max-width: min(26cqw, 210px); }
+.pad-element-actions .ax-xview-chip:disabled { color: var(--pad-secondary); background: var(--pad-hover); border-color: var(--pad-line); opacity: 1; }
+.pad-element-actions .ax-xview-chip:disabled::after { content: none; }
+.pad-element-picker .pad-picker-list { max-height: min(45vh, 340px); }
+.pad-element-picker .pad-picker-list button {
+  display: flex; align-items: center; width: 100%; gap: 7px; padding: 9px 7px; border-radius: 7px; text-align: left; font-size: 12px;
+}
+.pad-element-picker .pad-picker-list button:hover:not(:disabled) { background: var(--pad-hover); }
+.pad-element-picker .pad-picker-list svg { flex: none; color: var(--pad-secondary); }
+.pad-element-picker .pad-picker-list :is(span, small) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pad-element-picker .pad-picker-list small {
+  flex: none; max-width: 50%; margin-left: auto; background: var(--pad-surface); color: var(--pad-secondary);
+  font-weight: 500; font-size: 11px; padding: 2px 6px; border-radius: 6px;
+}
+.pad-element-picker .pad-picker-list button:disabled { opacity: .72; }
+.pad-element-picker p { overflow-wrap: anywhere; }
+.pad-template-gallery .pad-template-toggle { display: none; }

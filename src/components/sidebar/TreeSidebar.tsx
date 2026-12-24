@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { CSSProperties, KeyboardEvent } from 'react';
-import { ArrowLeft, ArrowUpToLine, ChevronDown, Copy, FilePlus2, FileText, FolderInput, Home, LoaderCircle, LockKeyhole, MoreHorizontal, Pencil, Pin, Plus, Search, SquarePen, Table2, Trash2, X, Zap } from 'lucide-react';
+import { ArrowLeft, ArrowUpToLine, ChevronDown, Copy, FilePlus2, FileText, FolderInput, Home, Link2, LoaderCircle, LockKeyhole, MoreHorizontal, Pencil, Pin, Plus, Search, SquarePen, Table2, Trash2, X, Zap } from 'lucide-react';
 import { request } from '../../api';
+import type { MapBindingRef } from '../../types/cross-links';
+import { useResource } from '../common/useResource';
+import { MapLinkButton } from '../notes/NoteChrome';
 import { formatForDisplay } from '../common/formulaDisplay';
 import { makeRichText } from '../editor/model';
 import { requestNewNoteFocus } from '../editor/NoteEditor';
@@ -22,7 +25,11 @@ import type { MenuAnchor, SidebarMenuItem } from './ui';
 
 interface OpenMenu { anchor: MenuAnchor; row: TreeRow | null; quickAdd?: boolean; noteList?: boolean; rootArea?: boolean; newPageMenu?: boolean }
 
-interface TreeSidebarProps extends SidebarProps { createFolderRequest?: number | null; onCreateFolderRequestConsumed?: () => void }
+interface TreeSidebarProps extends SidebarProps {
+  onSelect: (id: string, kind?: string, subId?: string) => void;
+  createFolderRequest?: number | null;
+  onCreateFolderRequestConsumed?: () => void;
+}
 
 export function TreeSidebar({ library: data, onLibraryChange: setData, section, selectedId, revision, defaultSort = 'dateEdited', sortDirection = 'descending', newNoteStartsWith = 'title', noteQuery: query, noteSearchIds, onNoteQueryChange: setQuery, onNoteDestinationChange, onSelect, onReserveSectionIntent, onSectionChange, onError, onChanged, onBeforeMutation, onCreationDestinationChange, onVisibleNotesChange, createFolderRequest, onCreateFolderRequestConsumed }: TreeSidebarProps) {
   const l = useSidebarLabels();
@@ -89,6 +96,18 @@ export function TreeSidebar({ library: data, onLibraryChange: setData, section, 
     return isCurrent() && (current === 'notes' || current === 'pages')
       && !!panelRef.current && !panelRef.current.closest('[hidden], [inert]');
   }, [isCurrent]);
+  const mapLinks = useResource<{ byNoteId: Record<string, MapBindingRef[]> }>('topology.bindingsByNote', {}, revision, true, isTreeActive);
+  const byNote = useMemo(() => new Map(Object.entries(mapLinks.data?.byNoteId ?? {})), [mapLinks.data]);
+  const mapButton = (noteId: string) => {
+    const bindings = byNote.get(noteId.toUpperCase());
+    if (!bindings?.length || !isTreeActive) return null;
+    return <MapLinkButton sidebar bindings={bindings} onOpen={(mapId, kind, nodeId) => {
+      if (!isCurrent()) return;
+      // The shell's legacy two-argument Sidebar wrappers omit the node id.
+      const event = new CustomEvent('aexus:open-map-node', { detail: { mapId, nodeId }, cancelable: true });
+      if (window.dispatchEvent(event)) onSelect(mapId, kind, nodeId);
+    }} />;
+  };
   const libraryDirty = useRef(true);
   const skipRevisionFetchRef = useRef<number | null>(null);
   useEffect(() => { if (!isTreeActive) setMenu(null); }, [isTreeActive]);
@@ -479,9 +498,17 @@ export function TreeSidebar({ library: data, onLibraryChange: setData, section, 
       ];
     }
     const row = menu.row;
+    const parent = branches.entries.get(row.key)?.parent;
+    const insertLink: SidebarMenuItem[] = parent?.kind === 'notes' ? [{
+      label: l('在父笔记中插入链接', 'Insert Link in Parent Note'), icon: <Link2 size={14} />,
+      onSelect: () => void run(async () => {
+        await request('tree.insertSubpageLink', { parentNoteId: parent.id, childKind: row.kind, childId: row.id });
+      }),
+    }] : [];
     if (menu.noteList) {
       const note = data.notes.find(item => item.id === row.id);
       return [
+        ...insertLink,
         { label: note?.isPinned ? l('取消置顶', 'Unpin Note') : l('置顶笔记', 'Pin Note'), icon: <Pin size={14} />, onSelect: () => { void run(() => sidebarApi.pinNote(row.id, !note?.isPinned)); } },
         { type: 'separator' },
         { label: l('删除笔记', 'Delete Note'), icon: <Trash2 size={14} />, destructive: true, onSelect: () => deleteRow(row) },
@@ -528,7 +555,7 @@ export function TreeSidebar({ library: data, onLibraryChange: setData, section, 
       }
       items.push({ type: 'separator' }, ...additions, { type: 'separator' }, { label: l('新建子文件夹', 'New Subfolder'), icon: <FolderBadgePlusSymbol size={15} />, onSelect: () => newFolder(row.id) });
     } else {
-      items.push({ type: 'separator' }, ...additions);
+      items.push(...insertLink, { type: 'separator' }, ...additions);
       items.push({
         label: row.kind === 'notes'
           ? (row.hasChildren ? l('复制笔记及子页', 'Duplicate Note & Subpages') : l('复制笔记', 'Duplicate Note'))
@@ -647,6 +674,7 @@ export function TreeSidebar({ library: data, onLibraryChange: setData, section, 
               }
               selectRow(row);
             }} title={row.hasChildren ? title + l('（点击展开/折叠）', ' (Click to expand/collapse)') : title}><RowIcon row={row} /><span>{title}</span></button>}
+          {row.kind === 'notes' && mapButton(row.id)}
           {!renaming && <span className="ax-tree-actions"><button type="button" aria-label={l('更多操作：', 'More actions: ') + title} onClick={event => { const el = event.currentTarget; setMenu(prev => prev?.anchor.trigger === el ? null : { anchor: anchorAt(el, true), row }); }}><MoreHorizontal size={12} /></button><button type="button" aria-label={(row.kind === 'folder' ? l('添加到文件夹：', 'Add to folder: ') : l('添加子页面：', 'Add subpage: ')) + title} onClick={event => { const el = event.currentTarget; setMenu(prev => prev?.anchor.trigger === el ? null : { anchor: anchorAt(el, true), row, quickAdd: true }); }}><Plus size={12} /></button></span>}
         </div>;
       }}</SidebarRows>
@@ -674,10 +702,10 @@ export function TreeSidebar({ library: data, onLibraryChange: setData, section, 
           deleteRow({ ...entry, key: itemKey('notes', note!.id), depth: 0, parentKey: null, hasChildren: false });
         }
       }
-    }}><SidebarRows rows={visibleNotes} active={selectedId} previews={!loading}>{note => <button type="button" key={note.id} data-note-id={note.id} className={'ax-sidebar-note-row' + (note.id === selectedId ? ' is-selected' : '')} onClick={event => { onSelect(note.id, 'notes'); event.currentTarget.focus({ preventScroll: true }); useWorkspaceStore.getState().setFocusContext('tree'); }}
+    }}><SidebarRows rows={visibleNotes} active={selectedId} previews={!loading}>{note => <div key={note.id} className="ax-sidebar-note-item"><button type="button" data-note-id={note.id} className={'ax-sidebar-note-row' + (note.id === selectedId ? ' is-selected' : '')} onClick={event => { onSelect(note.id, 'notes'); event.currentTarget.focus({ preventScroll: true }); useWorkspaceStore.getState().setFocusContext('tree'); }}
       onContextMenu={event => { event.preventDefault(); const row = data.entries.find(entry => entry.kind === 'notes' && entry.id === note.id); if (row) setMenu({ anchor: { left: event.clientX, top: event.clientY, bottom: event.clientY }, row: { ...row, key: itemKey('notes', note.id), depth: 0, parentKey: null, hasChildren: false }, noteList: true }); }}>
       <span className="ax-sidebar-note-title">{note.isPinned && <Pin size={10} />}{note.isLocked && <LockKeyhole size={11} />}{(() => { const f = formatForDisplay(note.title); return !f || f === 'New Note' ? l('无标题笔记', 'New Note') : f; })()}</span>{!loading && !note.isLocked && note.snippet && <span className="ax-sidebar-note-snippet">{formatForDisplay(note.snippet)}</span>}
-    </button>}</SidebarRows>{!loading && visibleNotes.length === 0 && !error && <div className="ax-sidebar-empty"><FileText size={24} /><span>{l('没有笔记', 'No Notes')}</span></div>}</div>}
+    </button>{mapButton(note.id)}</div>}</SidebarRows>{!loading && visibleNotes.length === 0 && !error && <div className="ax-sidebar-empty"><FileText size={24} /><span>{l('没有笔记', 'No Notes')}</span></div>}</div>}
     {menu && <SidebarMenu anchor={menu.anchor} items={menuItems()} onClose={closeMenu} width={menu.newPageMenu ? 226 : menu.rootArea ? 196 : menu.quickAdd ? 216 : 244} />}
     {drag.dragGhost}
   </section>;

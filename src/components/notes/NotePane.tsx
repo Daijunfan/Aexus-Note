@@ -1,16 +1,15 @@
 import { useEffect, useMemo, useState } from 'react';
 import { flushSync } from 'react-dom';
-import type { CSSProperties } from 'react';
-import { FilePlus2, Link2, SquarePen, Trash2 } from 'lucide-react';
+import type { MapBindingRef, PairedPad, PadElementBinding } from '../../types/cross-links';
+import { FilePlus2, SquarePen, Trash2 } from 'lucide-react';
 import { ConfirmDialog } from '../common/Dialog';
-import { NoteTextSymbol, PadFlowchartSymbol } from '../sidebar/ui';
+import { NoteTextSymbol } from '../sidebar/ui';
 import { isMac, modifierLabel } from '../common/models';
 import { dispatchWorkspaceCommand, nodeFlowReturnIndex, useWorkspaceStore, withWorkspaceWriteBarrier } from '../../store';
-import { NodeFlowReturnBanner, NoteTimestamp, NoteStatsStrip } from './NoteChrome';
+import { NodeFlowReturnBanner, NoteTimestamp, NoteStatsStrip, PadLinkPicker, type PadPickerTarget } from './NoteChrome';
 import { LockedNoteGate } from './LockedNoteGate';
 import type { NoteUnlockActions } from './LockedNoteGate';
 import { defaultConfig, selectView } from '../workspace/domain';
-import { NoteSubpages } from './NoteSubpages';
 import NoteEditor from '../editor';
 import { NoteEmbed } from './NoteEmbeds';
 import { makeRichText } from '../editor/model';
@@ -64,7 +63,11 @@ export function NotePane({ mainScene = false, library, active = true, note, sele
       window.removeEventListener('aexus:store-replaced', invalidate);
     };
   }, [library, invalidateCatalog]);
-  const connections = useResource<unknown[]>('canvas.binding.list', { noteId: note?.id }, revision, readable, active);
+  const [picker, setPicker] = useState<PadPickerTarget | null>(null);
+  useEffect(() => { setPicker(null); }, [selectedId, active, readable]);
+  const mapLinks = useResource<MapBindingRef[]>('topology.bindingsByNote', { noteId: note?.id }, revision, readable && mainScene, active);
+  const pair = useResource<PairedPad>('canvas.pair.getByNote', { noteId: note?.id }, revision, readable, active);
+  const bindings = useResource<PadElementBinding[]>('canvas.elementBinding.list', { noteId: note?.id }, revision, readable, active);
   const categories = useResource<unknown[]>('task.category.list', {}, revision, true, active);
   const taskCategories = useMemo(() => (categories.data ?? []).map(record).filter((value) => !!text(value.id)).map((value): TaskCategoryReference => ({ id: text(value.id), name: text(value.name), icon: text(value.icon), colorHex: text(value.colorHex) })), [categories.data]);
   const source = library ?? catalog.data;
@@ -107,19 +110,15 @@ export function NotePane({ mainScene = false, library, active = true, note, sele
     {active && <LockedNoteGate key={note.id} noteId={note.id} noteTitle={formatForDisplay(note.title)} {...unlock} />}
   </section>;
   const insertBlock = async (kind: ExternalBlockKind, options?: { preferredViewType?: string }) => {
-    if (kind === 'attachment' || kind === 'audio') return null;
-    if (kind === 'database') {
-      const config = defaultConfig();
-      const view = config.viewTabs.find(tab => tab.viewType === options?.preferredViewType) ?? config.viewTabs[0];
-      const value = record(await request('workspace.database.create', { advancedConfig: selectView(config, view.id), title: t('无标题数据库', 'Untitled Database'), parentNoteId: note.id, defaultView: options?.preferredViewType ?? 'table', folderId: note.folderId }));
-      if (!text(value.id)) throw new Error(t('未能创建数据库。', 'Database creation failed.'));
-      onChanged();
-      return { database: { id: crypto.randomUUID().toUpperCase(), databaseId: text(value.id), preferredViewType: options?.preferredViewType ?? 'table' } };
-    }
-    const value = record(await request('canvas.create', { autoBindNewNodes: false, syncEdgesToNoteLinks: false, title: note.title || t('无标题画板', 'Untitled Pad'), folderId: note.folderId }));
+    if (kind !== 'database') return null;
+    const config = defaultConfig();
+    const view = config.viewTabs.find(tab => tab.viewType === options?.preferredViewType) ?? config.viewTabs[0];
+    const value = record(await request('workspace.database.create', { advancedConfig: selectView(config, view.id), title: t('无标题数据库', 'Untitled Database'), parentNoteId: note.id, defaultView: options?.preferredViewType ?? 'table', folderId: note.folderId }));
+    if (!text(value.id)) throw new Error(t('未能创建数据库。', 'Database creation failed.'));
     onChanged();
-    return { drawioDiagram: { id: crypto.randomUUID().toUpperCase(), diagramId: text(value.id) } };
+    return { database: { id: crypto.randomUUID().toUpperCase(), databaseId: text(value.id), preferredViewType: options?.preferredViewType ?? 'table' } };
   };
+  const resourceError = catalog.error || mapLinks.error || pair.error || bindings.error || categories.error;
   return <section className="ax-note-pane" data-focus-mode={focus ? 'true' : undefined} aria-label={revalidatingMask ? undefined : (note.title || t('笔记', 'Note'))} aria-busy={loading || revalidatingMask} aria-hidden={revalidatingMask || undefined} data-revalidating-mask={revalidatingMask ? 'true' : undefined} style={revalidatingMask ? { opacity: 0, pointerEvents: 'none' } : undefined}>
     {returnBanner}
     {error && <ErrorState error={error} onRetry={onRetry} />}
@@ -150,26 +149,25 @@ export function NotePane({ mainScene = false, library, active = true, note, sele
         });
       }}
     />}
-    {(catalog.error || connections.error || categories.error) && <ErrorState error={catalog.error || connections.error || categories.error || ''} onRetry={() => { catalog.reload(); connections.reload(); categories.reload(); }} />}
+    {resourceError && <ErrorState error={resourceError} onRetry={() => { catalog.reload(); mapLinks.reload(); pair.reload(); bindings.reload(); categories.reload(); }} />}
     {saveError && <div><ErrorState error={saveError} onRetry={saveConflict ? undefined : onRetrySave} /><div className="ax-draft-recovery">{!note.isLocked && <button type="button" className="ax-button" onClick={onSaveDraftAsNew}>{t('保存草稿为新笔记', 'Save Draft as a New Note')}</button>}<button type="button" className="ax-button" onClick={onDiscardDraft}>{t('重新载入已保存版本…', 'Reload Saved Version…')}</button></div></div>}
     <div className="ax-note-editor-scroll">
-      {mainScene && <NoteTimestamp note={note} folder={folders.get(note.folderId)} zoomScale={preferences.zoomScale} onError={onError} />}
-      {connections.data && connections.data.length > 0 && <div className="ax-note-connections">
-        <Link2 size={12} className="ax-note-connections-icon" aria-hidden="true" />
-        {connections.data.map((raw) => {
-          const item = record(raw);
-          const diagramTitle = text(item.diagramTitle);
-          const pageName = text(item.pageName);
-          const label = diagramTitle ? (pageName ? `${diagramTitle} · ${pageName}` : diagramTitle) : (text(item.cellLabel) || t('关联画板', 'Linked Pad'));
-          const accent = text(item.diagramAccentHex) || 'var(--ax-accent, #e5a900)';
-          return <button key={[item.diagramId, item.pageId, item.cellId].join(':')} title={t('打开对应的节点流图形状', 'Open bound shape in Node Flow')} type="button" style={{ '--conn-accent': accent } as CSSProperties}
-            onClick={() => onOpen(text(item.diagramId), 'drawio', text(item.pageId) ? text(item.pageId) + ':' + text(item.cellId) : text(item.cellId) || undefined)}>
-            <PadFlowchartSymbol size={11.5} strokeWidth={1.4} /><span>{label}</span>
-          </button>;
-        })}
-      </div>}
-      {mainScene && <NoteSubpages noteId={note.id} revision={revision} readOnly={note.isDeleted} zoomScale={preferences.zoomScale} active={active} onOpen={onOpen} onChanged={onChanged} onError={onError} />}
-      <NoteEditor noteId={note.id} revision={revision} onOpenEntity={onOpen} onCatalogChange={onChanged} document={note.document} scrollTargetId={scrollTargetId} readOnly={note.isDeleted} fontSize={preferences.defaultFontSize} zoom={preferences.zoomScale} enableMarkdownShortcuts={preferences.enableMarkdownShortcuts} enableMathNotes={preferences.enableMathNotes} sortCheckedItemsToBottom={preferences.sortCheckedItemsToBottom} onChange={onChange} onOpenNote={(id, subId) => onOpen(id, 'notes', subId)} onError={onError} availableNotes={availableNotes} availableTags={tags} taskCategories={taskCategories} onCreateTaskCategory={async (name, icon, colorHex) => { const category = record(await request('task.category.create', { name, icon, colorHex })); const id = text(category.id); if (!id) throw new Error(t('任务分类响应缺少有效 ID。', 'The task category response has no valid ID.')); onChanged(); categories.reload(); return { id, name: text(category.name), icon: text(category.icon), colorHex: text(category.colorHex) }; }} onSelectTag={onSelectTag} onCreateNote={async (title) => { const value = record(await request('note.create', { title, document: { schemaVersion: 1, segments: [makeRichText(title, preferences.newNoteStartsWith)] }, folderId: note.folderId })); onChanged(); return text(value.id) || null; }} onCreateAttachment={(file) => createAttachment(note.id, file)} resolveAttachment={resolveAttachment} onOpenEmbed={(kind, id) => onOpen(id, kind === 'drawioDiagram' ? 'drawio' : 'database')} onRequestInsertBlock={insertBlock} renderEmbed={(context) => <NoteEmbed context={context} revision={revision} onOpen={onOpen} />} />
+      {mainScene && <NoteTimestamp note={note} folder={folders.get(note.folderId)} zoomScale={preferences.zoomScale} onError={onError}
+        bindings={mapLinks.data} pairedPad={pair.data} onOpen={onOpen}
+        onPair={note.isDeleted || pair.loading || pair.error ? undefined : anchor => setPicker({ noteId: note.id, anchor })} />}
+      {picker?.noteId === note.id && active && !note.isDeleted && <PadLinkPicker
+        key={`${note.id}:${picker.element?.elementKind ?? 'pair'}:${picker.element?.elementId ?? ''}`} target={picker} note={note}
+        pairedPad={pair.data} onChanged={onChanged} onClose={() => setPicker(null)} onOpen={onOpen} />}
+      <NoteEditor noteId={note.id} pairedPad={pair.data} elementBindings={bindings.data ?? undefined}
+        onBindElement={(element, anchor) => setPicker({ noteId: note.id, element, anchor })}
+        onUnbindElement={binding => {
+          void withWorkspaceWriteBarrier(async () => {
+            await request('canvas.elementBinding.delete', { id: binding.id });
+            onChanged();
+          }).catch(error => onError(message(error)));
+        }}
+        onOpenPadCell={binding => onOpen(binding.diagramId, 'drawio', binding.pageId + ':' + binding.cellId)}
+        revision={revision} onOpenEntity={onOpen} onCatalogChange={onChanged} document={note.document} scrollTargetId={scrollTargetId} readOnly={note.isDeleted} fontSize={preferences.defaultFontSize} zoom={preferences.zoomScale} enableMarkdownShortcuts={preferences.enableMarkdownShortcuts} enableMathNotes={preferences.enableMathNotes} sortCheckedItemsToBottom={preferences.sortCheckedItemsToBottom} onChange={onChange} onOpenNote={(id, subId) => onOpen(id, 'notes', subId)} onError={onError} availableNotes={availableNotes} availableTags={tags} taskCategories={taskCategories} onCreateTaskCategory={async (name, icon, colorHex) => { const category = record(await request('task.category.create', { name, icon, colorHex })); const id = text(category.id); if (!id) throw new Error(t('任务分类响应缺少有效 ID。', 'The task category response has no valid ID.')); onChanged(); categories.reload(); return { id, name: text(category.name), icon: text(category.icon), colorHex: text(category.colorHex) }; }} onSelectTag={onSelectTag} onCreateNote={async (title) => { const value = record(await request('note.create', { title, document: { schemaVersion: 1, segments: [makeRichText(title, preferences.newNoteStartsWith)] }, folderId: note.folderId })); onChanged(); return text(value.id) || null; }} onCreateAttachment={(file) => createAttachment(note.id, file)} resolveAttachment={resolveAttachment} onOpenEmbed={(kind, id) => onOpen(id, kind === 'drawioDiagram' ? 'drawio' : 'database')} onRequestInsertBlock={insertBlock} renderEmbed={(context) => <NoteEmbed context={context} revision={revision} onOpen={onOpen} />} />
     </div>
     {mainScene && (preferences.showWordCountBar || focus || preferences.zoomScale !== 1) &&
       <NoteStatsStrip note={note} saveState={saveState} onSelectTag={onSelectTag} zoomScale={preferences.zoomScale} onError={onError} />}

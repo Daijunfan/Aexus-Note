@@ -17,3 +17,18 @@ CREATE TABLE IF NOT EXISTS drawio_node_bindings (
 );
 CREATE INDEX IF NOT EXISTS idx_drawio_diagrams_sort ON drawio_diagrams(is_pinned DESC, sort_order ASC, updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_drawio_bindings_note ON drawio_node_bindings(note_id);
+CREATE TABLE IF NOT EXISTS pad_element_bindings (
+    id TEXT PRIMARY KEY,
+    diagram_id TEXT NOT NULL REFERENCES drawio_diagrams(id) ON DELETE CASCADE,
+    page_id TEXT NOT NULL DEFAULT 'page-1',
+    cell_id TEXT NOT NULL,
+    cell_label TEXT NOT NULL DEFAULT '',
+    sub_diagram_id TEXT REFERENCES drawio_diagrams(id) ON DELETE SET NULL,
+    note_id TEXT NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+    element_kind TEXT NOT NULL CHECK(element_kind IN ('text', 'image')),
+    element_id TEXT NOT NULL,
+    element_label TEXT NOT NULL DEFAULT '',
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL,
+    UNIQUE(diagram_id, page_id, cell_id)
+);

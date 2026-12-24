@@ -258,6 +258,8 @@ impl AexusStore {
         let publishes_files=(payload.get("path").is_some()||payload.get("directory").is_some()) && (operation.ends_with(".export")||operation=="note.exportAll");
         let kind = match operation.as_str() {
             "note.purge" | "tree.purge" | "trash.purge" | "trash.empty" | "pages.purge" => RequestKind::Purge,
+            "canvas.pair.set" | "canvas.elementBinding.set" | "canvas.elementBinding.delete" |
+            "tree.insertSubpageLink" => RequestKind::Write,
             _ if !read_only => RequestKind::Write,
             _ if publishes_files => RequestKind::Export,
             _ => RequestKind::Read,
@@ -373,6 +375,10 @@ impl AexusStore {
             "doctor" => catalog::doctor(&self.conn,&self.path,payload,&self.maintenance_warnings),
             "catalog.snapshot" => catalog::snapshot(&self.conn,payload,self.revision),
             "note.list" if self.client == Client::PublicCli => notes::list_rows(&self.conn,payload,true),
+            "note.elements.list" => {
+                let note = crypto::note_get(&self.conn, &mut self.sessions, util::required_str(payload, "noteId")?)?;
+                notes::elements(&self.conn, &note)
+            }
             "note.get" => crypto::note_get(&self.conn,&mut self.sessions,util::required_str(payload,"id")?),
             "note.compileToCanvas" => {
                 let id=util::required_str(payload,"id")?;
@@ -431,9 +437,9 @@ impl AexusStore {
             _ if ["workspace.","pages.","blocks.","tree.","trash."].iter().any(|prefix| operation.starts_with(*prefix)) =>
                 workspace::execute(&self.conn,operation,payload),
             _ if self.client == Client::PublicCli && operation.starts_with("canvas.") =>
-                studios::cli_canvas(&self.conn,operation,payload),
+                studios::cli_canvas(&self.conn,&mut self.sessions,operation,payload),
             _ if ["canvas.","topology.","mindmap.","cross-link.","crosslink."].iter().any(|prefix| operation.starts_with(*prefix)) =>
-                studios::execute(&self.conn,operation,payload),
+                studios::execute_with_session(&self.conn,&mut self.sessions,operation,payload),
             _ if ["note.","folder.","tag.","smart-folder.","task."].iter().any(|prefix| operation.starts_with(*prefix)) =>
                 notes::execute(&self.conn,operation,payload),
             _ => Err(Error::Message(format!("Unknown operation: {operation}"))),
@@ -452,6 +458,8 @@ fn canonical_operation(operation: &str) -> String {
 
 fn is_read_only(operation: &str) -> bool {
     matches!(operation,
+        "topology.bindingsByNote" | "canvas.pair.getByNote" | "canvas.elementBinding.list" |
+        "canvas.cells.list" | "note.elements.list" |
         "entity.preview.batch" | "status" | "doctor" | "catalog.snapshot" | "search" | "note.history" |
         "note.history.diff" | "note.links" | "note.outgoingLinks" | "note.backlinks" | "note.export" |
         "note.exportAll" | "note.unlock" | "note.close" | "security.verifyPassword" | "security.status" |

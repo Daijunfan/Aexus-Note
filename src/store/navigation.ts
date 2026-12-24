@@ -14,6 +14,7 @@ export interface WorkspaceNavigationTarget extends WorkspaceNavigationContext {
 }
 
 export interface NodeFlowOrigin {
+  elementId?: string;
   noteId: string;
   diagramId: string;
   diagramTitle: string;

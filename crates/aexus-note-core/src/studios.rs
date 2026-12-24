@@ -3,10 +3,11 @@
 use rusqlite::Connection;
 use serde_json::Value;
 
-use crate::{Error, Result};
+use crate::{crypto::SessionState, Error, Result};
 
 mod canvas;
 mod canvas_bindings;
+mod pad_element_bindings;
 mod canvas_conversion;
 mod canvas_copy;
 mod canvas_notes;
@@ -38,7 +39,7 @@ fn pure(operation: &str, payload: Value) -> Result<Value> {
 
 /// Public command-line writes index the diagram without editing bound Notes.
 /// Select this path directly from the Store opener, never from JSON flags.
-pub(crate) fn cli_canvas(conn: &Connection, operation: &str, payload: &Value) -> Result<Value> {
+pub(crate) fn cli_canvas(conn: &Connection, sessions: &mut SessionState, operation: &str, payload: &Value) -> Result<Value> {
     use crate::Client::PublicCli;
     match operation {
         "canvas.create" => canvas::save_for(conn, payload, true, PublicCli),
@@ -46,11 +47,15 @@ pub(crate) fn cli_canvas(conn: &Connection, operation: &str, payload: &Value) ->
         "canvas.import" => canvas_conversion::import(conn, payload, PublicCli),
         "canvas.createLinkedNote" => canvas_notes::create_linked(conn, payload, PublicCli),
         op if op.starts_with("canvas.binding.") => canvas_bindings::execute_for(conn, op, payload, PublicCli),
-        _ => execute(conn, operation, payload),
+        _ => execute_with_session(conn, sessions, operation, payload),
     }
 }
 
 pub(crate) fn execute(conn: &Connection, operation: &str, payload: &Value) -> Result<Value> {
+    execute_with_session(conn, &mut SessionState::default(), operation, payload)
+}
+
+pub(crate) fn execute_with_session(conn: &Connection, sessions: &mut SessionState, operation: &str, payload: &Value) -> Result<Value> {
     if operation=="mindmap.compileToNote"{return canvas_notes::compile_mindmap(conn,payload);}
     if operation.starts_with("canvas.folder.") {
         return folders::execute(conn,false,operation.rsplit('.').next().unwrap_or(""),payload);
@@ -64,7 +69,7 @@ pub(crate) fn execute(conn: &Connection, operation: &str, payload: &Value) -> Re
     if operation.starts_with("topology.detached.") {
         return detached::execute(conn,true,operation.rsplit('.').next().unwrap_or(""),payload);
     }
-    if operation.starts_with("canvas.") { return canvas::execute(conn,operation,payload); }
+    if operation.starts_with("canvas.") { return canvas::execute(conn,sessions,operation,payload); }
     if operation.starts_with("topology.") { return topology::execute(conn,operation,payload); }
     if operation.starts_with("mindmap.") { return mindmap::execute(conn,operation,payload); }
     if operation.starts_with("cross-link.") || operation.starts_with("crosslink.") { return links::execute(conn,operation,payload); }

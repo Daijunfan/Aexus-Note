@@ -5,21 +5,61 @@ import { record, stringValue, type DrawioEvent, type PadDiagram } from './types'
 // This reserved, non-UUID token lives exclusively inside the frame. On disk the
 // cell has an aexusLinkTarget attribute and no Note binding or directed Note edge.
 const prefix = 'AEXUS-LINK:';
+// The frame uppercases its transport IDs. Preserve case for imported diagrams.
+function frameId(id: string) {
+  return prefix + id.replace(/[a-z~]/g, ch => '~' + ch.toUpperCase());
+}
 function targetOf(value: unknown) {
-  return typeof value === 'string' && value.startsWith(prefix) ? value.slice(prefix.length) : '';
+  return typeof value === 'string' && value.startsWith(prefix)
+    ? value.slice(prefix.length).replace(/~([A-Z~])/g, (_, ch: string) => ch.toLowerCase()) : '';
 }
 
 function linkXml(xml: string, targets?: Set<string>, catalog?: PadDiagram[]) {
-  if (!xml.includes(targets ? 'aexusLinkTarget' : prefix) && !(targets && xml.includes('↗'))) return xml;
+  if (!xml.includes(prefix) && !(targets && (xml.includes('aexusLinkTarget') || xml.includes('↗')))) return xml;
   const doc = new DOMParser().parseFromString(xml, 'application/xml');
   if (doc.querySelector('parsererror')) throw new Error('Invalid Draw.io XML');
   let changed = false;
+  if (targets) {
+    // Imported files may store the link directly on mxCell. Draw.io needs
+    // custom properties on the value object for selection and double-click.
+    for (const vertex of doc.querySelectorAll('mxCell[aexusLinkTarget], mxCell[link^="AEXUS-LINK:"]')) {
+      const id = vertex.getAttribute('aexusLinkTarget') || vertex.getAttribute('link')?.slice(prefix.length);
+      if (!id) continue;
+      let owner = vertex.parentElement;
+      if (!owner) continue;
+      if (owner.localName === 'root') {
+        owner = doc.createElement('UserObject');
+        owner.setAttribute('id', vertex.getAttribute('id') || '');
+        owner.setAttribute('label', vertex.getAttribute('value') || '');
+        vertex.removeAttribute('id');
+        vertex.removeAttribute('value');
+        vertex.replaceWith(owner);
+        owner.append(vertex);
+      }
+      if (!owner.hasAttribute('aexusLinkTarget')) owner.setAttribute('aexusLinkTarget', id);
+      vertex.removeAttribute('aexusLinkTarget');
+      if (vertex.getAttribute('link')?.startsWith(prefix)) vertex.removeAttribute('link');
+    }
+  }
   for (const cell of doc.querySelectorAll('UserObject, object')) {
     if (!targets) {
       const target = targetOf(cell.getAttribute('aexusNoteId'));
       if (!target) continue;
       cell.removeAttribute('aexusNoteId');
       cell.setAttribute('aexusLinkTarget', target);
+      const vertex = cell.querySelector('mxCell');
+      const geometry = vertex?.querySelector('mxGeometry');
+      if (vertex && geometry && !cell.hasAttribute('aexusMini')) {
+        // Apply the compact preset once. Subsequent manual resizing is retained.
+        cell.setAttribute('aexusMini', '1');
+        if (geometry.getAttribute('width') === '216' && geometry.getAttribute('height') === '82') {
+          geometry.setAttribute('width', '204');
+          geometry.setAttribute('height', '56');
+          vertex.setAttribute('style', 'rounded=1;arcSize=18;html=1;overflow=hidden;whiteSpace=nowrap;fillColor=#EFF6FF;strokeColor=#8AB6EB;fontColor=#174F93;strokeWidth=1;fontSize=13;spacing=4;');
+          const label = cell.getAttribute('label') ?? '';
+          cell.setAttribute('label', label.replace('margin-top:3px;', 'margin:3px auto 0;padding:1px 6px;width:fit-content;border-radius:9px;background:#DCEBFF;'));
+        }
+      }
     } else {
       if (cell.getAttribute('aexusNoteId')) continue;
       let target = cell.getAttribute('aexusLinkTarget');
@@ -36,7 +76,7 @@ function linkXml(xml: string, targets?: Set<string>, catalog?: PadDiagram[]) {
       }
       targets.add(target);
       cell.removeAttribute('aexusLinkTarget');
-      cell.setAttribute('aexusNoteId', prefix + target);
+      cell.setAttribute('aexusNoteId', frameId(target));
     }
     changed = true;
   }
@@ -45,7 +85,7 @@ function linkXml(xml: string, targets?: Set<string>, catalog?: PadDiagram[]) {
 
 export function linkBridge(bridge: PadBridge, catalog: () => PadDiagram[]): PadBridge {
   const targets = new Set<string>();
-  const overlays = (notes: unknown[]) => notes.concat([...targets].map(id => ({ noteId: prefix + id, title: '↗' })));
+  const overlays = (notes: unknown[] = []) => notes.concat([...targets].map(id => ({ noteId: frameId(id), title: '↗' })));
   return {
     dispose: () => bridge.dispose(),
     call<T>(method: string, ...args: unknown[]) {
@@ -53,14 +93,17 @@ export function linkBridge(bridge: PadBridge, catalog: () => PadDiagram[]): PadB
         targets.clear();
         args[1] = linkXml(stringValue(args[1]), targets, catalog());
         const options = record(args[2]);
-        args[2] = { ...options, metadataOverlays: overlays(options.metadataOverlays as unknown[]) };
+        args[2] = { ...options, autoBindNewNodes: false, autoBindImportedVertices: false,
+          metadataOverlays: overlays(options.metadataOverlays as unknown[]) };
+      } else if (method === 'setDiagramPreferences') {
+        args[0] = { ...record(args[0]), autoBindNewNodes: false };
       } else if (method === 'syncNoteMetadataOverlays') {
         args[0] = overlays(args[0] as unknown[]);
       } else if (method === 'insertNotesOnCanvas' && Array.isArray(args[0])) {
         args[0] = args[0].map(card => {
           if (!card.aexusLinkTarget) return card;
           targets.add(card.aexusLinkTarget);
-          return { ...card, noteId: prefix + card.aexusLinkTarget };
+          return { ...card, noteId: frameId(card.aexusLinkTarget) };
         });
       }
       return bridge.call<T>(method, ...args);
@@ -71,7 +114,7 @@ export function linkBridge(bridge: PadBridge, catalog: () => PadDiagram[]): PadB
 export function linkEvent({ type, payload }: DrawioEvent): DrawioEvent | null {
   const target = targetOf(payload.noteId);
   if (target) {
-    if (type !== 'selectionChanged' && type !== 'openBoundNote') return null;
+    if (!['selectionChanged', 'openBoundNote', 'requestPickExistingNoteForCell', 'requestUnbindNoteForCell'].includes(type)) return null;
     return { type: type === 'openBoundNote' ? 'openCanvasLink' : type,
       payload: { ...payload, noteId: undefined, hasLiveBoundNote: false, aexusLinkTarget: target } };
   }

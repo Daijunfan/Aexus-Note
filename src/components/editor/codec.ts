@@ -9,19 +9,19 @@ const BOOLEAN_MARKS = [
 ] as const;
 
 function runMarks(run: JsonRecord): NonNullable<JSONContent["marks"]> {
-  const marks: NonNullable<JSONContent["marks"]> = [{ type: "aexusRun", attrs: { raw: run } }];
+  const marks: NonNullable<JSONContent["marks"]> = [{ type: "aexusRun", attrs: { raw: run, subpageKind: run.subpageKind } }];
   for (const [field, type] of BOOLEAN_MARKS) if (run[field] === true) marks.push({ type });
   const style: JsonRecord = {};
   for (const field of STYLE_FIELDS) if (run[field] !== undefined) style[field] = run[field];
   if (Object.keys(style).length > 0) marks.push({ type: "aexusStyle", attrs: style });
-  if (isRecord(run.link)) marks.push({ type: "aexusLink", attrs: { target: run.link } });
+  if (isRecord(run.link)) marks.push({ type: "aexusLink", attrs: { target: run.link, subpageKind: run.subpageKind } });
   return marks;
 }
 
 const KNOWN_RUN_KEYS = new Set([
   "id", "text", "isBold", "isItalic", "isUnderline", "isStrikethrough", "isInlineCode",
   "fontSizeDelta", "highlight", "highlightHex", "textColorHex", "tagName", "mathResult",
-  "link", "latexExpression",
+  "link", "subpageKind", "latexExpression",
 ]);
 
 function isPlainEmptyRun(value: JsonRecord): boolean {
@@ -84,9 +84,11 @@ function encodedRun(node: JSONContent): unknown {
     else if (field === "fontSizeDelta") result[field] = 0;
     else delete result[field];
   }
-  const target = marks.find(mark => mark.type === "aexusLink")?.attrs?.target;
-  if (isRecord(target)) result.link = target;
+  const link = marks.find(mark => mark.type === "aexusLink")?.attrs;
+  if (isRecord(link?.target)) result.link = link.target;
   else delete result.link;
+  if (link?.subpageKind) result.subpageKind = link.subpageKind;
+  else delete result.subpageKind;
   if (node.type === "aexusMath") {
     const expression = text(node.attrs?.expression);
     result.latexExpression = expression;

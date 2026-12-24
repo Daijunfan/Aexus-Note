@@ -1,5 +1,7 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from 'react';
+import { FileText } from 'lucide-react';
+import { useArrivalPulse } from './navigation';
 import { walkSheetTopics, walkTopics } from './mindmapTypes';
 import type {
   MindLayoutEdge, MindLayoutNode, MindSheet, MindSheetLayout, MindTopic,
@@ -7,6 +9,7 @@ import type {
 import type { Point } from './types';
 
 export interface MindMapCanvasHandle {
+  focusTopic: (topicId: string) => void;
   fit: () => void;
   zoomBy: (factor: number) => void;
   resetZoom: () => void;
@@ -203,6 +206,9 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
   const panState = useRef<{ start: Point; origin: Camera } | null>(null);
   if (!panState.current) cameraRef.current = camera;
   const [viewport, setViewport] = useState({ width: 900, height: 600 });
+  const [pulseTopicId, pulse] = useArrivalPulse(sheet.id);
+  const badges = useRef(new Map<string, HTMLButtonElement>());
+  const pulseBox = useRef<HTMLDivElement>(null);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState('');
   const lastFittedRef = useRef<{ sheetId: string; skeleton: string; viewportW: number; viewportH: number } | null>(null);
@@ -311,9 +317,20 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
     fit,
     zoomBy: (f: number) => zoomBy(f),
     resetZoom,
+    focusTopic: topicId => {
+      const node = nodesById.get(topicId);
+      if (!node) return;
+      const width = hostRef.current?.clientWidth || viewport.width;
+      const height = hostRef.current?.clientHeight || viewport.height;
+      const zoom = Math.min(1.25, Math.max(.9, cameraRef.current.zoom));
+      setCamera({ zoom, x: width / 2 - (node.x + node.width / 2) * zoom,
+        y: height / 2 - (node.y + node.height / 2) * zoom });
+      onSelectTopic(topicId);
+      pulse(topicId);
+    },
     focusCanvas: () => hostRef.current?.focus({ preventScroll: true }),
     commitEdit: commitActiveEdit,
-  }), [fit, zoomBy, resetZoom, commitActiveEdit]);
+  }), [fit, zoomBy, resetZoom, commitActiveEdit, nodesById, viewport, onSelectTopic, pulse]);
 
   // Measure host viewport
   useEffect(() => {
@@ -344,7 +361,11 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
       prev && (Math.abs(prev.viewportW - viewport.width) > 80 || Math.abs(prev.viewportH - viewport.height) > 80),
     );
     if (sheetChanged || skeletonChanged || viewportChangedSignificantly) {
-      fit();
+      if (pulseTopicId && nodesById.has(pulseTopicId) && !sheetChanged && !skeletonChanged) {
+        const node = nodesById.get(pulseTopicId)!;
+        setCamera(c => ({ ...c, x: viewport.width / 2 - (node.x + node.width / 2) * c.zoom,
+          y: viewport.height / 2 - (node.y + node.height / 2) * c.zoom }));
+      } else fit();
       lastFittedRef.current = {
         sheetId: sheet.id,
         skeleton: layoutSkeleton,
@@ -352,7 +373,7 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
         viewportH: viewport.height,
       };
     }
-  }, [layout, sheet.id, sheet.root.id, sheet.skeleton, sheet.skeletonKey, fit, viewport.width, viewport.height]);
+  }, [layout, sheet.id, sheet.root.id, sheet.skeleton, sheet.skeletonKey, fit, viewport.width, viewport.height, pulseTopicId, nodesById]);
 
   // Sync inline editor text ONLY when editingTopicId activates (never wipe on background sheet refresh)
   useEffect(() => {
@@ -754,33 +775,15 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
           }
         }
 
-        // Note binding badge pill (signature Aexus Note 1-node-binds-1-note indicator!)
-        const bound = noteTitlesByTopicId.get(node.id);
-        if (bound) {
+        // Match the live Canvas2D transform during panning and animated reflow.
+        const badge = badges.current.get(node.id);
+        const { zoom } = activeCamera;
+        if (badge) {
           const br = pillBadgeRect({ ...node, x, y });
-          ctx.shadowColor = 'rgba(0,0,0,0.16)';
-          ctx.shadowBlur = 4;
-          ctx.shadowOffsetY = 1;
-          ctx.beginPath();
-          ctx.arc(br.x + br.width / 2, br.y + br.height / 2, br.width / 2, 0, Math.PI * 2);
-          ctx.fillStyle = bound.isRedacted ? '#78716C' : '#E5A900';
-          ctx.fill();
-          ctx.shadowColor = 'transparent';
-          ctx.strokeStyle = paperBg;
-          ctx.lineWidth = 1.6;
-          ctx.stroke();
-          // Mini document glyph inside badge
-          const cx = br.x + br.width / 2;
-          const cy = br.y + br.height / 2;
-          ctx.strokeStyle = '#FFFFFF';
-          ctx.lineWidth = 1.35;
-          ctx.beginPath();
-          ctx.roundRect(cx - 4, cy - 4.8, 8, 9.6, 1.5);
-          ctx.stroke();
-          ctx.beginPath();
-          ctx.moveTo(cx - 2.2, cy - 1.4); ctx.lineTo(cx + 2.2, cy - 1.4);
-          ctx.moveTo(cx - 2.2, cy + 1.4); ctx.lineTo(cx + 1.2, cy + 1.4);
-          ctx.stroke();
+          badge.style.transform = `translate(${activeCamera.x + br.x * zoom}px, ${activeCamera.y + br.y * zoom}px) scale(${zoom})`;
+        }
+        if (node.id === pulseTopicId && pulseBox.current) {
+          pulseBox.current.style.transform = `translate(${activeCamera.x + x * zoom}px, ${activeCamera.y + y * zoom}px) scale(${zoom})`;
         }
 
         // Collapse pill (always shown when collapsed; shown on hover/select when expanded & has children)
@@ -891,15 +894,12 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
         liveRafRef.current = 0;
       }
     };
-  }, [layout, camera, viewport, selectedTopicId, hoveredId, editingTopicId, noteTitlesByTopicId, linkingFromId, nodesById]);
+  }, [layout, camera, viewport, selectedTopicId, hoveredId, editingTopicId, noteTitlesByTopicId, linkingFromId, nodesById, pulseTopicId]);
 
   const hitTest = useCallback((worldPt: Point) => {
     if (!layout) return null;
     for (let i = layout.nodes.length - 1; i >= 0; i -= 1) {
       const node = layout.nodes[i];
-      if (!linkingFromId && noteTitlesByTopicId.has(node.id) && hitRect(worldPt.x, worldPt.y, pillBadgeRect(node), 3)) {
-        return { kind: 'noteBadge' as const, node };
-      }
       if (!linkingFromId && node.childCount > 0 && (node.collapsed || node.id === hoveredId || node.id === selectedTopicId)
         && hitRect(worldPt.x, worldPt.y, collapsePillRect(node), 3)) {
         return { kind: 'collapse' as const, node };
@@ -950,12 +950,6 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
     hostRef.current?.focus({ preventScroll: true });
     const worldPt = screenToWorld(event.clientX, event.clientY);
     const hit = hitTest(worldPt);
-    if (hit?.kind === 'noteBadge') {
-      event.stopPropagation();
-      onSelectTopic(hit.node.id);
-      onOpenNoteForTopic(hit.node.id);
-      return;
-    }
     if (hit?.kind === 'collapse') {
       event.stopPropagation();
       onToggleCollapse(hit.node.id);
@@ -1149,6 +1143,7 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
     fontSize: Math.max(12, Math.round((editingNode.fontSize || 13) * camera.zoom)),
   } : undefined;
 
+  const pulsing = pulseTopicId && nodesById.get(pulseTopicId);
   return <div ref={hostRef} className={'mind-canvas-host' + (linkingFromId ? ' is-linking' : '')} tabIndex={0}
     onPointerDown={handlePointerDown}
     onPointerMove={handlePointerMove}
@@ -1159,6 +1154,18 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
     onContextMenu={handleContextMenu}
     onKeyDown={handleKeyDown}>
     <canvas ref={canvasRef} className="mind-canvas-el" />
+    {pulsing && <div key={pulsing.id} ref={pulseBox} className="mind-arrival" data-link-pulse="true"
+      style={{ width: pulsing.width, height: pulsing.height }}/>}
+    {!linkingFromId && Array.from(noteTitlesByTopicId, ([id, binding]) => nodesById.has(id) &&
+      <button type="button" key={id} title={binding.label} aria-label={binding.label}
+        className={'mind-note-link ax-xview-chip' + (binding.isDetached ? ' is-detached' : '')}
+        ref={el => { if (el) badges.current.set(id, el); else badges.current.delete(id); }}
+        onPointerDown={e => e.stopPropagation()} onDoubleClick={e => e.stopPropagation()}
+        onKeyDown={e => e.stopPropagation()}
+        onClick={e => { e.stopPropagation(); commitActiveEdit(); onSelectTopic(id); onOpenNoteForTopic(id); }}>
+        <FileText size={12}/>
+      </button>)}
+
     {editingTopicId && editingNode && editorStyle && (
       <textarea ref={editorRef} className="mind-inline-editor" style={editorStyle} value={editDraft}
         onChange={e => setEditDraft(e.target.value)}

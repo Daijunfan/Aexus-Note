@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { registerWorkspaceFlush } from '../../store';
-import { FilePlus2, Flame, Grid2X2, PanelRight, Pencil, Play, Plus, Redo2, Undo2, Upload, WandSparkles } from 'lucide-react';
+import { FileText, Link2, Workflow, Flame, Grid2X2, PanelRight, Pencil, Play, Plus, Redo2, Undo2, Upload } from 'lucide-react';
 import { EllipsisSymbol } from '../sidebar/ui';
 import { PadMenu, PadMenuDivider, PadMenuItem } from './PadMenu';
 import type { PadController, PadState } from './PadController';
@@ -18,6 +18,9 @@ interface Props {
   onRename: () => void;
   onCreate: () => void;
   onImport: () => void;
+  onPair: () => void;
+  onOpenNote: (id: string) => void;
+  onPlace: () => void;
   onNote: () => void;
   onHeatmap: () => void;
   onWalkthrough: () => void;
@@ -25,8 +28,9 @@ interface Props {
   run: (method: DrawioMethod, args?: unknown[]) => void;
 }
 
-export function PadHeader({ controller, state, t, shortcut, noteVisible, heatmap, walkthrough, onRename, onCreate, onImport, onNote, onHeatmap, onWalkthrough, onSynthesize, run }: Props) {
+export function PadHeader({ controller, state, t, shortcut, noteVisible, heatmap, walkthrough, onRename, onCreate, onImport, onPair, onOpenNote, onPlace, onNote, onHeatmap, onWalkthrough, onSynthesize, run }: Props) {
   const diagram = state.diagram;
+  const pairedId = diagram?.pairedNoteId?.trim();
   const unavailable = isPadUnavailable(diagram) || state.privacyPending;
   const disabled = unavailable || !state.visualReady || state.loading;
   const [renaming, setRenaming] = useState(false);
@@ -81,8 +85,17 @@ export function PadHeader({ controller, state, t, shortcut, noteVisible, heatmap
       onBlur={() => { void commitRename().catch(controller.report); }}
       onKeyDown={(event) => { event.stopPropagation(); if (event.nativeEvent.isComposing || event.keyCode === 229) return; if (event.key === 'Enter') { event.preventDefault(); void commitRename().catch(controller.report); } else if (event.key === 'Escape') { event.preventDefault(); draft.current.active = false; setRenaming(false); } }}/>
       : <h2 title={diagram?.title} onDoubleClick={startRename}>{diagram?.title || t('画板', 'Pad')}</h2>}
+    {diagram && !unavailable && <div className="pad-pair-control">
+      {pairedId ? <>
+        <button type="button" className="ax-xview-chip" title={diagram.pairedNoteTitle || t('配对笔记', 'Paired Note')}
+          onClick={() => onOpenNote(pairedId)}><FileText size={13}/><span>{diagram.pairedNoteTitle || t('配对笔记', 'Paired Note')}</span></button>
+        <button type="button" className="pad-icon-button" onClick={onPair} title={t('更换或解除配对', 'Change or remove pairing')}><Link2 size={14}/></button>
+      </> : <button type="button" className="pad-header-action" onClick={onPair}><Plus size={13}/>{t('配对笔记', 'Pair Note…')}</button>}
+    </div>}
     {state.saving && <span className="pad-saving" role="status">{t('保存中…', 'Saving…')}</span>}
     <div className="pad-header-spacer"/>
+    <button type="button" className="pad-header-action" disabled={disabled || !diagram || walkthrough} onClick={onPlace}
+      title={t('插入子图节点', 'Place Sub-Page Mini-Node')}><Workflow size={14}/>{t('子图节点', 'Sub-Diagram')}</button>
     <button type="button" className={`pad-icon-button ${noteVisible ? 'is-active' : ''}`} disabled={!diagram || unavailable} title={t('笔记分屏', 'Split Note Pane')} aria-label={t('笔记分屏', 'Split Note Pane')} aria-pressed={noteVisible} onClick={onNote}><PanelRight size={14} strokeWidth={1.75}/></button>
     <PadMenu title={t('更多画板操作', 'More Pad Actions')} label={<EllipsisSymbol size={14.5}/>}>{(close) => <>
       <PadMenuItem icon={<Plus size={14}/>} onClick={() => { close(); onCreate(); }}>{t('新建画板', 'New Pad')}</PadMenuItem>
@@ -92,8 +105,6 @@ export function PadHeader({ controller, state, t, shortcut, noteVisible, heatmap
       <PadMenuItem icon={<Undo2 size={14}/>} shortcut={`${shortcut}Z`} disabled={disabled} onClick={() => { close(); run('performCommand', ['undo']); }}>{t('撤销', 'Undo')}</PadMenuItem>
       <PadMenuItem icon={<Redo2 size={14}/>} shortcut={shortcut === '⌘' ? '⇧⌘Z' : 'Ctrl+Shift+Z'} disabled={disabled} onClick={() => { close(); run('performCommand', ['redo']); }}>{t('重做', 'Redo')}</PadMenuItem>
       <PadMenuDivider/>
-      <PadMenuItem icon={<FilePlus2 size={14}/>} checked={diagram?.autoBindNewNodes ?? false} disabled={!diagram || unavailable} onClick={() => { close(); void controller.update({ autoBindNewNodes: !diagram?.autoBindNewNodes }).catch(controller.report); }}>{diagram?.autoBindNewNodes ? t('关闭自动创建笔记', 'Disable Auto-Create Notes') : t('开启自动创建笔记', 'Enable Auto-Create Notes')}</PadMenuItem>
-      <PadMenuItem checked={diagram?.syncEdgesToNoteLinks ?? false} disabled={!diagram || unavailable} onClick={() => { close(); void controller.update({ syncEdgesToNoteLinks: !diagram?.syncEdgesToNoteLinks }).catch(controller.report); }}>{t('同步节点连线为笔记链接', 'Sync edges to note links')}</PadMenuItem>
       <PadMenuItem icon={<Flame size={14}/>} checked={heatmap} disabled={disabled} onClick={() => { close(); onHeatmap(); }}>{heatmap ? t('隐藏节点状态', 'Hide Node Status') : t('显示节点状态', 'Show Node Status')}</PadMenuItem>
       <PadMenuItem icon={<Play size={14}/>} checked={walkthrough} disabled={disabled} onClick={() => { close(); onWalkthrough(); }}>{walkthrough ? t('退出演示', 'Exit Walkthrough') : t('演示流程', 'Start Walkthrough')}</PadMenuItem>
       <PadMenuItem icon={<Grid2X2 size={14}/>} checked={state.showGrid} disabled={disabled} onClick={() => { close(); run('setGridPreferences', [!state.showGrid, 10]); }}>{state.showGrid ? t('隐藏网格', 'Hide Grid') : t('显示网格', 'Show Grid')}</PadMenuItem>
@@ -104,8 +115,6 @@ export function PadHeader({ controller, state, t, shortcut, noteVisible, heatmap
       <PadMenuItem disabled={disabled} onClick={() => { close(); run('performCommand', ['exportPdf']); }}>PDF…</PadMenuItem>
       <PadMenuItem disabled={disabled} onClick={() => { close(); run('exportRasterPng', [2, false]); }}>PNG…</PadMenuItem>
       <PadMenuItem disabled={disabled} onClick={() => { close(); onSynthesize(); }}>{t('生成综合笔记', 'Synthesize to Note')}</PadMenuItem>
-      <PadMenuDivider/>
-      <PadMenuItem icon={<WandSparkles size={14}/>} disabled={disabled} onClick={() => { close(); run('autoBindAllUnboundPrimaryVertices'); }}>{t('为未绑定形状创建笔记', 'Create Notes for Unbound Shapes')}</PadMenuItem>
     </>}</PadMenu>
   </header>;
 }

@@ -1,80 +1,85 @@
 import { useState } from 'react';
-import { FileText, Link2, Workflow } from 'lucide-react';
+import { Search, Workflow } from 'lucide-react';
 import { withWorkspaceWriteBarrier } from '../../store/transitions';
 import type { PadController } from './PadController';
-import { PadMenu, PadMenuItem } from './PadMenu';
-import { handlePadIdentifierDrop } from './padDropController';
-import { padApi } from './padApi';
-import { isPrivateNote } from './types';
-import type { PadDiagram, PadNoteSummary, Translate } from './types';
+import { PadModal } from './PadDialogs';
+import { getPadDiagramSpec } from './padDiagramCatalog';
+import type { PadDiagram, Translate } from './types';
 
 interface Props {
   controller: PadController;
   diagram: PadDiagram;
   catalog: PadDiagram[];
-  onOpen: (id: string) => void;
+  open: boolean;
+  onClose: () => void;
   t: Translate;
 }
 
-export function PadCanvasLinks({ controller, diagram, catalog, onOpen, t }: Props) {
-  const [notes, setNotes] = useState<PadNoteSummary[]>([]);
+function typeLabel(item: PadDiagram, t: Translate) {
+  if (item.padKind !== 'code') return t('画板', 'Pad');
+  if (!item.diagramType) return t('图表', 'Diagram');
+  const spec = getPadDiagramSpec(item.diagramType);
+  return t(spec.labelZh, spec.labelEn);
+}
+
+export function PadCanvasLinks({ controller, diagram, catalog, open, onClose, t }: Props) {
   const [query, setQuery] = useState('');
-  const [placing, setPlacing] = useState<PadDiagram | PadNoteSummary | null>(null);
-  const selection = controller.getSnapshot().selection;
+  const [placing, setPlacing] = useState<PadDiagram | null>(null);
   const pageId = controller.getSnapshot().pageId;
   const current = () => controller.isCurrent && controller.options.isActive && controller.getSnapshot().diagram?.id === diagram.id
     && controller.getSnapshot().pageId === pageId && !controller.getSnapshot().privacyPending;
 
-  const target = selection.selectionCount === 1 && selection.aexusLinkTarget;
-
   const place = async (x: number, y: number) => {
     setPlacing(null);
     if (!placing || !current()) return;
-    if (!('padKind' in placing)) {
-      await handlePadIdentifierDrop(controller, { type: 'dropIdentifierString', payload: {
-        diagramId: diagram.id, token: 'note:' + placing.id, dropPoint: { x, y },
-      } });
-      return;
-    }
-    const kind = placing.padKind === 'code' ? 'Diagram' : 'Pad';
-    const card = { aexusLinkTarget: placing.id, title: '↗ ' + placing.title, subtitle: kind };
+    const title = Array.from(placing.title.trim() || t('未命名', 'Untitled'));
+    const short = title.length > 20 ? title.slice(0, 19).join('') + '…' : title.join('');
+    const card = { aexusLinkTarget: placing.id, title: '↗ ' + short, subtitle: typeLabel(placing, t), width: 204, height: 56 };
     await withWorkspaceWriteBarrier(async () => {
       if (!current()) return;
       const count = await controller.run('insertNotesOnCanvas', [[card], [], { x, y }]);
-      if (count !== 1) throw new Error(t('插入链接失败。', 'Could not insert link.'));
-      await controller.flush();
+      if (count !== 1) throw new Error(t('插入子图失败。', 'Could not place sub-diagram.'));
+      if (!current()) return;
+      // The isolated engine hardcodes its initial geometry. Reproject the
+      // normalized XML once, keeping the generated cell and page IDs.
+      const snapshot = await controller.run('flushSnapshotNow', [true]);
+      if (!current()) return;
+      const cellId = controller.getSnapshot().selection.cellId;
+      await controller.receiveSnapshot(snapshot);
+      if (!current()) return;
+      await controller.mountDiagram();
+      if (cellId && controller.getSnapshot().diagram?.id === diagram.id) await controller.locate(diagram.id, { pageId, cellId });
     });
   };
 
-  const matches = (item: { title: string }) => item.title.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase());
-  const other = catalog.filter(item => item.id !== diagram.id && matches(item));
+  if (!open && !placing) return null;
+  const other = catalog.filter(item => item.id !== diagram.id && item.title.toLowerCase().includes(query.trim().toLowerCase()));
   const groups = [
     { label: t('子页面', 'Child pages'), items: other.filter(item => item.parentDiagramId === diagram.id) },
     { label: t('其他画板与图表', 'Other Pads & Diagrams'), items: other.filter(item => item.parentDiagramId !== diagram.id) },
-    { label: t('笔记', 'Notes'), items: notes.filter(matches) },
   ];
+  const close = () => { setQuery(''); onClose(); };
   return <>
-    {target && <button type="button" className="pad-link-open" onClick={() => onOpen(target)}><Link2 size={13}/>{t('打开链接', 'Open link')}</button>}
-    <PadMenu className="pad-link-trigger" title={t('插入画布链接', 'Insert canvas link')} label={<Link2 size={16}/>} width={288}
-      onPresent={() => {
-        setQuery('');
-        void padApi.notes().then(list => { if (current()) setNotes(list.filter(n => !n.isDeleted && !isPrivateNote(n))); }).catch(controller.report);
-      }}>
-      {close => <>
-        <input className="pad-link-search" placeholder={t('搜索子图、画板或笔记', 'Find a Diagram, Pad or Note')} value={query} onChange={e => setQuery(e.target.value)}/>
-        {groups.map(group => group.items.length > 0 && <div key={group.label}>
-          <div className="pad-menu-section">{group.label}</div>
-          {group.items.map(item => <PadMenuItem key={item.id} icon={'padKind' in item ? <Workflow size={14}/> : <FileText size={14}/>}
-            onClick={() => { close(); setPlacing(item); }}>{item.title}</PadMenuItem>)}
-        </div>)}
-      </>}
-    </PadMenu>
+    {open && <PadModal title={t('插入子图节点', 'Place Sub-Page Mini-Node')} closeLabel={t('关闭', 'Close')} onClose={close}>
+      <div className="pad-note-picker pad-element-picker">
+        <label className="pad-search-field"><Search size={14}/><input autoFocus placeholder={t('搜索子图或画板', 'Find a Diagram or Pad')} value={query} onChange={e => setQuery(e.target.value)}/></label>
+        <div className="pad-picker-list">
+          {groups.map(group => group.items.length > 0 && <div key={group.label}>
+            <div className="pad-menu-section">{group.label}</div>
+            {group.items.map(item => <button key={item.id} onClick={() => { close(); setPlacing(item); }}>
+              <Workflow size={14}/><span>{item.title}</span><small>{typeLabel(item, t)}</small>
+            </button>)}
+          </div>)}
+          {!other.length && <p>{t('没有可插入的子图或画板', 'No matching diagrams or Pads')}</p>}
+        </div>
+      </div>
+    </PadModal>}
     {placing && <button type="button" autoFocus className="pad-link-placement"
       onKeyDown={e => { if (e.key === 'Escape') setPlacing(null); }}
       onContextMenu={e => { e.preventDefault(); setPlacing(null); }}
       onClick={e => {
         const rect = e.currentTarget.getBoundingClientRect();
         void place(e.clientX - rect.left, e.clientY - rect.top).catch(controller.report);
-      }}><span>{t('点击放置链接 · Esc 取消', 'Click to place link · Esc to cancel')}</span></button>}
+      }}><span>{t('点击放置子图 · Esc 取消', 'Click to place · Esc to cancel')}</span></button>}
   </>;
 }

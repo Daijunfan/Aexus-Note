@@ -6,22 +6,23 @@ import { revealAttachment, startAttachmentDrag } from "../../api/attachment-outp
 import { VisualLink } from "./VisualLinks";
 import { AudioBlock } from "./AudioBlock";
 import { MathPreview } from "./MathView";
-import { noteDestination, readSegment, record, safeURL, text } from "./model";
+import { entityLinkDestination, readSegment, record, safeURL, text } from "./model";
 import { SketchBlock } from "./SketchBlock";
 import { TableBlock, tableData } from "./TableBlock";
 import { writeClipboardText } from "../common/clipboard";
 import { useLanguage } from "../common/useLanguage";
 import { editorText } from "./localization";
+import type { OpenEntity, PadElementActions } from "../../types/cross-links";
 import type { AttachmentReference, JsonRecord, NoteEditorProps } from "./types";
 import type { AudioTranscriptionRequest } from "./useAudioRequests";
 
 const DatabaseEmbed = lazy(() => import("../workspace/DatabaseEmbed"));
 const NoteBlocks = lazy(() => import("../workspace/NoteBlocks"));
 
-export interface BlockSegmentProps {
+export interface BlockSegmentProps extends PadElementActions {
   segments?: unknown[];
   beforeFlush?: Set<() => void>;
-  onOpenEntity?: NoteEditorProps["onOpenEntity"];
+  onOpenEntity?: OpenEntity;
   onCatalogChange?: NoteEditorProps["onCatalogChange"];
   noteId: string;
   segment: unknown;
@@ -39,6 +40,17 @@ export interface BlockSegmentProps {
   onOpenNote?: NoteEditorProps["onOpenNote"];
   onSelectBlock?: (event: ReactMouseEvent) => void;
   onBlockContextMenu?: (event: ReactMouseEvent) => void;
+  onImageResolved?: (attachmentId: string, name: string) => void;
+}
+
+export function attachmentMetadata(data: JsonRecord) {
+  const nested = record(data.attachment);
+  const attachmentId = text(data.attachmentId) || text(nested.id);
+  const mimeType = (text(nested.mimeType) || text(data.mimeType)).toLowerCase();
+  const isImage = nested.kind === "image" || data.kind === "image" || mimeType.startsWith("image/");
+  const name = [nested.filename, nested.fileName, data.filename, data.fileName, data.title, data.alt, nested.title, nested.alt]
+    .map(value => text(value).trim()).find(Boolean);
+  return { attachmentId, mimeType, isImage, name };
 }
 
 function useAttachment(id: string, resolve: NoteEditorProps["resolveAttachment"], onError: (message: string) => void) {
@@ -74,7 +86,8 @@ const IMAGE_MIN_SNAP_WIDTH = 180;
 function MediaBlock(props: BlockSegmentProps) {
   const t = useLanguage();
   const { kind, data } = readSegment(props.segment);
-  const id = text(data.attachmentId);
+  const metadata = attachmentMetadata(data);
+  const id = metadata.attachmentId;
   const { source, loading, failure } = useAttachment(id, props.resolveAttachment, props.onError);
   const cardRef = useRef<HTMLDivElement>(null);
   const imgRef = useRef<HTMLImageElement>(null);
@@ -91,7 +104,15 @@ function MediaBlock(props: BlockSegmentProps) {
     maxWidth: number;
   } | null>(null);
 
-  const isImage = source?.mimeType?.startsWith("image/") || /\.(png|jpe?g|gif|webp|svg|avif|heic)$/i.test(source?.name ?? "");
+  const resolvedImage = source?.mimeType?.toLowerCase().startsWith("image/");
+  const isImage = metadata.isImage || resolvedImage || /\.(png|jpe?g|gif|webp|svg|avif|heic)$/i.test(source?.name ?? "");
+  const { onImageResolved } = props;
+  // Older notes store only an attachment ID. Reuse the existing metadata request.
+  useEffect(() => {
+    if (kind === "attachment" && !metadata.isImage && !metadata.mimeType && resolvedImage) {
+      onImageResolved?.(id, source?.name?.trim() || editorText("图片", "Image"));
+    }
+  }, [kind, id, metadata.isImage, metadata.mimeType, resolvedImage, source?.name, onImageResolved]);
 
   useLayoutEffect(() => {
     const card = cardRef.current;
@@ -261,6 +282,12 @@ function MediaBlock(props: BlockSegmentProps) {
     ["bottom", t("上下拖拽调整图片高度", "Drag bottom edge to resize height")],
     ["corner", t("拖拽外部右下角自由缩放（双击恢复默认）", "Drag outer bottom-right corner to resize freely (double-click to reset)")],
   ] as const;
+  const segmentId = text(data.id).toUpperCase(), attachmentId = id.toUpperCase();
+  const bindings = props.elementBindings?.filter(binding => {
+    if (binding.elementKind !== "image" || binding.noteLocked || !binding.elementExists) return false;
+    const target = binding.elementId.toUpperCase();
+    return target && (target === segmentId || target === attachmentId);
+  });
   const shrink = t("缩小到最小尺寸", "Shrink to Minimum");
   const expand = t("放大到最大尺寸", "Expand to Maximum");
   const reset = t("恢复默认尺寸", "Reset image size");
@@ -326,6 +353,17 @@ function MediaBlock(props: BlockSegmentProps) {
         {!props.readOnly && !isImage && <button type="button" title={small ? t("以大图显示", "View as Large") : t("以小图显示", "View as Small")} aria-label={small ? t("以大图显示", "View as Large") : t("以小图显示", "View as Small")}
           onClick={() => props.onChange({ displaySize: small ? "large" : "small" })}>{small ? <Maximize2 size={13} /> : <Minimize2 size={13} />}</button>}
       </div>
+      {isImage && !!bindings?.length && <div className="ax-image-bindings">
+        {bindings.map(binding => {
+          const label = binding.subDiagramTitle || binding.cellLabel || binding.cellId;
+          return <span key={binding.id} className="ax-pad-binding">
+            <button type="button" className="ax-xview-chip" title={label}
+              onClick={() => props.onOpenPadCell?.(binding)}><span>{label}</span></button>
+            {props.onUnbindElement && <button type="button" className="ax-pad-unbind" aria-label={t("解除绑定", "Unbind")}
+              title={t("解除绑定", "Unbind")} onClick={() => props.onUnbindElement?.(binding)}>×</button>}
+          </span>;
+        })}
+      </div>}
       {!source && <p className="ax-editor-muted">{loading ? t("正在载入附件…", "Loading attachment…") : failure || t("附件暂不可预览", "Attachment preview unavailable")}</p>}
     </div>
   </div>;
@@ -404,13 +442,16 @@ export function BlockSegment(props: BlockSegmentProps) {
     case "divider": return <hr className="ax-editor-divider" />;
     case "latex": return <LatexBlock data={data} readOnly={props.readOnly} onChange={props.onChange} onDelete={() => props.onReplace(null)} onError={props.onError} />;
     case "bookmark": {
-      const url = safeURL(data.url), note = noteDestination(url);
+      const url = safeURL(data.url), entity = entityLinkDestination(url);
       return <div className="ax-editor-bookmark-block">
         <div className="ax-editor-media-heading"><Link2 size={16} />
           {props.readOnly ? <strong>{text(data.title, text(data.url))}</strong>
             : <input aria-label={t("书签标题", "Bookmark Title")} value={text(data.title)} placeholder={t("书签标题", "Bookmark Title")} onChange={event => props.onChange({ title: event.target.value }, true)} />}
-          {note ? <button type="button" disabled={!props.onOpenNote} title={url} aria-label={t("打开笔记", "Open Note")}
-            onClick={() => props.onOpenNote?.(note.id, note.subId)}><ExternalLink size={14} /></button>
+          {entity ? <button type="button" disabled={!props.onOpenEntity && !(entity.kind === "notes" && props.onOpenNote)}
+            title={url} aria-label={t("打开链接", "Open Link")} onClick={() => {
+              if (props.onOpenEntity) props.onOpenEntity(entity.id, entity.kind, entity.subId);
+              else if (entity.kind === "notes") props.onOpenNote?.(entity.id, entity.subId);
+            }}><ExternalLink size={14} /></button>
             : url && <a href={url} target="_blank" rel="noopener noreferrer" aria-label={t("打开网页", "Open Webpage")}><ExternalLink size={14} /></a>}
         </div>
         {props.readOnly ? <p>{text(data.descriptionText)}</p> : <textarea aria-label={t("书签描述", "Bookmark Description")} rows={2}
@@ -421,7 +462,7 @@ export function BlockSegment(props: BlockSegmentProps) {
     }
     case "database": case "drawioDiagram": {
       const id = text(data[kind === "database" ? "databaseId" : "diagramId"]);
-      const supplied = props.renderEmbed?.({ kind, id, segment: props.segment, readOnly: props.readOnly, onChange: props.onReplace });
+      const supplied = props.renderEmbed?.({ kind, id, segment: props.segment, readOnly: props.readOnly || kind === "drawioDiagram", onChange: props.onReplace });
       if (supplied !== undefined && supplied !== null) return <div className="ax-editor-live-embed">{supplied}</div>;
       if (kind === "database") return <div className="ax-editor-live-embed"><Suspense>
         <DatabaseEmbed databaseId={id} readOnly={props.readOnly} onOpenNote={props.onOpenNote}
@@ -431,8 +472,6 @@ export function BlockSegment(props: BlockSegmentProps) {
         <div className="ax-editor-media-heading"><Workflow size={19} /><strong>{text(data.caption, t("节点流图", "Node Flow"))}</strong>
           {props.onOpenEmbed && <button type="button" onClick={() => props.onOpenEmbed?.(kind, id)}><ExternalLink size={13} />{t("打开", "Open")}</button>}
         </div>
-        {kind === "drawioDiagram" && !props.readOnly && <input aria-label={t("节点流图说明", "Node Flow Caption")} placeholder={t("添加说明…", "Add a caption…")} value={text(data.caption)}
-          onChange={event => props.onChange({ caption: event.target.value }, true)} />}
         {!props.renderEmbed && <p className="ax-editor-muted">{t("关联内容已保留，可打开对应工作区查看。", "Open the linked workspace to view this content.")}</p>}
       </div>;
     }

@@ -22,7 +22,7 @@ import { MapPopover } from './MapPopover';
 import type { PopoverAnchor } from './MapPopover';
 import { MapSelectionActions } from './MapSelectionActions';
 import { errorText, mapApi } from './mapApi';
-import { acknowledgeMapFocus, subscribeMapFocus } from './navigation';
+import { acknowledgeMapFocus, subscribeMapFocus, useMapArrival } from './navigation';
 import { isTextInput, useMapLanguage } from './platform';
 import { bindingId, canRenameNode, newMapEdge, newMapNode, NODE_COLORS } from './types';
 import type { DetachedNote, MapDocument, MapEdge, MapNode, MapSummary, MapWorkspaceProps, NoteBinding, NoteSummary, Point, Selection } from './types';
@@ -92,6 +92,7 @@ function MapWorkspaceOwner({ selectedId, onSelect, onOpenNote, onActionNoteChang
     }));
   }, [onOpenNote, run]);
   const isMapActive = useWorkspaceStore(state => state.section === 'map');
+  const [arrival, setArrival] = useMapArrival(map?.id, isMapActive && !masked && !state.loading && map?.mapKind !== 'mindmap' && map?.id === id);
   useEffect(() => {
     if (!isMapActive) {
       setMenu(null); setConfirmUnbind(null); setEditing(null); setRenamingMap(false); setCodeTarget(null);
@@ -122,6 +123,17 @@ function MapWorkspaceOwner({ selectedId, onSelect, onOpenNote, onActionNoteChang
   useEffect(() => {
     setSelection(null); setEditing(null); setOpenNodeId(null); setMenu(null); setConfirmUnbind(null); setMessage(null); setCodeTarget(null); setRenamingMap(false);
   }, [id]);
+  const arrivalReady = arrival && map?.nodes.some(node => node.id === arrival.nodeId);
+  useEffect(() => {
+    if (!arrival || !arrivalReady) return;
+    setEditing(null);
+    setSelection({ kind: 'node', id: arrival.nodeId });
+    const frame = requestAnimationFrame(() => {
+      canvas.current?.focusNode(arrival.nodeId);
+      setArrival(null);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [arrival, arrivalReady, setArrival]);
   useEffect(() => {
     const element = workspace.current;
     if (!element) return;
@@ -153,7 +165,7 @@ function MapWorkspaceOwner({ selectedId, onSelect, onOpenNote, onActionNoteChang
         run(flush().then(() => {
           if (!active) return;
           setSelection({ kind: 'node', id: node.id }); setOpenNodeId(node.id);
-          acknowledgeMapFocus(noteId); requestAnimationFrame(() => canvas.current?.fit());
+          acknowledgeMapFocus(noteId); setArrival({ mapId: map!.id, nodeId: node.id });
         }));
       } else {
         run(mapApi.findByNote(noteId).then(async owner => {
@@ -168,7 +180,7 @@ function MapWorkspaceOwner({ selectedId, onSelect, onOpenNote, onActionNoteChang
       }
     });
     return () => { active = false; unsubscribe(); };
-  }, [id, map, masked, isMapActive, state.loading, run, selectMap]);
+  }, [id, map, masked, isMapActive, state.loading, run, selectMap, setArrival]);
 
   const editSelection = (next: Selection) => {
     if (next?.kind === 'node') {

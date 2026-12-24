@@ -9,6 +9,8 @@ export interface PadDiagram {
   xmlUnavailableForPrivacy?: boolean;
   folderId?: string | null;
   padFolderId?: string | null;
+  pairedNoteId?: string | null;
+  pairedNoteTitle?: string | null;
   parentDiagramId?: string | null;
   padKind?: 'drawio' | 'code';
   diagramType?: string | null;
@@ -33,6 +35,39 @@ export function isPadUnavailable(diagram: PadDiagram | null): boolean {
   return Boolean(diagram?.xmlInspectionError || diagram?.xmlUnavailableForPrivacy);
 }
 
+export interface NoteElementRef {
+  elementKind: 'text' | 'image';
+  elementId: string;
+  label: string;
+  preview: string;
+  style?: string;
+  attachmentId?: string;
+  mimeType?: string;
+}
+
+export interface PadElementBinding {
+  id: string;
+  diagramId: string;
+  diagramTitle: string;
+  pageId: string;
+  cellId: string;
+  cellLabel: string;
+  subDiagramId: string | null;
+  subDiagramTitle: string | null;
+  subDiagramKind: string | null;
+  subDiagramType: string | null;
+  noteId: string;
+  elementKind: NoteElementRef['elementKind'];
+  elementId: string;
+  elementLabel: string;
+  elementExists: boolean;
+  noteLocked?: boolean;
+  updatedAt: number;
+}
+
+export type PadElementInput = Pick<PadElementBinding, 'diagramId' | 'cellId' | 'noteId' | 'elementKind' | 'elementId'>
+  & Partial<Pick<PadElementBinding, 'pageId' | 'cellLabel' | 'subDiagramId' | 'elementLabel'>>;
+
 export interface PadBinding {
   diagramId?: string;
   pageId: string;
@@ -44,6 +79,7 @@ export interface PadBinding {
 }
 
 export interface PadBindingTarget {
+  aexusLinkTarget?: string;
   cellId: string;
   pageId: string;
   noteId?: string;
@@ -142,6 +178,8 @@ export interface PadWorkspaceProps {
   isActive?: boolean;
   getTemplateFolderId?: () => Promise<string | null | undefined>;
 }
+
+export function normId(id?: string | null): string { return id?.trim().toUpperCase() ?? ''; }
 
 export function record(value: unknown): Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};

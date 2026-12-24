@@ -442,3 +442,40 @@ pub fn refresh_indexes(conn: &Connection, id: &str) -> Result<()> {
 pub(crate) fn links(conn: &Connection, id: &str, incoming: bool) -> Result<Value> {
     indexes::links(conn, id, incoming)
 }
+
+/// The caller supplies the session-aware projection, never encrypted document bytes.
+pub(crate) fn elements(conn: &Connection, note: &Value) -> Result<Value> {
+    if note["isDeleted"] == true || (note["isLocked"] == true && note["isUnlocked"] != true) {
+        return Ok(json!([]));
+    }
+    let mut images = conn.prepare_cached(
+        "SELECT id,filename,mime_type FROM attachments WHERE note_id=?1 AND (kind='image' OR mime_type LIKE 'image/%')"
+    )?;
+    let images = images.query_map([required_str(note, "id")?], |r| {
+        Ok((r.get::<_,String>(0)?.to_ascii_uppercase(), (r.get::<_,String>(1)?,r.get::<_,String>(2)?)))
+    })?.collect::<rusqlite::Result<std::collections::HashMap<_,_>>>()?;
+    let mut result = Vec::new();
+    for segment in note["document"]["segments"].as_array().into_iter().flatten() {
+        for paragraph in segment["richText"]["paragraphs"].as_array().into_iter().flatten() {
+            let Some(id) = optional_str(paragraph, "id").filter(|s| !s.is_empty()) else { continue };
+            let text = document::paragraph_text(paragraph);
+            let text = text.trim();
+            if text.is_empty() { continue; }
+            result.push(json!({"elementKind":"text","elementId":id,"style":paragraph["style"],
+                "label":document::prefix(text,64),"preview":document::prefix(text,120)}));
+        }
+        let Some(image) = segment.get("attachment").or_else(|| segment.get("image")) else { continue };
+        let Some(id) = optional_str(image, "id") else { continue };
+        let metadata = image.get("attachment").unwrap_or(image);
+        let Some(asset) = optional_str(image, "attachmentId").or_else(|| optional_str(metadata, "id")) else { continue };
+        let stored = images.get(&asset.to_ascii_uppercase());
+        let mime = stored.map(|(_,mime)| mime.as_str()).or_else(|| optional_str(metadata,"mimeType"));
+        if stored.is_none() && segment.get("image").is_none() && metadata["kind"] != "image"
+            && !mime.is_some_and(|m| m.starts_with("image/")) { continue; }
+        let name = stored.map(|(name,_)| name.as_str()).or_else(|| optional_str(metadata,"filename"))
+            .filter(|name| !name.trim().is_empty()).unwrap_or("Image");
+        result.push(json!({"elementKind":"image","elementId":id,"attachmentId":asset,
+            "label":name,"mimeType":mime,"preview":mime.unwrap_or("image")}));
+    }
+    Ok(Value::Array(result))
+}

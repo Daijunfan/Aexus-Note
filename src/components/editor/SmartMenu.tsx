@@ -1,5 +1,5 @@
 import { Fragment, useCallback, useEffect, useRef } from "react";
-import { Bookmark, BookOpen, ChevronRight, Lightbulb, Network, Paperclip, RefreshCw, AudioLines, CircleCheck, Code2, Columns3, FileText, FolderCog, Grid2X2, Hash, Heading1, Heading2, Heading3, Link2, List, ListChecks, ListOrdered, Minus, PenLine, PlusCircle, Quote, Sigma, SquareMinus, Table2, Workflow } from "lucide-react";
+import { Bookmark, BookOpen, ChevronRight, Lightbulb, Network, Paperclip, RefreshCw, AudioLines, CircleCheck, Code2, Columns3, FileText, FolderCog, Grid2X2, Hash, Heading1, Heading2, Heading3, Link2, List, ListChecks, ListOrdered, Minus, PenLine, PlusCircle, Quote, Sigma, SquareMinus, Table2 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { FloatingPanel } from "./FloatingPanel";
 import { useLanguage } from "../common/useLanguage";
@@ -57,7 +57,6 @@ const slashGroups = [
     { key: "link", label: "可视化链接", labelEn: "Visual Link", description: "预览卡片、图文或文字链接", descriptionEn: "Card, inline or text link", command: "visualLink", value: "all", keywords: "wiki", icon: Link2 },
     { key: "note", label: "笔记链接", labelEn: "Note Link", description: "关联另一篇笔记", descriptionEn: "Reference another note", command: "visualLink", value: "note", keywords: "notes", icon: FileText },
     { key: "page", label: "页面链接", labelEn: "Page Link", description: "选择页面或新建子页面", descriptionEn: "Link or create a subpage", command: "visualLink", value: "page", keywords: "subpage child", icon: FileText },
-    { key: "pad", label: "画板", labelEn: "Pad", description: "选择或新建 Draw.io 画板", descriptionEn: "Link or create a Draw.io pad", command: "visualLink", value: "pad", keywords: "drawio flow", icon: Workflow },
     { key: "diagram", label: "代码图表", labelEn: "Diagram", description: "选择或新建代码图表", descriptionEn: "Link or create a code diagram", command: "visualLink", value: "diagram", keywords: "mermaid flowchart", icon: Code2 },
     { key: "map", label: "导图", labelEn: "Map", description: "关联网络图或思维导图", descriptionEn: "Link a map or mind map", command: "visualLink", value: "map", keywords: "topology", icon: Network },
     { key: "xmind", label: "思维导图骨架", labelEn: "Mind Map", description: "关联 XMind 骨架", descriptionEn: "Link an XMind structure", command: "visualLink", value: "mindmap", keywords: "mindmap", icon: Network },

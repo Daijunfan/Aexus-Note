@@ -2,13 +2,11 @@ import type { CSSProperties } from 'react';
 import {
   AlignHorizontalDistributeCenter, AlignHorizontalJustifyCenter, AlignHorizontalJustifyEnd, AlignHorizontalJustifyStart,
   AlignVerticalDistributeCenter, AlignVerticalJustifyCenter, AlignVerticalJustifyEnd, AlignVerticalJustifyStart,
-  Brush, BringToFront, CopyPlus, Copy, CornerDownRight, FileText, GitBranch, Group, Layers, Link2, Minus, MoveUpRight, SendToBack, Sigma, Slash, Ungroup,
+  Brush, BringToFront, Copy, CornerDownRight, Group, Layers, Minus, MoveUpRight, SendToBack, Slash, Ungroup,
   SlidersHorizontal, Spline, Square, SquareArrowDown, SquareArrowRight,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
-import { formatForDisplay } from '../common/formulaDisplay';
-import { isPrivateNote } from './types';
-import type { DrawioMethod, PadNoteSummary, PadSelection, Translate } from './types';
+import type { DrawioMethod, PadSelection, Translate } from './types';
 import './padStyleInspector.css';
 
 export interface PadStyleInspectorProps {
@@ -16,14 +14,8 @@ export interface PadStyleInspectorProps {
   t: Translate;
   run: (method: DrawioMethod, args?: unknown[]) => void;
   disabled?: boolean;
-  note?: PadNoteSummary | null;
-  detached?: boolean;
+  bindingControls: React.ReactNode;
   onDismiss: () => void;
-  onOpenNote: () => void;
-  onBindNote: () => void;
-  onNewNote: () => void;
-  onProjectNote: () => void;
-  onExpandOutline: () => void;
 }
 
 // DrawioCanvasWebView.swift 68–91: preserve native curated values and display names.
@@ -73,18 +65,16 @@ const alignments: ReadonlyArray<{value: string; zh: string; en: string; icon: Lu
 
 type SwatchStyle = CSSProperties & { '--pad-style-fill': string; '--pad-style-stroke': string };
 
-function selectionTitle(selection: PadSelection, note: PadNoteSummary | null, t: Translate): string {
+function selectionTitle(selection: PadSelection, t: Translate): string {
   if (selection.selectionCount === 0) return t('画布排版与样式', 'Canvas Style & Layout');
   if (selection.selectionCount > 1) return t(`已选中 ${selection.selectionCount} 个元素`, `${selection.selectionCount} Selected`);
   if (selection.isEdge) return t('已选中连线', 'Selected Connector');
-  if (note && isPrivateNote(note)) return note.isDeleted ? t('已删除笔记', 'Deleted Note') : t('已锁定笔记', 'Locked Note');
   return selection.plainTitle.trim() || t('已选中形状', 'Selected Shape');
 }
 
 /** Content only: the caller owns the anchored, screen-constrained popover and focus. */
 export function PadStyleInspector({
-  selection, t, run, disabled = false, note, detached = false, onDismiss,
-  onOpenNote, onBindNote, onNewNote, onProjectNote, onExpandOutline,
+  selection, t, run, disabled = false, bindingControls, onDismiss,
 }: PadStyleInspectorProps) {
   const hasSelection = selection.selectionCount > 0;
   const canStyle = hasSelection && !disabled;
@@ -92,13 +82,7 @@ export function PadStyleInspector({
     Math.abs(a.width - selection.strokeWidth) <= Math.abs(b.width - selection.strokeWidth) ? a : b);
   const canRoute = selection.isEdge && canStyle;
   const canAlign = selection.selectionCount >= 2 && !disabled;
-  const selectedNote = note && selection.noteId && note.id.trim().toUpperCase() === selection.noteId.trim().toUpperCase() ? note : null;
-  const boundNote = selectedNote && !selectedNote.isDeleted ? selectedNote : null;
-  const title = selectionTitle(selection, selectedNote, t);
-  const noteTitle = boundNote
-    ? isPrivateNote(boundNote) ? t('已锁定笔记', 'Locked Note')
-      : formatForDisplay(boundNote.title).trim() || (detached ? t('Pad 独立笔记', 'Pad Note') : t('无标题笔记', 'Untitled Note'))
-    : '';
+  const title = selectionTitle(selection, t);
   const HeadingIcon = hasSelection ? SlidersHorizontal : Brush;
   const DashedIcon = selection.isDashed ? Slash : Minus;
   const dismissAfter = (action: () => void) => { if (disabled) return; action(); onDismiss(); };
@@ -165,21 +149,8 @@ export function PadStyleInspector({
       </div>
     </section>
 
-    {hasSelection && selection.isVertex && !selection.aexusLinkTarget && <><hr/><section className="pad-style-section pad-style-note-section">
-      <h3>{t('形状关联笔记', 'Bound Note')}</h3>
-      {boundNote ? <>
-        <div className={`pad-style-bound-note${detached ? ' is-detached' : ''}`}>
-          <FileText size={12} aria-hidden="true"/><strong title={noteTitle}>{noteTitle}</strong>
-          <button type="button" disabled={disabled} onClick={() => dismissAfter(onOpenNote)}>{t('打开笔记', 'Open')}</button>
-        </div>
-        <div className="pad-style-note-actions">
-          <button type="button" className="pad-style-action" disabled={disabled} onClick={() => dismissAfter(onProjectNote)}><Sigma size={11} aria-hidden="true"/><span>{t('投射公式/摘要', 'Project Spec')}</span></button>
-          {!detached && selection.cellId && <button type="button" className="pad-style-action" disabled={disabled} onClick={() => dismissAfter(onExpandOutline)}><GitBranch size={11} aria-hidden="true"/><span>{t('展开大纲子节点', 'Expand Outline')}</span></button>}
-        </div>
-      </> : <div className="pad-style-note-actions is-unbound">
-        <button type="button" className="pad-style-action" disabled={disabled} onClick={() => dismissAfter(onNewNote)}><CopyPlus size={11} aria-hidden="true"/><span>{t('新建到 Notes', 'New in Notes')}</span></button>
-        <button type="button" className="pad-style-action" disabled={disabled} onClick={() => dismissAfter(onBindNote)}><Link2 size={11} aria-hidden="true"/><span>{t('绑定已有笔记…', 'Bind Note…')}</span></button>
-      </div>}
+    {bindingControls && <><hr/><section className="pad-style-section pad-element-actions" onClick={onDismiss}>
+      <h3>{t('节点链接', 'Node links')}</h3>{bindingControls}
     </section></>}
   </section>;
 }

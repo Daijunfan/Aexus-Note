@@ -1,5 +1,5 @@
 //! The public canvas CLI indexes XML without editing ordinary Note bodies.
-//! Workspace saves use the Studio edge synchronizer, independent of JSON flags.
+//! Workspace saves preserve legacy XML without auto-binding nodes or syncing edges to Notes.
 use aexus_note_core::{AexusStore, Result};
 use rusqlite::Connection;
 use serde_json::{json, Value};
@@ -161,8 +161,20 @@ fn workspace_pad_creates_notes_only_when_requested() -> Result<()> {
     assert_eq!(outline["autoBindNewNodes"], false);
     assert_eq!(outline["bindings"][0]["noteId"], first["id"]);
 
-    let opted_in = store.execute("canvas.create", json!({"autoBindNewNodes":true}))?;
-    assert_eq!(opted_in["autoBindNewNodes"], true);
+    let opted_in = store.execute("canvas.create", json!({
+        "autoBindNewNodes":true, "syncEdgesToNoteLinks":true,
+    }))?;
+    assert_eq!(opted_in["autoBindNewNodes"], false);
+    assert_eq!(opted_in["syncEdgesToNoteLinks"], false);
+    let cells = store.execute("canvas.cells.list", json!({"diagramId":template["id"]}))?;
+    let cell = cells.as_array().unwrap().first().expect("template has a bindable cell");
+    let binding = json!({"diagramId":template["id"],"pageId":cell["pageId"],
+        "cellId":cell["cellId"],"noteId":first["id"]});
+    for op in ["canvas.binding.set", "canvas.binding.create", "canvas.binding.update"] {
+        let err = store.execute(op, binding.clone()).unwrap_err();
+        assert!(err.to_string().starts_with("PAD_WHOLE_NOTE_BINDING_FORBIDDEN:"), "{err}");
+    }
+    assert_eq!(store.execute("canvas.binding.list", json!({"diagramId":template["id"]}))?, json!([]));
     let linked = store.execute("canvas.template.create", json!({"name":"scientificPipeline","createLinkedNotes":true}))?;
     assert!(!linked["createdNoteIds"].as_array().unwrap().is_empty());
     assert_eq!(linked["autoBindNewNodes"], false);
@@ -170,7 +182,7 @@ fn workspace_pad_creates_notes_only_when_requested() -> Result<()> {
 }
 
 #[test]
-fn workspace_ignores_cli_index_flag_and_synchronizes_edge_changes() -> Result<()> {
+fn workspace_indexes_legacy_edges_without_synchronizing_note_links() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let mut store = AexusStore::open(temp.path().join("studio.sqlite"))?;
     let (first, second) = notes(&mut store)?;
@@ -178,23 +190,19 @@ fn workspace_ignores_cli_index_flag_and_synchronizes_edge_changes() -> Result<()
         "title":"Flow", "xmlContent":drawio(&first, &second), "indexBindings":false,
     }))?;
     assert_bindings(&created, &first, &second);
-    assert_eq!(created["syncEdgesToNoteLinks"], true);
-    let linked = store.execute("note.get", json!({"id":first["id"]}))?;
-    assert_eq!(linked["plainText"], "Alpha\nFirst body\n→ Beta");
-    assert_eq!(linked["outgoingLinks"][0]["targetNoteId"], second["id"]);
+    assert_eq!(created["autoBindNewNodes"], false);
+    assert_eq!(created["syncEdgesToNoteLinks"], false);
+    assert_cli_notes_unchanged(&mut store, &first, &second)?;
 
     let reversed = store.execute("canvas.update", json!({
         "id":created["id"], "expectedUpdatedAt":created["updatedAt"],
         "xmlContent":drawio(&second, &first), "indexBindings":false,
+        "autoBindNewNodes":true, "syncEdgesToNoteLinks":true,
     }))?;
     assert_bindings(&reversed, &second, &first);
-    let left = store.execute("note.get", json!({"id":first["id"]}))?;
-    let right = store.execute("note.get", json!({"id":second["id"]}))?;
-    assert_eq!(left["document"], first["document"]);
-    assert_eq!(left["outgoingLinks"], json!([]));
-    assert_eq!(right["plainText"], "Beta\nSecond body\n→ Alpha");
-    assert_eq!(right["outgoingLinks"][0]["targetNoteId"], first["id"]);
-    Ok(())
+    assert_eq!(reversed["autoBindNewNodes"], false);
+    assert_eq!(reversed["syncEdgesToNoteLinks"], false);
+    assert_cli_notes_unchanged(&mut store, &first, &second)
 }
 
 #[test]
@@ -202,15 +210,22 @@ fn nested_workspace_cards_reopen_with_links_and_local_geometry() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let path = temp.path().join("nested.sqlite");
     let mut store = AexusStore::open(&path)?;
-    let (first, second) = notes(&mut store)?;
+    let parent = store.execute("canvas.create", json!({"title":"Stored diagram"}))?;
+    let id = parent["id"].clone();
+    let first = store.execute("canvas.create", json!({"title":"Detail","parentDiagramId":id}))?;
+    let second = store.execute("canvas.create", json!({
+        "title":"Sequence","parentDiagramId":id,"padKind":"code","diagramType":"sequence"
+    }))?;
     let xml = drawio(&first, &second)
+        .replace("aexusNoteId=", "aexusLinkTarget=")
         .replace(r#"id="n1" parent="1""#, r#"id="n1" parent="1" style="rounded=1;container=1;fontStyle=1;""#)
         .replace(r#"width="160" height="60""#, r#"width="420" height="220""#)
         .replace(r#"id="n2" parent="1""#, r#"id="n2" parent="n1""#)
         .replace(r#"x="320" y="60" width="420" height="220""#, r#"x="31" y="48" width="160" height="60""#);
-    let created = store.execute("canvas.create", json!({"title":"Stored diagram", "xmlContent":xml}))?;
-    assert_bindings(&created, &first, &second);
-    let id = created["id"].clone();
+    let created = store.execute("canvas.update", json!({
+        "id":id, "expectedUpdatedAt":parent["updatedAt"], "xmlContent":xml
+    }))?;
+    assert_eq!(created["bindings"], json!([]));
     let source = store.execute("canvas.export", json!({"id":id,"format":"dsl"}))?;
     let code = source["content"].as_str().unwrap();
     assert!(code.contains("node n1 "));
@@ -220,7 +235,6 @@ fn nested_workspace_cards_reopen_with_links_and_local_geometry() -> Result<()> {
     })).unwrap();
     let saved = store.execute("canvas.update", json!({
         "id":id, "expectedUpdatedAt":created["updatedAt"], "xmlContent":changed["xml"],
-        // The Draw.io bridge only extracts bindings from wrapper objects.
         "bindings":[], "directedEdges":[],
     }))?;
     drop(store);
@@ -228,24 +242,21 @@ fn nested_workspace_cards_reopen_with_links_and_local_geometry() -> Result<()> {
     let mut reopened = AexusStore::open(&path)?;
     let result = reopened.execute("canvas.get", json!({"id":id}))?;
     assert_eq!(result["xmlContent"],saved["xmlContent"]);
-    assert_bindings(&result, &first, &second);
+    assert_eq!(result["bindings"],json!([]));
+    assert_eq!(result["directedEdges"],json!([]));
     assert_counts(&result, 2, 1, 1);
     let doc = aexus_note_canvas::execute("canvas.xml.decode", json!({"xml":result["xmlContent"]})).unwrap();
     assert_eq!(doc["nodes"][1]["parentId"],"n1");
     assert_eq!(doc["nodes"][1]["frame"]["x"],59.0);
-    assert_eq!(doc["nodes"][0]["linkedNoteId"],first["id"]);
-    let linked = reopened.execute("note.get", json!({"id":first["id"]}))?;
-    assert_eq!(linked["plainText"], "Alpha\nFirst body\n→ Beta");
-    let unbound = aexus_note_canvas::execute("canvas.xml.bind", json!({
-        "xml":result["xmlContent"],"pageId":"page-1","cellId":"n2","noteId":null
-    })).unwrap();
-    let saved = reopened.execute("canvas.update", json!({
-        "id":id, "expectedUpdatedAt":result["updatedAt"], "xmlContent":unbound["xml"],
-        "bindings":result["bindings"], "directedEdges":result["directedEdges"],
-    }))?;
-    assert_eq!(saved["bindings"].as_array().unwrap().len(), 1);
-    assert_eq!(saved["directedEdges"],json!([]));
-    assert_eq!(reopened.execute("note.get",json!({"id":first["id"]}))?["document"],first["document"]);
+    assert_eq!(doc["nodes"][1]["frame"]["y"],48.0);
+    let cells = reopened.execute("canvas.cells.list", json!({"diagramId":id}))?;
+    for (cell_id, target) in [("n1", &first), ("n2", &second)] {
+        let cell = cells.as_array().unwrap().iter().find(|c| c["cellId"] == cell_id).unwrap();
+        assert_eq!(cell["subDiagramId"], target["id"]);
+        assert_eq!(cell["subDiagramKind"], target["padKind"]);
+        assert_eq!(cell["subDiagramTitle"], target["title"]);
+    }
+    assert_eq!(reopened.execute("note.list", json!({}))?, json!([]));
     Ok(())
 }
 

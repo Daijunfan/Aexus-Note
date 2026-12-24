@@ -1,16 +1,17 @@
 import { Fragment, startTransition, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ClipboardEvent as ReactClipboardEvent, CSSProperties, KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent } from "react";
+import type { OpenEntity, PadElementActions } from "../../types/cross-links";
 import { resolveTypography } from "../../styles/theme";
 import type { Editor } from "@tiptap/core";
 import { TextSelection } from "@tiptap/pm/state";
-import { ArrowDown, ArrowUp, Copy, Scissors, Trash2 } from "lucide-react";
+import { ArrowDown, ArrowUp, Copy, Scissors, Trash2, Workflow } from "lucide-react";
 import { SidebarMenu } from "../sidebar/ui";
 import type { SidebarMenuItem } from "../sidebar/ui";
 import { registerWorkspaceCommand, registerWorkspaceFlush, useWorkspaceStore, withWorkspaceWriteBarrier } from "../../store";
 import { notifyNoteEditorSettled, registerNoteEditorProbe } from "../../store/workspace";
 import { makeBlock } from "../workspace/domain";
 import { LinkPicker, LinkProvider } from "./VisualLinks";
-import { BlockSegment } from "./BlockSegments";
+import { attachmentMetadata, BlockSegment } from "./BlockSegments";
 import { headingFoldLevel, NATIVE_EDITOR_MENU_COMMANDS, runEditorCommand, selectedParagraphs } from "./commands";
 import { insertSegmentsAtSelection, mergeAdjacentRichText, rememberInsertion, segmentKey } from "./documentEditing";
 import { FindBar } from "./FindBar";
@@ -34,7 +35,7 @@ import type { CopiedNoteBundle, EmbeddedAttachmentData } from "./noteClipboard";
 import { useAudioRequests } from "./useAudioRequests";
 import { useEditorRegistry } from "./useEditorRegistry";
 import type { DecodedDocument } from "./model";
-import type { TaskTarget } from "./extensions";
+import { arrivalKey, type TaskTarget } from "./extensions";
 import type { EditorCommandDetail, EditorCommandName, EditorScrollDetail, FormatAnchor, NoteEditorProps } from "./types";
 import "./editor.css";
 
@@ -74,7 +75,24 @@ function initialDocument(value: unknown): DecodedDocument {
   const document = readDocument(value);
   return document.valid && !document.segments.length ? { ...document, segments: [makeRichText()] } : document;
 }
-function NoteEditorSession(props: NoteEditorProps) {
+type LinkedEditorProps = NoteEditorProps & PadElementActions & { onOpenEntity?: OpenEntity };
+
+const pulseTimers = new WeakMap<HTMLElement | Editor, number>();
+function revealElement(element: HTMLElement, editor?: Editor) {
+  if (!element.isConnected) return;
+  const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  element.scrollIntoView({ block: "center", behavior: reduced ? "auto" : "smooth" });
+  const target = editor ?? element;
+  window.clearTimeout(pulseTimers.get(target));
+  if (!editor) element.dataset.linkPulse = "true";
+  pulseTimers.set(target, window.setTimeout(() => {
+    if (!editor) delete element.dataset.linkPulse;
+    else if (!editor.isDestroyed) editor.view.dispatch(editor.state.tr.setMeta(arrivalKey, null));
+    pulseTimers.delete(target);
+  }, 1500));
+}
+
+function NoteEditorSession(props: LinkedEditorProps) {
   const t = useLanguage();
   const latest = useRef(props); latest.current = props;
   const host = useRef<HTMLDivElement>(null), fileInput = useRef<HTMLInputElement>(null);
@@ -142,14 +160,18 @@ function NoteEditorSession(props: NoteEditorProps) {
   const dragSelectAnchorRef = useRef<number | null>(null);
   const justDragSelectedUntilRef = useRef<number>(0);
   const lastClickedSegIdxRef = useRef<number | null>(null);
-  const [blockMenu, setBlockMenu] = useState<{ x: number; y: number; blockId: string; index: number } | null>(null);
+  const [blockMenu, setBlockMenu] = useState<{ x: number; y: number; blockId: string; index: number; imageLabel?: string } | null>(null);
+  const [resolvedImages, setResolvedImages] = useState(() => new Map<string, string>());
+  const onImageResolved = useCallback((id: string, name: string) => {
+    setResolvedImages(previous => previous.get(id) === name ? previous : new Map(previous).set(id, name));
+  }, []);
   const attachmentCacheRef = useRef<Map<string, EmbeddedAttachmentData>>(new Map());
   const { registry, editors } = useEditorRegistry(findFocusRequest !== 0 || !!props.scrollTargetId);
   const [audioDraft, setAudioDraft] = useState<AudioDraft | null>(null);
   const audioDraftRef = useRef<AudioDraft | null>(null);
   const audioRequests = useAudioRequests(props.noteId, document.segments, audioDraft?.segment);
   const report = useCallback((message: string) => latest.current.onError?.(message), []);
-  const visible = () => !!host.current && isVisibleEditorHost(host.current);
+  const visible = useCallback(() => !!host.current && isVisibleEditorHost(host.current), []);
   const captureSelection = (): SavedSelection | undefined => {
     const id = activeId.current;
     if (!id) return undefined;
@@ -262,7 +284,10 @@ function NoteEditorSession(props: NoteEditorProps) {
         try {
           for (const file of files) {
             const attachment = await create(file);
-            uploaded.push(makeSegment("attachment", { attachmentId: attachment.id, displaySize: "large" }));
+            uploaded.push(makeSegment("attachment", {
+              attachmentId: attachment.id, displaySize: "large",
+              filename: attachment.name || file.name, mimeType: attachment.mimeType || file.type,
+            }));
             if (!mounted.current) return;
           }
         } finally {
@@ -280,13 +305,13 @@ function NoteEditorSession(props: NoteEditorProps) {
     } catch (failure) { report(failure instanceof Error ? failure.message : String(failure)); }
     finally { target?.dispose(); }
   };
-  const insertExternal = async (kind: "database" | "drawioDiagram", value: unknown, editor: Editor | null) => {
+  const insertDatabase = async (value: unknown, editor: Editor | null) => {
     const handler = latest.current.onRequestInsertBlock;
     if (!handler) { report(t("关联工作区不可用。", "The linked workspace is unavailable.")); return; }
     const target = rememberInsertion(editor);
     try {
       await withWorkspaceWriteBarrier(async () => {
-        const segment = await handler(kind, kind === "database" ? { preferredViewType: typeof value === "string" ? value : "table" } : undefined);
+        const segment = await handler("database", { preferredViewType: typeof value === "string" ? value : "table" });
         await waitForComposition();
         if (segment !== null && segment !== undefined && mounted.current) insert([segment], target?.restore() ? target.editor : null);
       });
@@ -460,7 +485,7 @@ function NoteEditorSession(props: NoteEditorProps) {
       }
       return true;
     }
-    if (name === "database" || name === "drawioDiagram") { void insertExternal(name, value, editor); return true; }
+    if (name === "database") { void insertDatabase(value, editor); return true; }
     if (!editor) return false;
     if (name === "format" || name === "link") {
       const trigger = name === "format" ? value as FormatAnchor | undefined : undefined;
@@ -602,9 +627,11 @@ function NoteEditorSession(props: NoteEditorProps) {
   }, [props.noteId, props.readOnly, registry, visible]);
   const scrollToTarget = useCallback((targetId: string): boolean => {
     if (!targetId || !visible()) return false;
-    const segment = Array.from(host.current?.querySelectorAll<HTMLElement>("[data-segment-id]") ?? []).find(element => element.dataset.segmentId === targetId);
+    const upperId = targetId.toUpperCase();
+    const segment = Array.from(host.current?.querySelectorAll<HTMLElement>("[data-segment-id]") ?? []).find(element =>
+      element.dataset.segmentId?.toUpperCase() === upperId || element.dataset.attachmentId?.toUpperCase() === upperId);
     if (segment) {
-      requestAnimationFrame(() => { if (segment.isConnected) segment.scrollIntoView({ block: "center", behavior: "smooth" }); });
+      requestAnimationFrame(() => revealElement(segment));
       return true;
     }
     for (const editor of registry.current.values()) {
@@ -619,22 +646,23 @@ function NoteEditorSession(props: NoteEditorProps) {
         else if (level && node.attrs.isCollapsed) ancestors.push({ level, pos });
       });
       if (!start) continue;
-      if (editor.isEditable && !editor.view.composing) {
-        const tr = editor.state.tr;
+      const tr = editor.state.tr.setMeta(arrivalKey, start - 1).setMeta("addToHistory", false);
+      const focus = editor.isEditable && !editor.view.composing;
+      if (focus) {
         for (const { pos } of ancestors) tr.setNodeAttribute(pos, "isCollapsed", false);
         tr.setSelection(TextSelection.create(tr.doc, start));
-        editor.view.dispatch(tr.setMeta("addToHistory", false));
-        editor.view.focus();
       }
+      editor.view.dispatch(tr);
+      if (focus) editor.view.focus();
       requestAnimationFrame(() => {
         if (editor.isDestroyed) return;
         const element = Array.from(editor.view.dom.querySelectorAll<HTMLElement>("[data-paragraph-id]")).find(node => node.dataset.paragraphId === targetId);
-        element?.scrollIntoView({ block: "center", behavior: "smooth" });
+        if (element) revealElement(element, editor);
       });
       return true;
     }
     return false;
-  }, []);
+  }, [registry, visible]);
   useEffect(() => {
     const target = props.scrollTargetId ?? "";
     if (lastScrollTarget.current.requested !== target) lastScrollTarget.current = { requested: target, resolved: false };
@@ -1163,7 +1191,19 @@ function NoteEditorSession(props: NoteEditorProps) {
   };
   const hasLeadingBlock = document.valid && document.segments.length > 0 && readSegment(document.segments[0]).kind !== "richText";
   const mod = modifierLabel();
+  const padActions: PadElementActions = {
+    pairedPad: props.pairedPad, elementBindings: props.elementBindings, onOpenPadCell: props.onOpenPadCell,
+    onUnbindElement: props.readOnly ? undefined : props.onUnbindElement,
+    onBindElement: props.readOnly ? undefined : props.onBindElement,
+  };
+  const bindLabel = t("绑定画板节点", "Bind to Pad Node");
+  const menuImageLabel = blockMenu?.imageLabel;
   const blockMenuItems: SidebarMenuItem[] = blockMenu ? [
+    ...(menuImageLabel && padActions.onBindElement ? [{
+      label: bindLabel, icon: <Workflow size={14} />,
+      onSelect: () => padActions.onBindElement?.({ elementKind: "image", elementId: blockMenu.blockId,
+        elementLabel: menuImageLabel }, new DOMRect(blockMenu.x, blockMenu.y, 1, 1)),
+    }] : []),
     { label: t("剪切", "Cut"), icon: <Scissors size={14} />, shortcut: `${mod}X`, disabled: props.readOnly === true, onSelect: () => copySegmentsProgrammatically(blockMenu.index, blockMenu.index, true) },
     { label: t("拷贝", "Copy"), icon: <Copy size={14} />, shortcut: `${mod}C`, onSelect: () => copySegmentsProgrammatically(blockMenu.index, blockMenu.index, false) },
     { label: t("复制一份", "Duplicate"), icon: <Copy size={14} />, disabled: props.readOnly === true, onSelect: () => duplicate(blockMenu.blockId) },
@@ -1227,7 +1267,7 @@ function NoteEditorSession(props: NoteEditorProps) {
         const isInRange = selectedRange !== null && index >= selectedRange.start && index <= selectedRange.end;
         const prevIsBlock = index > 0 && readSegment(document.segments[index - 1]).kind !== "richText";
         if (segment.kind === "richText") return <div key={id} data-segment-index={index} className={"ax-editor-segment-slot" + (isInRange ? " is-range-selected" : "")}>
-          <RichTextSegment firstSegment={index === 0} noteId={props.noteId} segmentId={id} paragraphs={segment.data.paragraphs} syncVersion={syncVersion}
+          <RichTextSegment {...padActions} onOpenEntity={props.onOpenEntity} firstSegment={index === 0} noteId={props.noteId} segmentId={id} paragraphs={segment.data.paragraphs} syncVersion={syncVersion}
             isCurrentParagraphs={isCurrentParagraphs}
             onHistoryBoundary={() => { history.current.group = ""; }}
             readOnly={props.readOnly === true} markdown={props.enableMarkdownShortcuts !== false} mathNotes={props.enableMathNotes !== false} sortChecked={props.sortCheckedItemsToBottom === true}
@@ -1243,6 +1283,15 @@ function NoteEditorSession(props: NoteEditorProps) {
             suppressSelectionBar={hasRangeSelection}
             onCreateNote={props.onCreateNote} onCreateTaskCategory={props.onCreateTaskCategory} onError={report} />
         </div>;
+        const attachment = segment.kind === "attachment" ? attachmentMetadata(segment.data) : undefined;
+        const imageLabel = attachment?.isImage ? attachment.name || t("图片", "Image")
+          : attachment && !attachment.mimeType ? resolvedImages.get(attachment.attachmentId) : undefined;
+        const openBlockMenu = (event: ReactMouseEvent) => {
+          event.preventDefault();
+          event.stopPropagation();
+          focusBlockElement(id);
+          setBlockMenu({ x: event.clientX, y: event.clientY, blockId: id, index, imageLabel });
+        };
         return <Fragment key={id}>
           {prevIsBlock && !props.readOnly && (
             <div
@@ -1256,22 +1305,24 @@ function NoteEditorSession(props: NoteEditorProps) {
             </div>
           )}
           <div className={"ax-editor-block-segment" + (isInRange ? " is-range-selected" : "")} data-segment-id={id} data-segment-index={index} tabIndex={props.readOnly ? undefined : 0}
+            data-attachment-id={attachment?.attachmentId}
             onKeyDown={event => handleBlockKeyDown(event, id, index)}
             onContextMenu={event => {
               if ((event.target as HTMLElement).closest(".ax-editor-live-embed, .ax-note-blocks") || segment.kind === "table" || segment.kind === "bookmark" || segment.kind === "latex") return;
-              event.preventDefault();
-              event.stopPropagation();
-              focusBlockElement(id);
-              setBlockMenu({ x: event.clientX, y: event.clientY, blockId: id, index });
+              openBlockMenu(event);
             }}>
             {!props.readOnly && segment.kind !== "latex" && <div className="ax-editor-segment-actions">
+              {imageLabel && padActions.onBindElement &&
+                <button type="button" className="ax-bind-image" title={bindLabel} aria-label={bindLabel}
+                  onClick={event => padActions.onBindElement?.({ elementKind: "image", elementId: id, elementLabel: imageLabel },
+                    event.currentTarget.getBoundingClientRect())}><Workflow size={13} /></button>}
               <button type="button" title={t("上移", "Move Up")} aria-label={t("上移内容块", "Move Block Up")} disabled={index === 0} onClick={() => reorder(id, -1)}><ArrowUp size={12} /></button>
               <button type="button" title={t("下移", "Move Down")} aria-label={t("下移内容块", "Move Block Down")} disabled={index === document.segments.length - 1} onClick={() => reorder(id, 1)}><ArrowDown size={12} /></button>
               <button type="button" title={t("剪切", "Cut")} aria-label={t("剪切内容块", "Cut Block")} onClick={() => copySegmentsProgrammatically(index, index, true)}><Scissors size={12} /></button>
               <button type="button" title={t("复制", "Duplicate")} aria-label={t("复制内容块", "Duplicate Block")} onClick={() => duplicate(id)}><Copy size={12} /></button>
               <button type="button" title={t("删除", "Delete")} aria-label={t("删除内容块", "Delete Block")} onClick={() => remove(id)}><Trash2 size={12} /></button>
             </div>}
-            <BlockSegment noteId={props.noteId} segments={document.segments} onOpenEntity={props.onOpenEntity} onCatalogChange={props.onCatalogChange} beforeFlush={blockFlushers.current} segment={value} autoTranscription={audioRequests.requests.get(segment.id)} onAutoTranscribe={audioRequests.enqueue} onAutoConsumed={audioRequests.consume}
+            <BlockSegment {...padActions} noteId={props.noteId} segments={document.segments} onOpenEntity={props.onOpenEntity} onCatalogChange={props.onCatalogChange} beforeFlush={blockFlushers.current} segment={value} autoTranscription={audioRequests.requests.get(segment.id)} onAutoTranscribe={audioRequests.enqueue} onAutoConsumed={audioRequests.consume}
               readOnly={props.readOnly === true} onChange={(changes, streaming) => patch(id, changes, streaming ? "block-text:" + id : "")} onReplace={replacement => {
               if (replacement === null) { remove(id); return; }
               flushAllSegments();
@@ -1288,12 +1339,7 @@ function NoteEditorSession(props: NoteEditorProps) {
                 updateSelectedRange(null);
                 focusBlockElement(id);
               }}
-              onBlockContextMenu={(event: ReactMouseEvent) => {
-                event.preventDefault();
-                event.stopPropagation();
-                focusBlockElement(id);
-                setBlockMenu({ x: event.clientX, y: event.clientY, blockId: id, index });
-              }} />
+              onImageResolved={onImageResolved} onBlockContextMenu={openBlockMenu} />
           </div>
         </Fragment>;
       })}
@@ -1314,5 +1360,5 @@ function NoteEditorSession(props: NoteEditorProps) {
     </div>
   </LinkProvider>;
 }
-export function NoteEditor(props: NoteEditorProps) { return <NoteEditorSession key={props.noteId} {...props} />; }
+export function NoteEditor(props: LinkedEditorProps) { return <NoteEditorSession key={props.noteId} {...props} />; }
 export default NoteEditor;

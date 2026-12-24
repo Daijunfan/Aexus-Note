@@ -3,11 +3,12 @@ import { Minus, Plus } from 'lucide-react';
 import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent, ReactNode } from 'react';
 import { clamp, fitViewport, hitTestEdge, hitTestNode, screenToWorld, viewportCenter, worldToScreen, zoomAround } from './geometry';
 import { MapEdgeLabel, MapEdgeLayer, MapNodeCard } from './MapObjects';
+import { useArrivalPulse } from './navigation';
 import { isTextInput } from './platform';
 import { NODE_WIDTH } from './types';
 import type { MapDocument, MapNode, NoteSummary, Point, Selection, Translate, Viewport } from './types';
 
-export interface MapCanvasHandle { fit: () => void; zoom: (delta: number) => void; newNodePoint: (anchor?: Point) => Point; focus: () => void }
+export interface MapCanvasHandle { focusNode: (nodeId: string) => void; fit: () => void; zoom: (delta: number) => void; newNodePoint: (anchor?: Point) => Point; focus: () => void }
 interface MapCanvasProps {
   map: MapDocument; selection: Selection; editing: Selection; openNoteNodeId: string | null; translate: Translate;
   bindingTitles: ReadonlyMap<string, Pick<NoteSummary, 'title' | 'path'> | undefined>; children?: ReactNode;
@@ -35,6 +36,8 @@ export const MapCanvas = forwardRef<MapCanvasHandle, MapCanvasProps>(function Ma
   });
   const viewportRef = useRef<Viewport>(viewport);
   const followsContent = useRef(true);
+  const [pulseNodeId, pulse] = useArrivalPulse(map.id);
+  const focusFrame = useRef(0);
   const propsRef = useRef(props); propsRef.current = props;
   const gesture = useRef<Gesture | null>(null);
   const [liveGesture, setLiveGesture] = useState<Gesture | null>(null);
@@ -43,6 +46,7 @@ export const MapCanvas = forwardRef<MapCanvasHandle, MapCanvasProps>(function Ma
   const gridId = useId().replace(/:/g, '');
   const settleFrame = useRef<number | null>(null);
   const cancelCamera = useCallback(() => {
+    cancelAnimationFrame(focusFrame.current);
     if (settleFrame.current !== null) cancelAnimationFrame(settleFrame.current);
     settleFrame.current = null;
   }, []);
@@ -52,6 +56,7 @@ export const MapCanvas = forwardRef<MapCanvasHandle, MapCanvasProps>(function Ma
     setCamera({ viewport: next, projectionZoom: next.zoom, fitted: followsContent.current });
   }, [cancelCamera]);
   const applyViewport = useCallback((next: Viewport) => {
+    cancelAnimationFrame(focusFrame.current);
     const current = viewportRef.current;
     if (next.zoom === current.zoom && next.pan.x === current.pan.x && next.pan.y === current.pan.y) return;
     followsContent.current = false;
@@ -119,12 +124,32 @@ export const MapCanvas = forwardRef<MapCanvasHandle, MapCanvasProps>(function Ma
   }, []);
   useImperativeHandle(forwardedRef, () => ({
     fit, zoom: delta => applyViewport(zoomAround(viewportRef.current, viewportRef.current.zoom + delta)),
+    focusNode: nodeId => {
+      const node = propsRef.current.map.nodes.find(item => item.id === nodeId);
+      if (!node) return;
+      followsContent.current = false;
+      propsRef.current.onSelect({ kind: 'node', id: nodeId });
+      pulse(nodeId);
+      const start = viewportRef.current;
+      const zoom = clamp(start.zoom, .9, 1.25);
+      const since = performance.now();
+      const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      const step = (now: number) => {
+        const k = reduced ? 1 : 1 - Math.pow(1 - clamp((now - since) / 220, 0, 1), 3);
+        const { width, height } = viewportRef.current;
+        const x = width / 2 - node.x * zoom, y = height / 2 - node.y * zoom;
+        publishViewport({ width, height, zoom: start.zoom + (zoom - start.zoom) * k,
+          pan: { x: start.pan.x + (x - start.pan.x) * k, y: start.pan.y + (y - start.pan.y) * k } });
+        if (k < 1) focusFrame.current = requestAnimationFrame(step);
+      };
+      step(since);
+    },
     focus: () => canvas.current?.focus({ preventScroll: true }),
     newNodePoint: anchor => {
       const view = viewportRef.current;
       return anchor ? screenToWorld(localPoint({ clientX: anchor.x, clientY: anchor.y }), view) : viewportCenter(view);
     },
-  }), [fit, applyViewport, localPoint]);
+  }), [fit, applyViewport, localPoint, publishViewport, pulse]);
   const editingNode = props.editing?.kind === 'node' ? props.editing.id : null;
   const editScale = editingNode ? Math.max(1, 1 / viewport.zoom) : 1;
   useLayoutEffect(() => {
@@ -183,6 +208,7 @@ export const MapCanvas = forwardRef<MapCanvasHandle, MapCanvasProps>(function Ma
 
   const beginGesture = useCallback((event: ReactPointerEvent, node?: MapNode, connecting = false) => {
     if (event.button !== 0 || isTextInput(event.target)) return;
+    cancelAnimationFrame(focusFrame.current);
     const editing = propsRef.current.editing;
     if (node && editing?.kind === 'node' && editing.id === node.id && !connecting) return;
     if (settleFrame.current !== null) publishViewport(viewportRef.current);
@@ -261,12 +287,12 @@ export const MapCanvas = forwardRef<MapCanvasHandle, MapCanvasProps>(function Ma
   })), [map.nodes, beginGesture]);
   const cards = useMemo(() => displayNodes.map((node, index) => <MapNodeCard key={node.id} node={node} translate={t}
       selected={props.selection?.kind === 'node' && props.selection.id === node.id}
-      target={connectTarget === node.id}
+      pulsing={pulseNodeId === node.id} target={connectTarget === node.id}
       connecting={connectSource === node.id}
       editScale={editingNode === node.id ? editScale : null}
       bindingTitle={props.bindingTitles.get(node.id)} noteOpen={props.openNoteNodeId === node.id}
     {...nodeActions[index]} />),
-  [displayNodes, props.selection, editingNode, editScale, props.bindingTitles, props.openNoteNodeId, t, connectSource, connectTarget, nodeActions]);
+  [displayNodes, pulseNodeId, props.selection, editingNode, editScale, props.bindingTitles, props.openNoteNodeId, t, connectSource, connectTarget, nodeActions]);
 
   // Cull only after manual navigation. Round outwards in world space so a
   // full scan is needed only at tile boundaries. The extra 256 units cover

@@ -6,13 +6,14 @@ import type { EditorState } from "@tiptap/pm/state";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
 import { ReactNodeViewRenderer } from "@tiptap/react";
 import { InlineMathView } from "./MathView";
-import { adaptiveTextColor, HIGHLIGHTS, HIGHLIGHT_RGB, inlineLinkHref, isList, makeRun, newId, noteDestination, number, record, safeColor, safeURL, text } from "./model";
+import { adaptiveTextColor, HIGHLIGHTS, HIGHLIGHT_RGB, inlineLinkHref, isList, makeRun, newId, entityLinkDestination, linkAttributes, number, record, safeColor, text } from "./model";
 import { backspaceParagraph, changeIndent, headingFoldLevel, moveParagraphs, setParagraphStyle, splitParagraph } from "./commands";
 import { sortChangedChecklists } from "./checklist";
 import { editorText } from "./localization";
 import { BREAK_HISTORY_META, codeIndent, handleMarkdownInput, stripTransientTypingMarks } from "./smartInput";
 import { paragraphWidgets } from "./paragraphWidgets";
 import { tagDecorations, wikiLinkDecorations } from "./tagDecorations";
+import type { OpenEntity, PadElementActions, PadElementBinding } from "../../types/cross-links";
 import type { EditorCommandName, JsonRecord, TaskCategoryReference } from "./types";
 
 const hiddenAttribute = (defaultValue: unknown) => ({ default: defaultValue, renderHTML: () => ({}) });
@@ -84,7 +85,7 @@ export const AexusParagraph = TiptapNode.create({
 
 export const AexusRun = Mark.create({
   name: "aexusRun", priority: 10, inclusive: true,
-  addAttributes() { return { raw: hiddenAttribute(null) }; },
+  addAttributes() { return { raw: hiddenAttribute(null), subpageKind: hiddenAttribute(null) }; },
   parseHTML() { return []; },
   renderHTML() { return ["span", { "data-aexus-run": "" }, 0]; },
 });
@@ -126,19 +127,19 @@ export const AexusStyle = Mark.create({
 
 export const AexusLink = Mark.create({
   name: "aexusLink", inclusive: false,
-  addAttributes() { return { target: hiddenAttribute(null) }; },
+  addAttributes() { return { target: hiddenAttribute(null), subpageKind: hiddenAttribute(null) }; },
   parseHTML() {
-    return [{ tag: "a[href]", getAttrs: element => {
-      const href = safeURL(element.getAttribute("href"));
-      return href ? { target: { url: { _0: href } } } : false;
-    } }];
+    return [{ tag: "a[href]", getAttrs: element => linkAttributes(element) ?? false }];
   },
   renderHTML({ mark }) {
     const href = inlineLinkHref(mark.attrs.target);
-    const note = noteDestination(href);
+    const entity = entityLinkDestination(href);
+    const note = entity?.kind === "notes" ? entity : undefined;
     return [href ? "a" : "span", {
       href, "data-aexus-link": "", "data-note-id": note?.id, "data-note-sub-id": note?.subId,
-      class: "ax-editor-note-link", title: href, target: note || !href ? undefined : "_blank", rel: "noopener noreferrer",
+      "data-entity-id": entity?.id, "data-entity-kind": entity?.kind, "data-entity-sub-id": entity?.subId,
+      "data-subpage-kind": mark.attrs.subpageKind, class: "ax-editor-note-link ax-xview-inline-link",
+      title: href, target: entity || !href ? undefined : "_blank", rel: "noopener noreferrer",
     }, 0];
   },
 });
@@ -169,6 +170,8 @@ export interface InteractionOptions {
   onFind: () => void;
   onLink: () => void;
   onOpenNote: (id: string, subId?: string) => void;
+  onOpenEntity?: OpenEntity;
+  padActions?: () => PadElementActions;
   onOpenWiki?: (title: string) => void;
   onSelectTag: (tag: string) => void;
   onTask: (target: TaskTarget) => void;
@@ -206,6 +209,24 @@ function specialEnter(editor: Editor, options: InteractionOptions): boolean {
 
 const imeKeyPending = new WeakSet<Editor>();
 const isImeActive = (editor: Editor) => editor.view.composing || imeKeyPending.has(editor);
+
+// ProseMirror reconciles direct DOM mutations on editable paragraphs.
+export const arrivalKey = new PluginKey<DecorationSet>("aexusArrival");
+const arrivalPulse = new Plugin<DecorationSet>({
+  key: arrivalKey,
+  state: {
+    init: () => DecorationSet.empty,
+    apply(tr, previous) {
+      const pos = tr.getMeta(arrivalKey);
+      if (pos === undefined) return previous.map(tr.mapping, tr.doc);
+      const node = pos === null ? null : tr.doc.nodeAt(pos);
+      return node ? DecorationSet.create(tr.doc, [
+        Decoration.node(pos, pos + node.nodeSize, { "data-link-pulse": "true" }),
+      ]) : DecorationSet.empty;
+    },
+  },
+  props: { decorations: state => arrivalKey.getState(state) },
+});
 
 export const AexusInteractions = Extension.create<InteractionOptions>({
   name: "aexusInteractions", priority: 1200,
@@ -276,6 +297,13 @@ export const AexusInteractions = Extension.create<InteractionOptions>({
       const visibleIndexByPos = new Map<number, number>();
       visibleRows.forEach((row, idx) => visibleIndexByPos.set(row.pos, idx));
       const categories = options.categories();
+      const byParagraph = new Map<string, PadElementBinding[]>();
+      for (const binding of options.padActions?.().elementBindings ?? []) {
+        if (binding.elementKind !== "text" || !binding.elementExists) continue;
+        const group = byParagraph.get(binding.elementId);
+        if (group) group.push(binding);
+        else byParagraph.set(binding.elementId, [binding]);
+      }
       for (const row of rows) {
         const { node, pos, style, indent, hidden } = row;
         if (style !== "numberedList") {
@@ -293,6 +321,33 @@ export const AexusInteractions = Extension.create<InteractionOptions>({
           attrs.class = "ax-editor-folded";
           decorations.push(Decoration.node(pos, pos + node.nodeSize, attrs));
           continue;
+        }
+        for (const binding of byParagraph.get(node.attrs.id) ?? []) {
+          decorations.push(Decoration.widget(pos + node.nodeSize - 1, () => {
+            const chip = document.createElement("span");
+            chip.className = "ax-pad-binding";
+            chip.contentEditable = "false";
+            const open = document.createElement("button");
+            open.type = "button";
+            open.className = "ax-xview-chip";
+            const label = document.createElement("span");
+            label.textContent = open.title = binding.subDiagramTitle || binding.cellLabel || binding.cellId;
+            open.append(label);
+            open.onclick = () => options.padActions?.().onOpenPadCell?.(binding);
+            chip.append(open);
+            if (options.padActions?.().onUnbindElement) {
+              const remove = document.createElement("button");
+              remove.type = "button";
+              remove.className = "ax-pad-unbind";
+              remove.title = editorText("解除绑定", "Unbind");
+              remove.setAttribute("aria-label", remove.title);
+              remove.textContent = "×";
+              remove.onclick = () => options.padActions?.().onUnbindElement?.(binding);
+              chip.append(remove);
+            }
+            chip.onmousedown = event => event.preventDefault();
+            return chip;
+          }, { side: 1, marks: [], stopEvent: () => true, ignoreSelection: true }));
         }
         if (pos === activeChecklistPos) attrs["data-active-caret"] = "true";
         if (style === "numberedList") {
@@ -319,7 +374,7 @@ export const AexusInteractions = Extension.create<InteractionOptions>({
       }
       return DecorationSet.create(state.doc, decorations);
     };
-    return [new Plugin({
+    return [arrivalPulse, new Plugin({
       key: interactionsKey,
       state: {
         init: (_config, state) => {
@@ -379,7 +434,7 @@ export const AexusInteractions = Extension.create<InteractionOptions>({
           mousedown: (view, event) => {
             if (event.button !== 0 || !(event.metaKey || event.ctrlKey) || event.shiftKey || event.altKey
               || view.composing || !(event.target instanceof Element)
-              || !event.target.closest("[data-aexus-link][data-note-id], [data-wiki-title]")) return false;
+              || !event.target.closest("[data-aexus-link][data-entity-kind], [data-wiki-title]")) return false;
             event.preventDefault();
             return true;
           },
@@ -387,11 +442,13 @@ export const AexusInteractions = Extension.create<InteractionOptions>({
             if (!(event.target instanceof Element)) return false;
             const follow = !view.composing && !event.shiftKey && !event.altKey
               && (event.metaKey || event.ctrlKey || !view.editable || view.state.selection.empty);
-            const link = event.target.closest<HTMLElement>("[data-aexus-link][data-note-id]");
-            if (link?.dataset.noteId) {
+            const link = event.target.closest<HTMLElement>("[data-aexus-link][data-entity-kind]");
+            if (link?.dataset.entityId && link.dataset.entityKind) {
               event.preventDefault();
               if (follow) {
-                options.onOpenNote(link.dataset.noteId, link.dataset.noteSubId);
+                const { entityId, entityKind, entitySubId } = link.dataset;
+                if (options.onOpenEntity) options.onOpenEntity(entityId, entityKind, entitySubId);
+                else if (entityKind === "notes") options.onOpenNote(entityId, entitySubId);
               }
               return true;
             }
@@ -412,7 +469,7 @@ export const AexusInteractions = Extension.create<InteractionOptions>({
             return false;
           },
           auxclick: (_view, event) => {
-            if (!(event.target instanceof Element) || !event.target.closest("[data-aexus-link][data-note-id]")) return false;
+            if (!(event.target instanceof Element) || !event.target.closest("[data-aexus-link][data-entity-kind]")) return false;
             event.preventDefault();
             return true;
           },
@@ -481,7 +538,7 @@ export const AexusInteractions = Extension.create<InteractionOptions>({
             const id = text(raw.id);
             if (!metadata || !id || runIds.has(id)) {
               const next = id && !runIds.has(id) ? id : newId();
-              tr.addMark(pos, pos + node.nodeSize, state.schema.marks.aexusRun.create({ raw: { ...raw, id: next } }));
+              tr.addMark(pos, pos + node.nodeSize, state.schema.marks.aexusRun.create({ ...metadata?.attrs, raw: { ...raw, id: next } }));
               runIds.add(next);
             } else runIds.add(id);
           }

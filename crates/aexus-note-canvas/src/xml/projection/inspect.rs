@@ -92,6 +92,13 @@ pub(super) fn inspect(xml: &str) -> Result<Value, String> {
                         "cellLabel":style::label(label,true),
                     });
                     if let Some(note_id) = &note_id { shape["noteId"] = json!(note_id); }
+                    let target = [wrapper, cell].into_iter()
+                        .filter_map(|e| attr(e, "aexusLinkTarget")).find(|id| !id.trim().is_empty())
+                        .or_else(|| [wrapper, cell].into_iter().find_map(|e| {
+                            ["link", "aexusNoteId"].into_iter()
+                                .find_map(|key| attr(e, key)?.strip_prefix("AEXUS-LINK:"))
+                        }));
+                    if let Some(target) = target { shape["subDiagramId"] = json!(target.trim()); }
                     shapes.push(shape);
                 }
                 if countable(cell, id, note_id.is_some(), &layers) {

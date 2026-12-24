@@ -335,3 +335,13 @@ body.ax-is-tree-dragging, body.ax-is-tree-dragging * { cursor: grabbing !importa
 @media (prefers-reduced-motion: reduce) {
   .ax-sidebar-panel *, .ax-activity-rail * { transition: none !important; }
 }
+
+.ax-sidebar-note-item { display:flex; align-items:center; min-width:0; }
+.ax-sidebar-note-item .ax-sidebar-note-row { min-width:0; flex:1; }
+.ax-sidebar-panel .ax-map-links { flex:none; margin-inline-end:5px; }
+.ax-sidebar-panel button.ax-sidebar-map-link {
+  padding:3px 5px; gap:3px; font-size:11px; font-weight:600; color:var(--ax-link-blue);
+  background:var(--ax-link-blue-wash); border:1px solid var(--ax-link-blue-border);
+}
+.ax-sidebar-panel button.ax-sidebar-map-link:hover { color:var(--ax-link-blue-hover); background:var(--ax-link-blue-wash-active); }
+.ax-sidebar-map-link::after { content:none; }

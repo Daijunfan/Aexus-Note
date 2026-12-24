@@ -67,6 +67,14 @@ pub(crate) fn execute(conn:&Connection,operation:&str,payload:&Value)->Result<Va
             Ok(Value::Array(list(conn,&options)?))
         },
         "tree.create"=>create(conn,payload),
+        "tree.insertSubpageLink" => {
+            let child = Reference {
+                kind: Kind::parse(required(payload, "childKind")?)?,
+                id: required(payload, "childId")?.to_owned(),
+            };
+            let inserted = insert_subpage_links(conn, required(payload, "parentNoteId")?, Some(&child))?;
+            Ok(json!({"inserted":inserted}))
+        }
         "tree.move"|"note.move"=>move_node(conn,payload),
         "tree.reorder"=>reorder(conn,payload),
         "tree.delete"|"note.delete"=>{
@@ -244,7 +252,75 @@ fn create(conn:&Connection,payload:&Value)->Result<Value>{
     let id=required(&saved,"id")?.to_owned();
     let mut location=payload.clone();location["id"]=json!(id);location["kind"]=json!(kind.name());
     move_node(conn,&location)?;
-    entity(conn,&Reference{kind,id})
+    let child = Reference { kind, id };
+    if payload["insertSubpageLink"] != false {
+        if let Some(Reference { kind: Kind::Note, id }) = destination(payload)? {
+            insert_subpage_links(conn, &id, Some(&child))?;
+        }
+    }
+    entity(conn, &child)
+}
+
+// Backfill each parent in a single document write, preserving sibling order.
+pub(crate) fn migrate_subpage_links(conn: &Connection) -> Result<()> {
+    let mut statement = conn.prepare(
+        "SELECT id FROM notes WHERE is_deleted=0 AND is_locked=0 AND id IN (
+            SELECT parent_note_id FROM notes WHERE parent_note_id IS NOT NULL AND is_deleted=0
+            UNION SELECT parent_note_id FROM block_pages WHERE parent_note_id IS NOT NULL AND is_deleted=0
+        )"
+    )?;
+    let parents = statement.query_map([], |row| row.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    for id in parents { insert_subpage_links(conn, &id, None)?; }
+    Ok(())
+}
+
+fn insert_subpage_links(conn: &Connection, parent: &str, only: Option<&Reference>) -> Result<bool> {
+    let mut note = crate::notes::load(conn, parent)?;
+    if note["isLocked"] == true || note["isDeleted"] == true { return Ok(false); }
+    let mut doc = note["document"].take();
+    let segments = doc["segments"].as_array_mut().ok_or_else(|| Error::Message("Missing note segments".into()))?;
+    let mut linked = HashSet::new();
+    for segment in segments.iter() {
+        let runs = segment["richText"]["paragraphs"].as_array().into_iter().flatten()
+            .flat_map(|p| p["runs"].as_array().into_iter().flatten());
+        for run in runs {
+            let link = &run["link"];
+            if let Some(id) = link["note"]["noteId"].as_str() { linked.insert(id.to_ascii_uppercase()); }
+            if let Some(id) = link["url"]["_0"].as_str().and_then(|url| url.strip_prefix("aexus://page/")) {
+                linked.insert(id.to_ascii_uppercase());
+            }
+            if let Some(id) = run["visualLink"]["targetId"].as_str() { linked.insert(id.to_ascii_uppercase()); }
+        }
+        let visual = if segment["type"] == "visualLink" { segment } else { &segment["visualLink"] };
+        if let Some(id) = visual["targetId"].as_str() { linked.insert(id.to_ascii_uppercase()); }
+    }
+    let parent_ref = Reference { kind: Kind::Note, id: parent.to_owned() };
+    let mut pending = Vec::new();
+    for child in direct_records(conn, &parent_ref)? {
+        let Reference { kind, id } = child.reference;
+        if child.deleted || !child.visible || only.is_some_and(|r| r.kind != kind || !r.id.eq_ignore_ascii_case(&id))
+            || linked.contains(&id.to_ascii_uppercase()) { continue; }
+        let title = if child.locked { "Locked Note" } else if child.title.trim().is_empty() {
+            if kind == Kind::Note { "New Note" } else { "Untitled Page" }
+        } else { &child.title };
+        let mut paragraph = crate::document::paragraph(title, "body");
+        let run = &mut paragraph["runs"][0];
+        run["subpageKind"] = json!(kind.name());
+        run["link"] = match kind {
+            Kind::Note => json!({"note":{"noteId":id}}),
+            Kind::Page => json!({"url":{"_0":format!("aexus://page/{id}")}}),
+        };
+        pending.push(paragraph);
+    }
+    if pending.is_empty() { return Ok(false); }
+    if let Some(paragraphs) = segments.iter_mut().find_map(|s| s.get_mut("richText")?["paragraphs"].as_array_mut()) {
+        let index = paragraphs.len().min(1);
+        paragraphs.splice(index..index, pending);
+    } else {
+        segments.insert(0, json!({"richText":{"id":crate::util::new_id(),"paragraphs":pending}}));
+    }
+    crate::notes::write_content(conn, parent, &doc, false)?;
+    Ok(true)
 }
 
 fn destination(payload:&Value)->Result<Option<Reference>>{

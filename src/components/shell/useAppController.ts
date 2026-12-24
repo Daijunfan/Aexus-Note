@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { isTauri } from '@tauri-apps/api/core';
 import { fetchEntityPreviews, request } from '../../api';
@@ -267,9 +267,10 @@ export function useAppController() {
     const separator = subId?.indexOf(':') ?? -1;
     const pageId = target === 'pad' && separator >= 0 ? subId?.slice(0, separator) || undefined : undefined;
     const childId = target === 'pad' && separator >= 0 ? subId?.slice(separator + 1) || undefined : subId;
-    await navigate(target, targetId, normalized === 'notes', { subId: normalized === 'item' ? id : childId, pageId }, sameSection);
+    await navigate(target, targetId, normalized === 'notes', { subId: normalized === 'item' ? id : subId, pageId }, sameSection);
     requestAnimationFrame(() => {
       if (storeGeneration.current !== generation || useWorkspaceStore.getState().section !== target || useWorkspaceStore.getState().selectedId !== targetId) return;
+      if (target === 'map' && subId) window.dispatchEvent(new CustomEvent('aexus:focus-map-node', { detail: { mapId: targetId, nodeId: subId } }));
       if (normalized === 'folder') window.dispatchEvent(new CustomEvent('aexus:folder-home', { detail: { folderId: id } }));
       if (normalized === 'database' && !subId) window.dispatchEvent(new CustomEvent('aexus:open-database', { detail: { databaseId: targetId } }));
       if (target === 'pad' && subId) window.dispatchEvent(new CustomEvent('aexus:locate-pad', { detail: { diagramId: id, pageId, cellId: childId } }));
@@ -277,6 +278,15 @@ export function useAppController() {
     });
   };
   const onOpen = (id: string, kind = 'notes', subId?: string) => { void openEntity(id, kind, subId).catch((failure: unknown) => onError(message(failure))); };
+  const openMapNode = useEffectEvent((event: Event) => {
+    const { mapId, nodeId } = (event as CustomEvent<{ mapId: string; nodeId: string }>).detail;
+    event.preventDefault();
+    onOpen(mapId, 'map', nodeId);
+  });
+  useEffect(() => {
+    window.addEventListener('aexus:open-map-node', openMapNode);
+    return () => window.removeEventListener('aexus:open-map-node', openMapNode);
+  }, []);
   const openNote = (id: string) => { void navigate('notes', id, true).catch((failure: unknown) => onError(message(failure))); };
   const openNoteFromNodeFlow = (id: string, origin?: NodeFlowOrigin) => {
     if (!origin) { openNote(id); return; }
@@ -286,6 +296,11 @@ export function useAppController() {
       if (generation !== storeGeneration.current) return;
       setViewMode('list');
       state.openNoteFromNodeFlow(id, origin);
+      if (origin.elementId) requestAnimationFrame(() => {
+        const current = useWorkspaceStore.getState().activeTarget;
+        if (generation !== storeGeneration.current || current.section !== 'notes' || current.id !== id || current.subId !== origin.elementId) return;
+        window.dispatchEvent(new CustomEvent('aexus:editor-scroll', { detail: { noteId: id, paragraphId: origin.elementId } }));
+      });
     }).catch((failure: unknown) => onError(message(failure)));
   };
   const openAttachmentNote = (id: string, current?: () => boolean) => {

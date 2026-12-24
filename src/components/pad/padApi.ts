@@ -1,7 +1,15 @@
 import { padRequest as request } from './padStore';
-import type { PadBinding, PadDiagram, PadNoteSummary, PadSnapshot } from './types';
+import type { NoteElementRef, PadElementBinding, PadElementInput, PadBinding, PadDiagram, PadNoteSummary, PadSnapshot } from './types';
 
 export const padApi = {
+  setPair: (diagramId: string, noteId: string | null, options: { clearBindings?: boolean; expectedUpdatedAt?: number } = {}) =>
+    request<{ diagram: PadDiagram; clearedBindingsCount: number }>('canvas.pair.set', { diagramId, noteId, ...options }),
+  listElementBindings: (filter: string | { diagramId?: string; noteId?: string; elementId?: string } = {}) =>
+    request<PadElementBinding[]>('canvas.elementBinding.list', typeof filter === 'string' ? { diagramId: filter } : filter),
+  setElementBinding: (input: PadElementInput) => request<PadElementBinding>('canvas.elementBinding.set', input),
+  deleteElementBinding: (filter: { id?: string; diagramId?: string; pageId?: string; cellId?: string }) =>
+    request<{ deleted: boolean }>('canvas.elementBinding.delete', filter),
+  listNoteElements: (noteId: string) => request<NoteElementRef[]>('note.elements.list', { noteId }),
   list: () => request<PadDiagram[]>('canvas.list'),
   get: (id: string) => request<PadDiagram>('canvas.get', { id }),
   // Core supplies DrawioDiagram.blankXML and the native square.on.circle identity.
@@ -41,7 +49,6 @@ export const padApi = {
   trashNote: (id: string, expectedUpdatedAt: number) => request<unknown>('note.delete', { id, expectedUpdatedAt }),
   detachedNotes: (diagramId: string) => request<PadNoteSummary[]>('canvas.detached.list', { diagramId }),
   detachedNote: (id: string) => request<PadNoteSummary>('canvas.detached.get', { id }),
-  createDetachedNote: (diagramId: string, title: string) => request<PadNoteSummary>('canvas.detached.create', { diagramId, title }),
   updateDetachedNote: (id: string, patch: Record<string, unknown>, expectedUpdatedAt: number) => request<PadNoteSummary>('canvas.detached.update', { ...patch, id, expectedUpdatedAt }),
   removeDetachedNote: (id: string, expectedUpdatedAt: number) =>
     request<{deleted: boolean}>('canvas.detached.delete', { id, expectedUpdatedAt, ifUnreferenced: true }),

@@ -1,6 +1,6 @@
 import { cloneBlock } from "../workspace/blockTreeModel";
 import type { PageBlock } from "../workspace/domain";
-import { array, changeSegment, isRecord, makeRichText, newId, paragraphText, readSegment, record, text } from "./model";
+import { array, changeSegment, inlineLinkHref, isRecord, makeRichText, newId, paragraphText, readSegment, record, text } from "./model";
 import type { AttachmentReference, NoteEditorProps } from "./types";
 
 export const NOTE_SEGMENTS_CLIPBOARD_TYPE = "application/x-aexus-note-segments";
@@ -148,7 +148,7 @@ export function collectDomImageAttachments(
   return result;
 }
 
-function paragraphToHtml(paragraph: unknown): string {
+export function paragraphToHtml(paragraph: unknown): string {
   const p = record(paragraph);
   const style = text(p.style, "body");
   const runsHtml = array(p.runs).map(runVal => {
@@ -160,7 +160,10 @@ function paragraphToHtml(paragraph: unknown): string {
     if (r.isItalic) out = `<em>${out}</em>`;
     if (r.isUnderline) out = `<u>${out}</u>`;
     if (r.isStrikethrough) out = `<s>${out}</s>`;
-    return out;
+    if (isRecord(r.visualLink)) out = '<span data-aexus-visual-link="' + escapeHtml(JSON.stringify(r.visualLink)) + '">' + out + '</span>';
+    const href = inlineLinkHref(r.link);
+    const kind = r.subpageKind === "notes" || r.subpageKind === "notion" ? ' data-subpage-kind="' + r.subpageKind + '"' : "";
+    return href ? '<a href="' + escapeHtml(href) + '"' + kind + '>' + out + '</a>' : out;
   }).join("") || "<br>";
   if (style === "title") return `<h1>${runsHtml}</h1>`;
   if (style === "heading") return `<h2>${runsHtml}</h2>`;

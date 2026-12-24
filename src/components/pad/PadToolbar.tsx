@@ -6,7 +6,7 @@ import { PadMenu, PadMenuDivider, PadMenuItem } from './PadMenu';
 import { PadStencil } from './PadStencil';
 import { PadStyleInspector } from './PadStyleInspector';
 import { PadViewControls } from './PadViewControls';
-import type { DrawioMethod, PadNoteSummary, PadPage, PadSelection, PadShape, PadTool, Translate } from './types';
+import type { DrawioMethod, PadPage, PadSelection, PadShape, PadTool, Translate } from './types';
 
 const CapsuleSymbol = createLucideIcon('CapsuleSymbol', [
   ['rect', { x: '2.5', y: '6', width: '19', height: '12', rx: '6', key: 'capsule' }],
@@ -56,13 +56,7 @@ interface Props {
   onTemplates: () => void;
   onRenamePage: (page: PadPage) => void;
   onDeletePage: (page: PadPage) => void;
-  note?: PadNoteSummary;
-  detached?: boolean;
-  onOpenNote: () => void;
-  onBindNote: () => void;
-  onNewNote: () => void;
-  onProjectNote: () => void;
-  onExpandOutline: () => void;
+  bindingControls: React.ReactNode;
 }
 
 // Match the Swift dock thresholds against the actual canvas pane.
@@ -76,7 +70,7 @@ function dockTier(available: number) {
 
 export function PadToolbar(props: Props) {
   const { tool, zoom, selection, pages, pageId, disabled, t, run, onTemplates, onRenamePage, onDeletePage,
-    note, detached, onOpenNote, onBindNote, onNewNote, onProjectNote, onExpandOutline, advancedShapesOpen, walkthrough } = props;
+    bindingControls, advancedShapesOpen, walkthrough } = props;
   const dock = useRef<HTMLDivElement>(null);
   const [tier, setTier] = useState(() => dockTier(0));
   const [panel, setPanel] = useState<'stencil' | 'style' | null>(null);
@@ -97,8 +91,7 @@ export function PadToolbar(props: Props) {
     ? t('一键正交连线选中的多个节点', 'Connect Selected Shapes')
     : t('智能连线模式 (C — 依次点击两个形状即可连线)', 'Smart Connect Mode (C — Click Two Shapes)');
   const stencil = (close: () => void) => <PadStencil t={t} run={run} advancedShapesOpen={advancedShapesOpen} onDismiss={close}/>;
-  const style = (close: () => void) => <PadStyleInspector selection={selection} t={t} run={run} disabled={disabled} note={note} detached={detached} onDismiss={close}
-    onOpenNote={onOpenNote} onBindNote={onBindNote} onNewNote={onNewNote} onProjectNote={onProjectNote} onExpandOutline={onExpandOutline}/>;
+  const style = (close: () => void) => <PadStyleInspector selection={selection} t={t} run={run} disabled={disabled} bindingControls={bindingControls} onDismiss={close}/>;
   const libraryTitle = t('图形库', 'Shapes'), styleTitle = t('样式排版', 'Style'), templateTitle = t('模板', 'Templates');
   return <div ref={dock} className="pad-canvas-controls">
     {!walkthrough && <div className="pad-floating-tools" data-tier={tier} role="toolbar" aria-label={t('画布工具', 'Canvas tools')}>

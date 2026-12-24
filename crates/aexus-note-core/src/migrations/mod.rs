@@ -84,6 +84,10 @@ const ADDED_COLUMNS: &[AddedColumn] = &[
         declaration: "TEXT", since: 0,
     },
     AddedColumn {
+        table: "drawio_diagrams", name: "paired_note_id",
+        declaration: "TEXT REFERENCES notes(id) ON DELETE SET NULL", since: 0,
+    },
+    AddedColumn {
         table: "topology_maps", name: "parent_map_id",
         declaration: "TEXT REFERENCES topology_maps(id) ON DELETE SET NULL", since: 0,
     },
@@ -149,6 +153,11 @@ pub(super) fn apply(connection: &mut Connection) -> Result<()> {
     // All final columns exist before repository helpers participate in the old data migration.
     if existing.version < 5 && !existing.is_new {
         reminders::migrate(&transaction)?;
+    }
+    if transaction.execute(
+        "INSERT OR IGNORE INTO metadata(key,value) VALUES('subpage_inline_links_migrated_v1',x'31')", [],
+    )? == 1 {
+        crate::page_tree::migrate_subpage_links(&transaction)?;
     }
     if existing.version < SCHEMA_VERSION {
         transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;

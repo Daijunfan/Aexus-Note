@@ -1,4 +1,4 @@
-use std::collections::{HashMap,HashSet};
+use std::collections::HashMap;
 use rusqlite::{params,Connection,OptionalExtension};
 use serde_json::{json,Value};
 use crate::{util,Error,Result};
@@ -66,42 +66,14 @@ pub(super) fn replace(conn:&Connection,id:&str,bindings:&Value)->Result<()>{
     Ok(())
 }
 
-fn pairs(edges:&Value)->Result<HashSet<(String,String)>>{
-    let edges=edges.as_array().ok_or_else(||Error::Message("directedEdges must be an array".into()))?;
-    let mut result=HashSet::new();
-    for edge in edges{
-        let source=util::required_str(edge,"sourceNoteId")?.to_uppercase();
-        let target=util::required_str(edge,"targetNoteId")?.to_uppercase();
-        if source!=target{result.insert((source,target));}
-    }
-    Ok(result)
-}
-
-pub(super) fn synchronize_edges(conn:&Connection,id:&str,previous:&Value,next:&Value)->Result<()>{
-    let previous=pairs(previous)?;
-    let next=pairs(next)?;
-    for(source,target)in next.difference(&previous){
-        super::note_projection::update_link(conn,source,target,true)?;
-    }
-    let removed:HashSet<_>=previous.difference(&next).cloned().collect();
-    if removed.is_empty(){return Ok(());}
-    let mut statement=conn.prepare("SELECT xml_content FROM drawio_diagrams WHERE id<>?1 AND sync_edges_to_links=1 AND coalesce(pad_kind,'drawio')<>'code' AND edge_count>0")?;
-    let other_xml=statement.query_map([id],|r|r.get::<_,String>(0))?.collect::<std::result::Result<Vec<_>,_>>()?;
-    let mut elsewhere=HashSet::new();
-    for xml in other_xml{
-        if let Ok(inspected)=inspect(&xml){elsewhere.extend(pairs(&inspected["directedEdges"])?);}
-    }
-    for(source,target)in removed.difference(&elsewhere){
-        super::note_projection::update_link(conn,source,target,false)?;
-    }
-    Ok(())
-}
-
 pub(super) fn execute(conn:&Connection,operation:&str,p:&Value)->Result<Value>{
     execute_for(conn, operation, p, crate::Client::Workspace)
 }
 
 pub(super) fn execute_for(conn:&Connection,operation:&str,p:&Value,client:crate::Client)->Result<Value>{
+    if client == crate::Client::Workspace && matches!(operation, "canvas.binding.set" | "canvas.binding.create" | "canvas.binding.update") {
+        return Err(Error::Message("PAD_WHOLE_NOTE_BINDING_FORBIDDEN: Bind Pad nodes to a specific text or image element inside the paired Note instead.".into()));
+    }
     if operation=="canvas.binding.list"{return list(conn,p);}
     if !matches!(operation,"canvas.binding.set"|"canvas.binding.create"|"canvas.binding.update"|"canvas.binding.delete"){
         return Err(Error::Message(format!("Unknown canvas binding operation: {operation}")));

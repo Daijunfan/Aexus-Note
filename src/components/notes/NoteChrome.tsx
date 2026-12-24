@@ -1,13 +1,17 @@
 import { useMemo, useState } from 'react';
-import { ChevronLeft, Folder, Maximize2, Minimize2, Minus, Plus, Undo2, UnlockKeyhole, Workflow, X } from 'lucide-react';
+import { Network, ChevronLeft, Folder, Maximize2, Minimize2, Minus, Plus, Undo2, UnlockKeyhole, Workflow, X } from 'lucide-react';
 import { ArrowTriangleBranchSymbol } from '../sidebar/ui';
-import { shortcutLabel } from '../../api';
+import { request, shortcutLabel } from '../../api';
 import { dispatchWorkspaceCommand, nodeFlowDisplayLabel, useWorkspaceStore, withWorkspaceWriteBarrier } from '../../store';
 import type { NodeFlowOrigin } from '../../store';
 import { documentCounts, readingMinutes } from '../common/documentMetrics';
 import { dateValue, items, message } from '../common/models';
 import type { NoteRecord } from '../common/models';
 import { useLanguage } from '../common/useLanguage';
+import { FloatingPanel } from '../editor/FloatingPanel';
+import { useResource } from '../common/useResource';
+import type { MapBindingRef, OpenEntity, PadCellRef, PadElement, PairedPad } from '../../types/cross-links';
+import type { DrawioSummary } from '../../types/drawio';
 import './note-chrome.css';
 
 interface ChromeProps {
@@ -41,7 +45,107 @@ export function NodeFlowReturnBanner({ origin, previousTitle, onError }: { origi
   </div>;
 }
 
-export function NoteTimestamp({ note, zoomScale, onError, folder }: ChromeProps & { folder?: string }) {
+export function MapLinkButton({ bindings, onOpen, sidebar }: {
+  bindings: MapBindingRef[]; onOpen: OpenEntity; sidebar?: boolean;
+}) {
+  const t = useLanguage();
+  const [anchor, setAnchor] = useState<DOMRect | null>(null);
+  const label = t('在导图中查看', 'Open in Map');
+  const open = (ref: MapBindingRef) => {
+    setAnchor(null);
+    onOpen(ref.mapId, 'map', ref.nodeId);
+  };
+  const multi = bindings.length > 1;
+  return <span className="ax-map-links" onPointerDown={e => e.stopPropagation()} onKeyDown={e => e.stopPropagation()}>
+    <button type="button" className={'ax-xview-chip' + (sidebar ? ' ax-sidebar-map-link' : '')}
+      title={label} aria-label={label} aria-haspopup={multi ? 'dialog' : undefined} aria-expanded={multi ? !!anchor : undefined}
+      onClick={e => {
+        e.stopPropagation();
+        if (!multi) open(bindings[0]);
+        else setAnchor(anchor ? null : e.currentTarget.getBoundingClientRect());
+      }}>
+      <Network size={13} />{!sidebar && <span>{multi ? t('导图', 'Maps') : bindings[0].mapTitle || t('导图', 'Map')}</span>}{multi && bindings.length}
+    </button>
+    {anchor && <FloatingPanel anchor={anchor} label={label} className="ax-link-picker" onClose={() => setAnchor(null)}>
+      {bindings.map(ref => <button type="button" key={ref.mapId + ':' + ref.nodeId} onClick={() => open(ref)}>
+        <Network size={14} /><span>{ref.mapTitle} → {ref.nodeLabel || ref.nodeId}</span></button>)}
+    </FloatingPanel>}
+  </span>;
+}
+
+export interface PadPickerTarget { noteId: string; anchor: DOMRect; element?: PadElement }
+
+export function PadLinkPicker({ target, note, pairedPad, onChanged, onClose, onOpen }: {
+  target: PadPickerTarget; note: NoteRecord; pairedPad: PairedPad | null;
+  onChanged: () => void; onClose: () => void; onOpen: OpenEntity;
+}) {
+  const t = useLanguage();
+  const [newPair, setNewPair] = useState<string>();
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState('');
+  const diagramId = newPair ?? pairedPad?.id;
+  const pads = useResource<(DrawioSummary & { pairedNoteId?: string | null })[]>('canvas.list', {}, 0, !diagramId);
+  const cells = useResource<PadCellRef[]>('canvas.cells.list', { diagramId }, 0, !!diagramId);
+  const { element } = target;
+  const label = diagramId ? t('绑定画板节点', 'Bind to Pad Node') : t('配对画板', 'Pair Pad');
+  const run = async (action: () => Promise<void>) => {
+    setBusy(true);
+    setFailure('');
+    try { await withWorkspaceWriteBarrier(action); onChanged(); }
+    catch (error) { setFailure(message(error)); }
+    finally { setBusy(false); }
+  };
+  const pair = (existing?: DrawioSummary) => run(async () => {
+    const pad = existing ?? await request<DrawioSummary>('canvas.create', {
+      title: note.title || t('新画板', 'New Pad'), folderId: note.folderId, padKind: 'drawio',
+      autoBindNewNodes: false, syncEdgesToNoteLinks: false,
+    });
+    await request('canvas.pair.set', { diagramId: pad.id, noteId: note.id, expectedUpdatedAt: pad.updatedAt });
+    if (element) setNewPair(pad.id);
+    else onClose();
+  });
+  const bind = (cell: PadCellRef) => run(async () => {
+    await request('canvas.elementBinding.set', {
+      diagramId, noteId: note.id, pageId: cell.pageId, cellId: cell.cellId, cellLabel: cell.label,
+      subDiagramId: cell.subDiagramId, ...element,
+    });
+    onClose();
+  });
+  const resource = diagramId ? cells : pads;
+  return <FloatingPanel anchor={target.anchor} className="ax-link-picker" label={label} onClose={onClose}>
+    <strong>{label}</strong>
+    {resource.loading && <small>{t('正在读取…', 'Loading…')}</small>}
+    {(failure || resource.error) && <span role="alert">{failure || resource.error}</span>}
+    {!diagramId ? <>
+      <button type="button" disabled={busy} onClick={() => void pair()}><Plus size={14} />{t('新建并配对画板', 'New Paired Pad')}</button>
+      {pads.data?.filter(p => p.padKind !== 'code').map(p => {
+        const taken = !!p.pairedNoteId && p.pairedNoteId.toUpperCase() !== note.id.toUpperCase();
+        return <button key={p.id} type="button" disabled={busy || taken} onClick={() => void pair(p)}>
+          <Workflow size={14} /><span>{p.title || t('无标题画板', 'Untitled Pad')}</span>{taken && <small>{t('已配对', 'Paired')}</small>}
+        </button>;
+      })}
+    </> : <>
+      {cells.data?.map(cell => {
+        const occupied = !!cell.boundElementId;
+        const boundLabel = occupied ? cell.boundElementLabel?.trim() : undefined;
+        return <button key={JSON.stringify([cell.pageId, cell.cellId])} type="button" disabled={busy || occupied}
+          title={boundLabel || undefined} onClick={() => void bind(cell)}>
+          {cell.subDiagramId ? <b>{cell.subDiagramType || t('图表', 'Diagram')}</b> : <Workflow size={14} />}
+          <span>{cell.subDiagramTitle || cell.label || cell.cellId}</span>
+          <small>{occupied ? t('已绑定', 'Bound') + (boundLabel ? ' · ' + boundLabel : '') : cell.pageName}</small>
+        </button>;
+      })}
+      {cells.data?.length === 0 && <button type="button" onClick={() => { onClose(); onOpen(diagramId, 'drawio'); }}>
+        {t('暂无节点，打开画板添加', 'No nodes yet. Open Pad to add one')} ↗
+      </button>}
+    </>}
+  </FloatingPanel>;
+}
+
+export function NoteTimestamp({ note, zoomScale, onError, folder, bindings, pairedPad, onPair, onOpen }: ChromeProps & {
+  folder?: string; bindings?: MapBindingRef[] | null; pairedPad?: PairedPad | null;
+  onPair?: (anchor: DOMRect) => void; onOpen: OpenEntity;
+}) {
   const t = useLanguage();
   const focus = useWorkspaceStore((state) => state.focusMode);
   const [timestamp, setTimestamp] = useState<'initial' | 'created' | 'edited'>('initial');
@@ -59,6 +163,13 @@ export function NoteTimestamp({ note, zoomScale, onError, folder }: ChromeProps 
     {note.isLocked && note.isUnlocked && <span className="ax-note-unlocked"><UnlockKeyhole size={12} />{t('已解锁', 'Unlocked')}
       <button type="button" onClick={() => invokeCommand('file.closeLocked', onError)}>{t('立即锁定', 'Lock Now')}</button>
     </span>}
+    <div className="ax-note-linkage">
+      {!!bindings?.length && <MapLinkButton bindings={bindings} onOpen={onOpen} />}
+      {pairedPad ? <button type="button" className="ax-xview-chip" title={pairedPad.title}
+        onClick={() => onOpen(pairedPad.id, 'drawio')}><Workflow size={13} /><span>{pairedPad.title || t('画板', 'Pad')}</span></button>
+        : onPair && <button type="button" className="ax-pair-pad" onClick={e => onPair(e.currentTarget.getBoundingClientRect())}>
+          <Plus size={13} />{t('配对画板', 'Pair Pad')}</button>}
+    </div>
   </div>;
 }
 

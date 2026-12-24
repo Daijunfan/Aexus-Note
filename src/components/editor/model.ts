@@ -95,14 +95,15 @@ const UUID = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i;
 const NOTE_ANCHORS = new Set(["sub", "block", "node", "excerpt", "paragraph", "cell"]);
 
 /** Public deep links, AppKit's attributed-text URL and AexusEntityURI all open in the note host. */
-export function noteDestination(href: unknown): { id: string; subId?: string } | undefined {
+export function entityLinkDestination(href: unknown): { id: string; kind: "notes" | "notion" | "drawio" | "map"; subId?: string } | undefined {
   const raw = text(href).trim();
   if (!/^aexus(?:-notes?|-cross)?:\/\//i.test(raw) || /\s/.test(raw)) return undefined;
   try {
     const url = new URL(raw);
     if (url.username || url.password || url.port) return undefined;
     const host = url.hostname.toLowerCase();
-    const entity = (url.protocol === "aexus:" || url.protocol === "aexus-cross:") && (host === "note" || host === "notes");
+    const kind = host === "page" ? "notion" : host === "pad" ? "drawio" : host === "map" ? "map" : "notes";
+    const entity = (url.protocol === "aexus:" || url.protocol === "aexus-cross:") && (kind !== "notes" || host === "note" || host === "notes");
     const appKit = url.protocol === "aexus-note:";
     if (!entity && !appKit && !(url.protocol === "aexus-notes:" && host === "note")) return undefined;
     const path = url.pathname.replace(/\/$/, "");
@@ -116,8 +117,16 @@ export function noteDestination(href: unknown): { id: string; subId?: string } |
       });
       subId = (subId ?? decodeURIComponent(url.hash.slice(1))).trim() || undefined;
     }
-    return { id: id.toUpperCase(), subId };
+    if (kind === "drawio") {
+      const page = url.searchParams.get("page"), cell = url.searchParams.get("cell");
+      if (page && cell) subId = page + ":" + cell;
+    }
+    return { id: id.toUpperCase(), kind, subId };
   } catch { return undefined; }
+}
+export function noteDestination(href: unknown): { id: string; subId?: string } | undefined {
+  const target = entityLinkDestination(href);
+  return target?.kind === "notes" ? { id: target.id, subId: target.subId } : undefined;
 }
 export function safeURL(value: unknown): string | undefined {
   const raw = text(value).trim();
@@ -125,15 +134,24 @@ export function safeURL(value: unknown): string | undefined {
   try {
     const url = new URL(raw);
     if (url.protocol === "aexus-notes:" || url.protocol === "aexus-note:" || url.protocol === "aexus-cross:"
-      || (url.protocol === "aexus:" && /^notes?$/i.test(url.hostname))) return noteDestination(raw) ? raw : undefined;
+      || (url.protocol === "aexus:" && /^(notes?|page|pad|map)$/i.test(url.hostname))) return entityLinkDestination(raw) ? raw : undefined;
     return ["https:", "http:", "mailto:", "tel:", "aexus:"].includes(url.protocol) ? raw : undefined;
   } catch { return undefined; }
 }
 export function inlineLinkHref(value: unknown): string | undefined {
+  if (typeof value === "string") return safeURL(value);
   const link = record(value);
   const noteId = text(record(link.note).noteId);
   if (noteId) return UUID.test(noteId) ? "aexus://note/" + noteId.toUpperCase() : undefined;
   return safeURL(record(link.url)._0);
+}
+export function linkAttributes(el: Element) {
+  const href = safeURL(el.getAttribute("href"));
+  if (!href) return null;
+  const kind = el.getAttribute("data-subpage-kind");
+  const note = noteDestination(href);
+  const target = note && !note.subId && kind === "notes" ? { note: { noteId: note.id } } : { url: { _0: href } };
+  return { target, subpageKind: kind === "notes" || kind === "notion" ? kind : null };
 }
 export { modifierLabel } from "../common/models";
 export function localDateValue(seconds: unknown): string {

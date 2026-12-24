@@ -1,11 +1,14 @@
 use rusqlite::{params,Connection,OptionalExtension};
 use serde_json::{json,Value};
-use crate::{util,Client,Error,Result};
+use crate::{crypto,util,Client,Error,Result};
 
 const COLUMNS:&str="id,folder_id,title,xml_content,svg_preview,icon,accent_hex,is_pinned,auto_bind_new_nodes,
     sync_edges_to_links,node_count,edge_count,page_count,sort_order,created_at,updated_at,pad_folder_id,parent_diagram_id,pad_kind,diagram_type,code_source,
     (SELECT json_group_array(id) FROM (SELECT child.id FROM drawio_diagrams child
-      WHERE child.parent_diagram_id=drawio_diagrams.id ORDER BY child.sort_order,child.id))";
+      WHERE child.parent_diagram_id=drawio_diagrams.id ORDER BY child.sort_order,child.id)),
+    (SELECT id FROM notes WHERE id=drawio_diagrams.paired_note_id AND is_deleted=0),
+    (SELECT CASE WHEN is_locked=1 THEN 'Locked Note' ELSE title END
+      FROM notes WHERE id=drawio_diagrams.paired_note_id AND is_deleted=0)";
 const BLANK_XML:&str=r#"<mxfile host="AexusNotes" version="32.7.4" type="device">
   <diagram id="page-1" name="Page-1">
     <mxGraphModel dx="1420" dy="860" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="0" pageScale="1" pageWidth="1600" pageHeight="1000" math="1" shadow="0">
@@ -22,6 +25,7 @@ fn row(r:&rusqlite::Row<'_>)->rusqlite::Result<Value>{
         "nodeCount":r.get::<_,i64>(10)?,"edgeCount":r.get::<_,i64>(11)?,"pageCount":r.get::<_,i64>(12)?,
         "sortOrder":r.get::<_,i64>(13)?,"createdAt":r.get::<_,f64>(14)?,"updatedAt":r.get::<_,f64>(15)?,
         "padFolderId":r.get::<_,Option<String>>(16)?,"parentDiagramId":r.get::<_,Option<String>>(17)?,"childDiagramIds":super::parse_json(r,21)?,
+        "pairedNoteId":r.get::<_,Option<String>>(22)?,"pairedNoteTitle":r.get::<_,Option<String>>(23)?,
         "padKind":r.get::<_,Option<String>>(18)?.as_deref().unwrap_or("drawio"),"diagramType":r.get::<_,Option<String>>(19)?,"codeSource":r.get::<_,Option<String>>(20)?}))
 }
 
@@ -135,8 +139,6 @@ pub(super) fn save_for(conn:&Connection,p:&Value,creating:bool,client:Client)->R
     let studio = client == Client::Workspace;
     let xml_changed = util::optional_str(p, "xml").or_else(|| p["xmlContent"].as_str())
         .is_some_and(|xml| Some(xml) != value["xmlContent"].as_str());
-    let previous_edges=if !studio||creating||value["syncEdgesToNoteLinks"].as_bool()!=Some(true){json!([])}
-        else{value["directedEdges"].clone()};
     let was_code = value["padKind"] == "code";
     let previous_pad_folder = value["padFolderId"].as_str().map(str::to_owned);
     for key in ["folderId","padFolderId","parentDiagramId","padKind","diagramType","codeSource","title","xmlContent","svgPreview","icon","accentHex","isPinned",
@@ -155,13 +157,23 @@ pub(super) fn save_for(conn:&Connection,p:&Value,creating:bool,client:Client)->R
         Some("code") => "code",
         Some(other) => return Err(Error::Message(format!("Invalid padKind: {other}"))),
     };
+    if studio {
+        value["autoBindNewNodes"] = json!(false);
+        value["syncEdgesToNoteLinks"] = json!(false);
+    }
+    // A trashed owner is hidden from the projection but still owns its pairing.
+    if pad_kind == "code" && !creating && !was_code && conn.query_row(
+        "SELECT paired_note_id IS NOT NULL FROM drawio_diagrams WHERE id=?1", [&id], |r| r.get::<_,bool>(0)
+    )? {
+        return Err(Error::Message("CODE_DIAGRAM_CANNOT_PAIR".into()));
+    }
     value["padKind"] = json!(pad_kind);
     let parent = value["parentDiagramId"].as_str();
     let inherited = super::Hierarchy::Pad.placement(conn, &id, parent, pad_kind == "code", !creating && !was_code)?;
     if parent.is_some() { value["padFolderId"] = json!(inherited); }
     if let Some(xml)=util::optional_str(p,"xml"){value["xmlContent"]=json!(xml);}
     let skip_xml_pipeline = pad_kind == "code" && !xml_changed;
-    let (mut inspection, reindex) = if skip_xml_pipeline {
+    let (inspection, reindex) = if skip_xml_pipeline {
         if !studio {
             let _ = cli_options(conn, &mut value, p, creating)?;
         }
@@ -190,7 +202,6 @@ pub(super) fn save_for(conn:&Connection,p:&Value,creating:bool,client:Client)->R
         (inspection, reindex)
     };
     let bindings=&inspection["bindings"];
-    let edges=&inspection["directedEdges"];
     let sql=if creating{"INSERT INTO drawio_diagrams(id,folder_id,title,xml_content,svg_preview,icon,accent_hex,is_pinned,
         auto_bind_new_nodes,sync_edges_to_links,node_count,edge_count,page_count,sort_order,created_at,updated_at,pad_folder_id,parent_diagram_id,pad_kind,diagram_type,code_source)
         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21)"}
@@ -208,10 +219,9 @@ pub(super) fn save_for(conn:&Connection,p:&Value,creating:bool,client:Client)->R
         propagate_pad_folder(conn, &id, value["padFolderId"].as_str())?;
     }
     if reindex { super::canvas_bindings::replace(conn,&id,bindings)?; }
-    if !skip_xml_pipeline && studio && value["syncEdgesToNoteLinks"].as_bool()==Some(true){
-        super::canvas_bindings::synchronize_edges(conn,&id,&previous_edges,edges)?;
+    if !creating && xml_changed {
+        super::pad_element_bindings::prune(conn, &id, &inspection["shapes"])?;
     }
-    let _ = &mut inspection;
     get(conn,&id)
 }
 
@@ -290,9 +300,15 @@ fn reorder(conn:&Connection,p:&Value)->Result<Value>{
     list(conn,&json!({}))
 }
 
-pub(super) fn execute(conn:&Connection,operation:&str,p:&Value)->Result<Value>{
+pub(super) fn execute(conn:&Connection,sessions:&mut crypto::SessionState,operation:&str,p:&Value)->Result<Value>{
     if operation.starts_with("canvas.binding."){return super::canvas_bindings::execute(conn,operation,p);}
-    match operation{
+    let mut result = match operation{
+        "canvas.pair.set" => super::pad_element_bindings::pair(conn,p),
+        "canvas.pair.getByNote" => super::pad_element_bindings::by_note(conn,p),
+        "canvas.cells.list" => super::pad_element_bindings::cells(conn,sessions,p),
+        "canvas.elementBinding.list" => super::pad_element_bindings::list(conn,sessions,p),
+        "canvas.elementBinding.set" => super::pad_element_bindings::set(conn,sessions,p),
+        "canvas.elementBinding.delete" => super::pad_element_bindings::delete(conn,p),
         "canvas.list"=>list(conn,p),
         "canvas.get"=>get(conn,util::required_str(p,"id")?),
         "canvas.create"=>save(conn,p,true),
@@ -300,5 +316,27 @@ pub(super) fn execute(conn:&Connection,operation:&str,p:&Value)->Result<Value>{
         "canvas.backlinks"=>super::canvas_notes::backlinks(conn,p),
         "canvas.reorder"=>reorder(conn,p),
         _=>super::canvas_conversion::execute(conn,operation,p)
+    }?;
+    // Keep storage reads redacted. Only project a title after revalidating the
+    // active session against the current ciphertext, including on write replies.
+    let unlocked = sessions.unlocked_ids();
+    if !unlocked.is_empty() {
+        let mut project = |diagram: &mut Value| -> Result<()> {
+            if let Some(id) = diagram["pairedNoteId"].as_str().filter(|id| unlocked.contains(*id)) {
+                let note = crypto::note_get(conn,sessions,id)?;
+                if note["isUnlocked"] == true && note["isDeleted"] != true {
+                    diagram["pairedNoteTitle"] = note["title"].clone();
+                }
+            }
+            Ok(())
+        };
+        match operation {
+            "canvas.list" | "canvas.reorder" => {
+                for diagram in result.as_array_mut().into_iter().flatten() { project(diagram)?; }
+            }
+            "canvas.pair.set" => project(&mut result["diagram"])?,
+            _ => project(&mut result)?,
+        }
     }
+    Ok(result)
 }

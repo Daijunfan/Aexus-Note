@@ -209,3 +209,12 @@
 .map-binding-results .map-menu-row small { display: block; overflow: hidden; text-overflow: ellipsis; font-size: 10px; color: var(--map-text-tertiary); }
 .map-binding-results .map-menu-row:disabled small { color: var(--map-accent-ink); }
 .aexus-map-theme .map-node-binding.is-link { flex: none; padding: 3px 5px; font-size: 13px; line-height: 12px; color: var(--map-accent-ink); background: color-mix(in srgb, var(--map-accent-ink) 12%, transparent); border-radius: 999px; }
+
+.aexus-map-theme button.map-node-binding.is-workspace.ax-xview-chip {
+  box-sizing: border-box; flex-wrap: nowrap; height: 20px; padding: 1px 6px; gap: 3px;
+  color: var(--ax-link-blue, #0A66D6); background: var(--ax-link-blue-wash, #0A66D610);
+}
+.aexus-map-theme button.map-node-binding.ax-xview-chip:is(:hover, .is-open) { background: var(--ax-link-blue-wash-active, #0A66D624); }
+.map-node-binding.ax-xview-chip .map-binding-kind { padding: 0; background: transparent; box-shadow: none; }
+.map-node-binding.ax-xview-chip .map-binding-kind + span { flex: 0 1 auto; min-width: 0; }
+.map-node-binding.ax-xview-chip::after { flex: none; }

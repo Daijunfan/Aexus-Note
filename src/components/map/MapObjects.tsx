@@ -27,7 +27,7 @@ export function MapInlineField({ value, label, onCommit, onCancel }: InlineField
     }} />;
 }
 interface NodeCardProps {
-  node: MapNode; selected: boolean; target: boolean; connecting: boolean; editScale: number | null;
+  node: MapNode; pulsing: boolean; selected: boolean; target: boolean; connecting: boolean; editScale: number | null;
   bindingTitle?: Pick<NoteSummary, 'title' | 'path'>; noteOpen: boolean; translate: Translate;
   onSelect: () => void; onEdit: () => void; onCommit: (title: string) => void; onCancel: () => void;
   onDrag: (event: ReactPointerEvent<HTMLDivElement>) => void;
@@ -43,7 +43,7 @@ export const MapNodeCard = memo(function MapNodeCard(props: NodeCardProps) {
   const editable = canRenameNode(node), editing = editable && props.editScale !== null;
   return <div className={['map-node', props.selected ? 'is-selected' : '', props.target ? 'is-target' : '',
     props.connecting ? 'is-connecting' : '', editing ? 'is-editing' : ''].join(' ')}
-    data-node-id={node.id} role="group" aria-label={node.title}
+    data-node-id={node.id} data-link-pulse={props.pulsing || undefined} role="group" aria-label={node.title}
     style={{ left: node.x, top: node.y, transform: editing ? 'translate(-50%, -50%) scale(' + props.editScale + ')' : 'translate(-50%, -50%)' }}
     onPointerDown={props.onDrag}
     onClick={event => { event.stopPropagation(); props.onSelect(); }}
@@ -58,7 +58,7 @@ export const MapNodeCard = memo(function MapNodeCard(props: NodeCardProps) {
       {editing ? <MapInlineField value={node.title} label={t('节点标题', 'Node title')} onCommit={props.onCommit} onCancel={props.onCancel} />
         : <span>{node.title}</span>}
     </div>
-    {node.noteBinding.kind !== 'none' && <button type="button" className={'map-node-binding ' + (detached ? 'is-detached' : 'is-workspace') + (props.noteOpen ? ' is-open' : '')}
+    {node.noteBinding.kind !== 'none' && <button type="button" className={'map-node-binding ' + (detached ? 'is-detached' : 'is-workspace ax-xview-chip') + (props.noteOpen ? ' is-open' : '')}
       onPointerDown={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}
       onClick={event => { event.stopPropagation(); props.onSelect(); props.onOpenNote(); }}
       title={title ? [props.bindingTitle?.path, title].filter(Boolean).join(' / ') : t('打开绑定笔记', 'Open bound note')} aria-expanded={props.noteOpen}>

@@ -1,18 +1,19 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { MouseEvent as ReactMouseEvent } from "react";
-import { AexusVisualLink } from "./VisualLinks";
+import type { OpenEntity, PadElementActions } from "../../types/cross-links";
+import { AexusVisualLink, parseVisualLink } from "./VisualLinks";
 import { EditorContent, useEditor } from "@tiptap/react";
 import { Extension } from "@tiptap/core";
 import type { Editor, JSONContent } from "@tiptap/core";
 import { Fragment, Slice, type Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { Plugin, TextSelection, type Transaction } from "@tiptap/pm/state";
 import { AddMarkStep, RemoveMarkStep } from "@tiptap/pm/transform";
-import { CalendarClock, CheckCheck, Clipboard, Columns3, Copy, Link2, ListChecks, Mic, Minus, Paperclip, PenTool, Plus, Scissors, Sigma, Square, Table2, Trash2 } from "lucide-react";
+import { CalendarClock, CheckCheck, Clipboard, Columns3, Copy, Link2, ListChecks, Mic, Minus, Paperclip, PenTool, Plus, Scissors, Sigma, Square, Table2, Trash2, Workflow } from "lucide-react";
 import { withWorkspaceWriteBarrier } from "../../store";
 import { canonicalEditorTextColor } from "../../styles/theme";
 import { InlineFormatColorMenu, SelectionFormatBar } from "../common/InlineFormatColorMenu";
 import type { ContextMenuEntry, InlineFormatAction } from "../common/InlineFormatColorMenu";
-import { extractCopiedBundle } from "./noteClipboard";
+import { extractCopiedBundle, paragraphToHtml } from "./noteClipboard";
 import type { CopiedNoteBundle } from "./noteClipboard";
 import { isMac, modifierLabel } from "../common/models";
 import { activeNoteHighlightHex, recordColorUsage, resolveNoteHighlightPatch } from "../common/smartColorPalette";
@@ -26,7 +27,7 @@ import type { TaskTarget } from "./extensions";
 import { FindHighlights } from "./find";
 import { SyntaxHighlighting, syntaxKey } from "./syntax";
 import { MathNotes, mathNotesKey } from "./mathNotes";
-import { headingLevel, isList, array, isRecord, jsonKey, makeParagraph, makeRun, newId, noteDestination, number, paragraphText, readSegment, record, safeColor, text } from "./model";
+import { headingLevel, isList, array, isRecord, jsonKey, makeParagraph, makeRun, newId, entityLinkDestination, linkAttributes, number, paragraphText, readSegment, record, safeColor, text } from "./model";
 import { COLOR_PREVIEW_META, insertInlineLink, setRunStyle, updateParagraphs } from "./commands";
 import { readClipboardText, writeClipboardText } from "../common/clipboard";
 import { looksLikeMarkdownOrLaTeX, parseMarkdownDocument } from "./markdown";
@@ -51,7 +52,8 @@ export interface SegmentFlushHandle {
   discard: () => void;
   isComposing: () => boolean;
 }
-export interface RichTextSegmentProps {
+export interface RichTextSegmentProps extends PadElementActions {
+  onOpenEntity?: OpenEntity;
   firstSegment?: boolean;
   noteId: string;
   segmentId: string;
@@ -146,10 +148,16 @@ function clipboardHtml(html: string) {
     const tag = el.localName.toUpperCase();
     if (skip.has(tag) || el.hasAttribute("hidden") || el.namespaceURI !== "http://www.w3.org/1999/xhtml") return;
     if (tag === "BR") { endLine(true); return; }
+    if (el.hasAttribute("data-aexus-visual-link")) {
+      const run = parseVisualLink(el);
+      if (run) { runs.push(run); formatted = true; return; }
+    }
     const block = blocks.has(tag);
     if (block) endLine();
     const trait = traits[tag];
-    const next = trait ? { ...marks, [trait]: true } : marks;
+    const link = tag === "A" && linkAttributes(el);
+    const next = link ? { ...marks, link: link.target, ...(link.subpageKind && { subpageKind: link.subpageKind }) }
+      : trait ? { ...marks, [trait]: true } : marks;
     for (const child of el.childNodes) {
       walk(child, next, depth + 1, pre || tag === "PRE");
       if (invalid) return;
@@ -261,6 +269,7 @@ export function RichTextSegment(props: RichTextSegmentProps) {
     y: number;
     from: number;
     to: number;
+    paragraphPos: number;
     checklistTarget: TaskTarget | null;
     formats: Set<InlineFormatAction>;
     textColor: string | null;
@@ -536,6 +545,11 @@ export function RichTextSegment(props: RichTextSegmentProps) {
       onFind: () => latest.current.onCommand("find", undefined, editorRef.current ?? undefined),
       onLink: () => latest.current.onCommand("link", undefined, editorRef.current ?? undefined),
       onOpenNote: (id, subId) => latest.current.onOpenNote(id, subId),
+      onOpenEntity: (id, kind, subId) => {
+        if (latest.current.onOpenEntity) latest.current.onOpenEntity(id, kind, subId);
+        else if (kind === "notes") latest.current.onOpenNote(id, subId);
+      },
+      padActions: () => latest.current,
       onOpenWiki: title => openWikiTitle(title),
       onSelectTag: tag => latest.current.onSelectTag(tag),
       onTask: target => latest.current.onTask(target),
@@ -721,6 +735,7 @@ export function RichTextSegment(props: RichTextSegmentProps) {
           const paragraphs = tipTapToParagraphs({ type: "doc", content: content ?? [] });
           const plain = view.state.doc.textBetween(view.state.selection.from, view.state.selection.to, "\n", node => text(record(node.attrs.raw).text));
           event.clipboardData.setData("text/plain", plain);
+          event.clipboardData.setData("text/html", paragraphs.map(paragraphToHtml).join(""));
           event.clipboardData.setData(CLIPBOARD_TYPE, JSON.stringify({ paragraphs, isInlineFragment: paragraphs.length === 1, endsWithNewline: plain.endsWith("\n") }));
           event.preventDefault();
           return true;
@@ -731,6 +746,7 @@ export function RichTextSegment(props: RichTextSegmentProps) {
           const paragraphs = tipTapToParagraphs({ type: "doc", content: content ?? [] });
           const plain = view.state.doc.textBetween(view.state.selection.from, view.state.selection.to, "\n", node => text(record(node.attrs.raw).text));
           event.clipboardData.setData("text/plain", plain);
+          event.clipboardData.setData("text/html", paragraphs.map(paragraphToHtml).join(""));
           event.clipboardData.setData(CLIPBOARD_TYPE, JSON.stringify({ paragraphs, isInlineFragment: paragraphs.length === 1, endsWithNewline: plain.endsWith("\n") }));
           event.preventDefault(); view.dispatch(view.state.tr.deleteSelection().setMeta(BREAK_HISTORY_META, true).scrollIntoView()); return true;
         },
@@ -768,7 +784,7 @@ export function RichTextSegment(props: RichTextSegmentProps) {
         const html = clipboard.getData("text/html");
         let plain = clipboard.getData("text/plain");
         const codeBlock = view.state.selection.$from.parent.attrs.style === "monostyled";
-        const parsed = !plain || (!codeBlock && /<(?:a|strong|b|em|i|u|s|strike|del|code)\b/i.test(html)) ? clipboardHtml(html) : null;
+        const parsed = !plain || (!codeBlock && /data-aexus-visual-link|<(?:a|strong|b|em|i|u|s|strike|del|code)\b/i.test(html)) ? clipboardHtml(html) : null;
         if (!plain) plain = parsed?.plain ?? "";
         if (!plain) {
           if (!html) return false;
@@ -779,17 +795,15 @@ export function RichTextSegment(props: RichTextSegmentProps) {
           insertPlainMultiline(instance, plain); event.preventDefault(); return true;
         }
         if (plain.endsWith("\n") && plain !== "\n" && !plain.slice(0, -1).includes("\n")) plain = plain.slice(0, -1);
-        // Preserve a copied note URL (or the label of one complete HTML link) without importing foreign markup.
-        let noteURL = noteDestination(plain) ? plain.trim() : "";
-        if (!noteURL && parsed && /aexus(?:-notes?|-cross)?:\/\//i.test(html)) {
-          const anchors = parsed.root.querySelectorAll("a[href]");
-          if (anchors.length === 1 && anchors[0].textContent?.trim() === plain.trim() && parsed.plain.trim() === plain.trim()) {
-            const href = anchors[0].getAttribute("href");
-            if (href && noteDestination(href)) noteURL = href.trim();
-          }
+        // Preserve links before Markdown detection, without importing unrelated clipboard markup.
+        const sameText = parsed?.plain.replace(/\u00a0/g, " ").trim() === plain.replace(/\u00a0/g, " ").trim();
+        if (parsed?.formatted && sameText && parsed.root.querySelector("a[href], [data-aexus-visual-link]")) {
+          const content = paragraphsToTipTap(parsed.paragraphs).content ?? [];
+          insertRichParagraphs(instance, content, content.length === 1);
+          event.preventDefault(); return true;
         }
-        if (noteURL) {
-          instance.chain().insertContent({ type: "text", text: plain, marks: [{ type: "aexusLink", attrs: { target: { url: { _0: noteURL } } } }] })
+        if (entityLinkDestination(plain)) {
+          instance.chain().insertContent({ type: "text", text: plain, marks: [{ type: "aexusLink", attrs: { target: { url: { _0: plain.trim() } } } }] })
             .setMeta(BREAK_HISTORY_META, true).run();
           event.preventDefault(); return true;
         }
@@ -872,7 +886,7 @@ export function RichTextSegment(props: RichTextSegmentProps) {
   useEffect(() => {
     if (editor && !editor.isDestroyed && editor.isEditable !== !props.readOnly) editor.setEditable(!props.readOnly, false);
   }, [editor, props.readOnly]);
-  const presentation = jsonKey([props.categories, t("中文", "English")]);
+  const presentation = jsonKey([props.categories, props.elementBindings, props.readOnly, t("中文", "English")]);
   useEffect(() => {
     if (!editor || editor.isDestroyed || editor.view.composing) return;
     editor.setOptions({ editorProps: { ...editor.options.editorProps, attributes: { class: "ax-editor-prosemirror", role: "textbox", "aria-label": editorText("笔记正文", "Note Body"), "aria-multiline": "true", spellcheck: "false" } } });
@@ -1052,6 +1066,7 @@ export function RichTextSegment(props: RichTextSegmentProps) {
       y: event.clientY,
       from,
       to,
+      paragraphPos: from <= probePos && probePos <= to ? from : probePos,
       checklistTarget,
       formats,
       textColor: canonicalEditorTextColor(styleAttrs.textColorHex) ?? (typeof styleAttrs.textColorHex === "string" ? styleAttrs.textColorHex : null),
@@ -1091,7 +1106,20 @@ export function RichTextSegment(props: RichTextSegmentProps) {
   };
   const mod = modifierLabel();
   const shiftOpt = isMac() ? "⇧⌥" : "Ctrl+Shift+";
+  const bindLabel = t("绑定画板节点", "Bind to Pad Node");
+  const bindParagraph = (pos: number, anchor: DOMRect) => {
+    if (!editor || editor.isDestroyed || props.readOnly) return;
+    const { doc, selection } = editor.state;
+    const paragraph = doc.resolve(pos).parent;
+    if (!paragraph.attrs.id) return;
+    const selectedText = pos === selection.from ? doc.textBetween(selection.from, selection.to, " ") : "";
+    setSelBar(null);
+    props.onBindElement?.({ elementKind: "text", elementId: paragraph.attrs.id,
+      elementLabel: (selectedText.trim() || paragraph.textContent.trim()).slice(0, 100) }, anchor);
+  };
   const ctxItems: ContextMenuEntry[] = ctxMenu && editor ? [
+    ...(props.onBindElement ? [{ id: "bind-pad", label: bindLabel, icon: <Workflow size={14} />,
+      onSelect: () => bindParagraph(ctxMenu.paragraphPos, new DOMRect(ctxMenu.x, ctxMenu.y, 1, 1)) }] : []),
     ...(ctxMenu.checklistTarget ? [{
       id: "task-meta-top",
       label: t("设置分类与截止日期…", "Set Category & Due Date…"),
@@ -1161,6 +1189,8 @@ export function RichTextSegment(props: RichTextSegmentProps) {
       slashCategory={trigger.slashCategory} onCategory={switchCategory} onSelect={selectItem} onClose={dismissTrigger} />}
     {selBar && !ctxMenu && !colorPicker && !trigger && editor && !editor.isDestroyed && !props.readOnly && !props.suppressSelectionBar && <SelectionFormatBar
       rect={selBar.rect}
+      extraActions={props.onBindElement && <button type="button" className="ax-selection-bar-btn" title={bindLabel} aria-label={bindLabel}
+        onClick={event => bindParagraph(selBar.from, event.currentTarget.getBoundingClientRect())}><Workflow size={14} /></button>}
       boundsElement={editor.view.dom.closest<HTMLElement>(".ax-note-editor") ?? editor.view.dom}
       activeFormats={selBar.formats}
       activeTextColor={selBar.textColor}
@@ -1212,6 +1242,7 @@ export function RichTextSegment(props: RichTextSegmentProps) {
           y: point.y,
           from,
           to,
+          paragraphPos: from,
           checklistTarget: null,
           formats,
           textColor: canonicalEditorTextColor(styleAttrs.textColorHex) ?? (typeof styleAttrs.textColorHex === "string" ? styleAttrs.textColorHex : null),

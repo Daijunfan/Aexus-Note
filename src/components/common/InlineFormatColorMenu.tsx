@@ -497,6 +497,7 @@ export function InlineFormatColorMenu({
 }
 
 export interface SelectionFormatBarProps {
+  extraActions?: ReactNode;
   rect: { left: number; right: number; top: number; bottom: number };
   boundsElement?: HTMLElement | null;
   activeFormats: ReadonlySet<InlineFormatAction>;
@@ -515,6 +516,7 @@ export interface SelectionFormatBarProps {
 }
 
 export function SelectionFormatBar({
+  extraActions,
   rect,
   boundsElement,
   activeFormats,
@@ -686,6 +688,7 @@ export function SelectionFormatBar({
           >
             <Scissors size={13} />
           </button>
+          {extraActions}
           <button
             type="button"
             className="ax-selection-bar-btn"

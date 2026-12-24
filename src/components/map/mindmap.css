@@ -440,3 +440,19 @@
   background: color-mix(in srgb, #dc2626 10%, transparent);
   border: 1px solid color-mix(in srgb, #dc2626 28%, transparent);
 }
+
+.mind-canvas-host .mind-arrival, .mind-canvas-host button.mind-note-link {
+  position: absolute; left: 0; top: 0; transform-origin: 0 0; transform: translate(-100%, -100%);
+}
+.mind-arrival { pointer-events: none; border-radius: 9px; }
+.mind-canvas-host button.mind-note-link {
+  display: flex; justify-content: center; align-items: center; box-sizing: border-box;
+  width: 20px; height: 20px; padding: 0; border-radius: 50%; border: 1px solid #fff9;
+  color: white; background: var(--ax-link-blue, #0A66D6); box-shadow: 0 1px 3px #0002;
+  transition: box-shadow var(--ax-link-motion, 140ms);
+}
+.mind-canvas-host button.mind-note-link.is-detached { background: var(--map-purple, #8045BF); }
+.mind-note-link.ax-xview-chip::after { content: none; }
+.mind-note-link svg { transition: transform var(--ax-link-motion, 140ms); }
+.mind-canvas-host button.mind-note-link:hover { box-shadow: 0 0 0 3px var(--ax-link-blue-wash-active, #0A66D624); }
+.mind-note-link:hover svg { transform: translate(1px, -1px); }

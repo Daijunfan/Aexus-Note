@@ -250,6 +250,10 @@ fn redact_maps(conn:&Connection,id:&str,remove_binding:bool)->Result<()>{
 }
 
 pub(crate) fn redact_note(conn:&Connection,id:&str)->Result<()>{
+    // A cached paragraph excerpt must not survive encryption as plaintext.
+    conn.execute("UPDATE pad_element_bindings SET element_label='',updated_at=max(updated_at+0.000001,?2)
+        WHERE upper(note_id)=upper(?1) AND EXISTS(SELECT 1 FROM notes WHERE id=?1 AND is_locked=1)",
+        params![id,util::now()])?;
     redact_diagrams(conn,id,false)?;
     redact_maps(conn,id,false)
 }

@@ -482,9 +482,56 @@ fn reorder(conn: &Connection, p: &Value) -> Result<Value> {
     Ok(json!({"reordered": changed_count}))
 }
 
+fn bindings_by_note(conn: &Connection, p: &Value) -> Result<Value> {
+    let filter = util::optional_str(p, "noteId").map(str::to_ascii_uppercase);
+    // Read visibility once, without loading note documents or querying per node.
+    let mut state = conn.prepare_cached(
+        "SELECT upper(id),is_locked FROM notes WHERE is_deleted=0 AND (?1 IS NULL OR upper(id)=?1)"
+    )?;
+    let notes = state.query_map([&filter], |row| Ok((row.get::<_,String>(0)?, row.get::<_,bool>(1)?)))?
+        .collect::<rusqlite::Result<HashMap<_,_>>>()?;
+    let mut grouped: HashMap<String, Vec<Value>> = HashMap::new();
+    let mut query = conn.prepare_cached(
+        "SELECT id,title,coalesce(map_kind,'topology'),nodes_json,mindmap_json
+         FROM topology_maps ORDER BY sort_order,updated_at DESC"
+    )?;
+    let mut rows = query.query([])?;
+    while let Some(row) = rows.next()? {
+        let map_id: String = row.get(0)?;
+        let title: String = row.get(1)?;
+        let kind: String = row.get(2)?;
+        let mut add = |node: &Value, binding_owner: &Value| {
+            let Some((false, id)) = binding_key(binding_owner) else { return };
+            let Some(&locked) = notes.get(&id) else { return };
+            let label = if locked { "Locked Note" } else {
+                node["title"].as_str().or_else(|| node["label"].as_str()).unwrap_or("")
+            };
+            grouped.entry(id.clone()).or_default().push(json!({
+                "mapId":map_id,"mapTitle":title,"mapKind":kind,
+                "nodeId":node["id"],"nodeLabel":label,"noteId":id
+            }));
+        };
+        let nodes = super::parse_json(row, 3)?;
+        for node in nodes.as_array().into_iter().flatten() { add(node, node); }
+        if let Some(sheet) = parse_optional_json(row, 4)? {
+            let mut stack: Vec<_> = sheet["floating"].as_array().into_iter().flatten().rev().collect();
+            stack.push(&sheet["root"]);
+            while let Some(topic) = stack.pop() {
+                add(topic, &topic["extras"]);
+                stack.extend(topic["children"].as_array().into_iter().flatten().rev());
+            }
+        }
+    }
+    Ok(match filter {
+        Some(id) => Value::Array(grouped.remove(&id).unwrap_or_default()),
+        None => json!({"byNoteId":grouped}),
+    })
+}
+
 pub(super) fn execute(conn: &Connection, operation: &str, p: &Value) -> Result<Value> {
     match operation {
         "topology.get" => get(conn, util::required_str(p, "id")?),
+        "topology.bindingsByNote" => bindings_by_note(conn, p),
         "topology.findByNote" => {
             let note_id = util::required_str(p, "noteId")?;
             let mut statement = conn.prepare_cached(&format!(

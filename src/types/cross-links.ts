@@ -64,3 +64,58 @@ export type MapNoteBinding =
   | { kind: 'detachedMapNote'; mapNoteId: UUID };
 export interface TopologyUpdateOptions { retainDetachedIds?: UUID[] }
 export interface TopologyUpdateResult { prunedDetachedNoteIds: UUID[] }
+
+export interface MapBindingRef {
+  mapId: UUID;
+  mapTitle: string;
+  mapKind: 'topology' | 'mindmap';
+  nodeId: string;
+  nodeLabel: string;
+  noteId: UUID;
+}
+export interface PairedPad {
+  id: UUID;
+  title: string;
+  icon: string;
+  accentHex: string;
+  nodeCount: number;
+  subDiagramCount: number;
+}
+interface PadCell {
+  pageId: string;
+  cellId: string;
+  subDiagramId?: UUID | null;
+  subDiagramTitle?: string | null;
+  subDiagramKind?: string | null;
+  subDiagramType?: string | null;
+}
+export interface PadCellRef extends PadCell {
+  pageName: string;
+  label: string;
+  boundElementId?: string | null;
+  boundElementKind?: 'text' | 'image' | null;
+  boundElementLabel?: string | null;
+}
+export interface PadElement {
+  elementKind: 'text' | 'image';
+  elementId: string;
+  elementLabel: string;
+}
+export interface PadElementBinding extends PadElement, PadCell {
+  id: UUID;
+  noteId: UUID;
+  diagramId: UUID;
+  diagramTitle: string;
+  cellLabel: string;
+  elementExists: boolean;
+  noteLocked?: boolean;
+  updatedAt: EpochSeconds;
+}
+export interface PadElementActions {
+  pairedPad?: PairedPad | null;
+  elementBindings?: readonly PadElementBinding[];
+  onBindElement?: (element: PadElement, anchor: DOMRect) => void;
+  onUnbindElement?: (binding: PadElementBinding) => void;
+  onOpenPadCell?: (binding: PadElementBinding) => void;
+}
+export type OpenEntity = (id: string, kind: string, subId?: string) => void;

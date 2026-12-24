@@ -106,10 +106,24 @@ function InlineReference({ node, editor, updateAttributes }: NodeViewProps) {
   </NodeViewWrapper>;
 }
 
+export function parseVisualLink(el: Element) {
+  try {
+    const value = record(JSON.parse(el.getAttribute("data-aexus-visual-link") ?? ""));
+    const target = targetOf(value);
+    if (!target) return null;
+    const mode = value.displayMode === "inline" || value.displayMode === "card" ? value.displayMode : "preview";
+    return { ...referenceRun(target, mode), text: el.textContent || labels[target.kind] };
+  } catch { return null; }
+}
+
 export const AexusVisualLink = Node.create({
   name: "aexusVisualLink", group: "inline", inline: true, atom: true, selectable: true,
   addAttributes: () => ({ raw: { default: null, rendered: false } }),
-  renderHTML: ({ node }) => ["span", {}, text(node.attrs.raw?.text)],
+  parseHTML: () => [{ tag: "span[data-aexus-visual-link]", getAttrs: el => {
+    const raw = parseVisualLink(el);
+    return raw ? { raw } : false;
+  } }],
+  renderHTML: ({ node }) => ["span", { "data-aexus-visual-link": JSON.stringify(node.attrs.raw?.visualLink) }, text(node.attrs.raw?.text)],
   renderText: ({ node }) => text(node.attrs.raw?.text),
   addNodeView: () => ReactNodeViewRenderer(InlineReference, { as: "span" }),
 });
@@ -122,11 +136,13 @@ export function referenceRun(target: VisualTarget, displayMode: DisplayMode) {
   });
 }
 
+const pickerKinds = targetKinds.filter(kind => kind !== "pad");
+
 export function LinkPicker({ noteId, initial, onPick, onClose, onCatalogChange }: {
   noteId: string; initial: unknown; onPick: (run: JsonRecord) => void; onClose: () => void; onCatalogChange?: () => void;
 }) {
   const t = useLanguage();
-  const [kind, setKind] = useState<TargetKind | "all">(targetKinds.find(k => k === initial) ?? "all");
+  const [kind, setKind] = useState<TargetKind | "all">(pickerKinds.find(k => k === initial) ?? "all");
   const [mode, setMode] = useState<DisplayMode>("preview");
   const [query, setQuery] = useState("");
   const [rows, setRows] = useState<Preview[]>();
@@ -139,19 +155,19 @@ export function LinkPicker({ noteId, initial, onPick, onClose, onCatalogChange }
     catalog(noteId).then(list => { if (active) setRows(list); }, reason => { if (active) setError(String(reason)); });
     return () => { active = false; window.removeEventListener("aexus:note-visibility-invalidated", clear); };
   }, [noteId, onClose]);
-  const matches = rows?.filter(row => (kind === "all" || row.kind === kind || (kind === "map" && row.kind === "mindmap"))
+  const matches = rows?.filter(row => row.kind !== "pad" && (kind === "all" || row.kind === kind || (kind === "map" && row.kind === "mindmap"))
     && row.title.toLowerCase().includes(query.trim().toLowerCase()));
-  const create = async (type: "pad" | "diagram" | "page", studio?: StudioPageKind) => {
+  const create = async (type: "diagram" | "page", studio?: StudioPageKind) => {
     setBusy(true);
     try {
       await withWorkspaceWriteBarrier(async () => {
         const title = query.trim();
         const created = studio
-          ? await request<{id: string}>("tree.create", { kind: "notion", parent: { kind: "notes", id: noteId },
+          ? await request<{id: string}>("tree.create", { kind: "notion", parent: { kind: "notes", id: noteId }, insertSubpageLink: false,
               ...createStudioPageInit(studio, t("中文", "EN") === "中文"), ...(title ? { title } : {}) })
-          : await request<{id: string}>("canvas.create", { title: title || (type === "pad" ? t("新画板", "New Pad") : t("新图表", "New Diagram")),
+          : await request<{id: string}>("canvas.create", { title: title || t("新图表", "New Diagram"),
               autoBindNewNodes: false, syncEdgesToNoteLinks: false,
-              ...(type === "diagram" ? { padKind: "code", diagramType: "flowchart", codeSource: "flowchart LR\n  A --> B" } : {}) });
+              padKind: "code", diagramType: "flowchart", codeSource: "flowchart LR\n  A --> B" });
         if (!created.id) throw new Error(t("未返回目标 ID", "Missing target ID"));
         onPick(referenceRun({ kind: type, id: created.id }, mode));
         onCatalogChange?.();
@@ -163,7 +179,7 @@ export function LinkPicker({ noteId, initial, onPick, onClose, onCatalogChange }
     <fieldset disabled={busy}>
       <div className="ax-visual-options">
         <select aria-label={t("目标类型", "Target type")} value={kind} onChange={e => setKind(e.target.value as typeof kind)}>
-          <option value="all">{t("全部", "All")}</option>{targetKinds.map(k => <option key={k} value={k}>{labels[k]}</option>)}
+          <option value="all">{t("全部", "All")}</option>{pickerKinds.map(k => <option key={k} value={k}>{labels[k]}</option>)}
         </select>
         <input data-autofocus type="search" placeholder={t("搜索或输入新名称", "Search or enter a new name")} value={query} onChange={e => setQuery(e.target.value)}
           onKeyDown={e => { if (e.key === "Enter" && !e.nativeEvent.isComposing && matches?.length) onPick(referenceRun(matches[0], mode)); }} />
@@ -173,7 +189,7 @@ export function LinkPicker({ noteId, initial, onPick, onClose, onCatalogChange }
       </div>
       <div className="ax-visual-results">
         {error && <span role="alert">{error}</span>}
-        {(kind === "pad" || kind === "diagram") && <button type="button" onClick={() => void create(kind)}><Plus size={16} />{t("新建并插入", "Create and insert")} {labels[kind]}</button>}
+        {kind === "diagram" && <button type="button" onClick={() => void create(kind)}><Plus size={16} />{t("新建并插入", "Create and insert")} {labels[kind]}</button>}
         {kind === "page" && STUDIO_PAGE_SPECS.map(spec => <button type="button" key={spec.kind} onClick={() => void create("page", spec.kind)}>
           <Plus size={16} />{t(spec.menuLabelZh, spec.menuLabelEn)}</button>)}
         {matches?.map(row => { const Icon = icons[row.kind]; return <button type="button" key={row.kind + row.id} onClick={() => onPick(referenceRun(row, mode))}>
