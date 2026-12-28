@@ -30,6 +30,8 @@ export function TableBlock({
       hasHeaderRow={data.hasHeaderRow === true}
       columnWidths={array(data.columnWidths)}
       rowHeights={array(data.rowHeights)}
+      cellColors={data.cellColors}
+      cellSpans={data.cellSpans}
       readOnly={readOnly}
       notes={notes}
       beforeFlush={beforeFlush}
@@ -43,6 +45,8 @@ export function TableBlock({
           ...(next.hasHeaderRow !== undefined ? { hasHeaderRow: next.hasHeaderRow } : {}),
           ...(next.columnWidths !== undefined ? { columnWidths: next.columnWidths } : {}),
           ...(next.rowHeights !== undefined ? { rowHeights: next.rowHeights } : {}),
+          ...(next.cellColors !== undefined ? { cellColors: next.cellColors } : {}),
+          ...(next.cellSpans !== undefined ? { cellSpans: next.cellSpans } : {}),
         };
         onChange(updated, streaming);
       }}

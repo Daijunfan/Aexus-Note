@@ -1,5 +1,6 @@
-//! Native selection for the GUI's independent workspace. Only a validated
-//! imported directory name is persisted. External paths never consult this file.
+//! Native selection for the GUI's independent workspace. Supports the default
+//! app-data directory, isolated imported workspace copies, and user-selected
+//! custom storage directories. External CLI/env overrides never consult these files.
 use std::{
     env, fs,
     io::{ErrorKind, Read, Write},
@@ -12,10 +13,19 @@ use tempfile::NamedTempFile;
 use uuid::Uuid;
 
 const SELECTION_FILE: &str = "workspace-selection-v1";
+const STORAGE_DIR_FILE: &str = "storage-directory-v1";
 const IMPORTS: &str = "ImportedWorkspaces";
 const DATABASE: &str = "AexusNotes.sqlite";
 const PREFIX: &str = "Imported-";
 const LABEL_BYTES: usize = PREFIX.len() + 36;
+const MAX_STORAGE_DIR_BYTES: u64 = 4096;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum StorageSelection {
+    Default,
+    Imported(String),
+    Custom(PathBuf),
+}
 
 #[derive(Clone)]
 pub(crate) struct Selector(Option<Arc<Managed>>);
@@ -23,7 +33,7 @@ pub(crate) struct Selector(Option<Arc<Managed>>);
 struct Managed {
     data: PathBuf,
     root: PathBuf,
-    selected: Mutex<Option<String>>,
+    selected: Mutex<StorageSelection>,
 }
 
 impl Selector {
@@ -48,17 +58,19 @@ impl Selector {
         fs::create_dir_all(parent).map_err(|error| format!("Cannot prepare application data: {error}"))?;
         let data = canonical_directory(parent)?;
         let root = data.join(IMPORTS);
-        let selected = read_selection(&data.join(SELECTION_FILE))?;
-        // A malformed selector or missing imported workspace is an error. Never
-        // open or initialize the default database as a recovery side effect.
-        let store = match &selected {
-            Some(label) => {
+
+        let selection = read_active_selection(&data)?;
+        // A malformed selector or missing custom/imported workspace is an error.
+        // Never silently fall back to the default database as a recovery side effect.
+        let store = match &selection {
+            StorageSelection::Custom(dir) => AexusStore::open_managed_custom_dir(dir),
+            StorageSelection::Imported(label) => {
                 require_unchanged_directory(&root)?;
                 AexusStore::open_managed_import(&root.join(label).join(DATABASE), &root)
             }
-            None => AexusStore::open_managed_default(),
+            StorageSelection::Default => AexusStore::open_managed_default(),
         }.map_err(|error| format!("Cannot open the selected workspace: {error}"))?;
-        let managed = Managed { data, root, selected: Mutex::new(selected) };
+        let managed = Managed { data, root, selected: Mutex::new(selection) };
         Ok((Self(Some(Arc::new(managed))), store))
     }
 
@@ -75,6 +87,21 @@ impl Selector {
 
     pub(crate) fn is_managed(&self) -> bool {
         self.0.is_some()
+    }
+
+    pub(crate) fn default_dir(&self) -> Result<&Path, String> {
+        let managed = self.managed()?;
+        require_unchanged_directory(&managed.data)?;
+        Ok(&managed.data)
+    }
+
+    pub(crate) fn current_selection(&self) -> Result<StorageSelection, String> {
+        let managed = self.managed()?;
+        managed
+            .selected
+            .lock()
+            .map(|guard| guard.clone())
+            .map_err(|_| "Workspace selection is unavailable after a failed operation.".to_owned())
     }
 
     pub(crate) fn managed_root(&self) -> Result<&Path, String> {
@@ -110,25 +137,121 @@ impl Selector {
 
         let mut selected = managed.selected.lock()
             .map_err(|_| "Workspace selection is unavailable after a failed operation.".to_owned())?;
-        let destination = managed.data.join(SELECTION_FILE);
-        let next = label.to_owned();
-        let mut staged = NamedTempFile::new_in(&managed.data)
-            .map_err(|error| format!("Cannot stage the workspace selection: {error}"))?;
-        staged.write_all(next.as_bytes()).and_then(|()| staged.as_file().sync_all())
-            .map_err(|error| format!("Cannot save the workspace selection: {error}"))?;
-        if read_selection(&destination)? != *selected {
+        if read_active_selection(&managed.data)? != *selected {
             return Err("The workspace selection changed elsewhere. Reopen the application before importing.".to_owned());
         }
-        // Publish a complete, synced sibling in one filesystem operation.
-        // Never truncate an existing file or follow a destination link.
-        if selected.is_some() {
-            staged.persist(&destination)
-        } else {
-            staged.persist_noclobber(&destination)
-        }.map_err(|error| format!("Cannot activate the imported workspace: {error}"))?;
-        *selected = Some(next);
+        let destination = managed.data.join(SELECTION_FILE);
+        let next = label.to_owned();
+        write_atomic_file(&managed.data, &destination, next.as_bytes())
+            .map_err(|error| format!("Cannot activate the imported workspace: {error}"))?;
+        remove_if_exists(&managed.data.join(STORAGE_DIR_FILE))
+            .map_err(|error| format!("Cannot clear previous custom storage pointer: {error}"))?;
+        *selected = StorageSelection::Imported(next);
         Ok(())
     }
+
+    /// Persist a user-selected custom storage directory atomically.
+    /// If `target_dir` resolves to the default app-data directory, resets cleanly to Default.
+    pub(crate) fn persist_custom_dir(&self, target_dir: &Path) -> Result<(), String> {
+        let managed = self.managed()?;
+        require_unchanged_directory(&managed.data)?;
+        let canonical = canonical_directory(target_dir)?;
+        if canonical == managed.data {
+            return self.reset_to_default();
+        }
+        let raw = canonical
+            .to_str()
+            .ok_or_else(|| "Custom storage directory path must be valid UTF-8.".to_owned())?;
+        if raw.is_empty() || raw.len() as u64 > MAX_STORAGE_DIR_BYTES {
+            return Err("Custom storage directory path is too long or empty.".to_owned());
+        }
+
+        let mut selected = managed.selected.lock()
+            .map_err(|_| "Workspace selection is unavailable after a failed operation.".to_owned())?;
+        if read_active_selection(&managed.data)? != *selected {
+            return Err("The workspace selection changed elsewhere. Reopen the application before changing storage.".to_owned());
+        }
+        let destination = managed.data.join(STORAGE_DIR_FILE);
+        write_atomic_file(&managed.data, &destination, raw.as_bytes())
+            .map_err(|error| format!("Cannot save the custom storage directory: {error}"))?;
+        remove_if_exists(&managed.data.join(SELECTION_FILE))
+            .map_err(|error| format!("Cannot clear previous imported workspace pointer: {error}"))?;
+        *selected = StorageSelection::Custom(canonical);
+        Ok(())
+    }
+
+    /// Reset storage selection back to the default application data directory.
+    pub(crate) fn reset_to_default(&self) -> Result<(), String> {
+        let managed = self.managed()?;
+        require_unchanged_directory(&managed.data)?;
+        let mut selected = managed.selected.lock()
+            .map_err(|_| "Workspace selection is unavailable after a failed operation.".to_owned())?;
+        if read_active_selection(&managed.data)? != *selected {
+            return Err("The workspace selection changed elsewhere. Reopen the application before resetting storage.".to_owned());
+        }
+        remove_if_exists(&managed.data.join(STORAGE_DIR_FILE))
+            .map_err(|error| format!("Cannot remove custom storage pointer: {error}"))?;
+        remove_if_exists(&managed.data.join(SELECTION_FILE))
+            .map_err(|error| format!("Cannot remove imported workspace pointer: {error}"))?;
+        *selected = StorageSelection::Default;
+        Ok(())
+    }
+}
+
+fn write_atomic_file(parent: &Path, destination: &Path, bytes: &[u8]) -> Result<(), String> {
+    let mut staged = NamedTempFile::new_in(parent)
+        .map_err(|error| format!("Cannot stage selection file: {error}"))?;
+    staged
+        .write_all(bytes)
+        .and_then(|()| staged.as_file().sync_all())
+        .map_err(|error| format!("Cannot write selection file: {error}"))?;
+    staged
+        .persist(destination)
+        .map_err(|error| format!("Cannot publish selection file: {error}"))?;
+    Ok(())
+}
+
+fn remove_if_exists(path: &Path) -> std::io::Result<()> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+fn read_active_selection(data_dir: &Path) -> Result<StorageSelection, String> {
+    if let Some(custom_dir) = read_storage_dir(&data_dir.join(STORAGE_DIR_FILE))? {
+        return Ok(StorageSelection::Custom(custom_dir));
+    }
+    if let Some(label) = read_selection(&data_dir.join(SELECTION_FILE))? {
+        return Ok(StorageSelection::Imported(label));
+    }
+    Ok(StorageSelection::Default)
+}
+
+fn read_storage_dir(path: &Path) -> Result<Option<PathBuf>, String> {
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("Cannot inspect the saved custom storage directory: {error}")),
+    };
+    require_regular(&metadata)?;
+    if metadata.len() == 0 || metadata.len() > MAX_STORAGE_DIR_BYTES {
+        return Err("The saved custom storage directory pointer is invalid.".to_owned());
+    }
+    let mut raw = String::new();
+    fs::File::open(path)
+        .and_then(|file| file.take(MAX_STORAGE_DIR_BYTES + 1).read_to_string(&mut raw))
+        .map_err(|error| format!("Cannot read the saved custom storage directory: {error}"))?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("The saved custom storage directory pointer is empty.".to_owned());
+    }
+    let dir = PathBuf::from(trimmed);
+    if !dir.is_absolute() || dir.components().any(|part| matches!(part, Component::ParentDir)) {
+        return Err("The saved custom storage directory must be an absolute path.".to_owned());
+    }
+    Ok(Some(canonical_directory(&dir)?))
 }
 
 fn read_selection(path: &Path) -> Result<Option<String>, String> {
@@ -162,7 +285,7 @@ fn invalid_selection() -> String {
     "The saved workspace selection does not identify a valid managed import.".to_owned()
 }
 
-fn canonical_directory(path: &Path) -> Result<PathBuf, String> {
+pub(super) fn canonical_directory(path: &Path) -> Result<PathBuf, String> {
     let metadata = fs::symlink_metadata(path)
         .map_err(|error| format!("Cannot inspect workspace directory {}: {error}", path.display()))?;
     if !metadata.is_dir() || is_link(&metadata) {

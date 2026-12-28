@@ -104,6 +104,7 @@ pub fn run() {
         .manage(routing::Store::new(store))
         .manage(selector)
         .manage(workspace::Picker::default())
+        .manage(workspace::StoragePicker::default())
         .manage(settings_window::ImportDestination::default())
         .manage(workspace::retention::RetentionState::default())
         .manage(auth_service::AuthScope::new(native_auth))
@@ -200,6 +201,11 @@ pub fn run() {
                 workspace::workspace_import_availability,
                 workspace::pick_workspace_database,
                 workspace::import_workspace_copy,
+                workspace::storage::workspace_storage_info,
+                workspace::storage::pick_storage_directory,
+                workspace::storage::prepare_reset_storage_directory,
+                workspace::storage::apply_storage_directory,
+                workspace::storage::reveal_storage_directory,
                 session_monitor::record_user_activity,
                 ui_bootstrap::get_ui_bootstrap,
                 speech::native_speech_capabilities,

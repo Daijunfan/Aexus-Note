@@ -577,6 +577,87 @@ async function run() {
     await page.keyboard.press("Meta+z");
     await page.waitForTimeout(150);
 
+    // Deleting row 0 when hasHeaderRow=true MUST automatically disable hasHeaderRow (never hijack row 1 into a header!)
+    await page.locator('.ax-editor-table-block [data-cell="0:0"]').click();
+    await page.waitForSelector(".ax-editor-table-block .ax-rich-table-cell-editor", { timeout: 5000 });
+    await page.locator('.ax-editor-table-block > .ax-editor-block-tools button.is-danger').first().click();
+    await page.waitForTimeout(150);
+    const headerCountAfterDel0 = await page.locator(".ax-editor-table-block tbody tr.is-header").count();
+    assert.equal(headerCountAfterDel0, 0, "Deleting header row 0 kept hasHeaderRow=true and promoted data row 1 to header!");
+    await page.keyboard.press("Meta+z");
+    await page.waitForTimeout(150);
+
+    // Cell Fill Color (toolbar Fill popover -> Sky Blue swatch) + Split Col + Split Row + Merge!
+    await page.locator('.ax-editor-table-block [data-cell="1:1"]').click();
+    await page.waitForSelector(".ax-editor-table-block .ax-rich-table-cell-editor", { timeout: 5000 });
+    await page.locator(".ax-editor-table-block .ax-table-fill-trigger").click();
+    await page.waitForSelector(".ax-table-color-popover", { timeout: 5000 });
+    await page.locator('.ax-table-color-popover .ax-table-swatch-btn[aria-label="天蓝"], .ax-table-color-popover .ax-table-swatch-btn[aria-label="Sky Blue"]').click();
+    await page.waitForTimeout(120);
+    const cellHasBg = await page.evaluate(() => !!document.querySelector(".ax-editor-table-block td.has-cell-bg"));
+    assert.equal(cellHasBg, true, "Cell Fill Color swatch did not apply .has-cell-bg!");
+
+    // Split cell (1,1) horizontally into 2 columns -> other rows gain colSpan=2 cleanly!
+    const colsBeforeSplit = await page.locator(".ax-editor-table-block colgroup col").count();
+    await page.locator('.ax-editor-table-block > .ax-editor-block-tools button', { hasText: /按列拆|Split Col/ }).click();
+    await page.waitForTimeout(150);
+    const colsAfterSplit = await page.locator(".ax-editor-table-block colgroup col").count();
+    assert.equal(colsAfterSplit, colsBeforeSplit + 1, "Split Col did not split 1x1 cell into 2 sub-columns!");
+    const otherRowColSpan = await page.evaluate(() => Number(document.querySelector(".ax-editor-table-block tbody tr:first-child td:nth-child(2)")?.getAttribute("colspan") || "1"));
+    assert.equal(otherRowColSpan, 2, `Split Col did not preserve other rows via colSpan=2 (got ${otherRowColSpan})`);
+
+    // Split active cell vertically into 2 stacked rows -> other columns gain rowSpan=2 cleanly!
+    const rowsBeforeSplit = await page.locator(".ax-editor-table-block tbody tr").count();
+    await page.locator('.ax-editor-table-block > .ax-editor-block-tools button', { hasText: /按行拆|Split Row/ }).click();
+    await page.waitForTimeout(150);
+    const rowsAfterSplit = await page.locator(".ax-editor-table-block tbody tr").count();
+    assert.equal(rowsAfterSplit, rowsBeforeSplit + 1, "Split Row did not split cell into 2 stacked rows!");
+    const otherColRowSpan = await page.evaluate(() => Number(document.querySelector(".ax-editor-table-block tbody tr:nth-child(2) td:first-child")?.getAttribute("rowspan") || "1"));
+    assert.equal(otherColRowSpan, 2, `Split Row did not preserve sibling columns via rowSpan=2 (got ${otherColRowSpan})`);
+
+    // Torture-test the exact user bug sequence: ResizeCol -> SplitCol -> AddCol -> RemoveRow -> Undo -> RemoveCol -> RemoveCol -> verify ZERO phantom white right void!
+    const colBeforeTorture = await page.locator(".ax-editor-table-block tbody tr:first-child td:first-child > .ax-table-col-resizer").boundingBox();
+    await page.mouse.move(colBeforeTorture.x + colBeforeTorture.width / 2, colBeforeTorture.y + colBeforeTorture.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(colBeforeTorture.x + colBeforeTorture.width / 2 - 40, colBeforeTorture.y + colBeforeTorture.height / 2, { steps: 4 });
+    await page.mouse.up();
+    await page.waitForTimeout(100);
+    await page.locator('.ax-editor-table-block > .ax-editor-block-tools button', { hasText: /加列|Add Col/ }).click();
+    await page.waitForTimeout(100);
+    await page.locator('.ax-editor-table-block > .ax-editor-block-tools button.is-danger').first().click();
+    await page.waitForTimeout(100);
+    await page.keyboard.press("Meta+z");
+    await page.waitForTimeout(100);
+    await page.locator('.ax-editor-table-block > .ax-editor-block-tools button.is-danger').nth(1).click();
+    await page.waitForTimeout(100);
+    await page.locator('.ax-editor-table-block > .ax-editor-block-tools button.is-danger').nth(1).click();
+    await page.waitForTimeout(120);
+    const rightVoidCheck = await page.evaluate(() => {
+      const sc = document.querySelector(".ax-editor-table-scroll");
+      const tbl = sc?.querySelector("table");
+      if (!sc || !tbl) return { ok: false, reason: "missing" };
+      const scW = sc.getBoundingClientRect().width;
+      const tblW = tbl.getBoundingClientRect().width;
+      const gap = Math.round(scW - tblW);
+      return { ok: gap <= 3, scW: Math.round(scW), tblW: Math.round(tblW), gap };
+    });
+    assert.equal(rightVoidCheck.ok, true, `Phantom white void on right side of table! ${JSON.stringify(rightVoidCheck)}`);
+    await page.screenshot({ path: path.join(SHOT_DIR, "a01_table_torture_after.png") });
+    // Undo the 4 net torture mutations (ResizeCol, AddCol, DelCol, DelCol; DelRow was already undone)
+    for (let i = 0; i < 4; i += 1) {
+      await page.keyboard.press("Meta+z");
+      await page.waitForTimeout(80);
+    }
+
+    // Capture a screenshot of the split + colored table for visual inspection, then Undo back to clean table for export check!
+    await page.screenshot({ path: path.join(SHOT_DIR, "a01_table_split_color.png") });
+    await page.keyboard.press("Meta+z");
+    await page.waitForTimeout(100);
+    await page.keyboard.press("Meta+z");
+    await page.waitForTimeout(100);
+    await page.keyboard.press("Meta+z");
+    await page.waitForTimeout(120);
+
     // Column width & row height drag resize + persistence check!
     const col0Resizer = page.locator(".ax-editor-table-block tbody tr:first-child td:first-child > .ax-table-col-resizer");
     const col0Before = (await page.locator(".ax-editor-table-block tbody tr:first-child td:first-child").boundingBox()).width;

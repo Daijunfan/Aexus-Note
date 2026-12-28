@@ -47,7 +47,10 @@ pub use backups::{inspect_backup_manifest, PendingImport};
 pub use error::{Error, Result};
 pub use formula_display::format_formula_display;
 pub use localization::system_prefers_english;
-pub use managed_store::ImportFileId;
+pub use managed_store::{
+    ImportFileId, PendingStorageMigration, StorageDirInspection, StorageStats,
+    MANAGED_DATABASE_FILENAME,
+};
 
 enum RequestKind { Read, Export, Write, Purge, Retention }
 

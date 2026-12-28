@@ -3,6 +3,7 @@
 mod picker;
 pub(crate) mod retention;
 mod selector;
+pub(crate) mod storage;
 
 use serde_json::{json, Value};
 use tauri::{AppHandle, Manager, WebviewWindow};
@@ -11,6 +12,7 @@ use crate::{auth::NativeAuth, auth_service::AuthScope, events, lifecycle, note_o
 
 pub(crate) use picker::{Picker, Selection};
 pub(crate) use selector::Selector;
+pub(crate) use storage::StoragePicker;
 
 const OPERATION: &str = "workspace.importCopy";
 

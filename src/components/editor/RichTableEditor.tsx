@@ -7,7 +7,7 @@ import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { NodeSelection, TextSelection } from "@tiptap/pm/state";
 import { EditorContent, useEditor } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
-import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Columns3, Minus, Plus, RotateCcw, Rows3, Table2, Trash2 } from "lucide-react";
+import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Columns2, Columns3, Merge, Minus, Paintbrush, Plus, RotateCcw, Rows2, Rows3, Table2, Trash2 } from "lucide-react";
 import { SidebarMenu } from "../sidebar/ui";
 import type { SidebarMenuItem } from "../sidebar/ui";
 import { registerWorkspaceFlush } from "../../store";
@@ -40,16 +40,29 @@ import {
   text,
 } from "./model";
 import {
+  buildSpanLayout,
+  cellCoordKey,
+  compactTableGrid,
   insertTableColumnAt,
   insertTableRowAt,
+  mergeTableCells,
+  normalizeCellRect,
   normalizeTableData,
-  removeTableColumn,
-  removeTableRow,
+  remapColorsAndSpansOnInsertCol,
+  remapColorsAndSpansOnInsertRow,
+  removeTableColWithMeta,
+  removeTableRowWithMeta,
+  resolveTableCellBgHex,
   richRunsToHtml,
   runsToPlainText,
+  sanitizeCellColors,
+  sanitizeCellSpans,
   setTableCell,
+  splitTableCellHorizontal,
+  splitTableCellVertical,
+  TABLE_BG_PRESETS,
 } from "./tableModel";
-import type { TableCellRuns } from "./tableModel";
+import type { TableCellColors, TableCellRect, TableCellRuns, TableCellSpans } from "./tableModel";
 import type { JsonRecord, NoteReference } from "./types";
 
 type CellActivation =
@@ -887,6 +900,8 @@ export interface RichTableChange {
   hasHeaderRow?: boolean;
   columnWidths?: number[];
   rowHeights?: number[];
+  cellColors?: TableCellColors;
+  cellSpans?: TableCellSpans;
 }
 
 export interface RichTableEditorProps {
@@ -895,6 +910,8 @@ export interface RichTableEditorProps {
   hasHeaderRow: boolean;
   columnWidths?: readonly unknown[];
   rowHeights?: readonly unknown[];
+  cellColors?: unknown;
+  cellSpans?: unknown;
   readOnly: boolean;
   variant?: "note" | "page";
   notes?: readonly NoteReference[];
@@ -942,6 +959,8 @@ export function RichTableEditor({
   hasHeaderRow,
   columnWidths,
   rowHeights,
+  cellColors: rawCellColors,
+  cellSpans: rawCellSpans,
   readOnly,
   variant = "note",
   notes,
@@ -957,7 +976,22 @@ export function RichTableEditor({
   const activeFlushRef = useRef<(() => void) | null>(null);
   const discardOnUnmountRef = useRef(false);
   const [active, setActive] = useState<CellActivation | null>(null);
+  const [selectedRect, setSelectedRect] = useState<TableCellRect | null>(null);
   const [cellMenu, setCellMenu] = useState<{ row: number; col: number; x: number; y: number } | null>(null);
+  const [fillPopover, setFillPopover] = useState<{
+    left: number;
+    top: number;
+    scope: "cell" | "row" | "col";
+    row: number;
+    col: number;
+  } | null>(null);
+  const [customBgPicker, setCustomBgPicker] = useState<{
+    origin: { x: number; y: number };
+    scope: "cell" | "row" | "col";
+    row: number;
+    col: number;
+    initialHex: string | null;
+  } | null>(null);
   const [dragColWidths, setDragColWidths] = useState<number[] | null>(null);
   const [dragRowHeights, setDragRowHeights] = useState<number[] | null>(null);
   const [resizingCol, setResizingCol] = useState<number | null>(null);
@@ -965,23 +999,60 @@ export function RichTableEditor({
   const [hoveredCol, setHoveredCol] = useState<number | null>(null);
   const [hoveredRow, setHoveredRow] = useState<number | null>(null);
 
-  const normalized = useMemo(
-    () => normalizeTableData(rawRows, rawRichRows, notes),
-    [rawRows, rawRichRows, notes],
-  );
-  const normalizedRef = useRef(normalized);
-  normalizedRef.current = normalized;
+  // Self-heal & compact incoming table state so even previously-saved broken grids render cleanly with zero ghost rows/cols
+  const compacted = useMemo(() => {
+    const base = normalizeTableData(rawRows, rawRichRows, notes);
+    const rawW = sanitizeWidths(columnWidths, base.columns);
+    const rawH = sanitizeHeights(rowHeights, base.rows.length);
+    const clean = compactTableGrid({
+      rows: base.rows,
+      richRows: base.richRows,
+      cellColors: sanitizeCellColors(rawCellColors),
+      cellSpans: sanitizeCellSpans(rawCellSpans),
+      columnWidths: rawW,
+      rowHeights: rawH,
+    });
+    return {
+      normalized: { rows: clean.rows, richRows: clean.richRows, hasRichRows: base.hasRichRows, columns: clean.columns },
+      colors: clean.cellColors,
+      spans: clean.cellSpans,
+      colWidths: clean.columnWidths ?? [],
+      rowHeights: clean.rowHeights ?? [],
+    };
+  }, [rawRows, rawRichRows, rawCellColors, rawCellSpans, columnWidths, rowHeights, notes]);
 
-  const storedColWidths = useMemo(
-    () => sanitizeWidths(columnWidths, normalized.columns),
-    [columnWidths, normalized.columns],
+  const normalized = compacted.normalized;
+  const storedColors = compacted.colors;
+  const storedSpans = compacted.spans;
+  const storedColWidths = compacted.colWidths;
+  const storedRowHeights = compacted.rowHeights;
+  const spanLayout = useMemo(
+    () => buildSpanLayout(normalized.rows.length, normalized.columns, storedSpans),
+    [normalized.rows.length, normalized.columns, storedSpans],
   );
-  const storedRowHeights = useMemo(
-    () => sanitizeHeights(rowHeights, normalized.rows.length),
-    [rowHeights, normalized.rows.length],
-  );
-  const effectiveColWidths = dragColWidths ?? storedColWidths;
-  const effectiveRowHeights = dragRowHeights ?? storedRowHeights;
+
+  // Unified live state ref prevents stale closures across rapid clicks, pointerup drags, or flushes
+  const stateRef = useRef({
+    normalized,
+    colors: storedColors,
+    spans: storedSpans,
+    colWidths: storedColWidths,
+    rowHeights: storedRowHeights,
+    hasHeaderRow,
+    layout: spanLayout,
+  });
+  stateRef.current = {
+    normalized,
+    colors: storedColors,
+    spans: storedSpans,
+    colWidths: storedColWidths,
+    rowHeights: storedRowHeights,
+    hasHeaderRow,
+    layout: spanLayout,
+  };
+
+  const effectiveColWidths = dragColWidths && dragColWidths.length === normalized.columns ? dragColWidths : storedColWidths;
+  const effectiveRowHeights = dragRowHeights && dragRowHeights.length === normalized.rows.length ? dragRowHeights : storedRowHeights;
   const hasCustomColWidths = effectiveColWidths.length === normalized.columns && effectiveColWidths.some(w => w >= MIN_COL_WIDTH);
   const totalTableWidth = hasCustomColWidths ? effectiveColWidths.reduce((sum, w) => sum + w, 0) : undefined;
   const hasCustomRowHeights = effectiveRowHeights.some(h => h >= MIN_ROW_HEIGHT);
@@ -989,23 +1060,33 @@ export function RichTableEditor({
   useEffect(() => {
     if (readOnly && active) setActive(null);
     if (readOnly && cellMenu) setCellMenu(null);
-  }, [readOnly, active, cellMenu]);
+    if (readOnly && fillPopover) setFillPopover(null);
+    if (readOnly && selectedRect) setSelectedRect(null);
+  }, [readOnly, active, cellMenu, fillPopover, selectedRect]);
 
-  // Keep active coordinates clamped if rows/cols shrink externally (e.g. Undo)
+  // Clamp/reset transient UI state whenever external Undo/Redo changes grid dimensions or spans
   useEffect(() => {
-    if (!active) return;
-    if (active.row >= normalized.rows.length || active.col >= normalized.columns) {
+    setSelectedRect(prev => {
+      if (!prev) return null;
+      if (prev.bottom >= normalized.rows.length || prev.right >= normalized.columns) return null;
+      return prev;
+    });
+    if (active && (
+      active.row >= normalized.rows.length
+      || active.col >= normalized.columns
+      || spanLayout.coveredBy.has(cellCoordKey(active.row, active.col))
+    )) {
       setActive(null);
     }
-  }, [active, normalized.rows.length, normalized.columns]);
+  }, [active, normalized.rows.length, normalized.columns, spanLayout]);
 
   const handleCellCommit = useCallback(
     (row: number, col: number, runs: TableCellRuns, streaming: boolean) => {
       if (readOnly) return;
-      const cur = normalizedRef.current;
+      const cur = stateRef.current.normalized;
       if (row < 0 || row >= cur.rows.length || col < 0 || col >= cur.columns) return;
       const next = setTableCell(cur, row, col, runs);
-      normalizedRef.current = { ...cur, rows: next.rows, richRows: next.richRows, hasRichRows: true };
+      stateRef.current.normalized = { ...cur, rows: next.rows, richRows: next.richRows, hasRichRows: true };
       onChange(next, streaming);
     },
     [onChange, readOnly],
@@ -1014,101 +1095,223 @@ export function RichTableEditor({
   const handleInsertRow = (rowIndex: number, focusCol?: number) => {
     if (readOnly) return;
     activeFlushRef.current?.();
-    const cur = normalizedRef.current;
-    const idx = Math.max(0, Math.min(cur.rows.length, rowIndex));
-    const next = insertTableRowAt(cur, idx);
-    const nextHeights = storedRowHeights.length
-      ? [...storedRowHeights.slice(0, idx), 0, ...storedRowHeights.slice(idx)]
+    const s = stateRef.current;
+    const idx = Math.max(0, Math.min(s.normalized.rows.length, rowIndex));
+    const next = insertTableRowAt(s.normalized, idx);
+    const meta = remapColorsAndSpansOnInsertRow(s.normalized.rows.length, s.normalized.columns, idx, s.colors, s.spans);
+    const nextHeights = s.rowHeights.length === s.normalized.rows.length
+      ? [...s.rowHeights.slice(0, idx), 0, ...s.rowHeights.slice(idx)]
       : undefined;
-    onChange({ ...next, ...(nextHeights ? { rowHeights: nextHeights } : {}) }, false);
+    setSelectedRect(null);
+    onChange({
+      ...next,
+      ...meta,
+      ...(nextHeights ? { rowHeights: nextHeights } : {}),
+    }, false);
     if (focusCol !== undefined) {
-      setActive({ row: idx, col: Math.min(focusCol, cur.columns - 1), kind: "edge", edge: "start" });
+      setActive({ row: idx, col: Math.min(focusCol, s.normalized.columns - 1), kind: "edge", edge: "start" });
     }
   };
 
   const handleAddRow = (focusCol?: number) => {
-    handleInsertRow(normalizedRef.current.rows.length, focusCol);
+    handleInsertRow(stateRef.current.normalized.rows.length, focusCol);
   };
 
   const handleRemoveRow = (rowIndex: number) => {
     if (readOnly) return;
-    const cur = normalizedRef.current;
-    if (rowIndex < 0 || rowIndex >= cur.rows.length || cur.rows.length <= 1) return;
+    const s = stateRef.current;
+    if (rowIndex < 0 || rowIndex >= s.normalized.rows.length || s.normalized.rows.length <= 1) return;
     if (active && active.row === rowIndex) {
       discardOnUnmountRef.current = true;
     } else if (active) {
       activeFlushRef.current?.();
       discardOnUnmountRef.current = true;
     }
-    const next = removeTableRow(cur, rowIndex);
+    const cur = stateRef.current;
+    const next = removeTableRowWithMeta(cur.normalized, rowIndex, cur.colors, cur.spans, cur.colWidths, cur.rowHeights);
     if (!next) {
       discardOnUnmountRef.current = false;
       return;
     }
     setActive(null);
-    const nextHeights = storedRowHeights.length
-      ? storedRowHeights.filter((_, idx) => idx !== rowIndex)
-      : undefined;
-    onChange({ ...next, ...(nextHeights ? { rowHeights: nextHeights } : {}) }, false);
+    setSelectedRect(null);
+    const clearedHeader = rowIndex === 0 && cur.hasHeaderRow;
+    onChange({
+      rows: next.rows,
+      richRows: next.richRows,
+      cellColors: next.cellColors,
+      cellSpans: next.cellSpans,
+      columnWidths: next.columnWidths ?? [],
+      rowHeights: next.rowHeights ?? [],
+      ...(clearedHeader ? { hasHeaderRow: false } : {}),
+    }, false);
   };
 
   const handleInsertColumn = (colIndex: number) => {
     if (readOnly) return;
     activeFlushRef.current?.();
-    const cur = normalizedRef.current;
-    const idx = Math.max(0, Math.min(cur.columns, colIndex));
-    const next = insertTableColumnAt(cur, idx);
-    const nextWidths = storedColWidths.length
-      ? [...storedColWidths.slice(0, idx), 160, ...storedColWidths.slice(idx)]
+    const s = stateRef.current;
+    const idx = Math.max(0, Math.min(s.normalized.columns, colIndex));
+    const next = insertTableColumnAt(s.normalized, idx);
+    const meta = remapColorsAndSpansOnInsertCol(s.normalized.rows.length, s.normalized.columns, idx, s.colors, s.spans);
+    const nextWidths = s.colWidths.length === s.normalized.columns
+      ? [...s.colWidths.slice(0, idx), 160, ...s.colWidths.slice(idx)]
       : undefined;
-    onChange({ ...next, ...(nextWidths ? { columnWidths: nextWidths } : {}) }, false);
+    setSelectedRect(null);
+    onChange({
+      ...next,
+      ...meta,
+      ...(nextWidths ? { columnWidths: nextWidths } : {}),
+    }, false);
     setActive({ row: active?.row ?? 0, col: idx, kind: "edge", edge: "start" });
   };
 
   const handleAddColumn = () => {
-    handleInsertColumn(normalizedRef.current.columns);
+    handleInsertColumn(stateRef.current.normalized.columns);
   };
 
   const handleRemoveColumn = (colIndex: number) => {
     if (readOnly) return;
-    const cur = normalizedRef.current;
-    if (colIndex < 0 || colIndex >= cur.columns || cur.columns <= 1) return;
+    const s = stateRef.current;
+    if (colIndex < 0 || colIndex >= s.normalized.columns || s.normalized.columns <= 1) return;
     if (active && active.col === colIndex) {
       discardOnUnmountRef.current = true;
     } else if (active) {
       activeFlushRef.current?.();
       discardOnUnmountRef.current = true;
     }
-    const next = removeTableColumn(cur, colIndex);
+    const cur = stateRef.current;
+    const next = removeTableColWithMeta(cur.normalized, colIndex, cur.colors, cur.spans, cur.colWidths, cur.rowHeights);
     if (!next) {
       discardOnUnmountRef.current = false;
       return;
     }
     setActive(null);
-    const nextWidths = storedColWidths.length
-      ? storedColWidths.filter((_, idx) => idx !== colIndex)
-      : undefined;
-    onChange({ ...next, ...(nextWidths ? { columnWidths: nextWidths } : {}) }, false);
+    setSelectedRect(null);
+    onChange({
+      rows: next.rows,
+      richRows: next.richRows,
+      cellColors: next.cellColors,
+      cellSpans: next.cellSpans,
+      columnWidths: next.columnWidths ?? [],
+      rowHeights: next.rowHeights ?? [],
+    }, false);
+  };
+
+  const handleSplitHorizontal = (rowIndex: number, colIndex: number) => {
+    if (readOnly) return;
+    activeFlushRef.current?.();
+    const s = stateRef.current;
+    const res = splitTableCellHorizontal(s.normalized, rowIndex, colIndex, s.colors, s.spans, s.colWidths);
+    setSelectedRect(null);
+    onChange({
+      rows: res.rows,
+      richRows: res.richRows,
+      cellColors: res.cellColors,
+      cellSpans: res.cellSpans,
+      ...(res.columnWidths ? { columnWidths: res.columnWidths } : {}),
+    }, false);
+    setActive({ row: res.newCell.row, col: res.newCell.col, kind: "edge", edge: "start" });
+  };
+
+  const handleSplitVertical = (rowIndex: number, colIndex: number) => {
+    if (readOnly) return;
+    activeFlushRef.current?.();
+    const s = stateRef.current;
+    const res = splitTableCellVertical(s.normalized, rowIndex, colIndex, s.colors, s.spans, s.rowHeights);
+    setSelectedRect(null);
+    onChange({
+      rows: res.rows,
+      richRows: res.richRows,
+      cellColors: res.cellColors,
+      cellSpans: res.cellSpans,
+      ...(res.rowHeights ? { rowHeights: res.rowHeights } : {}),
+    }, false);
+    setActive({ row: res.newCell.row, col: res.newCell.col, kind: "edge", edge: "start" });
+  };
+
+  const handleMergeRect = (rect: TableCellRect) => {
+    if (readOnly) return;
+    activeFlushRef.current?.();
+    const s = stateRef.current;
+    const merged = mergeTableCells(s.normalized, rect, s.colors, s.spans, s.colWidths, s.rowHeights);
+    setSelectedRect(null);
+    onChange({
+      rows: merged.rows,
+      richRows: merged.richRows,
+      cellColors: merged.cellColors,
+      cellSpans: merged.cellSpans,
+      columnWidths: merged.columnWidths ?? [],
+      rowHeights: merged.rowHeights ?? [],
+    }, false);
+    const safeRow = Math.min(rect.top, merged.rows.length - 1);
+    const safeCol = Math.min(rect.left, merged.columns - 1);
+    setActive({ row: safeRow, col: safeCol, kind: "edge", edge: "end" });
+  };
+
+  const applyCellFillColor = (
+    colorValue: string | null,
+    scope: "cell" | "row" | "col",
+    rowIndex: number,
+    colIndex: number,
+  ) => {
+    if (readOnly) return;
+    activeFlushRef.current?.();
+    const s = stateRef.current;
+    const nextColors: TableCellColors = { ...s.colors };
+    const applyToKey = (r: number, c: number) => {
+      const origin = s.layout.coveredBy.get(cellCoordKey(r, c)) ?? { row: r, col: c };
+      const key = cellCoordKey(origin.row, origin.col);
+      if (colorValue) nextColors[key] = colorValue;
+      else delete nextColors[key];
+    };
+    if (scope === "cell" && selectedRect) {
+      for (let r = selectedRect.top; r <= selectedRect.bottom; r += 1) {
+        for (let c = selectedRect.left; c <= selectedRect.right; c += 1) {
+          applyToKey(r, c);
+        }
+      }
+    } else if (scope === "cell") {
+      applyToKey(rowIndex, colIndex);
+    } else if (scope === "row") {
+      for (let c = 0; c < s.normalized.columns; c += 1) applyToKey(rowIndex, c);
+    } else {
+      for (let r = 0; r < s.normalized.rows.length; r += 1) applyToKey(r, colIndex);
+    }
+    onChange({ rows: s.normalized.rows, richRows: s.normalized.richRows, cellColors: nextColors }, false);
   };
 
   const measureCurrentColWidths = (): number[] => {
-    const cur = normalizedRef.current;
-    const firstRow = tableRef.current?.querySelector("tbody > tr");
-    if (firstRow) {
-      const cells = Array.from(firstRow.querySelectorAll<HTMLTableCellElement>(":scope > td"));
-      if (cells.length === cur.columns) {
-        return cells.map(cell => Math.max(MIN_COL_WIDTH, Math.round(cell.getBoundingClientRect().width)));
+    const s = stateRef.current;
+    if (s.colWidths.length === s.normalized.columns && s.colWidths.some(w => w >= MIN_COL_WIDTH)) {
+      return s.colWidths.slice();
+    }
+    if (tableRef.current) {
+      const cols = Array.from(tableRef.current.querySelectorAll<HTMLTableColElement>(":scope > colgroup > col"));
+      const tableWidth = tableRef.current.getBoundingClientRect().width;
+      const trs = Array.from(tableRef.current.querySelectorAll<HTMLTableRowElement>("tbody > tr"));
+      const singleRow = trs.find(tr => {
+        const tds = Array.from(tr.querySelectorAll<HTMLTableCellElement>(":scope > td"));
+        return tds.length === s.normalized.columns && tds.every(td => td.colSpan === 1);
+      });
+      if (singleRow) {
+        return Array.from(singleRow.querySelectorAll<HTMLTableCellElement>(":scope > td")).map(
+          td => Math.max(MIN_COL_WIDTH, Math.round(td.getBoundingClientRect().width)),
+        );
+      }
+      if (cols.length === s.normalized.columns && tableWidth > 0) {
+        const even = Math.max(MIN_COL_WIDTH, Math.round(tableWidth / s.normalized.columns));
+        return Array.from({ length: s.normalized.columns }, () => even);
       }
     }
-    if (storedColWidths.length === cur.columns) return storedColWidths.slice();
-    return Array.from({ length: cur.columns }, () => 180);
+    return Array.from({ length: s.normalized.columns }, () => 180);
   };
 
   const measureCurrentRowHeights = (): number[] => {
-    const cur = normalizedRef.current;
+    const s = stateRef.current;
     const trs = tableRef.current ? Array.from(tableRef.current.querySelectorAll<HTMLTableRowElement>("tbody > tr")) : [];
-    return Array.from({ length: cur.rows.length }, (_, idx) => {
-      const existing = storedRowHeights[idx] ?? 0;
+    return Array.from({ length: s.normalized.rows.length }, (_, idx) => {
+      const existing = s.rowHeights[idx] ?? 0;
       if (existing >= MIN_ROW_HEIGHT) return existing;
       const measured = trs[idx]?.getBoundingClientRect().height ?? 0;
       return Math.max(MIN_ROW_HEIGHT, Math.round(measured));
@@ -1137,7 +1340,7 @@ export function RichTableEditor({
       window.removeEventListener("pointercancel", onEnd, true);
       setResizingCol(null);
       setDragColWidths(null);
-      const cur = normalizedRef.current;
+      const cur = stateRef.current.normalized;
       onChange({ rows: cur.rows, richRows: cur.richRows, columnWidths: latestWidths }, false);
     };
     window.addEventListener("pointermove", onMove, true);
@@ -1150,7 +1353,8 @@ export function RichTableEditor({
     event.preventDefault();
     event.stopPropagation();
     const startY = event.clientY;
-    const baseHeights = Array.from({ length: normalizedRef.current.rows.length }, (_, idx) => storedRowHeights[idx] ?? 0);
+    const s = stateRef.current;
+    const baseHeights = Array.from({ length: s.normalized.rows.length }, (_, idx) => s.rowHeights[idx] ?? 0);
     const measured = measureCurrentRowHeights();
     const startHeight = measured[rowIndex] ?? MIN_ROW_HEIGHT;
     let latestHeights = baseHeights.slice();
@@ -1169,7 +1373,7 @@ export function RichTableEditor({
       window.removeEventListener("pointercancel", onEnd, true);
       setResizingRow(null);
       setDragRowHeights(null);
-      const cur = normalizedRef.current;
+      const cur = stateRef.current.normalized;
       onChange({ rows: cur.rows, richRows: cur.richRows, rowHeights: latestHeights }, false);
     };
     window.addEventListener("pointermove", onMove, true);
@@ -1181,14 +1385,14 @@ export function RichTableEditor({
     if (readOnly || event.button !== 0) return;
     event.preventDefault();
     event.stopPropagation();
-    const cur = normalizedRef.current;
-    const lastCol = cur.columns - 1;
-    const lastRow = cur.rows.length - 1;
+    const s = stateRef.current;
+    const lastCol = s.normalized.columns - 1;
+    const lastRow = s.normalized.rows.length - 1;
     const startX = event.clientX;
     const startY = event.clientY;
     const baseWidths = measureCurrentColWidths();
     const startWidth = baseWidths[lastCol] ?? 180;
-    const baseHeights = Array.from({ length: cur.rows.length }, (_, idx) => storedRowHeights[idx] ?? 0);
+    const baseHeights = Array.from({ length: s.normalized.rows.length }, (_, idx) => s.rowHeights[idx] ?? 0);
     const measuredHeights = measureCurrentRowHeights();
     const startHeight = measuredHeights[lastRow] ?? MIN_ROW_HEIGHT;
     let latestWidths = baseWidths.slice();
@@ -1216,7 +1420,7 @@ export function RichTableEditor({
       setResizingRow(null);
       setDragColWidths(null);
       setDragRowHeights(null);
-      const live = normalizedRef.current;
+      const live = stateRef.current.normalized;
       onChange({ rows: live.rows, richRows: live.richRows, columnWidths: latestWidths, rowHeights: latestHeights }, false);
     };
     window.addEventListener("pointermove", onMove, true);
@@ -1226,37 +1430,40 @@ export function RichTableEditor({
 
   const resetColumnWidths = () => {
     if (readOnly) return;
-    const cur = normalizedRef.current;
+    const cur = stateRef.current.normalized;
     onChange({ rows: cur.rows, richRows: cur.richRows, columnWidths: [] }, false);
   };
 
   const resetRowHeight = (rowIndex?: number) => {
     if (readOnly) return;
-    const cur = normalizedRef.current;
+    const s = stateRef.current;
     if (rowIndex === undefined) {
-      onChange({ rows: cur.rows, richRows: cur.richRows, rowHeights: [] }, false);
+      onChange({ rows: s.normalized.rows, richRows: s.normalized.richRows, rowHeights: [] }, false);
       return;
     }
-    const nextHeights = storedRowHeights.map((h, idx) => (idx === rowIndex ? 0 : h));
-    onChange({ rows: cur.rows, richRows: cur.richRows, rowHeights: nextHeights.some(h => h >= MIN_ROW_HEIGHT) ? nextHeights : [] }, false);
+    const nextHeights = s.rowHeights.map((h, idx) => (idx === rowIndex ? 0 : h));
+    onChange({ rows: s.normalized.rows, richRows: s.normalized.richRows, rowHeights: nextHeights.some(h => h >= MIN_ROW_HEIGHT) ? nextHeights : [] }, false);
   };
 
   const handleNavigate = (fromRow: number, fromCol: number, direction: "next" | "prev") => {
-    const cur = normalizedRef.current;
-    const totalCols = cur.columns;
-    const totalRows = cur.rows.length;
-    const flat = fromRow * totalCols + fromCol + (direction === "prev" ? -1 : 1);
-    if (flat < 0) return;
-    if (flat >= totalRows * totalCols) {
-      if (direction === "next") handleAddRow(0);
-      return;
+    const s = stateRef.current;
+    const totalCols = s.normalized.columns;
+    const totalRows = s.normalized.rows.length;
+    const step = direction === "prev" ? -1 : 1;
+    let flat = fromRow * totalCols + fromCol + step;
+    while (flat >= 0 && flat < totalRows * totalCols) {
+      const r = Math.floor(flat / totalCols);
+      const c = flat % totalCols;
+      if (!s.layout.coveredBy.has(cellCoordKey(r, c))) {
+        setSelectedRect(null);
+        setActive({ row: r, col: c, kind: "edge", edge: direction === "prev" ? "end" : "start" });
+        return;
+      }
+      flat += step;
     }
-    setActive({
-      row: Math.floor(flat / totalCols),
-      col: flat % totalCols,
-      kind: "edge",
-      edge: direction === "prev" ? "end" : "start",
-    });
+    if (flat >= totalRows * totalCols && direction === "next") {
+      handleAddRow(0);
+    }
   };
 
   const handleExit = (row: number, col: number) => {
@@ -1268,40 +1475,122 @@ export function RichTableEditor({
     });
   };
 
-  // Deactivate cell on outside pointerdown (ignoring portaled selection toolbar / math / color picker / link popover / cell menu)
+  // Deactivate cell / popovers on outside pointerdown
   useEffect(() => {
-    if (!active) return;
+    if (!active && !fillPopover && !selectedRect) return;
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target as HTMLElement | null;
       if (!target) return;
+      if (target.closest(".ax-table-color-popover, .ax-color-picker-shell")) return;
+      if (fillPopover && !target.closest(".ax-table-fill-trigger")) setFillPopover(null);
       if (rootRef.current?.contains(target)) return;
-      if (target.closest(".ax-selection-bar-shell, .ax-color-picker-shell, .ax-editor-inline-math-input, .ax-cell-link-popover, .ax-sidebar-menu")) return;
+      if (target.closest(".ax-selection-bar-shell, .ax-editor-inline-math-input, .ax-cell-link-popover, .ax-sidebar-menu")) return;
       setActive(null);
+      setSelectedRect(null);
     };
     window.addEventListener("pointerdown", onPointerDown, true);
     return () => window.removeEventListener("pointerdown", onPointerDown, true);
-  }, [active]);
+  }, [active, fillPopover, selectedRect]);
 
   const boundsEl = rootRef.current?.closest<HTMLElement>(".ax-note-editor, .ax-workspace") ?? null;
   const isNote = variant === "note";
   const isResizing = resizingCol !== null || resizingRow !== null;
   const targetRowIdx = active?.row ?? normalized.rows.length - 1;
   const targetColIdx = active?.col ?? normalized.columns - 1;
+  const activeBgRaw = storedColors[cellCoordKey(targetRowIdx, targetColIdx)];
+  const activeBgHex = resolveTableCellBgHex(activeBgRaw);
+  const canMergeSelected = selectedRect !== null && (
+    selectedRect.bottom > selectedRect.top || selectedRect.right > selectedRect.left
+  );
 
-  const cellMenuItems: SidebarMenuItem[] = cellMenu ? [
-    { label: t("在上方插入行", "Insert Row Above"), icon: <ArrowUp size={13} />, onSelect: () => handleInsertRow(cellMenu.row, cellMenu.col) },
-    { label: t("在下方插入行", "Insert Row Below"), icon: <ArrowDown size={13} />, onSelect: () => handleInsertRow(cellMenu.row + 1, cellMenu.col) },
-    { label: t("在左侧插入列", "Insert Column Left"), icon: <ArrowLeft size={13} />, onSelect: () => handleInsertColumn(cellMenu.col) },
-    { label: t("在右侧插入列", "Insert Column Right"), icon: <ArrowRight size={13} />, onSelect: () => handleInsertColumn(cellMenu.col + 1) },
+  const openFillPopover = (button: HTMLElement) => {
+    if (fillPopover) { setFillPopover(null); return; }
+    const rect = button.getBoundingClientRect();
+    setFillPopover({
+      left: Math.max(8, Math.min(window.innerWidth - 244, Math.round(rect.left))),
+      top: Math.max(8, Math.min(window.innerHeight - 170, Math.round(rect.bottom + 6))),
+      scope: "cell",
+      row: targetRowIdx,
+      col: targetColIdx,
+    });
+  };
+
+  const buildColorSubmenu = (scope: "cell" | "row" | "col", row: number, col: number): SidebarMenuItem[] => [
+    { label: t("清除底色（白色）", "No Fill (Default)"), onSelect: () => applyCellFillColor(null, scope, row, col) },
     { type: "separator" },
-    { label: t("删除当前行", "Delete Row"), icon: <Trash2 size={13} />, destructive: true, disabled: normalized.rows.length <= 1, onSelect: () => handleRemoveRow(cellMenu.row) },
-    { label: t("删除当前列", "Delete Column"), icon: <Trash2 size={13} />, destructive: true, disabled: normalized.columns <= 1, onSelect: () => handleRemoveColumn(cellMenu.col) },
-    ...(hasCustomColWidths || hasCustomRowHeights ? [
-      { type: "separator" as const },
-      ...(hasCustomColWidths ? [{ label: t("重置列宽", "Reset Column Widths"), icon: <RotateCcw size={13} />, onSelect: resetColumnWidths }] : []),
-      ...(hasCustomRowHeights ? [{ label: t("重置行高", "Reset Row Heights"), icon: <RotateCcw size={13} />, onSelect: () => resetRowHeight() }] : []),
-    ] : []),
-  ] : [];
+    ...TABLE_BG_PRESETS.map(preset => ({
+      label: t(preset.label, preset.labelEn),
+      icon: <span className="ax-table-fill-dot" style={{ background: preset.hex }} />,
+      onSelect: () => applyCellFillColor(preset.id, scope, row, col),
+    })),
+    { type: "separator" },
+    {
+      label: t("自定义颜色…", "Custom Color…"),
+      icon: <Paintbrush size={12} />,
+      onSelect: () => setCustomBgPicker({
+        origin: { x: cellMenu?.x ?? 200, y: cellMenu?.y ?? 200 },
+        scope,
+        row,
+        col,
+        initialHex: resolveTableCellBgHex(storedColors[cellCoordKey(row, col)]),
+      }),
+    },
+  ];
+
+  const cellMenuItems: SidebarMenuItem[] = (() => {
+    if (!cellMenu) return [];
+    const origin = spanLayout.coveredBy.get(cellCoordKey(cellMenu.row, cellMenu.col)) ?? { row: cellMenu.row, col: cellMenu.col };
+    const span = spanLayout.anchors.get(cellCoordKey(origin.row, origin.col)) ?? { rowSpan: 1, colSpan: 1 };
+    const canMergeRight = origin.col + span.colSpan < normalized.columns;
+    const canMergeDown = origin.row + span.rowSpan < normalized.rows.length;
+    const items: SidebarMenuItem[] = [
+      { label: t("按列拆分（左右）", "Split into 2 Columns"), icon: <Columns2 size={13} />, onSelect: () => handleSplitHorizontal(origin.row, origin.col) },
+      { label: t("按行拆分（上下）", "Split into 2 Rows"), icon: <Rows2 size={13} />, onSelect: () => handleSplitVertical(origin.row, origin.col) },
+    ];
+    if (canMergeSelected && selectedRect) {
+      items.push({ label: t("合并选中单元格", "Merge Selected Cells"), icon: <Merge size={13} />, onSelect: () => handleMergeRect(selectedRect) });
+    } else {
+      if (canMergeRight) {
+        items.push({
+          label: t("向右合并", "Merge Right"),
+          icon: <Merge size={13} />,
+          onSelect: () => handleMergeRect(normalizeCellRect(origin, { row: origin.row + span.rowSpan - 1, col: origin.col + span.colSpan }, spanLayout)),
+        });
+      }
+      if (canMergeDown) {
+        items.push({
+          label: t("向下合并", "Merge Down"),
+          icon: <Merge size={13} />,
+          onSelect: () => handleMergeRect(normalizeCellRect(origin, { row: origin.row + span.rowSpan, col: origin.col + span.colSpan - 1 }, spanLayout)),
+        });
+      }
+    }
+    items.push(
+      { type: "separator" },
+      { label: t("单元格底色", "Cell Fill Color"), icon: <Paintbrush size={13} />, submenuWidth: 164, children: buildColorSubmenu("cell", origin.row, origin.col) },
+      { label: t("整行底色", "Row Fill Color"), icon: <Paintbrush size={13} />, submenuWidth: 164, children: buildColorSubmenu("row", origin.row, origin.col) },
+      { label: t("整列底色", "Column Fill Color"), icon: <Paintbrush size={13} />, submenuWidth: 164, children: buildColorSubmenu("col", origin.row, origin.col) },
+      { type: "separator" },
+      { label: t("在上方插入行", "Insert Row Above"), icon: <ArrowUp size={13} />, onSelect: () => handleInsertRow(origin.row, origin.col) },
+      { label: t("在下方插入行", "Insert Row Below"), icon: <ArrowDown size={13} />, onSelect: () => handleInsertRow(origin.row + span.rowSpan, origin.col) },
+      { label: t("在左侧插入列", "Insert Column Left"), icon: <ArrowLeft size={13} />, onSelect: () => handleInsertColumn(origin.col) },
+      { label: t("在右侧插入列", "Insert Column Right"), icon: <ArrowRight size={13} />, onSelect: () => handleInsertColumn(origin.col + span.colSpan) },
+      { type: "separator" },
+      {
+        label: hasHeaderRow ? t("取消表头行", "Disable Header Row") : t("启用表头行", "Enable Header Row"),
+        icon: <Table2 size={13} />,
+        onSelect: () => onChange({ rows: normalized.rows, richRows: normalized.richRows, hasHeaderRow: !hasHeaderRow }, false),
+      },
+      { label: t("删除当前行", "Delete Row"), icon: <Trash2 size={13} />, destructive: true, disabled: normalized.rows.length <= 1, onSelect: () => handleRemoveRow(origin.row) },
+      { label: t("删除当前列", "Delete Column"), icon: <Trash2 size={13} />, destructive: true, disabled: normalized.columns <= 1, onSelect: () => handleRemoveColumn(origin.col) },
+    );
+    if (hasCustomColWidths || hasCustomRowHeights) {
+      items.push({ type: "separator" });
+      if (hasCustomColWidths) items.push({ label: t("重置列宽", "Reset Column Widths"), icon: <RotateCcw size={13} />, onSelect: resetColumnWidths });
+      if (hasCustomRowHeights) items.push({ label: t("重置行高", "Reset Row Heights"), icon: <RotateCcw size={13} />, onSelect: () => resetRowHeight() });
+    }
+    return items;
+  })();
 
   return (
     <div
@@ -1315,8 +1604,8 @@ export function RichTableEditor({
         <div className={isNote ? "ax-editor-block-tools" : "ax-simple-table-tools"}>
           {isNote ? (
             <>
-              <button type="button" onClick={() => handleAddRow(0)}><Rows3 size={13} />{t("添加行", "Add Row")}</button>
-              <button type="button" onClick={handleAddColumn}><Columns3 size={13} />{t("添加列", "Add Column")}</button>
+              <button type="button" onClick={() => handleAddRow(0)}><Rows3 size={13} />{t("加行", "Add Row")}</button>
+              <button type="button" onClick={handleAddColumn}><Columns3 size={13} />{t("加列", "Add Col")}</button>
               <button
                 type="button"
                 aria-pressed={hasHeaderRow}
@@ -1324,6 +1613,45 @@ export function RichTableEditor({
               >
                 <Table2 size={13} />{t("表头", "Header")}
               </button>
+              <span className="ax-table-tools-sep" aria-hidden="true" />
+              <button
+                type="button"
+                className="ax-table-fill-trigger"
+                aria-expanded={fillPopover !== null}
+                title={t("配置单元格、整行或整列底色", "Configure cell, row, or column fill color")}
+                onMouseDown={e => e.preventDefault()}
+                onClick={e => openFillPopover(e.currentTarget)}
+              >
+                <span className="ax-table-fill-dot" style={{ background: activeBgHex ?? "transparent" }} />
+                {t("底色", "Fill")}
+              </button>
+              <button
+                type="button"
+                title={t("将当前单元格按列拆分为左右两格", "Split active cell into 2 columns")}
+                onMouseDown={e => e.preventDefault()}
+                onClick={() => handleSplitHorizontal(targetRowIdx, targetColIdx)}
+              >
+                <Columns2 size={12} />{t("按列拆", "Split Col")}
+              </button>
+              <button
+                type="button"
+                title={t("将当前单元格按行拆分为上下两格", "Split active cell into 2 rows")}
+                onMouseDown={e => e.preventDefault()}
+                onClick={() => handleSplitVertical(targetRowIdx, targetColIdx)}
+              >
+                <Rows2 size={12} />{t("按行拆", "Split Row")}
+              </button>
+              {canMergeSelected && selectedRect && (
+                <button
+                  type="button"
+                  title={t("合并选中的单元格（Shift+点击多选）", "Merge selected cells")}
+                  onMouseDown={e => e.preventDefault()}
+                  onClick={() => handleMergeRect(selectedRect)}
+                >
+                  <Merge size={12} />{t("合并", "Merge")}
+                </button>
+              )}
+              <span className="ax-table-tools-sep" aria-hidden="true" />
               <button
                 type="button"
                 className="is-danger"
@@ -1358,7 +1686,27 @@ export function RichTableEditor({
                 {t("标题行", "Header row")}
               </label>
               <button type="button" onClick={() => handleAddRow(0)}><Plus size={12} />{t("行", "Row")}</button>
-              <button type="button" onClick={handleAddColumn}><Plus size={12} />{t("列", "Column")}</button>
+              <button type="button" onClick={handleAddColumn}><Plus size={12} />{t("列", "Col")}</button>
+              <button
+                type="button"
+                className="ax-table-fill-trigger"
+                onMouseDown={e => e.preventDefault()}
+                onClick={e => openFillPopover(e.currentTarget)}
+              >
+                <span className="ax-table-fill-dot" style={{ background: activeBgHex ?? "transparent" }} />
+                {t("底色", "Fill")}
+              </button>
+              <button type="button" onMouseDown={e => e.preventDefault()} onClick={() => handleSplitHorizontal(targetRowIdx, targetColIdx)}>
+                <Columns2 size={11} />{t("列拆", "Split C")}
+              </button>
+              <button type="button" onMouseDown={e => e.preventDefault()} onClick={() => handleSplitVertical(targetRowIdx, targetColIdx)}>
+                <Rows2 size={11} />{t("行拆", "Split R")}
+              </button>
+              {canMergeSelected && selectedRect && (
+                <button type="button" onMouseDown={e => e.preventDefault()} onClick={() => handleMergeRect(selectedRect)}>
+                  <Merge size={11} />{t("合并", "Merge")}
+                </button>
+              )}
               <button
                 type="button"
                 disabled={normalized.rows.length <= 1}
@@ -1381,7 +1729,7 @@ export function RichTableEditor({
           )}
         </div>
       )}
-      <div className={isNote ? "ax-editor-table-scroll" : "ax-simple-table-scroll"}>
+      <div className={(isNote ? "ax-editor-table-scroll" : "ax-simple-table-scroll") + (hasCustomColWidths ? " has-custom-width" : "")}>
         <table
           ref={tableRef}
           style={totalTableWidth !== undefined ? { width: `${totalTableWidth}px`, minWidth: `${totalTableWidth}px` } : undefined}
@@ -1407,26 +1755,52 @@ export function RichTableEditor({
                   style={rowH >= MIN_ROW_HEIGHT ? { height: `${rowH}px` } : undefined}
                 >
                   {Array.from({ length: normalized.columns }, (_, colIndex) => {
+                    const coordKey = cellCoordKey(rowIndex, colIndex);
+                    if (spanLayout.coveredBy.has(coordKey)) return null;
+                    const span = spanLayout.anchors.get(coordKey) ?? { rowSpan: 1, colSpan: 1 };
+                    const endCol = colIndex + span.colSpan - 1;
+                    const endRow = rowIndex + span.rowSpan - 1;
                     const isActive = !readOnly && active?.row === rowIndex && active?.col === colIndex;
-                    const isColResizing = resizingCol === colIndex || (resizingCol === null && hoveredCol === colIndex);
+                    const isColResizing = resizingCol === endCol || (resizingCol === null && hoveredCol === endCol);
+                    const isMultiSelected = selectedRect !== null
+                      && rowIndex >= selectedRect.top && endRow <= selectedRect.bottom
+                      && colIndex >= selectedRect.left && endCol <= selectedRect.right
+                      && (selectedRect.bottom > selectedRect.top || selectedRect.right > selectedRect.left);
+                    const cellBgHex = resolveTableCellBgHex(storedColors[coordKey]);
                     const cellRuns = normalized.richRows[rowIndex]?.[colIndex] ?? [];
                     const cellLabel = t(
                       `第 ${rowIndex + 1} 行，第 ${colIndex + 1} 列`,
                       `Row ${rowIndex + 1}, Column ${colIndex + 1}`,
                     );
-                    const isBottomRight = rowIndex === normalized.rows.length - 1 && colIndex === normalized.columns - 1;
+                    const isBottomRight = endRow === normalized.rows.length - 1 && endCol === normalized.columns - 1;
+                    const cellStyle: CSSProperties = {
+                      ...(rowH >= MIN_ROW_HEIGHT && span.rowSpan === 1 ? { height: `${rowH}px` } : {}),
+                      ...(cellBgHex ? ({ "--ax-cell-bg": cellBgHex } as CSSProperties) : {}),
+                    };
                     return (
                       <td
                         key={colIndex}
+                        rowSpan={span.rowSpan > 1 ? span.rowSpan : undefined}
+                        colSpan={span.colSpan > 1 ? span.colSpan : undefined}
                         className={
                           "ax-rich-table-cell"
                           + (isActive ? " is-active" : "")
+                          + (isMultiSelected ? " is-multi-selected" : "")
+                          + (cellBgHex ? " has-cell-bg" : "")
                           + (isColResizing ? " is-resizing-col" : "")
                         }
-                        style={rowH >= MIN_ROW_HEIGHT ? { height: `${rowH}px` } : undefined}
+                        style={Object.keys(cellStyle).length ? cellStyle : undefined}
                         onMouseDown={event => {
-                          if (readOnly || isActive || event.button !== 0) return;
+                          if (readOnly || event.button !== 0) return;
                           if ((event.target as HTMLElement | null)?.closest("button, a, .ax-table-col-resizer, .ax-table-row-resizer, .ax-table-corner-resizer")) return;
+                          if (event.shiftKey && active && (active.row !== rowIndex || active.col !== colIndex)) {
+                            event.preventDefault();
+                            activeFlushRef.current?.();
+                            setSelectedRect(normalizeCellRect({ row: active.row, col: active.col }, { row: rowIndex, col: colIndex }, spanLayout));
+                            return;
+                          }
+                          setSelectedRect(null);
+                          if (isActive) return;
                           event.preventDefault();
                           setActive({ row: rowIndex, col: colIndex, kind: "click", x: event.clientX, y: event.clientY });
                         }}
@@ -1434,6 +1808,7 @@ export function RichTableEditor({
                           if (readOnly) return;
                           event.preventDefault();
                           event.stopPropagation();
+                          setFillPopover(null);
                           setCellMenu({ row: rowIndex, col: colIndex, x: event.clientX, y: event.clientY });
                         }}
                       >
@@ -1463,7 +1838,7 @@ export function RichTableEditor({
                             aria-label={cellLabel}
                             aria-readonly={readOnly || undefined}
                             tabIndex={readOnly ? undefined : 0}
-                            style={rowH >= MIN_ROW_HEIGHT ? { minHeight: `${rowH}px` } : undefined}
+                            style={rowH >= MIN_ROW_HEIGHT && span.rowSpan === 1 ? { minHeight: `${rowH}px` } : undefined}
                             onFocus={() => {
                               const cellKey = `${rowIndex}:${colIndex}`;
                               if (suppressNextFocusRef.current === cellKey) {
@@ -1490,11 +1865,11 @@ export function RichTableEditor({
                             className="ax-table-col-resizer"
                             role="separator"
                             aria-orientation="vertical"
-                            aria-label={t(`拖动调整第 ${colIndex + 1} 列宽度`, `Resize Column ${colIndex + 1} Width`)}
+                            aria-label={t(`拖动调整第 ${endCol + 1} 列宽度`, `Resize Column ${endCol + 1} Width`)}
                             title={t("拖动调整列宽（双击重置）", "Drag to resize column width (double-click to reset)")}
-                            onMouseEnter={() => setHoveredCol(colIndex)}
-                            onMouseLeave={() => setHoveredCol(prev => (prev === colIndex ? null : prev))}
-                            onPointerDown={e => startColumnResize(colIndex, e)}
+                            onMouseEnter={() => setHoveredCol(endCol)}
+                            onMouseLeave={() => setHoveredCol(prev => (prev === endCol ? null : prev))}
+                            onPointerDown={e => startColumnResize(endCol, e)}
                             onDoubleClick={e => { e.preventDefault(); e.stopPropagation(); resetColumnWidths(); }}
                           />
                         )}
@@ -1503,12 +1878,12 @@ export function RichTableEditor({
                             className="ax-table-row-resizer"
                             role="separator"
                             aria-orientation="horizontal"
-                            aria-label={t(`拖动调整第 ${rowIndex + 1} 行高度`, `Resize Row ${rowIndex + 1} Height`)}
+                            aria-label={t(`拖动调整第 ${endRow + 1} 行高度`, `Resize Row ${endRow + 1} Height`)}
                             title={t("拖动调整行高（双击重置）", "Drag to resize row height (double-click to reset)")}
-                            onMouseEnter={() => setHoveredRow(rowIndex)}
-                            onMouseLeave={() => setHoveredRow(prev => (prev === rowIndex ? null : prev))}
-                            onPointerDown={e => startRowResize(rowIndex, e)}
-                            onDoubleClick={e => { e.preventDefault(); e.stopPropagation(); resetRowHeight(rowIndex); }}
+                            onMouseEnter={() => setHoveredRow(endRow)}
+                            onMouseLeave={() => setHoveredRow(prev => (prev === endRow ? null : prev))}
+                            onPointerDown={e => startRowResize(endRow, e)}
+                            onDoubleClick={e => { e.preventDefault(); e.stopPropagation(); resetRowHeight(endRow); }}
                           />
                         )}
                         {!readOnly && isBottomRight && (
@@ -1520,7 +1895,7 @@ export function RichTableEditor({
                             onDoubleClick={e => {
                               e.preventDefault();
                               e.stopPropagation();
-                              const cur = normalizedRef.current;
+                              const cur = stateRef.current.normalized;
                               onChange({ rows: cur.rows, richRows: cur.richRows, columnWidths: [], rowHeights: [] }, false);
                             }}
                           />
@@ -1544,12 +1919,93 @@ export function RichTableEditor({
           </button>
         )}
       </div>
+      {fillPopover && !readOnly && createPortal(
+        <div
+          className="ax-table-color-popover ax-editor-floating"
+          style={{ left: fillPopover.left, top: fillPopover.top }}
+          onMouseDown={e => e.stopPropagation()}
+        >
+          <div className="ax-table-color-scope" role="tablist" aria-label={t("底色作用范围", "Fill scope")}>
+            {(["cell", "row", "col"] as const).map(scope => (
+              <button
+                key={scope}
+                type="button"
+                role="tab"
+                aria-selected={fillPopover.scope === scope}
+                className={fillPopover.scope === scope ? "is-selected" : ""}
+                onClick={() => setFillPopover(prev => prev ? { ...prev, scope } : null)}
+              >
+                {scope === "cell" ? t("当前格", "Cell") : scope === "row" ? t("整行", "Row") : t("整列", "Col")}
+              </button>
+            ))}
+          </div>
+          <div className="ax-table-color-swatches">
+            <button
+              type="button"
+              className={"ax-table-swatch-btn is-none" + (!activeBgRaw ? " is-active" : "")}
+              title={t("清除底色", "Clear Fill")}
+              aria-label={t("清除底色", "Clear Fill")}
+              onClick={() => {
+                applyCellFillColor(null, fillPopover.scope, fillPopover.row, fillPopover.col);
+                setFillPopover(null);
+              }}
+            />
+            {TABLE_BG_PRESETS.map(preset => (
+              <button
+                key={preset.id}
+                type="button"
+                className={"ax-table-swatch-btn" + (activeBgRaw === preset.id ? " is-active" : "")}
+                style={{ background: preset.hex }}
+                title={t(preset.label, preset.labelEn)}
+                aria-label={t(preset.label, preset.labelEn)}
+                onClick={() => {
+                  applyCellFillColor(preset.id, fillPopover.scope, fillPopover.row, fillPopover.col);
+                  setFillPopover(null);
+                }}
+              />
+            ))}
+            <button
+              type="button"
+              className="ax-table-swatch-custom"
+              onClick={e => {
+                const rect = e.currentTarget.getBoundingClientRect();
+                setCustomBgPicker({
+                  origin: { x: rect.left, y: rect.bottom + 4 },
+                  scope: fillPopover.scope,
+                  row: fillPopover.row,
+                  col: fillPopover.col,
+                  initialHex: activeBgHex,
+                });
+                setFillPopover(null);
+              }}
+            >
+              {t("自定义", "Custom")}
+            </button>
+          </div>
+        </div>,
+        document.body,
+      )}
+      {customBgPicker && !readOnly && (
+        <UniversalColorPicker
+          anchor={customBgPicker.origin}
+          initialHex={customBgPicker.initialHex}
+          kind="highlight"
+          title={t("自定义单元格底色", "Custom Cell Background")}
+          onChange={hex => applyCellFillColor(hex, customBgPicker.scope, customBgPicker.row, customBgPicker.col)}
+          onCommit={hex => {
+            recordColorUsage("highlight", hex);
+            applyCellFillColor(hex, customBgPicker.scope, customBgPicker.row, customBgPicker.col);
+          }}
+          onReset={() => applyCellFillColor(null, customBgPicker.scope, customBgPicker.row, customBgPicker.col)}
+          onClose={() => setCustomBgPicker(null)}
+        />
+      )}
       {cellMenu && !readOnly && (
         <SidebarMenu
           anchor={{ left: cellMenu.x, top: cellMenu.y, bottom: cellMenu.y }}
           items={cellMenuItems}
           onClose={() => setCellMenu(null)}
-          width={186}
+          width={196}
         />
       )}
     </div>

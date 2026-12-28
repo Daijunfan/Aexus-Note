@@ -240,11 +240,20 @@ function tableNumberArray(raw?: string): number[] | undefined {
   } catch { /* ignore invalid persisted sizes */ }
   return undefined;
 }
+function tableJsonObject(raw?: string): unknown {
+  if (!raw) return undefined;
+  try {
+    return JSON.parse(raw);
+  } catch { /* ignore invalid persisted object */ }
+  return undefined;
+}
 export function SimpleTable({ block, update, context, readOnly }: BlockEmbedProps) {
   const rows = useMemo(() => tableRows(block), [block.metadata.tableRowsJSON]);
   const richRows = useMemo(() => tableRichRows(block), [block.metadata.tableRichRowsJSON]);
   const columnWidths = useMemo(() => tableNumberArray(block.metadata.tableColumnWidthsJSON), [block.metadata.tableColumnWidthsJSON]);
   const rowHeights = useMemo(() => tableNumberArray(block.metadata.tableRowHeightsJSON), [block.metadata.tableRowHeightsJSON]);
+  const cellColors = useMemo(() => tableJsonObject(block.metadata.tableCellColorsJSON), [block.metadata.tableCellColorsJSON]);
+  const cellSpans = useMemo(() => tableJsonObject(block.metadata.tableCellSpansJSON), [block.metadata.tableCellSpansJSON]);
   const hasHeaderRow = block.metadata.tableHasHeaderRow !== '0';
   const typingGroupRef = useRef<symbol | null>(null);
   return (
@@ -255,6 +264,8 @@ export function SimpleTable({ block, update, context, readOnly }: BlockEmbedProp
       hasHeaderRow={hasHeaderRow}
       columnWidths={columnWidths}
       rowHeights={rowHeights}
+      cellColors={cellColors}
+      cellSpans={cellSpans}
       readOnly={!!readOnly}
       beforeFlush={context.beforeFlush}
       onOpenNote={context.onOpenNote}
@@ -277,6 +288,8 @@ export function SimpleTable({ block, update, context, readOnly }: BlockEmbedProp
             ...(next.hasHeaderRow !== undefined ? { tableHasHeaderRow: next.hasHeaderRow ? '1' : '0' } : {}),
             ...(next.columnWidths !== undefined ? { tableColumnWidthsJSON: JSON.stringify(next.columnWidths) } : {}),
             ...(next.rowHeights !== undefined ? { tableRowHeightsJSON: JSON.stringify(next.rowHeights) } : {}),
+            ...(next.cellColors !== undefined ? { tableCellColorsJSON: JSON.stringify(next.cellColors) } : {}),
+            ...(next.cellSpans !== undefined ? { tableCellSpansJSON: JSON.stringify(next.cellSpans) } : {}),
           },
         }, undefined, block.id, group);
       }}

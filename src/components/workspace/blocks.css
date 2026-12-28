@@ -258,7 +258,8 @@
 .ax-workspace .ax-simple-table:hover .ax-simple-table-tools,.ax-workspace .ax-simple-table:focus-within .ax-simple-table-tools {opacity:1}
 .ax-workspace .ax-simple-table-tools > button {display:flex;align-items:center;gap:3px}
 .ax-workspace .ax-simple-table-tools > button:disabled {opacity:.38;cursor:default;pointer-events:none}
-.ax-workspace .ax-simple-table-scroll {overflow-x:auto;overflow-y:hidden;border:1px solid var(--page-border);border-radius:8px}
+.ax-workspace .ax-simple-table-scroll {overflow-x:auto;overflow-y:hidden;border:1px solid var(--page-border);border-radius:8px;width:100%;max-width:100%;box-sizing:border-box}
+.ax-workspace .ax-simple-table-scroll.has-custom-width {width:fit-content}
 .ax-workspace .ax-simple-table table {border-collapse:collapse;width:100%;table-layout:fixed;font-size:13px}
 .ax-workspace .ax-simple-table td {position:relative;border-right:1px solid var(--page-border);border-bottom:1px solid var(--page-border);padding:0;min-width:64px;vertical-align:top}
 .ax-workspace .ax-simple-table tr:last-child td {border-bottom:0}
@@ -266,6 +267,9 @@
 .ax-workspace .ax-simple-table .ax-rich-table-cell-view,.ax-workspace .ax-simple-table .ax-rich-table-cell-editor {display:block;min-width:56px;width:100%;box-sizing:border-box;padding:7px 9px;min-height:34px;border:0;border-radius:0;background:transparent;outline:0;line-height:1.6;white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;cursor:text}
 .ax-workspace .ax-simple-table .ax-rich-table-cell-editor p {margin:0}
 .ax-workspace .ax-simple-table .ax-rich-table-cell.is-active {box-shadow:inset 0 0 0 1.5px var(--page-blue,#007aff)}
+.ax-workspace .ax-simple-table .ax-rich-table-cell.is-multi-selected {background:color-mix(in srgb,var(--page-blue,#007aff) 13%,transparent);box-shadow:inset 0 0 0 1.5px color-mix(in srgb,var(--page-blue,#007aff) 75%,transparent)}
+.ax-workspace .ax-simple-table .ax-rich-table-cell.has-cell-bg {background:color-mix(in srgb,var(--ax-cell-bg) 14%,var(--page-canvas,#fff))}
+:root:is([data-theme="dark"],[data-resolved-theme="dark"]) .ax-workspace .ax-simple-table .ax-rich-table-cell.has-cell-bg {background:color-mix(in srgb,var(--ax-cell-bg) 22%,var(--page-canvas,#1c1c1e))}
 .ax-workspace .ax-simple-table tr.is-heading td {background:var(--page-elevated);font-weight:600}
 .ax-workspace .ax-simple-table .ax-table-col-resizer:hover::after,.ax-workspace .ax-simple-table td.is-resizing-col > .ax-table-col-resizer::after,
 .ax-workspace .ax-simple-table .ax-table-row-resizer:hover::after,.ax-workspace .ax-simple-table tr.is-resizing-row td > .ax-table-row-resizer::after {background:var(--page-blue,#007aff)}

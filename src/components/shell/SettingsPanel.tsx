@@ -10,6 +10,7 @@ import { enableNativeAuth, request } from '../../api';
 import type { NativeAuthStatus } from '../../api';
 import { NativeAuthControl } from './NativeAuthControl';
 import { useDatabaseCopy } from './DatabaseCopyDialog';
+import { useStorageLocation } from './StorageLocationSection';
 import { backupWorkspace, exportAllNotes } from '../common/files';
 import { withWorkspaceWriteBarrier } from '../../store';
 import { useLanguage } from '../common/useLanguage';
@@ -90,6 +91,7 @@ export function SettingsPanel({ standalone = false, authentication, value, error
   const effectiveBusy = busy || updating;
   useEffect(() => { onBusyChange?.(effectiveBusy); }, [effectiveBusy, onBusyChange]);
   const databaseCopy = useDatabaseCopy({ active: tab === 3, busy: effectiveBusy, setBusy, onError: setActionError });
+  const storageLocation = useStorageLocation({ active: tab === 3, busy: effectiveBusy, setBusy, onError: setActionError, onNotice });
   const master = useMasterPassword();
   useEffect(() => {
     const replaced = () => { setPasswordMode(null); setRestore(false); setActionError(''); };
@@ -329,6 +331,7 @@ export function SettingsPanel({ standalone = false, authentication, value, error
           </Section>
         </>}
         {tab === 3 && <>
+          <Section title={t('数据存储目录', 'Data Storage Location')}>{storageLocation.entry}</Section>
           <Section title={t('导入与导出', 'Import & Export')}>
             <Row title={t('Markdown、纯文本或富文本', 'Markdown, Plain Text, or Rich Text')}>
               <button type="button" className="ax-button" disabled={effectiveBusy}
@@ -363,6 +366,7 @@ export function SettingsPanel({ standalone = false, authentication, value, error
     {standalone ? <main className="ax-dialog ax-settings-dialog ax-settings-window" aria-label={title}>
       <div className="ax-dialog-content">{content}</div>
     </main> : <Dialog title={title} onClose={onClose} className="ax-settings-dialog" busy={effectiveBusy}>{content}</Dialog>}
+    {storageLocation.dialog}
     {databaseCopy.dialog}
     {passwordMode && <PasswordDialog mode={passwordMode} passwordHint={master.hint} onClose={() => setPasswordMode(null)} onSubmit={savePassword} />}
     {restore && <ConfirmDialog title={t('恢复工作区备份', 'Restore Workspace Backup')}

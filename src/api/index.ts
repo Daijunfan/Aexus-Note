@@ -17,6 +17,19 @@ export { getUiBootstrap } from './bootstrap';
 export type { UiBootstrap } from './bootstrap';
 export { getWorkspaceImportAvailability, pickWorkspaceDatabase, importWorkspaceCopy } from './workspace-import';
 export type { WorkspaceImportAvailability, WorkspaceDatabaseSelection, WorkspaceImportSummary } from './workspace-import';
+export {
+  getWorkspaceStorageInfo,
+  pickStorageDirectory,
+  prepareResetStorageDirectory,
+  applyStorageDirectory,
+  revealStorageDirectory,
+} from './workspace-storage';
+export type {
+  StorageLocationMode,
+  WorkspaceStorageInfo,
+  StorageDirectoryPick,
+  StorageChangeSummary,
+} from './workspace-storage';
 export { exportNotePdf, printNote, openNoteWindow, getNoteWindowId, openQuickNoteWindow, getQuickNoteWindowId, currentQuickNoteOwner, listenQuickNoteOpens, pendingQuickNoteOpens, completeQuickNoteOpen } from './note-output';
 export type { NotePdfFile, NotePrintResult, NoteWindowResult, QuickNoteOpen } from './note-output';
 export { decodeRichTextFile, decodeRichTextFolder, exportNoteRtf } from './rich-text';
