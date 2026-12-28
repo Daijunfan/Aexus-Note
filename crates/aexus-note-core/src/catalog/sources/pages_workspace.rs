@@ -57,7 +57,10 @@ pub(super) fn populate(conn: &Connection, visibility: &Visibility) -> Result<()>
         add(conn,"page",page,body)?;
     }
     let mut databases = crate::workspace::store::databases(conn)?;
-    databases.retain(|database| database["parentPageId"].as_str().is_none_or(|id| page_ids.contains(id)));
+    databases.retain(|database| {
+        database["parentPageId"].as_str().is_none_or(|id| page_ids.contains(id))
+            && visibility.linked_note(database["parentNoteId"].as_str())
+    });
     let mut folders = HashMap::new();
     for mut database in databases {
         let id = required_str(&database,"id")?.to_owned();

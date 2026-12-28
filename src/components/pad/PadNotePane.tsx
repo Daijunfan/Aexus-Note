@@ -6,6 +6,7 @@ import { ExternalLink, FileText, LockKeyhole, RefreshCw, X } from 'lucide-react'
 import NoteEditor from '../editor';
 import type { TaskCategoryReference } from '../editor/types';
 import { useResource } from '../common/useResource';
+import { formatForDisplay } from '../common/formulaDisplay';
 import { preferences as readPreferences } from '../common/models';
 import type { NoteActionTarget } from '../common/models';
 import { useNoteActionTarget } from '../common/useNoteActionTarget';
@@ -328,12 +329,13 @@ function PadNoteSession({ noteId, detached, revision, summary, t, availableNotes
       recovering.current = false;
     }
   };
+  const displayTitle = formatForDisplay(note?.title || '');
   const header = <header>
       <span className={`pad-note-pane-icon ${detached ? 'is-detached' : ''}`} aria-hidden="true">
         {privateNote && !detached ? <LockKeyhole size={13.5}/> : <FileText size={13.5}/>}
       </span>
       <div className="pad-note-pane-heading">
-        <strong>{hidden ? t('关联笔记', 'Bound note') : note?.title || t('关联笔记', 'Bound note')}</strong>
+        <strong>{hidden ? t('关联笔记', 'Bound note') : displayTitle || t('关联笔记', 'Bound note')}</strong>
         <span className={detached && !saving ? 'is-detached' : undefined}>{saving ? t('保存中…', 'Saving…') : detached ? t('Pad 独立笔记 · 与 Notes 解耦', 'Pad-only note · Detached from Notes') : 'Notes'}</span>
       </div>
       {!detached && <button type="button" className="pad-icon-button" title={t('在 Notes 中打开', 'Open in Notes')} aria-label={t('在 Notes 中打开', 'Open in Notes')} onClick={() => onOpenNoteInNotes(noteId)}><ExternalLink size={13}/></button>}
@@ -441,6 +443,6 @@ function PadNoteSession({ noteId, detached, revision, summary, t, availableNotes
   </>;
   return <>
     {inlineVisible && <section className="pad-note-pane" data-workspace-focus="editor" aria-label={t('关联笔记', 'Bound note')}>{header}{body}</section>}
-    {renderFloating?.(<section className="pad-note-pane" data-workspace-focus="editor" aria-label={t('节点笔记', 'Node Note')}>{body}</section>, hidden ? t('关联笔记', 'Bound note') : note?.title || t('节点笔记', 'Node Note'))}
+    {renderFloating?.(<section className="pad-note-pane" data-workspace-focus="editor" aria-label={t('节点笔记', 'Node Note')}>{body}</section>, hidden ? t('关联笔记', 'Bound note') : displayTitle || t('节点笔记', 'Node Note'))}
   </>;
 }

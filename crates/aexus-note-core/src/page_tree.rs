@@ -100,12 +100,21 @@ fn reference(payload:&Value)->Result<Reference>{
 }
 
 fn records(conn:&Connection)->Result<Vec<Record>>{
-    query_records(conn, "", None)
+    query_records(conn, "", None, false)
 }
 
-fn query_records(conn: &Connection, predicate: &'static str, id: Option<&str>) -> Result<Vec<Record>> {
+#[derive(Clone, Copy)]
+enum DeletedFilter { ActiveOnly, DeletedOnly, All }
+
+fn query_records(
+    conn: &Connection,
+    predicate: &'static str,
+    id: Option<&str>,
+    include_snippet: bool,
+) -> Result<Vec<Record>> {
     // Both halves use the same indexed parent/ID predicate and binding.
-    let sql=format!("SELECT 'notes',id,parent_note_id,parent_page_id,folder_id,title,'note.text',is_deleted,1,is_locked,is_pinned,sort_order,created_at,updated_at,page_trash_root_id,snippet
+    let snippet_col = if include_snippet { "snippet" } else { "''" };
+    let sql=format!("SELECT 'notes',id,parent_note_id,parent_page_id,folder_id,title,'note.text',is_deleted,1,is_locked,is_pinned,sort_order,created_at,updated_at,page_trash_root_id,{snippet_col}
         FROM notes {predicate} UNION ALL
         SELECT 'notion',id,parent_note_id,parent_page_id,folder_id,title,icon,is_deleted,
         (is_template=0 AND IFNULL(CASE WHEN json_valid(properties_json) THEN json_extract(properties_json,'$._syncedSource') END,'')!='true'),
@@ -173,12 +182,21 @@ fn entry(record:&Record,by_ref:&HashMap<Reference,&Record>,fallback:&str,sidebar
     item
 }
 
-fn direct_records(conn: &Connection, parent: &Reference) -> Result<Vec<Record>> {
-    let predicate = match parent.kind {
-        Kind::Note => "WHERE parent_note_id=?1",
-        Kind::Page => "WHERE parent_page_id=?1 AND parent_note_id IS NULL",
+fn direct_records(
+    conn: &Connection,
+    parent: &Reference,
+    deleted: DeletedFilter,
+    include_snippet: bool,
+) -> Result<Vec<Record>> {
+    let predicate = match (parent.kind, deleted) {
+        (Kind::Note, DeletedFilter::ActiveOnly) => "WHERE parent_note_id=?1 AND is_deleted=0",
+        (Kind::Note, DeletedFilter::DeletedOnly) => "WHERE parent_note_id=?1 AND is_deleted=1",
+        (Kind::Note, DeletedFilter::All) => "WHERE parent_note_id=?1",
+        (Kind::Page, DeletedFilter::ActiveOnly) => "WHERE parent_page_id=?1 AND parent_note_id IS NULL AND is_deleted=0",
+        (Kind::Page, DeletedFilter::DeletedOnly) => "WHERE parent_page_id=?1 AND parent_note_id IS NULL AND is_deleted=1",
+        (Kind::Page, DeletedFilter::All) => "WHERE parent_page_id=?1 AND parent_note_id IS NULL",
     };
-    query_records(conn, predicate, Some(&parent.id))
+    query_records(conn, predicate, Some(&parent.id), include_snippet)
 }
 
 // Only the parent and its ancestor chain are needed to reproduce visible_parent
@@ -189,7 +207,7 @@ fn ancestors(conn: &Connection, parent: &Reference) -> Result<Vec<Record>> {
     let mut next = Some(parent.clone());
     while let Some(reference) = next {
         if !seen.insert(reference.clone()) { break; }
-        let rows = query_records(conn, "WHERE id=?1", Some(&reference.id))?;
+        let rows = query_records(conn, "WHERE id=?1", Some(&reference.id), false)?;
         let Some(record) = rows.into_iter().find(|r| r.reference == reference) else { break; };
         next = record.parent.clone();
         chain.push(record);
@@ -200,16 +218,30 @@ fn ancestors(conn: &Connection, parent: &Reference) -> Result<Vec<Record>> {
 pub(crate) fn list(conn:&Connection,options:&Value)->Result<Vec<Value>>{
     let parent = options.get("directParent").map(Reference::from_value).transpose()?;
     let kind=string(options,"kind").map(Kind::parse).transpose()?;
+    let sidebar = string(options, "projection") == Some("sidebar");
+    let deleted_filter = if boolean(options, "deletedOnly", false) {
+        DeletedFilter::DeletedOnly
+    } else if boolean(options, "includeDeleted", false) {
+        DeletedFilter::All
+    } else {
+        DeletedFilter::ActiveOnly
+    };
     let mut records = match &parent {
-        Some(reference) => direct_records(conn,reference)?,
-        None => records(conn)?,
+        Some(reference) => direct_records(conn, reference, deleted_filter, !sidebar)?,
+        None => {
+            let predicate = match deleted_filter {
+                DeletedFilter::ActiveOnly => "WHERE is_deleted=0",
+                DeletedFilter::DeletedOnly => "WHERE is_deleted=1",
+                DeletedFilter::All => "",
+            };
+            query_records(conn, predicate, None, !sidebar)?
+        }
     };
     let count = records.len();
     if let Some(reference) = &parent {
         if count == 0 { return Ok(Vec::new()); }
         records.extend(ancestors(conn,reference)?);
     }
-    let sidebar = string(options, "projection") == Some("sidebar");
     let by_ref = if records.iter().any(|r| r.parent.is_some()) { index(&records) } else { HashMap::new() };
     let expected_parent=parent.as_ref().map(Reference::value);
     let fallback=crate::notes::default_folder(conn)?;
@@ -217,9 +249,6 @@ pub(crate) fn list(conn:&Connection,options:&Value)->Result<Vec<Value>>{
     for record in &records[..count]{
         if parent.as_ref().is_some_and(|p| record.parent.as_ref()!=Some(p)){continue;}
         if !record.visible||kind.is_some_and(|kind|record.reference.kind!=kind){continue;}
-        if boolean(options,"deletedOnly",false){
-            if !record.deleted{continue;}
-        }else if !boolean(options,"includeDeleted",false)&&record.deleted{continue;}
         let item=entry(record,&by_ref,&fallback,sidebar);
         if expected_parent.as_ref().is_some_and(|p| &item["parent"]!=p){continue;}
         if let Some(folder)=string(options,"folderId"){
@@ -281,6 +310,95 @@ fn formatted_subpage_title(raw: &str) -> Option<String> {
     (!formatted.is_empty() && formatted != raw).then_some(formatted)
 }
 
+pub(crate) fn subpage_display_title(kind: &str, raw_title: &str, locked: bool) -> String {
+    let title = if locked {
+        "Locked Note"
+    } else if raw_title.trim().is_empty() {
+        if kind == "notes" { "New Note" } else { "Untitled Page" }
+    } else {
+        raw_title
+    };
+    formatted_subpage_title(title).unwrap_or_else(|| title.to_owned())
+}
+
+pub(crate) fn sync_subpage_link_title(
+    conn: &Connection,
+    child_kind: &str,
+    child_id: &str,
+    parent_note_id: Option<&str>,
+    raw_title: &str,
+    locked: bool,
+) -> Result<bool> {
+    let Some(parent_id) = parent_note_id.filter(|id| !id.is_empty() && !id.eq_ignore_ascii_case(child_id)) else {
+        return Ok(false);
+    };
+    let kind = Kind::parse(child_kind)?;
+    let Ok(mut note) = crate::notes::load(conn, parent_id) else { return Ok(false); };
+    if note["isLocked"] == true || note["isDeleted"] == true { return Ok(false); }
+    let label = subpage_display_title(kind.name(), raw_title, locked);
+    let mut doc = note["document"].take();
+    let mut changed = false;
+    let runs = doc["segments"].as_array_mut().into_iter().flatten()
+        .filter_map(|s| s.get_mut("richText")?.get_mut("paragraphs")?.as_array_mut()).flatten()
+        .filter_map(|p| p.get_mut("runs")?.as_array_mut()).flatten();
+    for run in runs {
+        if run["subpageKind"].as_str() != Some(kind.name()) { continue; }
+        let matched = match kind {
+            Kind::Note => run["link"]["note"]["noteId"].as_str()
+                .is_some_and(|id| id.eq_ignore_ascii_case(child_id)),
+            Kind::Page => run["link"]["url"]["_0"].as_str()
+                .and_then(|url| url.strip_prefix("aexus://page/"))
+                .is_some_and(|id| id.eq_ignore_ascii_case(child_id)),
+        };
+        if matched && run["text"].as_str() != Some(label.as_str()) {
+            run["text"] = Value::String(label.clone());
+            changed = true;
+        }
+    }
+    if changed {
+        crate::notes::write_content(conn, parent_id, &doc, false)?;
+    }
+    Ok(changed)
+}
+
+pub(crate) fn has_note_subpage_link(doc: &Value) -> bool {
+    doc["segments"].as_array().into_iter().flatten()
+        .filter_map(|s| s.get("richText")?.get("paragraphs")?.as_array()).flatten()
+        .filter_map(|p| p.get("runs")?.as_array()).flatten()
+        .any(|run| run["subpageKind"].as_str() == Some("notes"))
+}
+
+pub(crate) fn redact_locked_subpage_links(conn: &Connection, doc: &mut Value) -> Result<bool> {
+    if !has_note_subpage_link(doc) { return Ok(false); }
+    let mut locked_cache: HashMap<String, bool> = HashMap::new();
+    let mut stmt = conn.prepare_cached("SELECT is_locked FROM notes WHERE UPPER(id)=?1")?;
+    let mut changed = false;
+    let runs = doc["segments"].as_array_mut().into_iter().flatten()
+        .filter_map(|s| s.get_mut("richText")?.get_mut("paragraphs")?.as_array_mut()).flatten()
+        .filter_map(|p| p.get_mut("runs")?.as_array_mut()).flatten();
+    for run in runs {
+        if run["subpageKind"].as_str() != Some("notes") { continue; }
+        let Some(target_id) = run["link"]["note"]["noteId"].as_str() else { continue; };
+        let key = target_id.to_ascii_uppercase();
+        let locked = if let Some(&cached) = locked_cache.get(&key) {
+            cached
+        } else {
+            let value = match stmt.query_row([&key], |r| r.get::<_, bool>(0)) {
+                Ok(flag) => flag,
+                Err(rusqlite::Error::QueryReturnedNoRows) => false,
+                Err(err) => return Err(err.into()),
+            };
+            locked_cache.insert(key, value);
+            value
+        };
+        if locked && run["text"].as_str() != Some("Locked Note") {
+            run["text"] = Value::String("Locked Note".to_owned());
+            changed = true;
+        }
+    }
+    Ok(changed)
+}
+
 pub(crate) fn migrate_subpage_link_titles(conn: &Connection) -> Result<()> {
     let mut statement = conn.prepare(
         r#"SELECT id FROM notes WHERE is_locked=0 AND is_deleted=0
@@ -327,15 +445,12 @@ fn insert_subpage_links(conn: &Connection, parent: &str, only: Option<&Reference
     }
     let parent_ref = Reference { kind: Kind::Note, id: parent.to_owned() };
     let mut pending = Vec::new();
-    for child in direct_records(conn, &parent_ref)? {
+    for child in direct_records(conn, &parent_ref, DeletedFilter::ActiveOnly, false)? {
         let Reference { kind, id } = child.reference;
         if child.deleted || !child.visible || only.is_some_and(|r| r.kind != kind || !r.id.eq_ignore_ascii_case(&id))
             || linked.contains(&id.to_ascii_uppercase()) { continue; }
-        let title = if child.locked { "Locked Note" } else if child.title.trim().is_empty() {
-            if kind == Kind::Note { "New Note" } else { "Untitled Page" }
-        } else { &child.title };
-        let formatted = formatted_subpage_title(title);
-        let mut paragraph = crate::document::paragraph(formatted.as_deref().unwrap_or(title), "body");
+        let label = subpage_display_title(kind.name(), &child.title, child.locked);
+        let mut paragraph = crate::document::paragraph(&label, "body");
         let run = &mut paragraph["runs"][0];
         run["subpageKind"] = json!(kind.name());
         run["link"] = match kind {
@@ -465,7 +580,6 @@ fn lifecycle(conn:&Connection,reference:&Reference,deleted:bool)->Result<()>{
 fn set_deleted(conn:&Connection,record:&Record,deleted:bool,root:Option<&str>,now:f64)->Result<()>{
     match record.reference.kind{
         Kind::Note=>{
-            if deleted { crate::studios::redact_note(conn,&record.reference.id)?; }
             conn.execute("UPDATE notes SET is_deleted=?1,is_pinned=CASE WHEN ?1 THEN 0 ELSE is_pinned END,deleted_at=?2,page_trash_root_id=?3,updated_at=MAX(?4,updated_at+0.000001) WHERE id=?5",
                 params![deleted,deleted.then_some(now),root,now,record.reference.id])?;
             crate::notes::refresh_indexes(conn,&record.reference.id)?;

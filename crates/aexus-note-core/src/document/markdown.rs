@@ -59,15 +59,28 @@ pub(crate) fn from_markdown(markdown: &str) -> Value {
             continue;
         }
         if trimmed.contains('|') && lines.get(index+1).is_some_and(|line| table_separator(line)) {
-            let mut rows = vec![table_row(line)];
+            let mut raw_rows = vec![table_row(line)];
             index+=2;
             while index<lines.len() && !lines[index].trim().is_empty() && lines[index].contains('|') {
-                rows.push(table_row(lines[index])); index+=1;
+                raw_rows.push(table_row(lines[index])); index+=1;
             }
-            let columns = rows.iter().map(Vec::len).max().unwrap_or(1).max(1);
-            for row in &mut rows { row.resize(columns,String::new()); }
+            let columns = raw_rows.iter().map(Vec::len).max().unwrap_or(1).max(1);
+            let mut rows = Vec::with_capacity(raw_rows.len());
+            let mut rich_rows = Vec::with_capacity(raw_rows.len());
+            for mut raw_row in raw_rows {
+                raw_row.resize(columns, String::new());
+                let mut plain_row = Vec::with_capacity(columns);
+                let mut rich_row = Vec::with_capacity(columns);
+                for cell in raw_row {
+                    let (plain, runs) = parse_table_cell(&cell);
+                    plain_row.push(plain);
+                    rich_row.push(runs);
+                }
+                rows.push(plain_row);
+                rich_rows.push(rich_row);
+            }
             flush(&mut segments,&mut paragraphs);
-            segments.push(json!({"table":{"id":new_id(),"data":{"rows":rows,"hasHeaderRow":true}}}));
+            segments.push(json!({"table":{"id":new_id(),"data":{"rows":rows,"richRows":rich_rows,"hasHeaderRow":true}}}));
             continue;
         }
         if trimmed.len()>=3 && ['-','*','_'].iter().any(|marker| trimmed.chars().all(|c| c==*marker)) {
@@ -132,21 +145,146 @@ fn table_separator(text: &str) -> bool {
     })
 }
 
+pub(crate) fn is_safe_href(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    ["http://", "https://", "mailto:", "tel:", "aexus://"]
+        .iter()
+        .any(|scheme| lower.starts_with(scheme))
+}
+
+fn find_closing_backticks(chars: &[char], start: usize, ticks: usize) -> Option<usize> {
+    let mut index = start;
+    while index < chars.len() {
+        if chars[index] == '\u{0060}' {
+            let run_len = chars[index..].iter().take_while(|c| **c == '\u{0060}').count();
+            if run_len == ticks {
+                return Some(index);
+            }
+            index += run_len;
+            continue;
+        }
+        index += 1;
+    }
+    None
+}
+
 fn table_row(text: &str) -> Vec<String> {
     let mut text=text.trim();
     if let Some(rest)=text.strip_prefix('|') {text=rest;}
     if text.ends_with('|') && !text.ends_with("\\|") {text=&text[..text.len()-1];}
+    let chars: Vec<char> = text.chars().collect();
     let mut cells=Vec::new();
     let mut current=String::new();
-    let mut escaped=false;
-    for character in text.chars() {
-        if escaped {current.push(character);escaped=false;}
-        else if character=='\\' {escaped=true;}
-        else if character=='|' {cells.push(current.trim().to_owned());current.clear();}
-        else {current.push(character);}
+    let mut index=0;
+    let mut code_ticks: Option<usize> = None;
+    while index<chars.len() {
+        let character = chars[index];
+        if character=='\\' && chars.get(index+1)==Some(&'|') {
+            current.push('|');
+            index+=2;
+            continue;
+        }
+        if character=='\u{0060}' {
+            let ticks = chars[index..].iter().take_while(|c| **c=='\u{0060}').count();
+            for _ in 0..ticks { current.push('\u{0060}'); }
+            match code_ticks {
+                None => {
+                    if find_closing_backticks(&chars, index+ticks, ticks).is_some() {
+                        code_ticks = Some(ticks);
+                    }
+                }
+                Some(open) if open == ticks => { code_ticks = None; }
+                _ => {}
+            }
+            index+=ticks;
+            continue;
+        }
+        if character=='|' && code_ticks.is_none() {
+            cells.push(current.trim().to_owned());
+            current.clear();
+            index+=1;
+            continue;
+        }
+        current.push(character);
+        index+=1;
     }
     cells.push(current.trim().to_owned());
     cells
+}
+
+fn br_tag_end(chars: &[char], start: usize) -> Option<usize> {
+    if chars.get(start) != Some(&'<') { return None; }
+    if !matches!(chars.get(start + 1), Some('b' | 'B'))
+        || !matches!(chars.get(start + 2), Some('r' | 'R')) {
+        return None;
+    }
+    let mut cursor = start + 3;
+    while matches!(chars.get(cursor), Some(' ' | '\t')) { cursor += 1; }
+    if chars.get(cursor) == Some(&'/') {
+        cursor += 1;
+        while matches!(chars.get(cursor), Some(' ' | '\t')) { cursor += 1; }
+    }
+    (chars.get(cursor) == Some(&'>')).then_some(cursor)
+}
+
+pub(crate) fn decode_table_cell_breaks(text: &str) -> String {
+    if !text.contains('<') && !text.contains('\r') {
+        return text.to_owned();
+    }
+    let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+    let chars: Vec<char> = normalized.chars().collect();
+    let mut output = String::with_capacity(normalized.len());
+    let mut index = 0;
+    while index < chars.len() {
+        if chars[index] == '\u{0060}' {
+            let ticks = chars[index..].iter().take_while(|c| **c == '\u{0060}').count();
+            if let Some(close) = find_closing_backticks(&chars, index + ticks, ticks) {
+                output.extend(&chars[index..close + ticks]);
+                index = close + ticks;
+                continue;
+            }
+            output.extend(&chars[index..index + ticks]);
+            index += ticks;
+            continue;
+        }
+        if let Some(end) = br_tag_end(&chars, index) {
+            output.push('\n');
+            index = end + 1;
+            continue;
+        }
+        output.push(chars[index]);
+        index += 1;
+    }
+    output
+}
+
+pub(crate) fn parse_table_cell(raw: &str) -> (String, Vec<Value>) {
+    let decoded = decode_table_cell_breaks(raw);
+    let mut runs = Vec::new();
+    let mut plain = String::new();
+    for (line_idx, line) in decoded.split('\n').enumerate() {
+        if line_idx > 0 {
+            runs.push(run("\n", Style::default()));
+            plain.push('\n');
+        }
+        if !line.is_empty() {
+            let parsed = inline_runs(line);
+            for item in &parsed {
+                if let Some(text) = item["text"].as_str() {
+                    plain.push_str(text);
+                }
+            }
+            runs.extend(parsed);
+        }
+    }
+    if runs.is_empty() {
+        runs.push(run("", Style::default()));
+    }
+    (plain, runs)
 }
 
 #[derive(Clone,Copy,Default)]
@@ -224,8 +362,9 @@ fn parse_inline(chars: &[char], style: Style, depth: usize) -> Vec<Value> {
     while index<chars.len() {
         let character=chars[index];
         if character=='\\' && index+1<chars.len() {
-            if chars[index+1]=='(' {
-                if let Some(close)=sequence(chars,index+2,&['\\',')']) {
+            if matches!(chars[index+1], '(' | '[') {
+                let closer = if chars[index+1] == '(' { ['\\', ')'] } else { ['\\', ']'] };
+                if let Some(close)=sequence(chars,index+2,&closer) {
                     let expression=chars[index+2..close].iter().collect::<String>().trim().to_owned();
                     if !expression.is_empty() {
                         emit(&mut buffer,&mut runs,style);
@@ -240,13 +379,19 @@ fn parse_inline(chars: &[char], style: Style, depth: usize) -> Vec<Value> {
         }
         if character=='\u{0060}' {
             let ticks=chars[index..].iter().take_while(|c| **c=='\u{0060}').count();
-            if let Some(close)=sequence(chars,index+ticks,&vec!['\u{0060}';ticks]) {
+            if let Some(close)=find_closing_backticks(chars,index+ticks,ticks) {
                 if close>index+ticks {
                     emit(&mut buffer,&mut runs,style);
-                    let mut value=run(&chars[index+ticks..close].iter().collect::<String>(),Style::default());
+                    let mut code: String = chars[index+ticks..close].iter().collect();
+                    if code.len() >= 2 && code.starts_with(' ') && code.ends_with(' ') && !code.bytes().all(|b| b == b' ') {
+                        code = code[1..code.len() - 1].to_owned();
+                    }
+                    let mut value=run(&code,Style::default());
                     value["isInlineCode"]=json!(true);runs.push(value);index=close+ticks;continue;
                 }
             }
+            for _ in 0..ticks { buffer.push('\u{0060}'); }
+            index+=ticks;continue;
         }
         if character=='$' && chars.get(index+1)!=Some(&'$') {
             if let Some(close)=dollar_close(chars,index+1) {
@@ -268,9 +413,22 @@ fn parse_inline(chars: &[char], style: Style, depth: usize) -> Vec<Value> {
                             let url=chars[close+2..end].iter().collect::<String>().trim().to_owned();
                             if !url.is_empty() {
                                 emit(&mut buffer,&mut runs,style);
-                                let mut value=run(if label.is_empty() {&url} else {&label},style);
-                                value["link"]=json!({"url":{"_0":url}});
-                                runs.push(value);index=end+1;continue;
+                                if is_safe_href(&url) {
+                                    if label.is_empty() {
+                                        let mut value=run(&url,style);
+                                        value["link"]=json!({"url":{"_0":url}});
+                                        runs.push(value);
+                                    } else {
+                                        let mut inner = parse_inline(&chars[bracket+1..close], style, depth+1);
+                                        for item in &mut inner {
+                                            item["link"]=json!({"url":{"_0":url}});
+                                        }
+                                        runs.extend(inner);
+                                    }
+                                } else if !label.is_empty() {
+                                    runs.extend(parse_inline(&chars[bracket+1..close], style, depth+1));
+                                }
+                                index=end+1;continue;
                             }
                         }
                     }
@@ -280,9 +438,11 @@ fn parse_inline(chars: &[char], style: Style, depth: usize) -> Vec<Value> {
         let mut wrapped=false;
         for size in [3,2] {
             let permitted=matches!(character,'*'|'_') || (size==2 && matches!(character,'~'|'='));
-            if permitted && chars.get(index..index+size).is_some_and(|s| s.iter().all(|c| *c==character)) {
+            let boundary_ok = character != '_' || index == 0 || !ascii_word(chars[index-1]);
+            if permitted && boundary_ok && chars.get(index..index+size).is_some_and(|s| s.iter().all(|c| *c==character)) {
                 if let Some(close)=sequence(chars,index+size,&vec![character;size]) {
-                    if close>index+size {
+                    let close_boundary_ok = character != '_' || !chars.get(close+size).is_some_and(|c| ascii_word(*c));
+                    if close>index+size && close_boundary_ok {
                         emit(&mut buffer,&mut runs,style);
                         let mut nested=style;
                         match character {

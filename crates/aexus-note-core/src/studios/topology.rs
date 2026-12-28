@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
-use crate::{util, Error, Result};
+use crate::{crypto::SessionState, util, Error, Result};
 
 const COLUMNS: &str = "id,title,folder_id,nodes_json,edges_json,sort_order,created_at,updated_at,parent_map_id,map_kind,mindmap_json";
 
@@ -130,13 +130,21 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
 }
 
 pub(super) fn get(conn: &Connection, id: &str) -> Result<Value> {
+    get_with_session(conn, None, id)
+}
+
+pub(super) fn get_with_session(
+    conn: &Connection,
+    sessions: Option<&SessionState>,
+    id: &str,
+) -> Result<Value> {
     let mut value = conn
         .query_row(&format!("SELECT {COLUMNS} FROM topology_maps WHERE id=?1"), [id], row)
         .optional()?
         .ok_or_else(|| util::not_found("Topology map", id))?;
-    super::privacy::protect_topology_nodes(conn, &mut value["nodes"])?;
+    super::privacy::protect_topology_nodes_with_session(conn, sessions, &mut value["nodes"])?;
     if value["mindmap"].is_object() {
-        super::privacy::protect_mindmap_sheet_topics(conn, &mut value["mindmap"])?;
+        super::privacy::protect_mindmap_sheet_topics_with_session(conn, sessions, &mut value["mindmap"])?;
     }
     Ok(value)
 }
@@ -414,6 +422,9 @@ fn delete(conn: &Connection, p: &Value) -> Result<Value> {
     for row in statement.query_map([id], |r| r.get::<_, String>(0))? { candidates.insert(row?); }
     // Transfer shared owners before the map foreign key cascades.
     let pruned = super::detached::prune_map_notes(conn, id, candidates, &HashSet::new(), None)?;
+    super::links::delete_entity(conn, "mindMap", id)?;
+    super::links::delete_entity(conn, "mindMapNode", id)?;
+    super::links::delete_entity(conn, "topologyMap", id)?;
     conn.execute("DELETE FROM topology_maps WHERE id=?1", [id])?;
     Ok(json!({"deleted": true, "id": id, "prunedDetachedNoteIds": pruned}))
 }
@@ -482,43 +493,80 @@ fn reorder(conn: &Connection, p: &Value) -> Result<Value> {
     Ok(json!({"reordered": changed_count}))
 }
 
-fn bindings_by_note(conn: &Connection, p: &Value) -> Result<Value> {
+fn bindings_by_note(conn: &Connection, sessions: &SessionState, p: &Value) -> Result<Value> {
     let filter = util::optional_str(p, "noteId").map(str::to_ascii_uppercase);
     // Read visibility once, without loading note documents or querying per node.
     let mut state = conn.prepare_cached(
-        "SELECT upper(id),is_locked FROM notes WHERE is_deleted=0 AND (?1 IS NULL OR upper(id)=?1)"
+        "SELECT upper(id),is_locked,title FROM notes WHERE is_deleted=0 AND (?1 IS NULL OR upper(id)=?1)"
     )?;
-    let notes = state.query_map([&filter], |row| Ok((row.get::<_,String>(0)?, row.get::<_,bool>(1)?)))?
+    let notes = state.query_map([&filter], |row| Ok((row.get::<_,String>(0)?, (row.get::<_,bool>(1)?, row.get::<_,String>(2)?))))?
         .collect::<rusqlite::Result<HashMap<_,_>>>()?;
+    if notes.is_empty() {
+        return Ok(match filter {
+            Some(_) => Value::Array(Vec::new()),
+            None => json!({"byNoteId":{}}),
+        });
+    }
     let mut grouped: HashMap<String, Vec<Value>> = HashMap::new();
-    let mut query = conn.prepare_cached(
-        "SELECT id,title,coalesce(map_kind,'topology'),nodes_json,mindmap_json
-         FROM topology_maps ORDER BY sort_order,updated_at DESC"
-    )?;
-    let mut rows = query.query([])?;
+    let mut query = if filter.is_some() {
+        conn.prepare_cached(
+            "SELECT id,title,coalesce(map_kind,'topology'),nodes_json,mindmap_json
+             FROM topology_maps
+             WHERE (instr(nodes_json,'\"noteBinding\"')>0 AND instr(upper(nodes_json),?1)>0)
+                OR (instr(coalesce(mindmap_json,''),'\"noteBinding\"')>0 AND instr(upper(coalesce(mindmap_json,'')),?1)>0)
+             ORDER BY sort_order,updated_at DESC"
+        )?
+    } else {
+        conn.prepare_cached(
+            "SELECT id,title,coalesce(map_kind,'topology'),nodes_json,mindmap_json
+             FROM topology_maps
+             WHERE instr(nodes_json,'\"noteBinding\"')>0
+                OR instr(coalesce(mindmap_json,''),'\"noteBinding\"')>0
+             ORDER BY sort_order,updated_at DESC"
+        )?
+    };
+    let mut rows = if let Some(ref note_id) = filter {
+        query.query([note_id])?
+    } else {
+        query.query([])?
+    };
     while let Some(row) = rows.next()? {
         let map_id: String = row.get(0)?;
         let title: String = row.get(1)?;
         let kind: String = row.get(2)?;
         let mut add = |node: &Value, binding_owner: &Value| {
             let Some((false, id)) = binding_key(binding_owner) else { return };
-            let Some(&locked) = notes.get(&id) else { return };
-            let label = if locked { "Locked Note" } else {
-                node["title"].as_str().or_else(|| node["label"].as_str()).unwrap_or("")
+            let Some((locked, note_title)) = notes.get(&id) else { return };
+            let label = if *locked {
+                crate::crypto::unlocked_note_title(sessions, &id)
+                    .unwrap_or_else(|| "Locked Note".to_owned())
+            } else {
+                let raw = node["title"].as_str().or_else(|| node["label"].as_str()).unwrap_or("");
+                if node["isRedacted"].as_bool() == Some(true) || raw == "Locked Note" {
+                    note_title.clone()
+                } else {
+                    raw.to_owned()
+                }
             };
             grouped.entry(id.clone()).or_default().push(json!({
                 "mapId":map_id,"mapTitle":title,"mapKind":kind,
                 "nodeId":node["id"],"nodeLabel":label,"noteId":id
             }));
         };
-        let nodes = super::parse_json(row, 3)?;
-        for node in nodes.as_array().into_iter().flatten() { add(node, node); }
-        if let Some(sheet) = parse_optional_json(row, 4)? {
-            let mut stack: Vec<_> = sheet["floating"].as_array().into_iter().flatten().rev().collect();
-            stack.push(&sheet["root"]);
-            while let Some(topic) = stack.pop() {
-                add(topic, &topic["extras"]);
-                stack.extend(topic["children"].as_array().into_iter().flatten().rev());
+        let nodes_raw: String = row.get(3)?;
+        if nodes_raw.contains("\"noteBinding\"") {
+            let nodes: Value = serde_json::from_str(&nodes_raw)?;
+            for node in nodes.as_array().into_iter().flatten() { add(node, node); }
+        }
+        if let Some(mindmap_raw) = row.get::<_, Option<String>>(4)? {
+            if mindmap_raw.contains("\"noteBinding\"") {
+                let sheet: Value = serde_json::from_str(&mindmap_raw)?;
+                let mut stack: Vec<_> = sheet["floating"].as_array().into_iter().flatten().rev().collect();
+                stack.push(&sheet["root"]);
+                while let Some(topic) = stack.pop() {
+                    add(topic, &topic["extras"]);
+                    stack.extend(topic["children"].as_array().into_iter().flatten().rev());
+                }
             }
         }
     }
@@ -528,10 +576,10 @@ fn bindings_by_note(conn: &Connection, p: &Value) -> Result<Value> {
     })
 }
 
-pub(super) fn execute(conn: &Connection, operation: &str, p: &Value) -> Result<Value> {
+pub(super) fn execute(conn: &Connection, sessions: &SessionState, operation: &str, p: &Value) -> Result<Value> {
     match operation {
-        "topology.get" => get(conn, util::required_str(p, "id")?),
-        "topology.bindingsByNote" => bindings_by_note(conn, p),
+        "topology.get" => get_with_session(conn, Some(sessions), util::required_str(p, "id")?),
+        "topology.bindingsByNote" => bindings_by_note(conn, sessions, p),
         "topology.findByNote" => {
             let note_id = util::required_str(p, "noteId")?;
             let mut statement = conn.prepare_cached(&format!(
@@ -553,9 +601,9 @@ pub(super) fn execute(conn: &Connection, operation: &str, p: &Value) -> Result<V
                 });
                 let matched_mindmap = map["mindmap"].is_object() && mindmap_has_note(&map["mindmap"], note_id);
                 if matched_nodes || matched_mindmap {
-                    super::privacy::protect_topology_nodes(conn, &mut map["nodes"])?;
+                    super::privacy::protect_topology_nodes_with_session(conn, Some(sessions), &mut map["nodes"])?;
                     if map["mindmap"].is_object() {
-                        super::privacy::protect_mindmap_sheet_topics(conn, &mut map["mindmap"])?;
+                        super::privacy::protect_mindmap_sheet_topics_with_session(conn, Some(sessions), &mut map["mindmap"])?;
                     }
                     return Ok(map);
                 }
@@ -601,8 +649,22 @@ pub(super) fn execute(conn: &Connection, operation: &str, p: &Value) -> Result<V
                 .collect::<std::result::Result<Vec<_>, _>>()?;
             Ok(json!(rows))
         }
-        "topology.create" => save(conn, p, true),
-        "topology.update" | "topology.rename" | "topology.move" => save(conn, p, false),
+        "topology.create" => {
+            let mut saved = save(conn, p, true)?;
+            super::privacy::protect_topology_nodes_with_session(conn, Some(sessions), &mut saved["nodes"])?;
+            if saved["mindmap"].is_object() {
+                super::privacy::protect_mindmap_sheet_topics_with_session(conn, Some(sessions), &mut saved["mindmap"])?;
+            }
+            Ok(saved)
+        }
+        "topology.update" | "topology.rename" | "topology.move" => {
+            let mut saved = save(conn, p, false)?;
+            super::privacy::protect_topology_nodes_with_session(conn, Some(sessions), &mut saved["nodes"])?;
+            if saved["mindmap"].is_object() {
+                super::privacy::protect_mindmap_sheet_topics_with_session(conn, Some(sessions), &mut saved["mindmap"])?;
+            }
+            Ok(saved)
+        }
         "topology.reorder" => reorder(conn, p),
         "topology.duplicate" => super::topology_copy::copy(conn, p, false),
         "topology.copyDraft" => super::topology_copy::copy(conn, p, true),

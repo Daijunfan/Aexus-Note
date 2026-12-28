@@ -269,6 +269,8 @@
   padding: 2px 6px;
   border-radius: 5px;
   cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .pad-code-mini-btn:hover {
@@ -326,6 +328,18 @@
   font-size: 11px;
   color: var(--ax-text-secondary, #78716c);
   flex-shrink: 0;
+}
+
+.pad-code-subbar > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pad-code-subbar > div {
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .pad-code-snippets {

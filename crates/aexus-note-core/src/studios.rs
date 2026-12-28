@@ -24,7 +24,7 @@ mod privacy;
 mod topology;
 mod topology_copy;
 
-pub(crate) use privacy::{redact_note, remove_note_references};
+pub(crate) use privacy::{redact_note, remove_note_references, restore_unlocked_note_titles};
 pub(crate) use note_projection::edit_explicit_connection;
 pub(crate) use note_outline::compile as compile_note;
 
@@ -70,8 +70,8 @@ pub(crate) fn execute_with_session(conn: &Connection, sessions: &mut SessionStat
         return detached::execute(conn,true,operation.rsplit('.').next().unwrap_or(""),payload);
     }
     if operation.starts_with("canvas.") { return canvas::execute(conn,sessions,operation,payload); }
-    if operation.starts_with("topology.") { return topology::execute(conn,operation,payload); }
-    if operation.starts_with("mindmap.") { return mindmap::execute(conn,operation,payload); }
+    if operation.starts_with("topology.") { return topology::execute(conn,sessions,operation,payload); }
+    if operation.starts_with("mindmap.") { return mindmap::execute(conn,sessions,operation,payload); }
     if operation.starts_with("cross-link.") || operation.starts_with("crosslink.") { return links::execute(conn,operation,payload); }
     Err(Error::Message(format!("Unknown studio operation: {operation}")))
 }

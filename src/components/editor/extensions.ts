@@ -236,8 +236,16 @@ export const AexusInteractions = Extension.create<InteractionOptions>({
   }; },
   addKeyboardShortcuts() {
     const enter = () => !isImeActive(this.editor) && (specialEnter(this.editor, this.options) || splitParagraph(this.editor));
+    const shiftEnter = () => {
+      if (isImeActive(this.editor) || !this.editor.isEditable) return false;
+      const { $from } = this.editor.state.selection;
+      if ($from.parent.type.name === "aexusParagraph" && $from.parent.attrs.style === "monostyled") {
+        return splitParagraph(this.editor);
+      }
+      return this.editor.commands.setHardBreak();
+    };
     return {
-      Enter: enter, "Shift-Enter": enter,
+      Enter: enter, "Shift-Enter": shiftEnter, "Alt-Enter": shiftEnter, "Mod-Enter": shiftEnter,
       Backspace: () => !isImeActive(this.editor) && backspaceParagraph(this.editor),
       "Meta-Backspace": () => !isImeActive(this.editor) && backspaceParagraph(this.editor, true),
       Tab: () => !isImeActive(this.editor) && (codeIndent(this.editor.view, false) || changeIndent(this.editor, 1, true)),

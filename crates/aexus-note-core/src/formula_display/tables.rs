@@ -74,3 +74,11 @@ pub(super) fn script(value: &str, subscript: bool) -> Option<char> {
         })
     }
 }
+
+pub(super) fn is_subscript_glyph(value: &str) -> bool {
+    matches!(
+        value,
+        "₀"|"₁"|"₂"|"₃"|"₄"|"₅"|"₆"|"₇"|"₈"|"₉"|"₊"|"₋"|"₌"|"₍"|"₎"
+            |"ₐ"|"ₑ"|"ₕ"|"ᵢ"|"ⱼ"|"ₖ"|"ₗ"|"ₘ"|"ₙ"|"ₒ"|"ₚ"|"ᵣ"|"ₛ"|"ₜ"|"ᵤ"|"ᵥ"|"ₓ"
+    )
+}

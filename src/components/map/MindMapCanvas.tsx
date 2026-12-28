@@ -1,11 +1,13 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from 'react';
 import { FileText } from 'lucide-react';
+import { flushSync } from 'react-dom';
+import { isImeEvent, isNewlineShortcut, isPlainEnter } from '../common/keyboard';
 import { formatForDisplay } from '../common/formulaDisplay';
 import { useArrivalPulse } from './navigation';
 import { walkSheetTopics, walkTopics } from './mindmapTypes';
 import type {
-  MindLayoutEdge, MindLayoutNode, MindSheet, MindSheetLayout, MindTopic,
+  MindLayoutCallout, MindLayoutEdge, MindLayoutNode, MindSheet, MindSheetLayout, MindTopic,
 } from './mindmapTypes';
 import type { Point } from './types';
 
@@ -47,7 +49,7 @@ export interface MindMapCanvasProps {
 interface Camera { x: number; y: number; zoom: number }
 interface DropCue { targetId: string; placement: 'child' | 'before' | 'after'; node: MindLayoutNode }
 
-const MIN_ZOOM = 0.2;
+const MIN_ZOOM = 0.06;
 const MAX_ZOOM = 3.0;
 const clampZoom = (z: number) => Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, z));
 
@@ -86,6 +88,240 @@ function quickAddRect(node: MindLayoutNode) {
 
 function hitRect(px: number, py: number, r: { x: number; y: number; width: number; height: number }, pad = 0) {
   return px >= r.x - pad && px <= r.x + r.width + pad && py >= r.y - pad && py <= r.y + r.height + pad;
+}
+
+function isCjkOrBreakable(ch: string): boolean {
+  const cp = ch.codePointAt(0) ?? 0;
+  return cp >= 0x2e80 || ch === '/' || ch === '-' || ch === '·' || ch === '—';
+}
+
+function tokenizeForWrap(paragraph: string): string[] {
+  const chars = Array.from(paragraph);
+  const tokens: string[] = [];
+  let buffer = '';
+  for (let i = 0; i < chars.length; i += 1) {
+    const ch = chars[i];
+    if (/\s/.test(ch)) {
+      if (buffer) { tokens.push(buffer); buffer = ''; }
+      tokens.push(ch);
+    } else if (isCjkOrBreakable(ch)) {
+      if (buffer) { tokens.push(buffer); buffer = ''; }
+      tokens.push(ch);
+    } else {
+      buffer += ch;
+    }
+  }
+  if (buffer) tokens.push(buffer);
+  return tokens;
+}
+
+function wrapCanvasText(
+  ctx: CanvasRenderingContext2D,
+  rawText: string,
+  maxWidth: number,
+  maxLines: number,
+): string[] {
+  const safeWidth = Math.max(24, maxWidth);
+  const limit = Math.max(1, maxLines);
+  const lines: string[] = [];
+  for (const para of rawText.split('\n')) {
+    if (!para || ctx.measureText(para).width <= safeWidth) {
+      lines.push(para);
+      continue;
+    }
+    const tokens = tokenizeForWrap(para);
+    let current = '';
+    for (const token of tokens) {
+      if (!current && /^\s+$/.test(token)) continue;
+      const candidate = current + token;
+      if (ctx.measureText(candidate).width <= safeWidth) {
+        current = candidate;
+        continue;
+      }
+      if (current.trimEnd()) {
+        lines.push(current.trimEnd());
+        current = '';
+      }
+      const trimmed = token.trimStart();
+      if (!trimmed) continue;
+      if (ctx.measureText(trimmed).width <= safeWidth) {
+        current = trimmed;
+      } else {
+        // Hard-break an overlong single token across characters without horizontal squishing.
+        let piece = '';
+        for (const ch of Array.from(trimmed)) {
+          if (piece && ctx.measureText(piece + ch).width > safeWidth) {
+            lines.push(piece);
+            piece = ch;
+          } else {
+            piece += ch;
+          }
+        }
+        current = piece;
+      }
+    }
+    if (current.trimEnd()) lines.push(current.trimEnd());
+  }
+  if (lines.length <= limit) return lines;
+  const clipped = lines.slice(0, limit);
+  let last = clipped[limit - 1];
+  while (last.length > 1 && ctx.measureText(last + '…').width > safeWidth) {
+    last = Array.from(last).slice(0, -1).join('');
+  }
+  clipped[limit - 1] = last.trimEnd() + '…';
+  return clipped;
+}
+
+interface BoxRect { x: number; y: number; width: number; height: number }
+
+function segmentIntersectsRect(ax: number, ay: number, bx: number, by: number, r: BoxRect): boolean {
+  const minX = r.x, maxX = r.x + r.width, minY = r.y, maxY = r.y + r.height;
+  let t0 = 0, t1 = 1;
+  const dx = bx - ax, dy = by - ay;
+  const clip = (p: number, q: number) => {
+    if (p === 0) return q >= 0;
+    const t = q / p;
+    if (p < 0) { if (t > t1) return false; if (t > t0) t0 = t; }
+    else { if (t < t0) return false; if (t < t1) t1 = t; }
+    return true;
+  };
+  return clip(-dx, ax - minX) && clip(dx, maxX - ax) && clip(-dy, ay - minY) && clip(dy, maxY - ay) && t0 <= t1;
+}
+
+function edgeSegments(edge: MindLayoutEdge): [Point, Point][] {
+  const pts = edge.points;
+  if (!pts || pts.length < 2) return [];
+  if (pts.length === 4 && (edge.kind === 'bezier' || edge.kind === 'brace')) {
+    const [p0, c1, c2, p3] = pts;
+    const out: [Point, Point][] = [];
+    let prev = p0;
+    const steps = 8;
+    for (let i = 1; i <= steps; i += 1) {
+      const t = i / steps, mt = 1 - t;
+      const cur = {
+        x: mt ** 3 * p0.x + 3 * mt ** 2 * t * c1.x + 3 * mt * t ** 2 * c2.x + t ** 3 * p3.x,
+        y: mt ** 3 * p0.y + 3 * mt ** 2 * t * c1.y + 3 * mt * t ** 2 * c2.y + t ** 3 * p3.y,
+      };
+      out.push([prev, cur]);
+      prev = cur;
+    }
+    return out;
+  }
+  const out: [Point, Point][] = [];
+  for (let i = 1; i < pts.length; i += 1) out.push([pts[i - 1], pts[i]]);
+  return out;
+}
+
+function countEdgeHits(rect: BoxRect, edges: MindLayoutEdge[]): { hits: number; stemX: number | null } {
+  const padded: BoxRect = { x: rect.x - 3, y: rect.y - 3, width: rect.width + 6, height: rect.height + 6 };
+  let hits = 0;
+  let stemX: number | null = null;
+  for (const edge of edges) {
+    for (const [a, b] of edgeSegments(edge)) {
+      if (segmentIntersectsRect(a.x, a.y, b.x, b.y, padded)) {
+        hits += 1;
+        if (stemX === null) stemX = (a.x + b.x) / 2;
+        break;
+      }
+    }
+  }
+  return { hits, stemX };
+}
+
+function boxesOverlap(a: BoxRect, b: BoxRect, pad = 4): boolean {
+  return a.x - pad < b.x + b.width && a.x + a.width + pad > b.x
+    && a.y - pad < b.y + b.height && a.y + a.height + pad > b.y;
+}
+
+function buildCalloutTail(pill: BoxRect, owner: BoxRect): Point[] {
+  const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
+  const pillCx = pill.x + pill.width / 2;
+  const pillCy = pill.y + pill.height / 2;
+  if (pill.y + pill.height <= owner.y + 2) {
+    const tipX = clamp(pillCx, owner.x + 12, owner.x + owner.width - 12);
+    const baseX = clamp(tipX, pill.x + 10, pill.x + pill.width - 10);
+    return [
+      { x: baseX - 5, y: pill.y + pill.height - 1 },
+      { x: baseX + 5, y: pill.y + pill.height - 1 },
+      { x: tipX, y: owner.y - 1 },
+    ];
+  }
+  if (pill.y >= owner.y + owner.height - 2) {
+    const tipX = clamp(pillCx, owner.x + 12, owner.x + owner.width - 12);
+    const baseX = clamp(tipX, pill.x + 10, pill.x + pill.width - 10);
+    return [
+      { x: baseX - 5, y: pill.y + 1 },
+      { x: baseX + 5, y: pill.y + 1 },
+      { x: tipX, y: owner.y + owner.height + 1 },
+    ];
+  }
+  if (pill.x + pill.width <= owner.x + 2) {
+    const tipY = clamp(pillCy, owner.y + 8, owner.y + owner.height - 8);
+    const baseY = clamp(tipY, pill.y + 6, pill.y + pill.height - 6);
+    return [
+      { x: pill.x + pill.width - 1, y: baseY - 5 },
+      { x: pill.x + pill.width - 1, y: baseY + 5 },
+      { x: owner.x - 1, y: tipY },
+    ];
+  }
+  const tipY = clamp(pillCy, owner.y + 8, owner.y + owner.height - 8);
+  const baseY = clamp(tipY, pill.y + 6, pill.y + pill.height - 6);
+  return [
+    { x: pill.x + 1, y: baseY - 5 },
+    { x: pill.x + 1, y: baseY + 5 },
+    { x: owner.x + owner.width + 1, y: tipY },
+  ];
+}
+
+function resolveCalloutPlacement(
+  c: MindLayoutCallout,
+  pillW: number,
+  pillH: number,
+  layout: MindSheetLayout,
+  nodesById: ReadonlyMap<string, MindLayoutNode>,
+): { pillX: number; pillY: number; tail: Point[] } {
+  const defaultX = c.body.x + (c.body.width - pillW) / 2;
+  const defaultY = c.body.y;
+  if (layout.skeleton === 'treeTable' || layout.skeleton === 'treeTableVertical') {
+    return { pillX: defaultX, pillY: defaultY, tail: c.tail };
+  }
+  const defaultRect: BoxRect = { x: defaultX, y: defaultY, width: pillW, height: pillH };
+  const initialCheck = countEdgeHits(defaultRect, layout.edges);
+  if (initialCheck.hits === 0) {
+    return { pillX: defaultX, pillY: defaultY, tail: c.tail };
+  }
+  const owner = nodesById.get(c.topicId);
+  if (!owner) {
+    return { pillX: defaultX, pillY: defaultY, tail: c.tail };
+  }
+  const stemX = initialCheck.stemX ?? (owner.x + owner.width / 2);
+  const gap = 10;
+  const candidates: BoxRect[] = [
+    { x: Math.max(stemX + gap, owner.x + owner.width * 0.56), y: owner.y - pillH - 10, width: pillW, height: pillH },
+    { x: Math.min(stemX - gap - pillW, owner.x + owner.width * 0.44 - pillW), y: owner.y - pillH - 10, width: pillW, height: pillH },
+    { x: owner.x + owner.width - pillW, y: owner.y - pillH - 10, width: pillW, height: pillH },
+    { x: owner.x, y: owner.y - pillH - 10, width: pillW, height: pillH },
+    { x: owner.x - pillW - 14, y: owner.y + (owner.height - pillH) / 2, width: pillW, height: pillH },
+    { x: owner.x + owner.width + 14, y: owner.y + (owner.height - pillH) / 2, width: pillW, height: pillH },
+    { x: Math.max(stemX + gap, owner.x + owner.width * 0.56), y: owner.y + owner.height + 10, width: pillW, height: pillH },
+    { x: Math.min(stemX - gap - pillW, owner.x + owner.width * 0.44 - pillW), y: owner.y + owner.height + 10, width: pillW, height: pillH },
+  ];
+  let best = defaultRect;
+  let bestScore = initialCheck.hits * 10000;
+  for (const cand of candidates) {
+    const edgeHits = countEdgeHits(cand, layout.edges).hits;
+    let nodeOverlaps = 0;
+    for (const node of layout.nodes) {
+      if (boxesOverlap(cand, node, 3)) nodeOverlaps += 1;
+    }
+    const dist = Math.hypot(cand.x - defaultX, cand.y - defaultY);
+    const score = edgeHits * 10000 + nodeOverlaps * 1000 + dist * 0.1;
+    if (score < bestScore) {
+      bestScore = score;
+      best = cand;
+    }
+  }
+  return { pillX: best.x, pillY: best.y, tail: buildCalloutTail(best, owner) };
 }
 
 function drawRoundedRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, radius: number) {
@@ -321,7 +557,8 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
     const { editingTopicId: activeId, editingNode: activeNode, editDraft: draft, onCommitEdit: commit } = editStateRef.current;
     if (!activeId || editEndedRef.current) return;
     editEndedRef.current = true;
-    commit(activeId, draft.trim() || activeNode?.title || '');
+    const rawFallback = topicsByIdRef.current.get(activeId)?.title ?? activeNode?.title ?? '';
+    commit(activeId, draft.trim() || rawFallback);
   }, []);
 
   useImperativeHandle(ref, () => ({
@@ -651,7 +888,7 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
           ctx.fillStyle = sum.lineColor || '#855B00';
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
-          ctx.fillText(sum.title, sum.labelX, sum.labelY);
+          ctx.fillText(formatForDisplay(sum.title), sum.labelX, sum.labelY);
         }
         ctx.restore();
       }
@@ -677,10 +914,11 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
         ctx.closePath();
         ctx.fill();
         if (rel.title) {
+          const relLabel = formatForDisplay(rel.title);
           const mx = 0.125 * rel.p0.x + 0.375 * rel.c1.x + 0.375 * rel.c2.x + 0.125 * rel.p3.x;
           const my = 0.125 * rel.p0.y + 0.375 * rel.c1.y + 0.375 * rel.c2.y + 0.125 * rel.p3.y;
           ctx.font = '500 11px -apple-system, BlinkMacSystemFont, sans-serif';
-          const tw = ctx.measureText(rel.title).width + 12;
+          const tw = ctx.measureText(relLabel).width + 12;
           drawRoundedRect(ctx, mx - tw / 2, my - 10, tw, 20, 10);
           ctx.fillStyle = paperBg;
           ctx.fill();
@@ -690,37 +928,39 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
           ctx.fillStyle = rel.lineColor || '#855B00';
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
-          ctx.fillText(rel.title, mx, my);
+          ctx.fillText(relLabel, mx, my);
         }
         ctx.restore();
       }
 
-      // 5. Callouts (measure actual Canvas2D text width so pill padding never clips text)
+      // 5. Callouts (measure actual Canvas2D text width & shift clear of incoming branch stems)
       for (const c of layout.callouts ?? []) {
         ctx.save();
+        const calloutText = formatForDisplay(c.text);
         const fontSize = c.fontSize || 11.5;
         ctx.font = `500 ${fontSize}px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif`;
-        const measuredW = ctx.measureText(c.text).width;
+        const measuredW = ctx.measureText(calloutText).width;
         const pillW = Math.max(c.body.width, measuredW + 22);
-        const pillX = c.body.x + (c.body.width - pillW) / 2;
-        drawRoundedRect(ctx, pillX, c.body.y, pillW, c.body.height, c.cornerRadius || 8);
+        const pillH = c.body.height;
+        const { pillX, pillY, tail } = resolveCalloutPlacement(c, pillW, pillH, layout, nodesById);
+        drawRoundedRect(ctx, pillX, pillY, pillW, pillH, c.cornerRadius || 8);
         ctx.fillStyle = layout.canvasPalette?.calloutFill || (darkCanvas ? '#2c271c' : '#FFF8E1');
         ctx.fill();
         ctx.strokeStyle = '#E5A900';
         ctx.lineWidth = 1.2;
         ctx.stroke();
-        if (c.tail?.length === 3) {
+        if (tail?.length === 3) {
           ctx.beginPath();
-          ctx.moveTo(c.tail[0].x, c.tail[0].y);
-          ctx.lineTo(c.tail[1].x, c.tail[1].y);
-          ctx.lineTo(c.tail[2].x, c.tail[2].y);
+          ctx.moveTo(tail[0].x, tail[0].y);
+          ctx.lineTo(tail[1].x, tail[1].y);
+          ctx.lineTo(tail[2].x, tail[2].y);
           ctx.closePath();
           ctx.fill();
         }
         ctx.fillStyle = layout.canvasPalette?.calloutText || (darkCanvas ? '#F5E7C1' : '#5D4400');
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.fillText(c.text, pillX + pillW / 2, c.body.y + c.body.height / 2);
+        ctx.fillText(calloutText, pillX + pillW / 2, pillY + pillH / 2);
         ctx.restore();
       }
 
@@ -778,11 +1018,14 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
           ctx.fillStyle = node.effectiveText || (darkCanvas ? '#F5F2EB' : '#1F1D19');
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
-          const lines = (linkedTitles.get(node.id)?.title ?? node.title ?? '').split('\n');
+          const rawTitle = linkedTitles.get(node.id)?.title ?? formatForDisplay(node.title ?? '');
           const lineH = fontSize * 1.32;
+          const maxTextWidth = Math.max(24, node.width - 18);
+          const maxLines = Math.max(1, Math.floor((node.height - 6) / lineH));
+          const lines = wrapCanvasText(ctx, rawTitle, maxTextWidth, maxLines);
           const startY = y + node.height / 2 - ((lines.length - 1) * lineH) / 2;
           for (let li = 0; li < lines.length; li += 1) {
-            ctx.fillText(lines[li], x + node.width / 2, startY + li * lineH, Math.max(24, node.width - 18));
+            ctx.fillText(lines[li], x + node.width / 2, startY + li * lineH);
           }
         }
 
@@ -880,7 +1123,12 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
           ctx.fillStyle = src.effectiveText || '#1F1D19';
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
-          ctx.fillText(linkedTitles.get(src.id)?.title ?? src.title, activeDrag.currentWorld.x, activeDrag.currentWorld.y, src.width - 16);
+          const ghostTitle = linkedTitles.get(src.id)?.title ?? formatForDisplay(src.title ?? '');
+          const ghostLines = wrapCanvasText(ctx, ghostTitle, Math.max(24, src.width - 16), Math.max(1, Math.floor((src.height - 6) / 17)));
+          const ghostStartY = activeDrag.currentWorld.y - ((ghostLines.length - 1) * 17) / 2;
+          for (let gi = 0; gi < ghostLines.length; gi += 1) {
+            ctx.fillText(ghostLines[gi], activeDrag.currentWorld.x, ghostStartY + gi * 17);
+          }
           ctx.restore();
         }
       }
@@ -1183,27 +1431,40 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
         onBlur={() => {
           if (editEndedRef.current) return;
           editEndedRef.current = true;
-          onCommitEdit(editingTopicId, editDraft.trim() || editingNode.title);
+          const rawFallback = topicsByIdRef.current.get(editingTopicId)?.title ?? editingNode.title;
+          onCommitEdit(editingTopicId, editDraft.trim() || rawFallback);
         }}
         onKeyDown={e => {
           e.stopPropagation();
-          if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+          if (isImeEvent(e)) return;
           if (e.key === 'Escape') {
             e.preventDefault();
             editEndedRef.current = true;
             onCancelEdit();
             hostRef.current?.focus();
-          } else if (e.key === 'Enter' && !e.shiftKey && !e.altKey) {
+          } else if (isNewlineShortcut(e)) {
+            if (!e.shiftKey) {
+              e.preventDefault();
+              const target = e.currentTarget;
+              const start = target.selectionStart ?? editDraft.length;
+              const end = target.selectionEnd ?? editDraft.length;
+              const next = editDraft.slice(0, start) + '\n' + editDraft.slice(end);
+              flushSync(() => setEditDraft(next));
+              target.setSelectionRange(start + 1, start + 1);
+            }
+          } else if (isPlainEnter(e)) {
             e.preventDefault();
             if (editEndedRef.current) return;
             editEndedRef.current = true;
-            onCommitEdit(editingTopicId, editDraft.trim() || editingNode.title);
+            const rawFallback = topicsByIdRef.current.get(editingTopicId)?.title ?? editingNode.title;
+            onCommitEdit(editingTopicId, editDraft.trim() || rawFallback);
             hostRef.current?.focus();
           } else if (e.key === 'Tab') {
             e.preventDefault();
             if (editEndedRef.current) return;
             editEndedRef.current = true;
-            onCommitEdit(editingTopicId, editDraft.trim() || editingNode.title);
+            const rawFallback = topicsByIdRef.current.get(editingTopicId)?.title ?? editingNode.title;
+            onCommitEdit(editingTopicId, editDraft.trim() || rawFallback);
             onAddChild(editingTopicId);
           }
         }} />

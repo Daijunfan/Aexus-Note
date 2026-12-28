@@ -507,11 +507,11 @@ export interface SelectionFormatBarProps {
   onTextColor: (hex: string | null) => void;
   onHighlightColor: (hex: string | null) => void;
   onOpenCustomColor: (kind: SmartColorPaletteKind, origin: { x: number; y: number }) => void;
-  onToggleChecklist: () => void;
-  onLink: () => void;
+  onToggleChecklist?: () => void;
+  onLink?: () => void;
   onCopy: () => void;
   onCut: () => void;
-  onOpenMore: (point: { x: number; y: number }) => void;
+  onOpenMore?: (point: { x: number; y: number }) => void;
   onClose: () => void;
 }
 
@@ -652,24 +652,28 @@ export function SelectionFormatBar({
         </div>
         <span className="ax-selection-bar-sep" aria-hidden="true" />
         <div className="ax-selection-bar-group">
-          <button
-            type="button"
-            className="ax-selection-bar-btn"
-            title={t('切换清单', 'Toggle Checklist')}
-            aria-label={t('切换清单', 'Toggle Checklist')}
-            onClick={onToggleChecklist}
-          >
-            <ListChecks size={13.5} />
-          </button>
-          <button
-            type="button"
-            className="ax-selection-bar-btn"
-            title={t('添加链接', 'Add Link')}
-            aria-label={t('添加链接', 'Add Link')}
-            onClick={onLink}
-          >
-            <Link2 size={13.5} />
-          </button>
+          {onToggleChecklist && (
+            <button
+              type="button"
+              className="ax-selection-bar-btn"
+              title={t('切换清单', 'Toggle Checklist')}
+              aria-label={t('切换清单', 'Toggle Checklist')}
+              onClick={onToggleChecklist}
+            >
+              <ListChecks size={13.5} />
+            </button>
+          )}
+          {onLink && (
+            <button
+              type="button"
+              className="ax-selection-bar-btn"
+              title={t('添加链接', 'Add Link')}
+              aria-label={t('添加链接', 'Add Link')}
+              onClick={onLink}
+            >
+              <Link2 size={13.5} />
+            </button>
+          )}
           <button
             type="button"
             className="ax-selection-bar-btn"
@@ -689,19 +693,21 @@ export function SelectionFormatBar({
             <Scissors size={13} />
           </button>
           {extraActions}
-          <button
-            type="button"
-            className="ax-selection-bar-btn"
-            title={t('更多操作', 'More Actions')}
-            aria-label={t('更多操作', 'More Actions')}
-            aria-haspopup="menu"
-            onClick={event => {
-              const btnRect = event.currentTarget.getBoundingClientRect();
-              onOpenMore({ x: btnRect.left, y: btnRect.bottom + 6 });
-            }}
-          >
-            <MoreHorizontal size={14} />
-          </button>
+          {onOpenMore && (
+            <button
+              type="button"
+              className="ax-selection-bar-btn"
+              title={t('更多操作', 'More Actions')}
+              aria-label={t('更多操作', 'More Actions')}
+              aria-haspopup="menu"
+              onClick={event => {
+                const btnRect = event.currentTarget.getBoundingClientRect();
+                onOpenMore({ x: btnRect.left, y: btnRect.bottom + 6 });
+              }}
+            >
+              <MoreHorizontal size={14} />
+            </button>
+          )}
         </div>
       </div>
       {drawer && (

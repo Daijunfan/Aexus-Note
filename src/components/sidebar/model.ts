@@ -1,3 +1,5 @@
+import { formatForDisplay } from '../common/formulaDisplay';
+
 export type TreeKind = 'notes' | 'notion';
 export type SidebarItemKind = TreeKind | 'folder';
 export type NoteScope = 'tree' | 'all' | 'quick' | 'locked';
@@ -109,7 +111,7 @@ export function indexTree(data: LibraryData) {
     if (needle) {
       const visible = new Set<string>();
       for (const row of ordered) {
-        if (!row.title.toLocaleLowerCase().includes(needle)) continue;
+        if (!row.title.toLocaleLowerCase().includes(needle) && !formatForDisplay(row.title).toLocaleLowerCase().includes(needle)) continue;
         visible.add(row.key);
         for (const key of ancestorsOf(row.key)) visible.add(key);
       }

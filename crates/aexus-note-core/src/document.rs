@@ -74,6 +74,21 @@ pub(crate) fn validate(document: &Value) -> Result<()> {
                     }
                 }
             }
+        } else if let Some(rich_rows) = segment.get("table").and_then(|t| t.get("data")).and_then(|d| d.get("richRows")) {
+            if !rich_rows.is_null() {
+                let rows = rich_rows.as_array().ok_or_else(|| Error::Message("Table richRows must be an array.".into()))?;
+                for row in rows {
+                    let cells = row.as_array().ok_or_else(|| Error::Message("Table richRows row must be an array.".into()))?;
+                    for cell in cells {
+                        let runs = cell.as_array().ok_or_else(|| Error::Message("Table richRows cell must be an array.".into()))?;
+                        for run in runs {
+                            if !run.is_object() || run.get("text").is_some_and(|text| !text.is_string()) {
+                                return Err(Error::Message("Table cell TextRun text must be a string.".into()));
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
     Ok(())
@@ -177,11 +192,51 @@ pub fn analyze(document: &Value) -> Result<Value> {
                 }
             } else if let Some(table) = segment.get("table") {
                 tables = true;
-                if let Some(rows) = table["data"]["rows"].as_array() {
-                    let text = rows.iter().filter_map(Value::as_array)
-                        .map(|row| row.iter().map(|cell| cell.as_str().unwrap_or("")).collect::<Vec<_>>().join("\t"))
-                        .collect::<Vec<_>>().join("\n");
-                    append_nonempty(&mut blocks, &text);
+                if let Some(rich_rows) = table["data"]["richRows"].as_array() {
+                    let mut row_lines = Vec::with_capacity(rich_rows.len());
+                    for row in rich_rows {
+                        let Some(cells) = row.as_array() else { continue; };
+                        let mut cell_texts = Vec::with_capacity(cells.len());
+                        for cell in cells {
+                            if let Some(runs) = cell.as_array() {
+                                for run in runs {
+                                    if let Some(tag) = run["tagName"].as_str() {
+                                        push_tag(&mut tags, &mut seen_tags, tag);
+                                    }
+                                    links |= !run["link"].is_null() || run["visualLink"].is_object();
+                                    math |= !run["mathResult"].is_null() || !run["latexExpression"].is_null();
+                                }
+                            }
+                            let cell_text = run_text(cell);
+                            for (_, _, tag) in tag_spans(&cell_text) {
+                                push_tag(&mut tags, &mut seen_tags, &tag);
+                            }
+                            links |= !text_references(&cell_text).is_empty();
+                            cell_texts.push(cell_text);
+                        }
+                        row_lines.push(cell_texts.join("\t"));
+                    }
+                    append_nonempty(&mut blocks, &row_lines.join("\n"));
+                } else if let Some(rows) = table["data"]["rows"].as_array() {
+                    let mut row_lines = Vec::with_capacity(rows.len());
+                    for row in rows {
+                        let Some(cells) = row.as_array() else { continue; };
+                        let mut cell_texts = Vec::with_capacity(cells.len());
+                        for cell in cells {
+                            let (plain, runs) = markdown::parse_table_cell(cell.as_str().unwrap_or(""));
+                            for run in &runs {
+                                links |= !run["link"].is_null() || run["visualLink"].is_object();
+                                math |= !run["mathResult"].is_null() || !run["latexExpression"].is_null();
+                            }
+                            for (_, _, tag) in tag_spans(&plain) {
+                                push_tag(&mut tags, &mut seen_tags, &tag);
+                            }
+                            links |= !text_references(&plain).is_empty();
+                            cell_texts.push(plain);
+                        }
+                        row_lines.push(cell_texts.join("\t"));
+                    }
+                    append_nonempty(&mut blocks, &row_lines.join("\n"));
                 }
             } else if segment.get("attachment").is_some() {
                 attachments = true;
@@ -395,6 +450,25 @@ pub(crate) fn references(document: &Value) -> Vec<Reference> {
                         }
                     }
                     refs.extend(text_references(&text));
+                }
+            } else if let Some(rich_rows) = segment["table"]["data"]["richRows"].as_array() {
+                for row in rich_rows {
+                    for cell in row.as_array().into_iter().flatten() {
+                        let text = run_text(cell);
+                        let context = prefix(text.trim(), 160);
+                        for run in cell.as_array().into_iter().flatten() {
+                            if let Some(note) = run["link"].get("note") {
+                                if let Some(id) = note["noteId"].as_str() {
+                                    refs.push(Reference {
+                                        target_id: Some(id.to_owned()),
+                                        title: note["title"].as_str().unwrap_or("").to_owned(),
+                                        context: context.clone(),
+                                    });
+                                }
+                            }
+                        }
+                        refs.extend(text_references(&text));
+                    }
                 }
             }
         }

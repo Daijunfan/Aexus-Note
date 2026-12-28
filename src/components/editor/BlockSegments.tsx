@@ -10,11 +10,12 @@ import { entityLinkDestination, readSegment, record, safeURL, text } from "./mod
 import { SketchBlock } from "./SketchBlock";
 import { TableBlock, tableData } from "./TableBlock";
 import { writeClipboardText } from "../common/clipboard";
+import { isImeEvent, isModKey } from "../common/keyboard";
 import { formatForDisplay } from "../common/formulaDisplay";
 import { useLanguage } from "../common/useLanguage";
 import { editorText } from "./localization";
 import type { OpenEntity, PadElementActions } from "../../types/cross-links";
-import type { AttachmentReference, JsonRecord, NoteEditorProps } from "./types";
+import type { AttachmentReference, JsonRecord, NoteEditorProps, NoteReference } from "./types";
 import type { AudioTranscriptionRequest } from "./useAudioRequests";
 
 const DatabaseEmbed = lazy(() => import("../workspace/DatabaseEmbed"));
@@ -22,7 +23,10 @@ const NoteBlocks = lazy(() => import("../workspace/NoteBlocks"));
 
 export interface BlockSegmentProps extends PadElementActions {
   segments?: unknown[];
+  notes?: readonly NoteReference[];
   beforeFlush?: Set<() => void>;
+  autoFocusBlock?: boolean;
+  onAutoFocusConsumed?: () => void;
   onOpenEntity?: OpenEntity;
   onCatalogChange?: NoteEditorProps["onCatalogChange"];
   noteId: string;
@@ -421,7 +425,12 @@ function LatexBlock({ data, readOnly, onChange, onDelete, onError }: {
           <textarea ref={input} className="ax-editor-equation-source" value={expression} aria-label={t("LaTeX 公式源代码", "LaTeX Equation Source")}
             rows={Math.min(6, expression.split("\n").length)} placeholder={String.raw`E = mc^2, \frac{-b \pm \sqrt{b^2-4ac}}{2a}, \sum_{i=1}^n i`}
             spellCheck={false} onChange={event => onChange({ expression: event.target.value }, true)} onKeyDown={event => {
-              if (event.key === "Escape" && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) { event.preventDefault(); event.stopPropagation(); toggle(); }
+              if (isImeEvent(event)) return;
+              if (event.key === "Escape" || (event.key === "Enter" && isModKey(event))) {
+                event.preventDefault();
+                event.stopPropagation();
+                toggle();
+              }
             }} />
           <span aria-hidden="true">$$</span><kbd aria-hidden="true">esc</kbd>
         </div>
@@ -437,7 +446,7 @@ export function BlockSegment(props: BlockSegmentProps) {
     case "visualLink": return <VisualLink value={data} change={props.readOnly ? undefined : displayMode => props.onChange({ displayMode })} />;
     case "toggle": case "callout": case "columns": case "toc":
     case "noteBlocks": return <Suspense><NoteBlocks {...props} /></Suspense>;
-    case "table": return <TableBlock data={tableData(data)} readOnly={props.readOnly} onChange={(value, streaming) => props.onChange({ data: value }, streaming)} />;
+    case "table": return <TableBlock data={tableData(data)} readOnly={props.readOnly} notes={props.notes} beforeFlush={props.beforeFlush} onOpenNote={props.onOpenNote} onOpenEntity={props.onOpenEntity} onChange={(value, streaming) => props.onChange({ data: value }, streaming)} />;
     case "sketch": return <SketchBlock data={record(data.sketchData)} readOnly={props.readOnly} onChange={(value, streaming) => props.onChange({ sketchData: value }, streaming)} />;
     case "attachment": case "audio": return <MediaBlock {...props} />;
     case "divider": return <hr className="ax-editor-divider" />;

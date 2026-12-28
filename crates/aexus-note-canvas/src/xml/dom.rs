@@ -134,6 +134,7 @@ fn attributes(start: &BytesStart<'_>, reader: &Reader<&[u8]>) -> Result<Vec<(Str
 }
 
 pub(super) fn parse(xml: &str) -> Result<Document, String> {
+    let xml = xml.strip_prefix('\u{feff}').unwrap_or(xml);
     if xml.trim().is_empty() { return Err("Empty Aexus Pad XML input.".to_owned()); }
     let source: Arc<str> = Arc::from(xml);
     let mut reader = Reader::from_str(xml);

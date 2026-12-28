@@ -20,6 +20,7 @@ import { EmptyState, EntityIcon, IconButton, MenuRow, Modal, Popover, errorText,
 import { discardEntityWrite, discardEntityWritesFor, hasFailedWrites, hasPendingOrFailedWrite, notifyEntityReset, retryEntityWritesFor, useHasFailedWorkspaceWrites } from './persistence';
 import type { Persisted } from './persistence';
 import { useLanguage } from '../common/useLanguage';
+import { formatForDisplay } from '../common/formulaDisplay';
 import { assertWorkspaceGeneration, useWorkspaceGeneration, workspaceGeneration } from './lifecycle';
 import './workspace.css';
 import './blocks.css';
@@ -332,13 +333,13 @@ function PagesWorkspaceOwner({ selectedId: controlledId, folderId: controlledFol
   });
   const folder = folders.find(value => value.id === selectedFolder);
   const needle = query.trim().toLocaleLowerCase();
-  const matches = (text: string) => !needle || text.toLocaleLowerCase().includes(needle);
+  const matches = (text: string) => !needle || text.toLocaleLowerCase().includes(needle) || formatForDisplay(text).toLocaleLowerCase().includes(needle);
   const visiblePages = selectedFolder ? tree.filter(row => !row.isDeleted && !row.parent && row.folderId === selectedFolder
     && matches(row.title + ' ' + (row.isLocked ? '' : row.snippet))) : [];
   const visibleDatabases = selectedFolder ? databases.filter(value => !value.parentPageId && !value.parentNoteId && value.folderId === selectedFolder && matches(value.title)) : [];
   const childFolders = selectedFolder ? folders.filter(value => value.parentId === selectedFolder && matches(value.name)) : [];
   const home = !selectedId || !!selectedFolder;
-  const heading = folder?.name || (home ? t('页面', 'Pages') : database?.title || page?.title || t('无标题', 'Untitled'));
+  const heading = (folder?.name ? formatForDisplay(folder.name) : '') || (home ? t('页面', 'Pages') : formatForDisplay(database?.title || page?.title || '') || t('无标题', 'Untitled'));
   const selectedTemplate = templatePicker?.selected;
   const saved = useCallback((value: BlockPage) => {
     const isCurrent = pageRef.current?.id === value.id;
@@ -355,8 +356,8 @@ function PagesWorkspaceOwner({ selectedId: controlledId, folderId: controlledFol
   </>}</Popover>;
   const navigation = <header className="ax-pages-topbar"><button onClick={() => navigate(null)}><FileText size={14} />{t('页面', 'Pages')}</button>
       {(selectedId || selectedFolder) && <><ChevronRight size={12} /><Popover title={t('切换页面', 'Switch Page')} label={<><EntityIcon icon={page?.icon} database={!!database} size={13} /><span>{heading}</span><ChevronDown size={10} /></>} width={300}>
-        {close => <><div className="ax-menu-heading">{t('页面', 'Pages')}</div>{pages.map(value => <MenuRow key={value.id} icon={FileText} selected={value.id === selectedId} onClick={() => { navigate(value.id); close(); }}>{value.title || t('无标题', 'Untitled')}</MenuRow>)}
-          <div className="ax-menu-heading">{t('数据库', 'Databases')}</div>{databases.map(value => <MenuRow key={value.id} icon={Table2} selected={value.id === selectedId} onClick={() => { navigate(value.id); close(); }}>{value.title}</MenuRow>)}</>}
+        {close => <><div className="ax-menu-heading">{t('页面', 'Pages')}</div>{pages.map(value => <MenuRow key={value.id} icon={FileText} selected={value.id === selectedId} onClick={() => { navigate(value.id); close(); }}>{formatForDisplay(value.title) || t('无标题', 'Untitled')}</MenuRow>)}
+          <div className="ax-menu-heading">{t('数据库', 'Databases')}</div>{databases.map(value => <MenuRow key={value.id} icon={Table2} selected={value.id === selectedId} onClick={() => { navigate(value.id); close(); }}>{formatForDisplay(value.title)}</MenuRow>)}</>}
       </Popover></>}
       <span />{createMenu}</header>;
   const hasFailedWorkspaceWrites = useHasFailedWorkspaceWrites();
@@ -401,16 +402,16 @@ function PagesWorkspaceOwner({ selectedId: controlledId, folderId: controlledFol
           </div></header>
           {query && <button className="ax-text-button" onClick={() => setQuery('')}>{query}<X size={12}/></button>}
           <section><h2>{t('页面', 'Pages')}</h2>
-            {childFolders.map(value => <PageLibraryRow key={value.id} title={value.name} icon={value.icon || 'folder'} onOpen={() => navigate(value.id)} />)}
+            {childFolders.map(value => <PageLibraryRow key={value.id} title={formatForDisplay(value.name)} icon={value.icon || 'folder'} onOpen={() => navigate(value.id)} />)}
             {visiblePages.map(value => {
               const studioKind = value.kind === 'notion' ? getStudioPageKind({ icon: value.icon }) : null;
               const detail = value.kind === 'notes'
                 ? t('笔记', 'Notes')
                 : studioKind ? t(getStudioPageSpec(studioKind).menuLabelZh, getStudioPageSpec(studioKind).menuLabelEn) : t('页面', 'Page');
-              return <PageLibraryRow key={value.kind + value.id} title={value.title} icon={value.icon}
+              return <PageLibraryRow key={value.kind + value.id} title={formatForDisplay(value.title)} icon={value.icon}
                 detail={detail} onOpen={() => value.kind === 'notes' ? openNote(value.id) : navigate(value.id)} />;
             })}
-            {visibleDatabases.map(value => <PageLibraryRow key={value.id} title={value.title} icon="tablecells"
+            {visibleDatabases.map(value => <PageLibraryRow key={value.id} title={formatForDisplay(value.title)} icon="tablecells"
               detail={viewName(value.advancedConfig.activeViewType)} onOpen={() => navigate(value.id)} />)}
             {!visiblePages.length && !visibleDatabases.length && !childFolders.length && <p>{query ? t('没有匹配的内容', 'No matching content') : t('此文件夹暂无页面。', 'No pages in this folder yet.')}</p>}
           </section>

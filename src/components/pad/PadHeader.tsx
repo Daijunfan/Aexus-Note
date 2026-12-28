@@ -81,12 +81,13 @@ export function PadHeader({ controller, state, t, shortcut, noteVisible, heatmap
     }
   }, [diagram?.id]);
   const startRename = () => { if (!diagram || unavailable) return; draft.current = { active: true, title: diagram.title, id: diagram.id }; setTitleDraft(diagram.title); setRenaming(true); };
+  const displayTitle = formatForDisplay(diagram?.title || '');
   return <header className="pad-workspace-header">
     {renaming ? <input className="pad-header-title-input" autoFocus aria-label={t('画板名称', 'Pad title')} value={titleDraft} onFocus={(event) => event.target.select()}
       onChange={(event) => { draft.current.title = event.target.value; setTitleDraft(event.target.value); }}
       onBlur={() => { void commitRename().catch(controller.report); }}
       onKeyDown={(event) => { event.stopPropagation(); if (event.nativeEvent.isComposing || event.keyCode === 229) return; if (event.key === 'Enter') { event.preventDefault(); void commitRename().catch(controller.report); } else if (event.key === 'Escape') { event.preventDefault(); draft.current.active = false; setRenaming(false); } }}/>
-      : <h2 title={diagram?.title} onDoubleClick={startRename}>{diagram?.title || t('画板', 'Pad')}</h2>}
+      : <h2 title={displayTitle || undefined} onDoubleClick={startRename}>{displayTitle || t('画板', 'Pad')}</h2>}
     {diagram && !unavailable && <div className="pad-pair-control">
       {pairedId ? <>
         <button type="button" className="ax-xview-chip" title={pairedTitle}

@@ -399,6 +399,11 @@ impl AexusStore {
             },
             "note.update" if crypto::is_locked(&self.conn,util::required_str(payload,"id")?)? =>
                 crypto::save_locked(&self.conn,&mut self.sessions,payload),
+            "note.update" => {
+                let mut note = notes::execute(&self.conn, operation, payload)?;
+                crypto::project_unlocked_subpages(&self.sessions, &mut note["document"])?;
+                Ok(note)
+            }
             "note.connection.set" =>
                 crypto::set_note_connection(&self.conn,&mut self.sessions,payload),
             "note.lock" if self.client == Client::PublicCli =>

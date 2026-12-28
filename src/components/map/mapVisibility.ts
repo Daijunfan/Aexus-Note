@@ -46,22 +46,35 @@ if (typeof window !== 'undefined') window.addEventListener('aexus:note-visibilit
   });
 });
 
-/** Topology projections follow core privacy.rs even for a temporarily unlocked editor. */
-export function projectNoteSummary(note: NoteSummary): NoteSummary {
-  if (!note.isLocked && !note.isDeleted && !note.isRedacted) return note;
+/** Topology projections follow core privacy.rs while honoring authoritative session-unlocked titles. */
+export function projectNoteSummary(note: NoteSummary, unlockedNoteTitles?: ReadonlyMap<string, string>): NoteSummary {
+  if (note.isLocked && !note.isDeleted && unlockedNoteTitles?.has(note.id.toUpperCase())) {
+    return {
+      ...note,
+      title: unlockedNoteTitles.get(note.id.toUpperCase())!,
+      isUnlocked: true,
+      isRedacted: false,
+    };
+  }
+  if ((!note.isLocked || note.isUnlocked === true) && !note.isDeleted && !note.isRedacted) return note;
   return { id: note.id, isLocked: note.isLocked, isDeleted: note.isDeleted, isRedacted: true,
     title: redactedNoteLabel(Boolean(note.isDeleted)) };
 }
 
 /** Never display a pre-lock title from an optimistic edit, undo stack or recovery copy.
  * The original CAS snapshot remains owned by the document hook, not by this projection. */
-export function projectMap(map: MapDocument, notes: readonly NoteSummary[]): MapDocument {
+export function projectMap(
+  map: MapDocument,
+  notes: readonly NoteSummary[],
+  unlockedNoteTitles?: ReadonlyMap<string, string>,
+): MapDocument {
   const byId = new Map(notes.map(note => [note.id.toUpperCase(), note]));
   let changed = false;
   const nodes = map.nodes.map(node => {
     if (node.noteBinding.kind !== 'linkedNote') return node;
-    const note = byId.get(node.noteBinding.noteId.toUpperCase());
-    if (note && !note.isLocked && !note.isDeleted && !note.isRedacted) {
+    const noteId = node.noteBinding.noteId.toUpperCase();
+    const note = byId.get(noteId);
+    if (note && !note.isDeleted && ((!note.isLocked && !note.isRedacted) || note.isUnlocked === true || Boolean(unlockedNoteTitles?.has(noteId)))) {
       // A stored mask can outlive a lock. Keep the safe title, but allow a new one
       // once the current catalog confirms that the binding is public again.
       if (!node.isRedacted) return node;
@@ -80,8 +93,9 @@ export function projectMap(map: MapDocument, notes: readonly NoteSummary[]): Map
     const protectTopic = (topic: MindTopic): MindTopic => {
       const binding = getTopicBinding(topic);
       if (binding.kind !== 'linkedNote') return topic;
-      const note = byId.get(binding.noteId.toUpperCase());
-      if (note && !note.isLocked && !note.isDeleted && !note.isRedacted) {
+      const noteId = binding.noteId.toUpperCase();
+      const note = byId.get(noteId);
+      if (note && !note.isDeleted && ((!note.isLocked && !note.isRedacted) || note.isUnlocked === true || Boolean(unlockedNoteTitles?.has(noteId)))) {
         if (!topic.isRedacted) return topic;
         sheetChanged = true;
         return { ...topic, isRedacted: false };

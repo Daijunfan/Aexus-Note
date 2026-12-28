@@ -2,10 +2,12 @@ import { createContext, useContext, useEffect, useMemo, useState } from "react";
 import type { ReactNode } from "react";
 import { Node } from "@tiptap/core";
 import { NodeViewWrapper, ReactNodeViewRenderer, type NodeViewProps } from "@tiptap/react";
-import { Code2, FileCode, FileText, LayoutPanelTop, Link2, Network, PanelsTopLeft, Plus, Workflow } from "lucide-react";
+import { ChevronDown, Code2, FileCode, FileText, LayoutPanelTop, Link2, Network, PanelsTopLeft, Plus, Search, Workflow } from "lucide-react";
 import { request } from "../../api";
 import { useWorkspaceStore, withWorkspaceWriteBarrier } from "../../store";
 import { Dialog } from "../common/Dialog";
+import { isImeEvent } from "../common/keyboard";
+import { Dropdown } from "../common/Dropdown";
 import { formatForDisplay } from "../common/formulaDisplay";
 import { useLanguage } from "../common/useLanguage";
 import { STUDIO_PAGE_SPECS, createStudioPageInit, type StudioPageKind } from "../workspace/studioPageCatalog";
@@ -156,8 +158,9 @@ export function LinkPicker({ noteId, initial, onPick, onClose, onCatalogChange }
     catalog(noteId).then(list => { if (active) setRows(list); }, reason => { if (active) setError(String(reason)); });
     return () => { active = false; window.removeEventListener("aexus:note-visibility-invalidated", clear); };
   }, [noteId, onClose]);
+  const needle = query.trim().toLowerCase();
   const matches = rows?.filter(row => row.kind !== "pad" && (kind === "all" || row.kind === kind || (kind === "map" && row.kind === "mindmap"))
-    && row.title.toLowerCase().includes(query.trim().toLowerCase()));
+    && (!needle || row.title.toLowerCase().includes(needle) || formatForDisplay(row.title).toLowerCase().includes(needle)));
   const create = async (type: "diagram" | "page", studio?: StudioPageKind) => {
     setBusy(true);
     try {
@@ -176,17 +179,46 @@ export function LinkPicker({ noteId, initial, onPick, onClose, onCatalogChange }
     } catch (e) { setError(String(e)); }
     finally { setBusy(false); }
   };
+  const modeOptions = modes(t);
+  const currentKindLabel = kind === "all" ? t("全部", "All") : labels[kind];
+  const currentMode = modeOptions.find(([key]) => key === mode) ?? modeOptions[0];
+  const CurrentModeIcon = currentMode[2];
   return <Dialog title={t("插入可视化链接", "Insert visual link")} onClose={onClose} busy={busy} className="ax-visual-dialog">
     <fieldset disabled={busy}>
       <div className="ax-visual-options">
-        <select aria-label={t("目标类型", "Target type")} value={kind} onChange={e => setKind(e.target.value as typeof kind)}>
-          <option value="all">{t("全部", "All")}</option>{pickerKinds.map(k => <option key={k} value={k}>{labels[k]}</option>)}
-        </select>
-        <input data-autofocus type="search" placeholder={t("搜索或输入新名称", "Search or enter a new name")} value={query} onChange={e => setQuery(e.target.value)}
-          onKeyDown={e => { if (e.key === "Enter" && !e.nativeEvent.isComposing && matches?.length) onPick(referenceRun(matches[0], mode)); }} />
-        <select aria-label={t("显示方式", "Display")} value={mode} onChange={e => setMode(e.target.value as DisplayMode)}>
-          {modes(t).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
-        </select>
+        <label className="ax-visual-search">
+          <Search size={14} aria-hidden="true" />
+          <input data-autofocus type="search" placeholder={t("搜索或输入新名称", "Search or enter a new name")} value={query} onChange={e => setQuery(e.target.value)}
+            onKeyDown={e => { if (e.key === "Enter" && !isImeEvent(e) && matches?.length) onPick(referenceRun(matches[0], mode)); }} />
+        </label>
+        <div className="ax-visual-controls">
+          <Dropdown
+            className="ax-visual-select"
+            label={t("目标类型", "Target type")}
+            align="start"
+            width={160}
+            disabled={busy}
+            trigger={<><span>{currentKindLabel}</span><ChevronDown size={13} aria-hidden="true" /></>}
+            items={[
+              { id: "all", label: t("全部", "All"), checked: kind === "all", onSelect: () => setKind("all") },
+              ...pickerKinds.map(k => {
+                const KindIcon = icons[k];
+                return { id: k, label: labels[k], icon: <KindIcon size={13} />, checked: kind === k, onSelect: () => setKind(k) };
+              }),
+            ]}
+          />
+          <Dropdown
+            className="ax-visual-select"
+            label={t("显示方式", "Display")}
+            align="end"
+            width={186}
+            disabled={busy}
+            trigger={<><CurrentModeIcon size={13} aria-hidden="true" /><span>{currentMode[1]}</span><ChevronDown size={13} aria-hidden="true" /></>}
+            items={modeOptions.map(([key, label, Glyph]) => ({
+              id: key, label, icon: <Glyph size={13} />, checked: mode === key, onSelect: () => setMode(key),
+            }))}
+          />
+        </div>
       </div>
       <div className="ax-visual-results">
         {error && <span role="alert">{error}</span>}

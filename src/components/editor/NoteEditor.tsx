@@ -20,6 +20,7 @@ import { RichTextSegment } from "./RichTextSegment";
 import type { SegmentFlushHandle } from "./RichTextSegment";
 import { array, changeSegment, jsonKey, makeRichText, makeSegment, newId, paragraphText, readDocument, readSegment, text } from "./model";
 import { useLanguage } from "../common/useLanguage";
+import { isImeEvent, isModKey } from "../common/keyboard";
 import { isMac, modifierLabel } from "../common/models";
 import { editorText } from "./localization";
 import {
@@ -161,11 +162,13 @@ function NoteEditorSession(props: LinkedEditorProps) {
   const justDragSelectedUntilRef = useRef<number>(0);
   const lastClickedSegIdxRef = useRef<number | null>(null);
   const [blockMenu, setBlockMenu] = useState<{ x: number; y: number; blockId: string; index: number; imageLabel?: string } | null>(null);
+  const [autoFocusSegmentId, setAutoFocusSegmentId] = useState<string | null>(null);
   const [resolvedImages, setResolvedImages] = useState(() => new Map<string, string>());
   const onImageResolved = useCallback((id: string, name: string) => {
     setResolvedImages(previous => previous.get(id) === name ? previous : new Map(previous).set(id, name));
   }, []);
   const attachmentCacheRef = useRef<Map<string, EmbeddedAttachmentData>>(new Map());
+  const failedAttachmentPreloadsRef = useRef<Set<string>>(new Set());
   const { registry, editors } = useEditorRegistry(findFocusRequest !== 0 || !!props.scrollTargetId);
   const [audioDraft, setAudioDraft] = useState<AudioDraft | null>(null);
   const audioDraftRef = useRef<AudioDraft | null>(null);
@@ -173,10 +176,12 @@ function NoteEditorSession(props: LinkedEditorProps) {
   const report = useCallback((message: string) => latest.current.onError?.(message), []);
   const visible = useCallback(() => !!host.current && isVisibleEditorHost(host.current), []);
   const captureSelection = (): SavedSelection | undefined => {
+    const activeEl = window.document.activeElement;
+    if (activeEl?.closest(".ax-note-blocks, .ax-rich-table-cell")) return undefined;
     const id = activeId.current;
     if (!id) return undefined;
     const editor = registry.current.get(id);
-    if (!editor || editor.isDestroyed) return undefined;
+    if (!editor || editor.isDestroyed || (activeEl && !editor.view.dom.contains(activeEl))) return undefined;
     return { segmentId: id, from: editor.state.selection.from, to: editor.state.selection.to };
   };
   const pendingSelection = useRef<SavedSelection | null>(null);
@@ -211,7 +216,10 @@ function NoteEditorSession(props: LinkedEditorProps) {
     if (recordHistory) {
       const journal = history.current, now = Date.now();
       if (replacing.current) group = "replace";
-      if (!group || journal.group !== group || (!replacing.current && group !== "color-preview" && now - journal.time > 700)) {
+      const shouldPush = !group || journal.group !== group || (!replacing.current && group !== "color-preview" && now - journal.time > 700);
+      if (shouldPush) {
+        nextKey ??= jsonKey({ ...next.root, segments: next.segments });
+        if (nextKey === currentDocKey()) return;
         journal.undo.push({ doc: previous, selection: beforeSelection ?? captureSelection() });
         if (journal.undo.length > 100) journal.undo.shift();
       }
@@ -363,8 +371,12 @@ function NoteEditorSession(props: LinkedEditorProps) {
     window.getSelection()?.removeAllRanges();
     updateSelectedRange({ start, end });
     host.current?.focus({ preventScroll: true });
-    void preloadAttachmentsForSegments(segs.slice(start, end + 1), latest.current.resolveAttachment, attachmentCacheRef.current)
-      .then(updated => { if (mounted.current) attachmentCacheRef.current = updated; });
+    void preloadAttachmentsForSegments(
+      segs.slice(start, end + 1),
+      latest.current.resolveAttachment,
+      attachmentCacheRef.current,
+      failedAttachmentPreloadsRef.current,
+    ).then(updated => { if (mounted.current) attachmentCacheRef.current = updated; });
   }, [flushAllSegments, updateSelectedRange]);
   const selectAllSegments = useCallback((): boolean => {
     const segs = current.current.segments;
@@ -435,6 +447,11 @@ function NoteEditorSession(props: LinkedEditorProps) {
   }, [flushAllSegments, scheduleFocusRich, updateSelectedRange]);
   const execute = (name: EditorCommandName, value?: unknown, supplied?: Editor): boolean => {
     if (!visible() || !current.current.valid || composing.current || isAnySegmentComposing()) return false;
+    const inNestedSurface = !supplied && !!window.document.activeElement?.closest(".ax-note-blocks, .ax-rich-table-cell")
+      && !!host.current?.contains(window.document.activeElement);
+    if (inNestedSurface && !["undo", "redo", "find", "focus", "attachment", "table", "divider", "latex", "sketch", "audio", "database", "bookmark", "noteBlocks", "visualLink"].includes(name)) {
+      return false;
+    }
     const editor = supplied ?? activeEditor();
     if (name === "find") { setFindFocusRequest(value => value + 1); setPanel(null); return true; }
     if (latest.current.readOnly) return name === "focus" ? !!editor?.commands.focus() : false;
@@ -448,7 +465,22 @@ function NoteEditorSession(props: LinkedEditorProps) {
       journal.group = "";
       apply(previous.doc, "", false);
       setSyncVersion(version => version + 1);
-      restoreSelection(previous.selection);
+      const hasSelectionSegment = previous.selection
+        ? previous.doc.segments.some((seg, idx) => segmentKey(seg, idx) === previous.selection!.segmentId)
+        : false;
+      if (previous.selection && hasSelectionSegment) {
+        restoreSelection(previous.selection);
+      } else if (!inNestedSurface) {
+        pendingSelection.current = null;
+        for (let idx = previous.doc.segments.length - 1; idx >= 0; idx -= 1) {
+          const seg = previous.doc.segments[idx];
+          if (readSegment(seg).kind === "richText") {
+            const lastPara = Math.max(0, array(readSegment(seg).data.paragraphs).length - 1);
+            scheduleFocusRich(segmentKey(seg, idx), lastPara, "end");
+            break;
+          }
+        }
+      }
       return true;
     }
     if (name === "visualLink") {
@@ -471,7 +503,11 @@ function NoteEditorSession(props: LinkedEditorProps) {
       const segment = kind === "syncedBlock" || kind === "codeBlock"
         ? makeSegment("noteBlocks", { blocks: [block] })
         : { type: kind, id: newId(), blocks: [block] };
-      return insert([segment], editor);
+      const inserted = insert([segment], editor);
+      if (inserted && (type === "callout" || type === "toggle" || type === "columnList" || type === "codeBlock")) {
+        setAutoFocusSegmentId(readSegment(segment).id);
+      }
+      return inserted;
     }
     if (name === "attachment") { fileInput.current?.click(); return true; }
     if (name === "table") { insert([makeSegment("table", { data: { rows: [["", "", ""], ["", "", ""]], hasHeaderRow: true } })], editor); return true; }
@@ -668,18 +704,31 @@ function NoteEditorSession(props: LinkedEditorProps) {
     if (lastScrollTarget.current.requested !== target) lastScrollTarget.current = { requested: target, resolved: false };
     if (target && !lastScrollTarget.current.resolved) lastScrollTarget.current.resolved = scrollToTarget(target);
   }, [props.scrollTargetId, editors, document.segments, scrollToTarget]);
-  useEffect(() => {
-    if (!document.segments.length) return;
-    const hasMedia = document.segments.some(seg => {
-      const kind = readSegment(seg).kind;
-      return kind === "attachment" || kind === "audio";
-    });
-    if (!hasMedia) return;
-    let active = true;
-    void preloadAttachmentsForSegments(document.segments, latest.current.resolveAttachment, attachmentCacheRef.current)
-      .then(updated => { if (active && mounted.current) attachmentCacheRef.current = updated; });
-    return () => { active = false; };
+  const mediaAttachmentKey = useMemo(() => {
+    const ids: string[] = [];
+    for (const seg of document.segments) {
+      const { kind, data } = readSegment(seg);
+      if (kind === "attachment" || kind === "audio") {
+        const id = text(data.attachmentId);
+        if (id) ids.push(id);
+      }
+    }
+    return ids.join("|");
   }, [document.segments]);
+  useEffect(() => {
+    failedAttachmentPreloadsRef.current.clear();
+  }, [props.noteId]);
+  useEffect(() => {
+    if (!mediaAttachmentKey) return;
+    let active = true;
+    void preloadAttachmentsForSegments(
+      current.current.segments,
+      latest.current.resolveAttachment,
+      attachmentCacheRef.current,
+      failedAttachmentPreloadsRef.current,
+    ).then(updated => { if (active && mounted.current) attachmentCacheRef.current = updated; });
+    return () => { active = false; };
+  }, [props.noteId, mediaAttachmentKey]);
   useEffect(() => {
     if (!hasRangeSelection) return;
     const onOutsidePointer = (event: PointerEvent) => {
@@ -750,8 +799,13 @@ function NoteEditorSession(props: LinkedEditorProps) {
       if (scrollToTarget(detail.paragraphId)) { event.preventDefault(); event.stopImmediatePropagation(); }
     };
     window.addEventListener("aexus:editor-command", onCommand); window.addEventListener("aexus:editor-scroll", onScroll);
-    const when = () => visible() && window.document.activeElement?.closest(".ax-note-editor") === host.current && !!window.document.activeElement?.closest(".ProseMirror");
-    const stop = Object.entries(NATIVE_EDITOR_MENU_COMMANDS).map(([id, name]) => registerWorkspaceCommand(id, () => executeRef.current(name), { priority: 40, when }));
+    const whenHost = () => visible() && window.document.activeElement?.closest(".ax-note-editor") === host.current && !!(window.document.activeElement?.closest(".ProseMirror, .ax-rich-table-cell"));
+    const whenRichText = () => whenHost() && !window.document.activeElement?.closest(".ax-note-blocks, .ax-rich-table-cell");
+    const stop = Object.entries(NATIVE_EDITOR_MENU_COMMANDS).map(([id, name]) => registerWorkspaceCommand(
+      id,
+      () => executeRef.current(name),
+      { priority: 40, when: id === "edit.undo" || id === "edit.redo" || id === "edit.find" ? whenHost : whenRichText },
+    ));
     for (const [id, name] of [["view.zoomIn", "fontIncrease"], ["view.zoomOut", "fontDecrease"], ["view.actualSize", "fontReset"]] as const) {
       stop.push(registerWorkspaceCommand(id, () => {
         const editor = activeEditor();
@@ -759,15 +813,15 @@ function NoteEditorSession(props: LinkedEditorProps) {
         if (composing.current || editor.view.composing) return true;
         const changed = executeRef.current(name, undefined, editor);
         return name !== "fontReset" || changed;
-      }, { priority: 40, when }));
+      }, { priority: 40, when: whenRichText }));
     }
     stop.push(registerWorkspaceCommand("edit.link", () => {
       const editor = activeEditor(); if (!editor || editor.state.selection.empty || !editor.isEditable || latest.current.readOnly) return false; return executeRef.current("link", undefined, editor);
-    }, { priority: 40, when }));
+    }, { priority: 40, when: whenRichText }));
     stop.push(registerWorkspaceCommand("edit.selectAll", () => {
       if (!visible() || window.document.activeElement?.closest(".ax-note-editor") !== host.current) return false;
       const target = window.document.activeElement;
-      if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) return false;
+      if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target?.closest(".ax-rich-table-cell")) return false;
       return selectAllSegments();
     }, { priority: 50, when: () => visible() && window.document.activeElement?.closest(".ax-note-editor") === host.current }));
     return () => { window.removeEventListener("aexus:editor-command", onCommand); window.removeEventListener("aexus:editor-scroll", onScroll); stop.forEach(dispose => dispose()); };
@@ -982,9 +1036,23 @@ function NoteEditorSession(props: LinkedEditorProps) {
     return current.current.segments.findIndex((seg, idx) => segmentKey(seg, idx) === blockId);
   };
   const handleHostKeyDownCapture = (event: ReactKeyboardEvent<HTMLDivElement>) => {
-    if ((event.target as HTMLElement).closest(".ax-editor-live-embed, .ax-note-blocks")) return;
-    if (event.nativeEvent.isComposing || event.keyCode === 229 || isAnySegmentComposing()) return;
     const target = event.target as HTMLElement | null;
+    if (target?.closest(".ax-note-blocks, .ax-rich-table-cell")) {
+      if (!isImeEvent(event) && !isAnySegmentComposing()
+        && !(target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement)) {
+        const modPressed = isModKey(event);
+        const lowerKey = event.key.toLowerCase();
+        if (modPressed && !event.altKey && (lowerKey === "z" || (!isMac() && !event.shiftKey && lowerKey === "y"))) {
+          const isRedo = lowerKey === "y" || event.shiftKey;
+          event.preventDefault();
+          event.stopPropagation();
+          execute(isRedo ? "redo" : "undo");
+        }
+      }
+      return;
+    }
+    if (target?.closest(".ax-editor-live-embed")) return;
+    if (isImeEvent(event) || isAnySegmentComposing()) return;
     if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) return;
     const modPressed = isMac() ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
     if (modPressed && event.shiftKey && !event.altKey && event.key.toLowerCase() === "k" && execute("visualLink", "all")) {
@@ -1101,7 +1169,7 @@ function NoteEditorSession(props: LinkedEditorProps) {
     }
   };
   const handleHostPaste = (event: ReactClipboardEvent<HTMLDivElement>) => {
-    if ((event.target as HTMLElement).closest(".ax-editor-live-embed, .ax-note-blocks")) return;
+    if ((event.target as HTMLElement).closest(".ax-editor-live-embed, .ax-note-blocks, .ax-rich-table-cell")) return;
     if (props.readOnly || !event.clipboardData) return;
     const target = event.target as HTMLElement | null;
     if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) return;
@@ -1134,7 +1202,7 @@ function NoteEditorSession(props: LinkedEditorProps) {
   const handleSegmentsPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button !== 0 || !event.isPrimary) return;
     const target = event.target as HTMLElement | null;
-    if (!target || target.closest(".ax-editor-live-embed, .ax-note-blocks, .ax-visual-link, button, input, textarea, .ax-image-edge, .ax-editor-segment-actions")) return;
+    if (!target || target.closest(".ax-editor-live-embed, .ax-note-blocks, .ax-rich-table-cell, .ax-visual-link, button, input, textarea, .ax-image-edge, .ax-editor-segment-actions")) return;
     // Allow dragging an <img> directly out of the app (to QQ / Chrome / Finder) without triggering text+image range select.
     if (target.tagName === "IMG") return;
     const segEl = target.closest<HTMLElement>("[data-segment-index]");
@@ -1322,7 +1390,7 @@ function NoteEditorSession(props: LinkedEditorProps) {
               <button type="button" title={t("复制", "Duplicate")} aria-label={t("复制内容块", "Duplicate Block")} onClick={() => duplicate(id)}><Copy size={12} /></button>
               <button type="button" title={t("删除", "Delete")} aria-label={t("删除内容块", "Delete Block")} onClick={() => remove(id)}><Trash2 size={12} /></button>
             </div>}
-            <BlockSegment {...padActions} noteId={props.noteId} segments={document.segments} onOpenEntity={props.onOpenEntity} onCatalogChange={props.onCatalogChange} beforeFlush={blockFlushers.current} segment={value} autoTranscription={audioRequests.requests.get(segment.id)} onAutoTranscribe={audioRequests.enqueue} onAutoConsumed={audioRequests.consume}
+            <BlockSegment {...padActions} noteId={props.noteId} segments={document.segments} notes={props.availableNotes ?? EMPTY_NOTES} onOpenEntity={props.onOpenEntity} onCatalogChange={props.onCatalogChange} beforeFlush={blockFlushers.current} autoFocusBlock={id === autoFocusSegmentId} onAutoFocusConsumed={() => setAutoFocusSegmentId(prev => prev === id ? null : prev)} segment={value} autoTranscription={audioRequests.requests.get(segment.id)} onAutoTranscribe={audioRequests.enqueue} onAutoConsumed={audioRequests.consume}
               readOnly={props.readOnly === true} onChange={(changes, streaming) => patch(id, changes, streaming ? "block-text:" + id : "")} onReplace={replacement => {
               if (replacement === null) { remove(id); return; }
               flushAllSegments();

@@ -6,6 +6,7 @@ import { shortcutLabel } from "../../api";
 import { canonicalEditorTextColor } from "../../styles/theme";
 import { AlignCenter, AlignLeft, AlignRight, Check, CodeXml, Eraser, Flag, IndentDecrease, IndentIncrease, Link2, List, ListChecks, ListOrdered, Minus, Palette, Quote, Search, X } from "lucide-react";
 import { InlineCalendar, TimePickerButton } from "../common/CustomDateTimePicker";
+import { formatForDisplay } from "../common/formulaDisplay";
 import { recordColorUsage } from "../common/smartColorPalette";
 import { UniversalColorPicker } from "../common/UniversalColorPicker";
 import { FloatingPanel } from "./FloatingPanel";
@@ -141,14 +142,17 @@ export function LinkPanel({ editor, anchor, notes, noteId, onClose, onCreateNote
   });
   const originalNote = record(origin.link.note);
   const [tab, setTab] = useState<"note" | "url">(origin.link.url ? "url" : "note");
-  const [query, setQuery] = useState(text(record(origin.link.url)._0) || text(originalNote.title));
+  const [query, setQuery] = useState(text(record(origin.link.url)._0) || formatForDisplay(text(originalNote.title)));
   const [label, setLabel] = useState(origin.label);
   const [busy, setBusy] = useState(false), [error, setError] = useState("");
   const alive = useRef(true);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
   const needle = query.trim().toLowerCase();
-  const matching = notes.filter(note => note.id !== noteId && (!needle || note.title.toLowerCase().includes(needle)
-    || note.folderName?.toLowerCase().includes(needle))).sort((a, b) => Number(b.id === originalNote.noteId) - Number(a.id === originalNote.noteId)).slice(0, 12);
+  const matching = notes.filter(note => note.id !== noteId && (!needle
+    || note.title.toLowerCase().includes(needle)
+    || formatForDisplay(note.title).toLowerCase().includes(needle)
+    || note.folderName?.toLowerCase().includes(needle)
+    || (note.folderName ? formatForDisplay(note.folderName).toLowerCase().includes(needle) : false))).sort((a, b) => Number(b.id === originalNote.noteId) - Number(a.id === originalNote.noteId)).slice(0, 12);
   const pastedNote = noteDestination(query);
   const url = safeURL(query) ?? (/^[^\s/:]+\.[^\s:]+$/.test(query.trim()) ? safeURL("https://" + query.trim()) : undefined);
   const ready = () => {
@@ -161,7 +165,8 @@ export function LinkPanel({ editor, anchor, notes, noteId, onClose, onCreateNote
     if (!ready()) return;
     const key = target.note ? "note" : "url";
     const preserved = origin.link[key] ? { ...origin.link, [key]: { ...record(origin.link[key]), ...record(target[key]) } } : target;
-    if (insertInlineLink(editor, preserved, label || title || t("无标题笔记", "Untitled Note"), origin)) onClose();
+    const defaultLabel = target.note ? formatForDisplay(title) : title;
+    if (insertInlineLink(editor, preserved, label || defaultLabel || t("无标题笔记", "Untitled Note"), origin)) onClose();
   };
   const applyURL = () => {
     if (url) apply({ url: { _0: url } }, url);
@@ -191,8 +196,8 @@ export function LinkPanel({ editor, anchor, notes, noteId, onClose, onCreateNote
         if (tab === "url" || pastedNote) applyURL();
         else if (matching[0]) apply({ note: { noteId: matching[0].id, title: matching[0].title } }, matching[0].title);
       }} /></div></label>
-    {tab === "note" && !pastedNote ? <div className="ax-editor-link-results">{matching.map(note => <button type="button" key={note.id} onClick={() => apply({ note: { noteId: note.id, title: note.title } }, note.title)}><Link2 size={13} /><span>{note.title || t("无标题笔记", "Untitled Note")}</span></button>)}
-      {onCreateNote && query.trim() && !matching.some(note => note.title.toLowerCase() === query.trim().toLowerCase()) && <button type="button" disabled={busy} onClick={() => void create()}>{t("新建笔记：", "Create Note: ")}{query.trim()}</button>}
+    {tab === "note" && !pastedNote ? <div className="ax-editor-link-results">{matching.map(note => <button type="button" key={note.id} onClick={() => apply({ note: { noteId: note.id, title: note.title } }, note.title)}><Link2 size={13} /><span>{formatForDisplay(note.title) || t("无标题笔记", "Untitled Note")}</span></button>)}
+      {onCreateNote && query.trim() && !matching.some(note => note.title.toLowerCase() === query.trim().toLowerCase() || formatForDisplay(note.title).toLowerCase() === query.trim().toLowerCase()) && <button type="button" disabled={busy} onClick={() => void create()}>{t("新建笔记：", "Create Note: ")}{query.trim()}</button>}
       {!matching.length && !onCreateNote && <span className="ax-editor-muted">{t("没有匹配的笔记", "No matching notes")}</span>}</div>
       : <button type="button" className="ax-editor-apply-button" disabled={!url || busy} onClick={applyURL}><Check size={14} />{origin.active ? t("更新链接", "Update Link") : t("插入链接", "Insert Link")}</button>}
     {origin.active && <button type="button" className="ax-editor-panel-text-button" onClick={() => {

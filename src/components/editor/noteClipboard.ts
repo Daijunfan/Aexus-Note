@@ -2,6 +2,7 @@ import { cloneBlock } from "../workspace/blockTreeModel";
 import type { PageBlock } from "../workspace/domain";
 import { displayRunText } from "./codec";
 import { array, changeSegment, inlineLinkHref, isRecord, makeRichText, newId, readSegment, record, text } from "./model";
+import { cloneRichRowsWithFreshIds, hydrateTableCell, richRunsToHtml, runsToPlainText } from "./tableModel";
 import type { AttachmentReference, NoteEditorProps } from "./types";
 
 export const NOTE_SEGMENTS_CLIPBOARD_TYPE = "application/x-aexus-note-segments";
@@ -55,22 +56,36 @@ export function cloneSegmentWithFreshIds(segment: unknown): unknown {
     clonedData.paragraphs = cloneParagraphsWithFreshIds(array(decoded.data.paragraphs));
   } else if (decoded.kind === "table" && isRecord(decoded.data.data)) {
     const table = decoded.data.data;
+    const clonedRichRows = cloneRichRowsWithFreshIds(table.richRows);
     clonedData.data = {
       ...table,
       rows: array(table.rows).map(row => (Array.isArray(row) ? [...row] : row)),
+      ...(clonedRichRows ? { richRows: clonedRichRows } : {}),
     };
   }
   if (Array.isArray(decoded.data.blocks)) clonedData.blocks = (decoded.data.blocks as PageBlock[]).map(cloneBlock);
   return changeSegment(segment, clonedData);
 }
 
+const MAX_PRELOAD_FILE_BYTES = 4 * 1024 * 1024;
+const MAX_PRELOAD_TOTAL_BYTES = 16 * 1024 * 1024;
+
+function dataUrlByteLength(dataUrl: string): number {
+  const comma = dataUrl.indexOf(",");
+  if (comma < 0) return dataUrl.length;
+  return Math.ceil(((dataUrl.length - comma - 1) * 3) / 4);
+}
+
 async function urlToDataUrl(url: string, mimeType?: string): Promise<string | null> {
   if (!url) return null;
-  if (url.startsWith("data:")) return url;
+  if (url.startsWith("data:")) {
+    return dataUrlByteLength(url) <= MAX_PRELOAD_FILE_BYTES ? url : null;
+  }
   try {
     const response = await fetch(url);
     if (!response.ok) return null;
     const blob = await response.blob();
+    if (blob.size > MAX_PRELOAD_FILE_BYTES) return null;
     const typed = mimeType && !blob.type ? new Blob([blob], { type: mimeType }) : blob;
     return await new Promise<string | null>(resolve => {
       const reader = new FileReader();
@@ -87,29 +102,52 @@ export async function preloadAttachmentsForSegments(
   segments: readonly unknown[],
   resolveAttachment?: NoteEditorProps["resolveAttachment"],
   existingCache?: Map<string, EmbeddedAttachmentData>,
+  failedIds?: Set<string>,
 ): Promise<Map<string, EmbeddedAttachmentData>> {
-  const map = new Map<string, EmbeddedAttachmentData>(existingCache);
-  if (!resolveAttachment) return map;
+  const base = existingCache ?? new Map<string, EmbeddedAttachmentData>();
+  if (!resolveAttachment) return base;
   const ids = new Set<string>();
   for (const seg of segments) {
     const { kind, data } = readSegment(seg);
     if (kind === "attachment" || kind === "audio") {
       const id = text(data.attachmentId);
-      if (id && !map.has(id)) ids.add(id);
+      if (id && !base.has(id) && !failedIds?.has(id)) ids.add(id);
     }
   }
+  if (!ids.size) return base;
+  const map = new Map<string, EmbeddedAttachmentData>(base);
+  let totalBytes = 0;
+  for (const entry of map.values()) totalBytes += dataUrlByteLength(entry.dataUrl);
   await Promise.all(Array.from(ids).map(async id => {
+    if (totalBytes >= MAX_PRELOAD_TOTAL_BYTES) {
+      failedIds?.add(id);
+      return;
+    }
     try {
       const resolved: AttachmentReference | null = await resolveAttachment(id);
-      if (!resolved?.url) return;
+      if (!resolved?.url) {
+        failedIds?.add(id);
+        return;
+      }
       const dataUrl = await urlToDataUrl(resolved.url, resolved.mimeType);
-      if (!dataUrl) return;
+      if (!dataUrl) {
+        failedIds?.add(id);
+        return;
+      }
+      const bytes = dataUrlByteLength(dataUrl);
+      if (totalBytes + bytes > MAX_PRELOAD_TOTAL_BYTES) {
+        failedIds?.add(id);
+        return;
+      }
+      totalBytes += bytes;
       map.set(id, {
         name: resolved.name || "attachment",
         mimeType: resolved.mimeType || "application/octet-stream",
         dataUrl,
       });
-    } catch { /* Best-effort preload; fallback keeps attachmentId intact. */ }
+    } catch {
+      failedIds?.add(id);
+    }
   }));
   return map;
 }
@@ -205,13 +243,29 @@ export function serializeNoteSegmentsForClipboard(
         plainParts.push(`[${name}]`);
       }
     } else if (kind === "table") {
-      const rows = array(record(data.data).rows);
-      const tablePlain = rows.map(r => (Array.isArray(r) ? r.map(c => text(c)).join("\t") : "")).join("\n");
+      const table = record(data.data);
+      const rows = array(table.rows);
+      const richRows = Array.isArray(table.richRows) ? table.richRows : null;
+      const rowCount = Math.max(rows.length, richRows ? richRows.length : 0);
+      const plainLines: string[] = [];
+      const htmlRows: string[] = [];
+      for (let r = 0; r < rowCount; r += 1) {
+        const srcRow = Array.isArray(rows[r]) ? rows[r] as unknown[] : [];
+        const srcRich = richRows && Array.isArray(richRows[r]) ? richRows[r] as unknown[] : null;
+        const colCount = Math.max(srcRow.length, srcRich ? srcRich.length : 0);
+        const cellsPlain: string[] = [];
+        const cellsHtml: string[] = [];
+        for (let c = 0; c < colCount; c += 1) {
+          const runs = hydrateTableCell(text(srcRow[c]), srcRich && c < srcRich.length ? srcRich[c] : undefined);
+          cellsPlain.push(runsToPlainText(runs).replace(/\n/g, " "));
+          cellsHtml.push(`<td>${richRunsToHtml(runs)}</td>`);
+        }
+        plainLines.push(cellsPlain.join("\t"));
+        htmlRows.push(`<tr>${cellsHtml.join("")}</tr>`);
+      }
+      const tablePlain = plainLines.join("\n");
       if (tablePlain) plainParts.push(tablePlain);
-      const tableHtml = rows
-        .map(r => `<tr>${(Array.isArray(r) ? r : []).map(c => `<td>${escapeHtml(text(c))}</td>`).join("")}</tr>`)
-        .join("");
-      htmlParts.push(`<table><tbody>${tableHtml}</tbody></table>`);
+      htmlParts.push(`<table><tbody>${htmlRows.join("")}</tbody></table>`);
     } else if (kind === "latex") {
       const expr = text(data.expression);
       if (expr) {
@@ -250,7 +304,14 @@ export function serializeNoteSegmentsForClipboard(
   return { bundle, json, html, plain };
 }
 
-export function extractCopiedBundle(clipboard: DataTransfer): CopiedNoteBundle | null {
+export function clearInMemoryBundles(): void {
+  inMemoryBundles.clear();
+}
+
+export function extractCopiedBundle(
+  clipboard: DataTransfer,
+  options?: { allowPlainFallback?: boolean },
+): CopiedNoteBundle | null {
   const raw = clipboard.getData(NOTE_SEGMENTS_CLIPBOARD_TYPE);
   if (raw) {
     try {
@@ -273,8 +334,11 @@ export function extractCopiedBundle(clipboard: DataTransfer): CopiedNoteBundle |
       const cached = inMemoryBundles.get(match[1].toUpperCase()) ?? inMemoryBundles.get(match[1]);
       if (cached) return cached;
     }
+    // Foreign or inline HTML without a bundle marker must never match a stale in-memory bundle.
+    return null;
   }
-  // Last-resort same-app fallback when WKWebView strips both custom MIME & HTML comment
+  if (options?.allowPlainFallback === false) return null;
+  // Last-resort same-app fallback when WKWebView strips both custom MIME & HTML
   const plain = clipboard.getData("text/plain");
   if (plain && !clipboard.files.length) {
     const normalized = plain.replace(/\r\n?/g, "\n");

@@ -5,6 +5,7 @@ import { shortcutLabel } from '../../api';
 import { Dialog } from '../common/Dialog';
 import { Dropdown } from '../common/Dropdown';
 import { ErrorState, LoadingState } from '../common/ResourceState';
+import { formatForDisplay } from '../common/formulaDisplay';
 import { useLanguage } from '../common/useLanguage';
 import { OmniSymbol, resultSymbol } from './OmniSymbol';
 import { useOmniResults } from './useOmniResults';
@@ -200,10 +201,12 @@ export function GlobalSearch({ onClose, onOpen, onNew, onShortcuts, onInspector,
           : hits.map((entry, index) => {
             const cmd = 'run' in entry;
             const symbol = cmd ? entry.symbol : resultSymbol(entry);
-            const detail = cmd ? entry.subtitle : subtitle(entry);
-            const title = entry.kind === 'note' && (!entry.title || entry.title === 'New Note')
+            const rawDetail = cmd ? entry.subtitle : subtitle(entry);
+            const detail = cmd ? rawDetail : formatForDisplay(rawDetail);
+            const rawTitle = entry.kind === 'note' && (!entry.title || entry.title === 'New Note')
               ? t('无标题笔记', 'New Note')
               : entry.title || (entry.kind === 'page' ? t('无标题页面', 'Untitled Page') : t('无标题', 'Untitled'));
+            const title = cmd ? rawTitle : formatForDisplay(rawTitle);
             return <button type="button" className="ax-omni-result" id={'ax-search-option-' + index} key={entry.kind + ':' + entry.id}
               data-kind={entry.kind} role="option" aria-selected={selected === index} disabled={!cmd && stale} aria-disabled={(!cmd && stale) || undefined} onPointerMove={() => { if (cmd || !stale) setSelected(index); }} onClick={() => activate(index)}>
               <span className="ax-omni-result-icon" aria-hidden="true"><OmniSymbol name={symbol} /></span>

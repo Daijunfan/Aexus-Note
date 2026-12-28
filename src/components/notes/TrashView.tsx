@@ -141,7 +141,8 @@ function TrashSession({ revision, kind = null, onChanged, onOpen, onBeforeMutati
       const name = titles.get(key(parent));
       if (name !== undefined) return formatForDisplay(name) || t('未命名', 'Untitled');
     }
-    return folderNames.get(row.folderId);
+    const folderName = folderNames.get(row.folderId);
+    return folderName ? formatForDisplay(folderName) : undefined;
   };
   const single = confirm && 'row' in confirm ? confirm.row : null;
   const scope = confirm && 'scope' in confirm ? confirm.scope : null;

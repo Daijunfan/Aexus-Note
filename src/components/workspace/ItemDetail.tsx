@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties, ReactNode } from 'react';
 import { Check, CheckCircle2, Circle, Flag, Link2, Plus, Trash2, X } from 'lucide-react';
 import { DatePickerButton, InlineCalendar, TimePickerButton } from '../common/CustomDateTimePicker';
+import { formatForDisplay } from '../common/formulaDisplay';
 import { UniversalColorSwatchButton } from '../common/UniversalColorPicker';
 import { workspaceRequest as request } from './api';
 import type { DatabaseConfig, PropertySchema, PropertyValue, RelationSpec, WorkspaceDatabase, WorkspaceItem } from './domain';
@@ -162,7 +163,7 @@ export function ItemDetail({ item, database, onClose, onSave, onDelete, onDiscar
   const [notes, setNotes] = useState<{ id: string; title: string }[]>([]);
   const linkedId = browseNotes ? null : draft.linkedNoteId;
   const noteOptions = useMemo(() => [{ value: '', label: t('无', 'None') },
-    ...notes.map(note => ({ value: note.id, label: note.title || t('无标题', 'Untitled') }))], [notes]);
+    ...notes.map(note => ({ value: note.id, label: formatForDisplay(note.title) || t('无标题', 'Untitled') }))], [notes]);
   const [tag, setTag] = useState(''), [subtask, setSubtask] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
   useEffect(() => {

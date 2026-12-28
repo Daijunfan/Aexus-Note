@@ -3,6 +3,7 @@ import type { CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
 import { CircleX, Columns3, Layers3, LoaderCircle, Network, PanelsTopLeft, Sigma, SquareDashed } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
+import { installModalKeyTrap } from '../common/keyboard';
 import { padStoreVersion } from './padStore';
 import { errorMessage } from './types';
 import type { Translate } from './types';
@@ -55,8 +56,14 @@ export function PadTemplateGallery({ t, onClose, onSelect }: PadTemplateGalleryP
     panel.current?.querySelector<HTMLInputElement>('input')?.focus({ preventScroll: true });
     const replaced = () => { alive.current = false; closeRef.current(); };
     window.addEventListener('aexus:store-replaced', replaced);
+    const disposeTrap = installModalKeyTrap({
+      container: () => panel.current,
+      onEscape: () => closeRef.current(),
+      canEscape: () => !busyRef.current,
+    });
     return () => {
       alive.current = false;
+      disposeTrap();
       window.removeEventListener('aexus:store-replaced', replaced);
       if (previous?.isConnected) previous.focus({ preventScroll: true });
     };
@@ -78,20 +85,7 @@ export function PadTemplateGallery({ t, onClose, onSelect }: PadTemplateGalleryP
   };
 
   return createPortal(<div className="pad-template-backdrop" onPointerDown={(event) => event.stopPropagation()}>
-    <div ref={panel} className="pad-template-gallery" role="dialog" aria-modal="true" aria-labelledby={titleId} aria-describedby={descriptionId} aria-busy={busy} data-workspace-focus="dialog" tabIndex={-1} onKeyDown={(event) => {
-      if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-      if (event.key === 'Escape') {
-        event.preventDefault(); event.stopPropagation();
-        if (!busyRef.current) onClose();
-      }
-      if (event.key === 'Tab') {
-        const targets = [...(panel.current?.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), [tabindex="0"]') ?? [])];
-        const first = targets[0], last = targets.at(-1);
-        if (!first) { event.preventDefault(); return; }
-        if (event.shiftKey && (document.activeElement === first || document.activeElement === panel.current)) { event.preventDefault(); last?.focus(); }
-        else if (!event.shiftKey && (document.activeElement === last || document.activeElement === panel.current)) { event.preventDefault(); first.focus(); }
-      }
-    }}>
+    <div ref={panel} className="pad-template-gallery" role="dialog" aria-modal="true" aria-labelledby={titleId} aria-describedby={descriptionId} aria-busy={busy} data-workspace-focus="dialog" tabIndex={-1}>
       <header className="pad-template-heading">
         <div><h2 id={titleId}>{t('新建节点流图模板', 'New Node Flow from Template')}</h2>
           <p id={descriptionId}>{t('精选系统分层、多智能体流水线与学术方法图模板，开箱即享纯净点阵画布。', 'Curated system architecture, multi-agent DAG, and research methodology templates.')}</p></div>

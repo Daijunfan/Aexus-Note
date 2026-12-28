@@ -6,6 +6,7 @@ import { writeTextFile } from '@tauri-apps/plugin-fs';
 import { AlignCenter, AlignLeft, Copy, FilePlus2, FileText, ImagePlus, List, Lock, LockOpen, MoreHorizontal, Pin, Plus, RefreshCw, Smile, Sparkles, Star, Table2, Trash2, Type, X } from 'lucide-react';
 import { flushWorkspaceChanges, registerWorkspaceFlush } from '../../store';
 import { writeClipboardText } from '../common/clipboard';
+import { downloadBlob } from '../common/files';
 import { useBlockHistory } from './useBlockHistory';
 import { workspaceRequest as request } from './api';
 import { reconcilePageDraft, workspaceApi } from './api';
@@ -313,8 +314,7 @@ export function BlockPageEditor({ page, pages, databases, navigation, onOpenPage
       assertWorkspaceGeneration(owner.current);
       if (path) await writeTextFile(path, content);
     } else {
-      const url = URL.createObjectURL(new Blob([content], { type: 'text/markdown;charset=utf-8' }));
-      const anchor = document.createElement('a'); anchor.href = url; anchor.download = name; anchor.click(); URL.revokeObjectURL(url);
+      downloadBlob(new Blob([content], { type: 'text/markdown;charset=utf-8' }), name);
     }
   };
   const copyMarkdown = async () => {

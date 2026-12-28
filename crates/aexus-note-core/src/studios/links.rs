@@ -88,8 +88,11 @@ fn list(conn:&Connection,p:&Value)->Result<Value>{
 }
 
 pub(super) fn delete_entity(conn:&Connection,entity_kind:&str,id:&str)->Result<()>{
-    conn.execute("DELETE FROM entity_cross_links WHERE (source_kind=?1 AND upper(source_id)=upper(?2))
-        OR (target_kind=?1 AND upper(target_id)=upper(?2))",params![entity_kind,id])?;
+    let normalized = identifier(id);
+    conn.execute("DELETE FROM entity_cross_links
+        WHERE (source_kind=?1 AND (upper(source_id)=upper(?2) OR upper(source_id)=upper(?3)))
+           OR (target_kind=?1 AND (upper(target_id)=upper(?2) OR upper(target_id)=upper(?3)))",
+        params![entity_kind,id,normalized])?;
     Ok(())
 }
 

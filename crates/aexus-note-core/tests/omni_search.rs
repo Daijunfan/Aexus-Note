@@ -225,3 +225,95 @@ fn attachments_are_separate_and_match_only_filename_or_ocr() -> Result<()> {
     assert!(search(&mut store, json!({"category":"attachments"}))?.is_empty());
     Ok(())
 }
+
+#[test]
+fn locked_or_trashed_note_embedded_database_never_leaks_into_search() -> Result<()> {
+    let mut store = AexusStore::open(":memory:")?;
+    let note = store.execute("note.create", json!({"title": "Secret Project", "text": "Overview"}))?;
+    let db = store.execute(
+        "workspace.database.create",
+        json!({
+            "title": "ClassifiedRoadmapDB",
+            "parentNoteId": note["id"]
+        }),
+    )?;
+    store.execute(
+        "workspace.item.create",
+        json!({
+            "databaseId": db["id"],
+            "title": "LaunchQuantumRocket",
+            "notes": "TopSecretPayloadToken",
+            "tags": ["stealth-tag"]
+        }),
+    )?;
+
+    // Active & unlocked: database matches default search, item matches default/"all"/"workspace".
+    let db_hits = store.execute("search", json!({"query": "ClassifiedRoadmapDB"}))?;
+    assert!(
+        db_hits["results"].as_array().unwrap().iter().any(|r| r["kind"] == "database" && r["id"] == db["id"]),
+        "expected database hit before lock"
+    );
+    for query in ["LaunchQuantumRocket", "TopSecretPayloadToken"] {
+        for payload in [
+            json!({"query": query}),
+            json!({"scope": "all", "query": query}),
+            json!({"scope": "workspace", "query": query}),
+        ] {
+            let hits = store.execute("search", payload)?;
+            assert!(
+                !hits["results"].as_array().unwrap().is_empty(),
+                "expected item hit before lock for {query}"
+            );
+        }
+    }
+
+    // Lock the owning Note: 0 hits across default, "all", and "workspace" scopes.
+    store.execute("security.setPassword", json!({"password": "pw"}))?;
+    store.execute("note.lock", json!({"id": note["id"], "password": "pw"}))?;
+    for query in ["ClassifiedRoadmapDB", "LaunchQuantumRocket", "TopSecretPayloadToken"] {
+        for payload in [
+            json!({"query": query}),
+            json!({"scope": "all", "query": query}),
+            json!({"scope": "workspace", "query": query}),
+        ] {
+            let hits = store.execute("search", payload)?;
+            assert_eq!(
+                hits["results"],
+                json!([]),
+                "leaked locked note database for query={query}"
+            );
+        }
+    }
+
+    // Permanently unlock: hits return.
+    store.execute("note.removeLock", json!({"id": note["id"], "password": "pw"}))?;
+    let restored = store.execute("search", json!({"scope": "workspace", "query": "LaunchQuantumRocket"}))?;
+    assert!(!restored["results"].as_array().unwrap().is_empty());
+
+    // Trash the owning Note: 0 hits again.
+    store.execute("note.delete", json!({"id": note["id"]}))?;
+    for query in ["ClassifiedRoadmapDB", "LaunchQuantumRocket", "TopSecretPayloadToken"] {
+        for payload in [
+            json!({"query": query}),
+            json!({"scope": "all", "query": query}),
+            json!({"scope": "workspace", "query": query}),
+        ] {
+            let hits = store.execute("search", payload)?;
+            assert_eq!(
+                hits["results"],
+                json!([]),
+                "leaked trashed note database for query={query}"
+            );
+        }
+    }
+
+    // Restore the owning Note: hits return cleanly.
+    store.execute("note.restore", json!({"id": note["id"]}))?;
+    let restored_after_trash = store.execute("search", json!({"query": "ClassifiedRoadmapDB"}))?;
+    assert!(restored_after_trash["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| r["kind"] == "database" && r["id"] == db["id"]));
+    Ok(())
+}

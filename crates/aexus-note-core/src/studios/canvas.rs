@@ -172,8 +172,11 @@ pub(super) fn save_for(conn:&Connection,p:&Value,creating:bool,client:Client)->R
     let inherited = super::Hierarchy::Pad.placement(conn, &id, parent, pad_kind == "code", !creating && !was_code)?;
     if parent.is_some() { value["padFolderId"] = json!(inherited); }
     if let Some(xml)=util::optional_str(p,"xml"){value["xmlContent"]=json!(xml);}
-    let skip_xml_pipeline = pad_kind == "code" && !xml_changed;
+    let skip_xml_pipeline = pad_kind == "code";
     let (inspection, reindex) = if skip_xml_pipeline {
+        if value["xmlContent"].as_str().is_none() {
+            value["xmlContent"] = json!("");
+        }
         if !studio {
             let _ = cli_options(conn, &mut value, p, creating)?;
         }
@@ -219,7 +222,7 @@ pub(super) fn save_for(conn:&Connection,p:&Value,creating:bool,client:Client)->R
         propagate_pad_folder(conn, &id, value["padFolderId"].as_str())?;
     }
     if reindex { super::canvas_bindings::replace(conn,&id,bindings)?; }
-    if !creating && xml_changed {
+    if !creating && xml_changed && !skip_xml_pipeline {
         super::pad_element_bindings::prune(conn, &id, &inspection["shapes"])?;
     }
     get(conn,&id)

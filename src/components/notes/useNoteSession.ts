@@ -1,6 +1,6 @@
 import { startTransition, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { recoverLockedNoteSession } from '../../store';
-import { discardNoteEditorPending, flushNoteEditorDrafts, subscribeNoteEditorSettled } from '../../store/workspace';
+import { discardNoteEditorPending, flushNoteEditorDrafts, subscribeNoteEditorSettled, useWorkspaceStore } from '../../store/workspace';
 import type { DraftRecoveryCredential } from '../../store';
 import { flushSync } from 'react-dom';
 import { request, WorkspaceRequestError } from '../../api';
@@ -412,6 +412,7 @@ export function useNoteSession(id: string | null, revision: number, onSaved: () 
       const detail = (event as CustomEvent<NoteVisibilityInvalidation>).detail;
       if (detail?.noteIds) {
         const drop = new Set(detail.noteIds.map((key) => key.toLowerCase()));
+        for (const key of detail.noteIds) useWorkspaceStore.getState().clearLiveNoteTitle(key);
         for (const cachedId of Array.from(noteCache.current.keys())) {
           if (drop.has(cachedId.toLowerCase())) noteCache.current.delete(cachedId);
         }
@@ -419,6 +420,7 @@ export function useNoteSession(id: string | null, revision: number, onSaved: () 
           if (drop.has(ackId.toLowerCase())) acknowledgedDoc.current.delete(ackId);
         }
       } else {
+        useWorkspaceStore.getState().clearLiveNoteTitle();
         noteCache.current.clear();
         acknowledgedDoc.current.clear();
       }
@@ -462,6 +464,7 @@ export function useNoteSession(id: string | null, revision: number, onSaved: () 
       reloadingDiscard.current = null;
       deferredExternal.current = null;
       pendingDiscardReload.current.clear();
+      useWorkspaceStore.getState().clearLiveNoteTitle();
       drafts.current.clear(); noteCache.current.clear(); acknowledged.current.clear(); acknowledgedDoc.current.clear(); saveGeneration.current.clear(); failed.current.clear();
       setSaveConflict(false);
       setNote(null); setSaveError(null); setError(null); setSaveState('saved');
@@ -605,6 +608,7 @@ export function useNoteSession(id: string | null, revision: number, onSaved: () 
       loadSequence.current = Math.max(loadSequence.current, requestSeq) + 1;
       completedLoadKey.current = null;
       noteCache.current.delete(noteId);
+      useWorkspaceStore.getState().clearLiveNoteTitle(noteId);
       drafts.current.delete(noteId);
       acknowledged.current.delete(noteId);
       acknowledgedDoc.current.delete(noteId);

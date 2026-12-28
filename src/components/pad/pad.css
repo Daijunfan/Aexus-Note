@@ -178,9 +178,10 @@ button.pad-danger-button { color: white; background: #e63d34; }
 .pad-search-field input { flex: 1; min-width: 0; border: 0; outline: 0; padding: 0; background: transparent; color: var(--pad-ink); font-size: 12px; }
 .pad-search-field input:focus-visible { outline: none; }
 .pad-picker-list { min-height: 40px; max-height: 168px; overflow: auto; padding: 2px; }
-.pad-picker-list > button { display: flex; align-items: center; width: 100%; gap: 7px; padding: 7px 6px; border-radius: 5px; text-align: left; font-size: 12px; }
-.pad-picker-list > button > span, .pad-picker-action > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pad-picker-list > button:hover, .pad-picker-action:hover { background: var(--pad-hover); }
+.pad-picker-row { width: 100%; }
+.pad-picker-list > button, .pad-picker-row > button { display: flex; align-items: center; width: 100%; gap: 7px; padding: 7px 6px; border-radius: 5px; text-align: left; font-size: 12px; }
+.pad-picker-list > button > span, .pad-picker-row > button > span, .pad-picker-action > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pad-picker-list > button:hover, .pad-picker-row > button:hover:not(:disabled), .pad-picker-action:hover { background: var(--pad-hover); }
 .pad-picker-list > p { color: var(--pad-tertiary); font-size: 12px; padding: 8px; }
 .pad-picker-action { display: flex; align-items: center; gap: 7px; padding: 8px 7px; border-radius: 6px; text-align: left; font-size: 12px; }
 .pad-library {
@@ -279,9 +280,10 @@ button.pad-danger-button { color: white; background: #e63d34; }
 .pad-link-placement span { position: absolute; left: 50%; transform: translateX(-50%); bottom: 66px; background: var(--pad-surface); padding: 6px 12px; border-radius: 8px; box-shadow: 0 2px 12px #0002; pointer-events: none; }
 
 /* Paired Notes and element links */
-.pad-pair-control, .pad-workspace-header .pad-header-action, .pad-element-filters {
+.pad-pair-control, .pad-element-filters {
   display: flex; align-items: center; gap: 4px; min-width: 0;
 }
+.pad-workspace-header .pad-header-action { flex: none; }
 .pad-pair-control { max-width: min(30%, 260px); }
 .pad-pair-control .pad-icon-button { flex: none; }
 .pad-workspace-header .pad-header-action, .pad-element-filters button, .pad-style-section .pad-binding-chip {
@@ -313,6 +315,7 @@ button.pad-danger-button { color: white; background: #e63d34; }
   flex: none; max-width: 50%; margin-left: auto; background: var(--pad-surface); color: var(--pad-secondary);
   font-weight: 500; font-size: 11px; padding: 2px 6px; border-radius: 6px;
 }
-.pad-element-picker .pad-picker-list button:disabled { opacity: .72; }
+.pad-element-picker .pad-picker-list button:disabled { opacity: .72; pointer-events: none; }
+.pad-element-picker .pad-picker-row:has(> button:disabled) { cursor: default; }
 .pad-element-picker p { overflow-wrap: anywhere; }
 .pad-template-gallery .pad-template-toggle { display: none; }

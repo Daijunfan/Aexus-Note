@@ -11,9 +11,34 @@ import { snapshotMap } from './mapRecovery';
 import type { MapSnapshot } from './mapRecovery';
 import { registerWorkspaceFlush } from '../../store/transitions';
 import { useWorkspaceStore } from '../../store/workspace';
+import { getTopicBinding, walkTopics, type MindTopic } from './mindmapTypes';
 import type { DetachedNote, MapDocument } from './types';
 import { subscribeMapStore, trackMapOperation, useMapStoreLease } from './storeLifetime';
 import { mapVisibility, useMapVisibility } from './mapVisibility';
+
+const EMPTY_UNLOCKED_TITLES: ReadonlyMap<string, string> = new Map();
+
+function extractUnlockedNoteTitles(doc: MapDocument): ReadonlyMap<string, string> {
+  const titles = new Map<string, string>();
+  const isLive = (title: string | null | undefined, isRedacted: boolean | undefined) =>
+    !isRedacted && Boolean(title) && title !== 'Locked Note' && title !== '已锁定笔记';
+  for (const node of doc.nodes) {
+    if (node.noteBinding.kind === 'linkedNote' && isLive(node.title, node.isRedacted)) {
+      titles.set(node.noteBinding.noteId.toUpperCase(), node.title);
+    }
+  }
+  const collectTopic = (topic: MindTopic) => {
+    const binding = getTopicBinding(topic);
+    if (binding.kind === 'linkedNote' && isLive(topic.title, topic.isRedacted)) {
+      titles.set(binding.noteId.toUpperCase(), topic.title);
+    }
+  };
+  if (doc.mindmap?.root) walkTopics(doc.mindmap.root, collectTopic);
+  if (doc.mindmap?.floating) {
+    for (const floating of doc.mindmap.floating) walkTopics(floating, collectTopic);
+  }
+  return titles.size > 0 ? titles : EMPTY_UNLOCKED_TITLES;
+}
 
 interface History { undo: MapSnapshot[]; redo: MapSnapshot[] }
 function changedFields(before: MapDocument, next: MapDocument): MapPatch {
@@ -35,6 +60,7 @@ export function useMapDocument(id: string | null, revision: number) {
   const checkingVisibility = visibility > 0 && Boolean(id) && (verified?.id !== id || verified?.visibility !== visibility);
   const [map, setMap] = useState<MapDocument | null>(null);
   const [notes, setNotes] = useState<DetachedNote[]>([]);
+  const [unlockedNoteTitles, setUnlockedNoteTitles] = useState<ReadonlyMap<string, string>>(EMPTY_UNLOCKED_TITLES);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -62,7 +88,7 @@ export function useMapDocument(id: string | null, revision: number) {
       epoch.current += 1; version.current += 1; currentId.current = null;
       mapRef.current = null; notesRef.current = []; acknowledged.current.clear(); history.current.clear();
       pruned.current.clear(); failedTokens.current.clear(); failure.current = null; tail.current = Promise.resolve(); inFlightWrites.current = 0;
-      setVerified(null); setMap(null); setNotes([]); setRecovery(null); setConflict(null); setError(null); setLoading(false); setSaving(false);
+      setVerified(null); setMap(null); setNotes([]); setUnlockedNoteTitles(EMPTY_UNLOCKED_TITLES); setRecovery(null); setConflict(null); setError(null); setLoading(false); setSaving(false);
     };
     const unsubscribe = subscribeMapStore(reset);
     const unregister = registerWorkspaceFlush(() => {
@@ -124,20 +150,21 @@ export function useMapDocument(id: string | null, revision: number) {
       dirtyRef.current = true;
     }
     let active = true;
-    if (!id) { dirtyRef.current = false; mapRef.current = null; notesRef.current = []; setMap(null); setNotes([]); setLoading(false); return; }
+    if (!id) { dirtyRef.current = false; mapRef.current = null; notesRef.current = []; setMap(null); setNotes([]); setUnlockedNoteTitles(EMPTY_UNLOCKED_TITLES); setLoading(false); return; }
     const changedMap = mapRef.current?.id !== id;
+    if (visibilityChanged) setUnlockedNoteTitles(EMPTY_UNLOCKED_TITLES);
     if (visibilityChanged && !isMapActive) {
       // Keep hidden visibility-invalidated projections empty and unverified until reactivated.
-      mapRef.current = null; notesRef.current = []; setMap(null); setNotes([]); setVerified(null); setLoading(false);
+      mapRef.current = null; notesRef.current = []; setMap(null); setNotes([]); setUnlockedNoteTitles(EMPTY_UNLOCKED_TITLES); setVerified(null); setLoading(false);
       return;
     }
     if (!isMapActive && !changedMap) return;
     if (!isMapActive && changedMap) {
-      mapRef.current = null; notesRef.current = []; setMap(null); setNotes([]); setLoading(false);
+      mapRef.current = null; notesRef.current = []; setMap(null); setNotes([]); setUnlockedNoteTitles(EMPTY_UNLOCKED_TITLES); setLoading(false);
       return;
     }
     if (!dirtyRef.current && !changedMap) return;
-    if (changedMap) { mapRef.current = null; setMap(null); notesRef.current = []; setNotes([]); }
+    if (changedMap) { mapRef.current = null; setMap(null); notesRef.current = []; setNotes([]); setUnlockedNoteTitles(EMPTY_UNLOCKED_TITLES); }
     setLoading(changedMap);
     const requestedVersion = version.current;
     void tail.current.then(() => {
@@ -151,6 +178,7 @@ export function useMapDocument(id: string | null, revision: number) {
       const [nextMap, nextNotes] = result;
       dirtyRef.current = false;
       setVerified({ id, visibility });
+      setUnlockedNoteTitles(extractUnlockedNoteTitles(nextMap));
       if (requestedVersion !== version.current || (!changedMap && failure.current)) return;
       const priorAck = acknowledged.current.get(nextMap.id);
       if (priorAck && priorAck.updatedAt !== nextMap.updatedAt) {
@@ -260,7 +288,7 @@ export function useMapDocument(id: string | null, revision: number) {
       }
       failure.current = null;
       if (mounted.current && currentId.current === next.id && version.current === writeVersion) {
-        mapRef.current = saved; setMap(saved); setError(null); setConflict(null);
+        mapRef.current = saved; setMap(saved); setUnlockedNoteTitles(extractUnlockedNoteTitles(saved)); setError(null); setConflict(null);
         if (retrying) setRecovery(null);
       }
     });
@@ -330,7 +358,7 @@ export function useMapDocument(id: string | null, revision: number) {
       epoch.current += 1; version.current += 1; failure.current = null;
       acknowledged.current.set(latest.id, latest); releaseHistory(latest.id);
       mapRef.current = latest; notesRef.current = latestNotes;
-      setMap(latest); setNotes(latestNotes); setError(null); setConflict(null);
+      setMap(latest); setNotes(latestNotes); setUnlockedNoteTitles(extractUnlockedNoteTitles(latest)); setError(null); setConflict(null);
     } catch (cause) { if (isCurrent()) { setError(errorText(cause)); throw cause; } }
     finally { if (isCurrent()) setLoading(false); }
   }, [releaseHistory]);
@@ -339,7 +367,8 @@ export function useMapDocument(id: string | null, revision: number) {
     epoch.current += 1; failure.current = null; setRecovery(null); setError(null); setConflict(null);
   }, [releaseHistory]);
   const stack = map ? history.current.get(map.id) : undefined;
-  return { map, notes, loading, checkingVisibility, saving, error, conflict, recovery, mutate, replace, retry, reload, clearRecovered, registerDetached, discardCreated,
+  const activeUnlockedTitles = checkingVisibility ? EMPTY_UNLOCKED_TITLES : unlockedNoteTitles;
+  return { map, notes, unlockedNoteTitles: activeUnlockedTitles, loading, checkingVisibility, saving, error, conflict, recovery, mutate, replace, retry, reload, clearRecovered, registerDetached, discardCreated,
     canUndo: Boolean(stack?.undo.length), canRedo: Boolean(stack?.redo.length),
     undo: () => travel('undo'), redo: () => travel('redo'), current: () => mapRef.current };
 }

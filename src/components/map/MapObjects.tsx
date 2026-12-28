@@ -40,7 +40,7 @@ export const MapNodeCard = memo(function MapNodeCard(props: NodeCardProps) {
   const { node, translate: t } = props;
   const detached = node.noteBinding.kind === 'detachedMapNote';
   const label = detached ? t('独立笔记', 'Map-local') : t('笔记库', 'Workspace');
-  const nodeTitle = node.noteBinding.kind === 'none' ? node.title : formatForDisplay(node.title);
+  const nodeTitle = formatForDisplay(node.title);
   const title = node.isRedacted ? '' : formatForDisplay(props.bindingTitle?.title.trim() || '');
   const detail = title.toLowerCase() !== nodeTitle.trim().toLowerCase() ? title : '';
   const editable = canRenameNode(node), editing = editable && props.editScale !== null;
@@ -120,6 +120,6 @@ export function MapEdgeLabel(props: EdgeLabelProps) {
     onClick={event => { event.stopPropagation(); props.onSelect(); }}
     onDoubleClick={event => { event.stopPropagation(); props.onEdit(); }}>
     {props.editing ? <MapInlineField value={props.edge.label} label={props.translate('连线标签', 'Edge label')}
-      onCommit={props.onCommit} onCancel={props.onCancel} /> : props.edge.label}
+      onCommit={props.onCommit} onCancel={props.onCancel} /> : formatForDisplay(props.edge.label)}
   </div>;
 }

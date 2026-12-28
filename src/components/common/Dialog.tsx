@@ -2,6 +2,7 @@ import { useLayoutEffect, useId, useRef, useState } from 'react';
 import type { AnimationEventHandler, ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
+import { installModalKeyTrap, queryModalFocusables } from './keyboard';
 import { message } from './models';
 import { useLanguage } from './useLanguage';
 
@@ -16,22 +17,14 @@ export function Dialog({ title, children, onClose, className = '', footer, busy 
     if (closing) return;
     const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const node = panel.current;
-    const focusable = () => Array.from(node?.querySelectorAll<HTMLElement>('button:not(:disabled),input:not(:disabled),textarea:not(:disabled),select:not(:disabled),[tabindex="0"]') ?? []).filter((element) => element.getClientRects().length > 0 && !element.closest('[inert]'));
-    const target = node?.querySelector<HTMLElement>('[data-autofocus]') ?? focusable()[0] ?? node;
+    const target = node?.querySelector<HTMLElement>('[data-autofocus]') ?? queryModalFocusables(node)[0] ?? node;
     target?.focus();
-    const keydown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !event.isComposing && event.keyCode !== 229) {
-        event.preventDefault(); event.stopPropagation(); if (!busyRef.current) closeRef.current();
-      }
-      if (event.key !== 'Tab') return;
-      const options = focusable();
-      const first = options[0]; const last = options.at(-1);
-      if (!first || !last) { event.preventDefault(); node?.focus(); return; }
-      if (event.shiftKey && (document.activeElement === first || document.activeElement === node)) { event.preventDefault(); last.focus(); }
-      else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
-    };
-    node?.addEventListener('keydown', keydown);
-    return () => { node?.removeEventListener('keydown', keydown); if (previous?.isConnected) previous.focus(); };
+    const disposeTrap = installModalKeyTrap({
+      container: () => panel.current,
+      onEscape: () => closeRef.current(),
+      canEscape: () => !busyRef.current,
+    });
+    return () => { disposeTrap(); if (previous?.isConnected) previous.focus(); };
   }, [closing]);
   return createPortal(<div className="ax-dialog-backdrop" data-closing={closing || undefined} inert={closing} aria-hidden={closing || undefined}
     onAnimationEnd={onExit} onMouseDown={(event) => { if (event.target === event.currentTarget && !busy && !closing) onClose(); }}>

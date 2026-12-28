@@ -1,4 +1,5 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { formatForDisplay } from '../common/formulaDisplay';
 import type { BlockSegmentProps } from '../editor/BlockSegments';
 import { array, headingLevel, paragraphText, readSegment, record, text } from '../editor/model';
 import { BlockTree } from './BlockTree';
@@ -32,7 +33,7 @@ function noteHeadings(segments: unknown[]) {
     if (Array.isArray(data.blocks)) return headingList(array(data.blocks) as PageBlock[]);
     return array(data.paragraphs).flatMap(p => {
       const level = headingLevel(record(p).style);
-      const title = level && paragraphText(p).trim();
+      const title = level ? formatForDisplay(paragraphText(p).trim()) : '';
       return level && title ? [{ id: text(record(p).id), level, title }] : [];
     });
   });
@@ -45,6 +46,19 @@ export default function NoteBlocks(props: BlockSegmentProps) {
   const seq = useRef(0);
   const sources = useRef<BlockContext['sources']>(new Map());
   const blocks = useMemo(() => blocksFor(props.segment), [props.segment]);
+  const consumedAutoFocusRef = useRef(false);
+  useEffect(() => {
+    if (!props.autoFocusBlock || props.readOnly || consumedAutoFocusRef.current) return;
+    const first = blocks[0];
+    if (!first) return;
+    const targetId = first.type === 'columnList'
+      ? (first.columns[0]?.blocks[0]?.id ?? first.id)
+      : first.id;
+    consumedAutoFocusRef.current = true;
+    setFocused(targetId);
+    setTarget({ blockId: targetId, edge: 'end', seq: ++seq.current });
+    props.onAutoFocusConsumed?.();
+  }, [props.autoFocusBlock, props.readOnly, blocks, props.onAutoFocusConsumed]);
   const hasToc = useMemo(() => walkBlocks(blocks).some(block => block.type === 'tableOfContents'), [blocks]);
   const headings = useMemo(() => hasToc ? noteHeadings(props.segments ?? []) : null, [hasToc, props.segments]);
   const context: BlockContext = {

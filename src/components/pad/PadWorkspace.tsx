@@ -412,6 +412,31 @@ function PadWorkspaceSession({ selectedId, onSelect, onOpenNote, onSplitVisibili
     </> : <button type="button" className="pad-binding-chip is-accent" disabled={bindingBusy} onClick={bind}>
       <Link2 size={13}/>{pairedId ? t('绑定笔记元素', 'Bind Note Element') : t('先配对笔记', 'Pair Note to Bind')}</button>}
   </>;
+  const walkthroughRef = useRef<HTMLDivElement>(null);
+  const walkthroughActive = steps.length > 0;
+  const hasBindingTarget = Boolean(state.bindingTarget);
+  useEffect(() => {
+    if (!active || (!walkthroughActive && !hasBindingTarget)) return;
+    let frame = 0;
+    if (walkthroughActive) {
+      frame = requestAnimationFrame(() => walkthroughRef.current?.focus({ preventScroll: true }));
+    }
+    const onEscape = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.key !== 'Escape') return;
+      const targetEl = event.target instanceof Element ? event.target : null;
+      if (targetEl?.closest('input, textarea, [contenteditable="true"], [role="dialog"], [role="alertdialog"], [role="menu"]')) return;
+      if (document.querySelector('[aria-modal="true"]')) return;
+      event.preventDefault();
+      event.stopPropagation();
+      setSteps([]);
+      controller.patch({ bindingTarget: null });
+    };
+    window.addEventListener('keydown', onEscape, true);
+    return () => {
+      if (frame) cancelAnimationFrame(frame);
+      window.removeEventListener('keydown', onEscape, true);
+    };
+  }, [active, walkthroughActive, hasBindingTarget, controller]);
   const startWalkthrough = async () => {
     if (steps.length) { setSteps([]); return; }
     const result = await controller.run('getTopologicalWalkthroughSteps');
@@ -419,6 +444,7 @@ function PadWorkspaceSession({ selectedId, onSelect, onOpenNote, onSplitVisibili
     if (!Array.isArray(items) || !items.length) throw new Error(t('请先在画布中添加节点。', 'Add nodes to the canvas first.'));
     const next = items.map((item: unknown) => { const value = record(item); return { pageId: stringValue(value.pageId), cellId: stringValue(value.cellId), plainTitle: stringValue(value.plainTitle) }; });
     setSteps(next); setStepIndex(0); await controller.run('focusAndSelectCell', [next[0].pageId, next[0].cellId, 820]);
+    requestAnimationFrame(() => walkthroughRef.current?.focus({ preventScroll: true }));
   };
   const walkTo = (index: number) => guard(async () => {
     const step = steps[index]; if (!step) return;
@@ -571,7 +597,7 @@ function PadWorkspaceSession({ selectedId, onSelect, onOpenNote, onSplitVisibili
               onTemplates={() => setTemplatesVisible(true)}
               onRenamePage={(page) => setDialog({ title: t('重命名页面', 'Rename Page'), initialValue: page.name, submitLabel: t('保存', 'Save'), submit: async (name) => { await controller.run('renamePageById', [page.id, name]); await controller.flush(); } })}
               onDeletePage={(page) => setDialog({ title: t('删除画布页面？', 'Delete canvas page?'), description: t(`将删除「${page.name}」中的形状与连线。`, `Shapes and edges in “${page.name}” will be removed.`), submitLabel: t('删除', 'Delete'), danger: true, submit: async () => { await controller.run('removePageById', [page.id]); await controller.flush(); } })}/>
-            {steps.length > 0 && <div className="pad-walkthrough"><button type="button" disabled={stepIndex === 0} aria-label={t('上一步', 'Previous step')} onClick={() => walkTo(stepIndex - 1)}><ChevronLeft size={15}/></button><span>{stepIndex + 1} / {steps.length}</span><strong>{steps[stepIndex].plainTitle}</strong><button type="button" disabled={stepIndex === steps.length - 1} aria-label={t('下一步', 'Next step')} onClick={() => walkTo(stepIndex + 1)}><ChevronRight size={15}/></button><button type="button" aria-label={t('退出演示', 'Exit walkthrough')} onClick={() => setSteps([])}><X size={15}/></button></div>}
+            {steps.length > 0 && <div ref={walkthroughRef} tabIndex={-1} className="pad-walkthrough"><button type="button" disabled={stepIndex === 0} aria-label={t('上一步', 'Previous step')} onClick={() => walkTo(stepIndex - 1)}><ChevronLeft size={15}/></button><span>{stepIndex + 1} / {steps.length}</span><strong>{formatForDisplay(steps[stepIndex].plainTitle)}</strong><button type="button" disabled={stepIndex === steps.length - 1} aria-label={t('下一步', 'Next step')} onClick={() => walkTo(stepIndex + 1)}><ChevronRight size={15}/></button><button type="button" aria-label={t('退出演示', 'Exit walkthrough')} onClick={() => setSteps([])}><X size={15}/></button></div>}
           </>}
         </div>
         {!state.diagram && <div className="pad-empty-state"><Shapes size={42} strokeWidth={1.1}/><h2>{t('画板', 'Pad')}</h2><p>{t('在画板上关联配对笔记中的文字和图片。', 'Connect shapes to text or images in a paired note.')}</p><button type="button" className="pad-primary-button" onClick={createDiagram}><Plus size={14}/>{t('新建画板', 'New Pad')}</button><button type="button" className="pad-text-button" onClick={chooseImport}>{t('导入 .drawio 文件', 'Import a .drawio file')}</button></div>}

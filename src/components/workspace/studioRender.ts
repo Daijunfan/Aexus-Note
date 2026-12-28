@@ -36,6 +36,87 @@ function renderKatex(tex: string, displayMode: boolean): string {
   }
 }
 
+function isEscaped(text: string, index: number): boolean {
+  let backslashes = 0;
+  for (let i = index - 1; i >= 0 && text[i] === '\\'; i -= 1) backslashes += 1;
+  return backslashes % 2 === 1;
+}
+
+function findClosingBackticksInLine(text: string, start: number, count: number, depth = 0): number {
+  let i = start;
+  while (i < text.length) {
+    if (text[i] === '`') {
+      let run = 0;
+      while (i + run < text.length && text[i + run] === '`') run += 1;
+      if (run === count) return i;
+      if (run > count && depth < 2) {
+        const innerClose = findClosingBackticksInLine(text, i + run, run, depth + 1);
+        if (innerClose >= 0) {
+          i = innerClose + run;
+          continue;
+        }
+      }
+      i += run;
+      continue;
+    }
+    i += 1;
+  }
+  return -1;
+}
+
+function splitMarkdownTableCells(row: string): string[] {
+  let value = row.trim();
+  if (value.startsWith('|')) value = value.slice(1);
+  if (value.endsWith('|') && !isEscaped(value, value.length - 1)) value = value.slice(0, -1);
+  const cells: string[] = [];
+  let current = '';
+  let i = 0;
+  let inCodeTicks = 0;
+  while (i < value.length) {
+    const ch = value[i];
+    if (ch === '`') {
+      let ticks = 0;
+      while (i + ticks < value.length && value[i + ticks] === '`') ticks += 1;
+      if (inCodeTicks === 0) {
+        const midWordTypo = ticks === 1 && /[A-Za-z0-9]/.test(value[i - 1] ?? '') && /[A-Za-z0-9]/.test(value[i + 1] ?? '');
+        if (!midWordTypo && findClosingBackticksInLine(value, i + ticks, ticks) >= 0) inCodeTicks = ticks;
+      } else if (inCodeTicks === ticks) {
+        inCodeTicks = 0;
+      }
+      current += value.slice(i, i + ticks);
+      i += ticks;
+      continue;
+    }
+    if (ch === '\\' && value[i + 1] === '|') {
+      current += '|';
+      i += 2;
+      continue;
+    }
+    if (ch === '|' && inCodeTicks === 0) {
+      cells.push(current.trim());
+      current = '';
+      i += 1;
+      continue;
+    }
+    current += ch;
+    i += 1;
+  }
+  cells.push(current.trim());
+  return cells;
+}
+
+function applyStudioEmphasis(escaped: string): string {
+  let s = escaped;
+  s = s.replace(/\*\*\*([^*\s](?:[^*]*[^*\s])?)\*\*\*/g, '<strong><em>$1</em></strong>');
+  s = s.replace(/\*\*([^*\s](?:[^*]*[^*\s])?)\*\*/g, '<strong>$1</strong>');
+  s = s.replace(/(?<![A-Za-z0-9_.])__([^_\s<>&=](?:[^_<>&=]*[^_\s<>&=])?)__(?![A-Za-z0-9_.])/g, '<strong>$1</strong>');
+  s = s.replace(/\*([^*\s](?:[^*]*[^*\s])?)\*/g, '<em>$1</em>');
+  s = s.replace(/(?<![A-Za-z0-9_.])_([^_\s<>&=](?:[^_<>&=]*[^_\s<>&=])?)_(?![A-Za-z0-9_.])/g, '<em>$1</em>');
+  s = s.replace(/~~([^~\s](?:[^~]*[^~\s])?)~~/g, '<del>$1</del>');
+  s = s.replace(/==([^=\s](?:[^=]*[^=\s])?)==/g, '<mark>$1</mark>');
+  return s;
+}
+
 function renderInlineMarkdown(line: string): string {
   const stash: string[] = [];
   const pushToken = (html: string) => {
@@ -43,14 +124,46 @@ function renderInlineMarkdown(line: string): string {
     stash.push(html);
     return `\u0000TOK${idx}\u0000`;
   };
-  let s = line.replace(/`([^`\n]+)`/g, (_, code: string) => pushToken(`<code>${escapeHtml(code)}</code>`));
-  s = escapeHtml(s);
-  s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
-  s = s.replace(/__([^_]+)__/g, '<strong>$1</strong>');
-  s = s.replace(/\*([^*]+)\*/g, '<em>$1</em>');
-  s = s.replace(/~~([^~]+)~~/g, '<del>$1</del>');
-  s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noreferrer">$1</a>');
-  s = s.replace(/\u0000TOK(\d+)\u0000/g, (_, idx: string) => stash[Number(idx)] ?? '');
+  // 1. Stash multi-backtick code spans (preserving CommonMark §6.1 single symmetric space strip)
+  let s = '';
+  let i = 0;
+  while (i < line.length) {
+    if (line[i] === '`') {
+      let ticks = 0;
+      while (i + ticks < line.length && line[i + ticks] === '`') ticks += 1;
+      const close = findClosingBackticksInLine(line, i + ticks, ticks);
+      if (close > i + ticks) {
+        let code = line.slice(i + ticks, close);
+        if (code.length >= 2 && code.startsWith(' ') && code.endsWith(' ') && code.trim().length > 0) {
+          code = code.slice(1, -1);
+        }
+        s += pushToken(`<code>${escapeHtml(code)}</code>`);
+        i = close + ticks;
+        continue;
+      }
+      s += line.slice(i, i + ticks);
+      i += ticks;
+      continue;
+    }
+    s += line[i];
+    i += 1;
+  }
+  const restoreTokens = (input: string) => {
+    let cur = input;
+    for (let pass = 0; pass < 4 && cur.includes('\u0000TOK'); pass += 1) {
+      cur = cur.replace(/\u0000TOK(\d+)\u0000/g, (_, idx: string) => stash[Number(idx)] ?? '');
+    }
+    return cur;
+  };
+  // 2. Convert explicit <br> / <br/> / <br /> outside code spans before escaping all other HTML (XSS-safe).
+  s = s.replace(/<br\s*\/?>/gi, () => pushToken('<br />'));
+  // 3. Stash Markdown links BEFORE emphasis regexes so URLs like __init__.py are never corrupted.
+  s = s.replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, (_m, label: string, href: string) => {
+    const formattedLabel = restoreTokens(applyStudioEmphasis(escapeHtml(label)));
+    return pushToken(`<a href="${escapeHtml(href)}" target="_blank" rel="noreferrer">${formattedLabel}</a>`);
+  });
+  // 4. Escape remaining HTML and apply word-boundary-safe emphasis, restoring nested tokens cleanly.
+  s = restoreTokens(applyStudioEmphasis(escapeHtml(s)));
   return s;
 }
 
@@ -59,11 +172,11 @@ function markdown(source: string): string {
   const out: string[] = [];
   const fenceStart = /^ {0,3}(`{3,}|~{3,})(.*)$/;
   const horizontalRule = /^(?:\*{3,}|-{3,}|_{3,})$/;
-  const parseCells = (row: string) => row.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(c => c.trim());
+  const parseCells = splitMarkdownTableCells;
   const tableStart = (at: number) => {
     if (!lines[at].includes('|') || !lines[at + 1]?.includes('|')) return false;
     const divider = parseCells(lines[at + 1]);
-    return divider.length === parseCells(lines[at]).length && divider.every(cell => /^:?-+:?$/.test(cell));
+    return divider.length > 0 && divider.every(cell => /^:?-{2,}:?$/.test(cell));
   };
   let i = 0;
 

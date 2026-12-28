@@ -8,6 +8,7 @@ import type { MenuItem } from '../common/Dropdown';
 import { shortcutLabel } from '../../api';
 import { isMac, modifierLabel } from '../common/models';
 import { useLanguage } from '../common/useLanguage';
+import { formatForDisplay } from '../common/formulaDisplay';
 import type { EditorCommandName, FormatAnchor } from '../editor/types';
 
 interface Props {
@@ -71,7 +72,6 @@ export function Toolbar({
     { id: 'db-board', label: t('嵌入看板视图', 'Inline Board View'), icon: <Columns3 size={12.5} />, shortcut: '/board', onSelect: () => onEditorCommand('database', 'board') },
     { id: 'db-table', label: t('嵌入数据表', 'Inline Table Database'), icon: <Table2 size={12.5} />, shortcut: '/database', onSelect: () => onEditorCommand('database', 'table') },
     { id: 'd2', separator: true }, { id: 'pad', section: t('Pad 与跨空间联动', 'Pad & Studios') },
-    { id: 'diagram', label: t('嵌入节点流图', 'Embed Node Flow'), icon: <Workflow size={12.5} />, shortcut: '/pad', onSelect: () => onEditorCommand('drawioDiagram') },
     { id: 'compile-pad', label: t('编译为 Pad 节点流图…', 'Compile to Pad Diagram…'), icon: <Workflow size={12.5} />, disabled: !canEdit, onSelect: onCompileToPad },
   ];
   const searchLabel = searchLayout.size === 'full' ? t('搜索笔记、画板与图谱…', 'Search notes, Pad & Map…')
@@ -87,7 +87,7 @@ export function Toolbar({
       <IconButton label={(sidebarVisible ? t('隐藏侧边栏', 'Hide Sidebar') : t('显示侧边栏', 'Show Sidebar')) + ' (' + shortcutLabel('S', { alt: true }) + ')'}
         active={sidebarVisible} onClick={onSidebar}><SidebarLeftSymbol size={16.5} strokeWidth={sidebarVisible ? 1.7 : 1.45} /></IconButton>
       <div className="ax-toolbar-history" role="group" aria-label={t('导航', 'Navigation')}>
-        <IconButton label={t('后退', 'Back') + (mac ? ' (⌘[)' : ' (Alt+←)') + (nodeFlowLabel ? ' · ' + nodeFlowLabel : '')}
+        <IconButton label={t('后退', 'Back') + (mac ? ' (⌘[)' : ' (Alt+←)') + (nodeFlowLabel ? ' · ' + formatForDisplay(nodeFlowLabel) : '')}
           disabled={!canGoBack} onClick={onBack}><ArrowLeft size={17} strokeWidth={1.75} /></IconButton>
         <IconButton label={t('前进', 'Forward') + (mac ? ' (⌘])' : ' (Alt+→)')}
           disabled={!canGoForward} onClick={onForward}><ArrowRight size={17} strokeWidth={1.75} /></IconButton>
@@ -123,7 +123,7 @@ export function Toolbar({
         <IconButton label={t('核对清单', 'Checklist') + ' (' + shortcutLabel('L', { shift: true }) + ')'} disabled={!canEdit}
           preserveSelection onClick={() => onEditorCommand('checklist')}><ListChecks size={17} strokeWidth={1.55} /></IconButton>
         <Dropdown label={t('插入', 'Insert')} disabled={!canEdit} trigger={<Plus size={17} strokeWidth={1.7} />} items={insert}
-          help={t('插入待办、数据库、表格、附件、链接、手绘、语音、公式或节点流图', 'Insert checklist, database, table, attachment, link, sketch, audio, math, or Node Flow')}
+          help={t('插入待办、数据库、表格、附件、链接、手绘、语音、公式或编译为画板', 'Insert checklist, database, table, attachment, link, sketch, audio, math, or compile to Pad')}
           minWidth={288} maxWidth={340} maxHeight={640} resignFirstResponderOnOpen={false} />
       </>}
       {showInspectorToggle && <IconButton className="ax-toolbar-inspector" label={t('切换右侧检查器', 'Toggle Inspector') + ' (' + shortcutLabel('I', { alt: true }) + ')'}

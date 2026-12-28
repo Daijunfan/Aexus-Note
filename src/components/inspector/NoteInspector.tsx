@@ -151,7 +151,7 @@ export function NoteInspector({ noteId, note: noteValue, document: liveDocument,
     if (!handled) void navigate(noteId, 'notes', { subId: paragraphId }).catch(report);
   };
   const noteRow = (item: RelatedNote, incoming: boolean) => <button className="ax-inspector-link-row"
-    key={item.id} type="button" onClick={() => openNote(item.id)} title={item.contextSnippet || item.title}>
+    key={item.id} type="button" onClick={() => openNote(item.id)} title={formatForDisplay(item.contextSnippet || item.title)}>
     <span className="ax-inspector-color-dot" style={{ backgroundColor: item.colorHex }} />
     <span className="ax-inspector-row-title">{formatForDisplay(item.title) || t('无标题笔记', 'Untitled')}</span>
     {incoming ? <ArrowDownLeft size={11} aria-hidden="true" /> : <ArrowUpRight size={11} aria-hidden="true" />}
@@ -161,7 +161,7 @@ export function NoteInspector({ noteId, note: noteValue, document: liveDocument,
     <div className="ax-inspector-header">
       <div className="ax-inspector-folder-line">
         <span className="ax-inspector-color-dot" style={{ backgroundColor: color }} />
-        <span>{folder?.name || t('所有笔记', 'All Notes')}</span>
+        <span>{formatForDisplay(folder?.name || '') || t('所有笔记', 'All Notes')}</span>
         {onClose && <button className="ax-inspector-close" type="button" onClick={onClose}
           aria-label={t('关闭检查器', 'Close Inspector')}><X size={13} aria-hidden="true" /></button>}
       </div>
@@ -210,20 +210,25 @@ export function NoteInspector({ noteId, note: noteValue, document: liveDocument,
         <InspectorLoadState loading={studios.loading} error={studios.error} onRetry={studios.reload} t={t}>
           <div className="ax-inspector-links">{studios.value.map((item) => {
             const Icon = STUDIO_ICONS[item.kind] ?? Layers;
+            const studioTitle = formatForDisplay(item.title);
             return <button key={item.id} className="ax-inspector-link-row" type="button" disabled={!canOpenStudio(item)}
-              onClick={() => openStudio(item)} title={item.title}>
-              <Icon size={11} className="ax-inspector-accent" aria-hidden="true" /><span className="ax-inspector-row-title">{item.title}</span><ArrowUpRight size={11} aria-hidden="true" />
+              onClick={() => openStudio(item)} title={studioTitle}>
+              <Icon size={11} className="ax-inspector-accent" aria-hidden="true" /><span className="ax-inspector-row-title">{studioTitle}</span><ArrowUpRight size={11} aria-hidden="true" />
             </button>;
           })}</div>
         </InspectorLoadState>
       </InspectorSection>}
       <InspectorSection title={t('Pad 节点流图', 'Pad Diagrams')} icon="pad">
         <InspectorLoadState loading={bindings.loading} error={bindings.error} onRetry={bindings.reload} t={t}>
-          <div className="ax-inspector-links">{bindings.value.map((binding) => <button className="ax-inspector-link-row"
-            key={binding.id} type="button" onClick={() => openPad(binding)} title={`${binding.diagramTitle} · ${binding.cellLabel}`}>
-            <span className="ax-inspector-color-dot" style={{ backgroundColor: binding.accentHex }} />
-            <span className="ax-inspector-row-title">{binding.diagramTitle}</span><small>{binding.cellLabel}</small>
-          </button>)}</div>
+          <div className="ax-inspector-links">{bindings.value.map((binding) => {
+            const diagramTitle = formatForDisplay(binding.diagramTitle);
+            const cellLabel = formatForDisplay(binding.cellLabel);
+            return <button className="ax-inspector-link-row"
+              key={binding.id} type="button" onClick={() => openPad(binding)} title={`${diagramTitle} · ${cellLabel}`}>
+              <span className="ax-inspector-color-dot" style={{ backgroundColor: binding.accentHex }} />
+              <span className="ax-inspector-row-title">{diagramTitle}</span><small>{cellLabel}</small>
+            </button>;
+          })}</div>
         </InspectorLoadState>
         <button className={`ax-inspector-full-button ax-inspector-compile-button${bindings.loading || bindings.error || bindings.value.length ? ' has-bindings' : ''}`}
           type="button" disabled={compiling} onClick={() => void compileToPad()}>

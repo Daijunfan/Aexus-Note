@@ -15,7 +15,10 @@ import { Bold, Clipboard, Code, Copy, Highlighter, Italic, Link2, Scissors, Stri
 import { canonicalEditorTextColor, EDITOR_TEXT_COLORS } from '../../styles/colors';
 import { InlineFormatColorMenu, SmartColorStrip } from '../common/InlineFormatColorMenu';
 import type { ContextMenuEntry, InlineFormatAction } from '../common/InlineFormatColorMenu';
+import { isImeEvent, isModKey, isNewlineShortcut, isPlainEnter } from '../common/keyboard';
 import { isMac, modifierLabel } from '../common/models';
+import { AexusMath } from '../editor/extensions';
+import { looksLikeMarkdownOrLaTeX, parseCellMarkdown } from '../editor/markdown';
 import { recordColorUsage } from '../common/smartColorPalette';
 import type { SmartColorPaletteKind } from '../common/smartColorPalette';
 import { UniversalColorPicker } from '../common/UniversalColorPicker';
@@ -82,6 +85,9 @@ function runNodes(run: TextRun): JSONContent[] {
   const url = run.link?.url?._0;
   const note = run.link?.note;
   if (url || note) marks.push({ type: 'link', attrs: { href: note ? 'aexus-note://' + note.noteId : url, target: '_blank', rel: 'noopener noreferrer' } });
+  if (typeof run.latexExpression === 'string' && run.latexExpression.length > 0) {
+    return [{ type: 'aexusMath', attrs: { raw: run, expression: run.latexExpression }, marks }];
+  }
   return run.text.split('\n').flatMap((part, index) => [...(index ? [{ type: 'hardBreak' }] : []), ...(part ? [{ type: 'text', text: part, marks }] : [])]);
 }
 function toDocument(block: PageBlock): JSONContent {
@@ -92,6 +98,28 @@ export function documentRuns(document: JSONContent): TextRun[] {
   const visit = (node: JSONContent) => {
     if (node.type === 'hardBreak') {
       output.push({ id: newId(), text: '\n', isBold: false, isItalic: false, isUnderline: false, isStrikethrough: false, isInlineCode: false, fontSizeDelta: 0 }); return;
+    }
+    if (node.type === 'aexusMath') {
+      const expr = typeof node.attrs?.expression === 'string' ? node.attrs.expression : '';
+      if (expr) {
+        const source = object(node.attrs?.raw);
+        let id = typeof source.id === 'string' ? source.id : newId();
+        if (usedIds.has(id)) id = newId();
+        usedIds.add(id);
+        output.push({
+          ...source,
+          id,
+          text: `$${expr}$`,
+          latexExpression: expr,
+          isBold: false,
+          isItalic: false,
+          isUnderline: false,
+          isStrikethrough: false,
+          isInlineCode: false,
+          fontSizeDelta: 0,
+        });
+      }
+      return;
     }
     if (node.type === 'text' && node.text) {
       const marks = node.marks ?? [], mark = (type: string) => marks.find(value => value.type === type);
@@ -298,8 +326,11 @@ export function RichBlockInput({ block, focused, focusTarget, readOnly = false, 
   const extensions = useMemo(() => [
     StarterKit.configure({ heading: false, bulletList: false, orderedList: false, listItem: false, listKeymap: false,
       undoRedo: false, blockquote: false, codeBlock: false, horizontalRule: false, trailingNode: false,
-      link: { openOnClick: false, protocols: ['aexus-note'] } }),
-    RunMetadata, TextStyle, AdaptiveColor, FontSize, AdaptiveHighlight.configure({ multicolor: true }),
+      link: {
+        openOnClick: false,
+        isAllowedUri: (url, ctx) => /^aexus-note:\/\//i.test(url) || ctx.defaultValidate(url),
+      } }),
+    RunMetadata, TextStyle, AdaptiveColor, FontSize, AdaptiveHighlight.configure({ multicolor: true }), AexusMath,
     Placeholder.configure({ placeholder: () => latest.current.readOnly ? '' : placeholderForBlockType(latest.current.block.type) }),
     Extension.create({
       name: 'aexusBlockPreSelection',
@@ -332,7 +363,7 @@ export function RichBlockInput({ block, focused, focusTarget, readOnly = false, 
       attributes: { role: 'textbox', 'aria-label': t('块内容', 'Block content'), spellcheck: 'true', 'data-block-input': block.id },
       handleTextInput: (view, from, to, inserted) => tryPrefixConvert(view, from, to, inserted),
       handleKeyDown: (view, event) => {
-        if (readOnly || view.composing || event.isComposing || event.keyCode === 229) return false;
+        if (readOnly || view.composing || isImeEvent(event)) return false;
         if (composingRef.current) flushComposing();
         if (latest.current.onSlashKey?.(event.key)) { event.preventDefault(); event.stopPropagation(); return true; }
         if (event.key === ' ' && !event.metaKey && !event.ctrlKey && !event.altKey && view.state.selection.empty) {
@@ -341,12 +372,18 @@ export function RichBlockInput({ block, focused, focusTarget, readOnly = false, 
             return true;
           }
         }
-        if ((event.metaKey || event.ctrlKey) && event.shiftKey && event.key.toLowerCase() === 'x') {
+        if (isModKey(event) && event.shiftKey && !event.altKey && event.key.toLowerCase() === 'x') {
           event.preventDefault();
           editorRef.current?.chain().focus().toggleStrike().run();
           return true;
         }
-        if (event.key === 'Enter' && !event.shiftKey) {
+        if (isNewlineShortcut(event)) {
+          event.preventDefault();
+          event.stopPropagation();
+          editorRef.current?.commands.setHardBreak();
+          return true;
+        }
+        if (isPlainEnter(event)) {
           event.preventDefault();
           const { doc, selection } = view.state;
           const range = { from: docOffset(doc, selection.from), to: docOffset(doc, selection.to) };
@@ -404,6 +441,26 @@ export function RichBlockInput({ block, focused, focusTarget, readOnly = false, 
           queueMicrotask(flushComposed);
           return false;
         },
+      },
+      handlePaste: (view, event) => {
+        if (latest.current.readOnly || view.composing || !event.clipboardData) return false;
+        const raw = event.clipboardData.getData('text/plain');
+        if (!raw) return false;
+        const normalized = raw.replace(/\r\n?/g, '\n').replace(/\uFFFC/g, '');
+        if (!normalized) return false;
+        const hasMarkup = looksLikeMarkdownOrLaTeX(normalized, true)
+          || /<br\s*\/?>/i.test(normalized)
+          || /(?<![A-Za-z0-9])_[^_\s](?:[^_\n]*[^_\s])?_(?![A-Za-z0-9])|\*[^*\s](?:[^*\n]*[^*\s])?\*/.test(normalized);
+        if (!hasMarkup) return false;
+        const instance = editorRef.current;
+        if (!instance || instance.isDestroyed) return false;
+        const parsed = parseCellMarkdown(normalized) as unknown as TextRun[];
+        const content = parsed.flatMap(runNodes);
+        if (!content.length) return false;
+        event.preventDefault();
+        event.stopPropagation();
+        instance.chain().focus().insertContent(content).run();
+        return true;
       },
       handleClick: (_view, _position, event) => {
         const anchor = (event.target as Element)?.closest('a');
@@ -637,7 +694,7 @@ export function RichBlockInput({ block, focused, focusTarget, readOnly = false, 
           else editor.chain().focus().extendMarkRange('link').unsetLink().run();
           close();
         }}><input value={linkDraft} onChange={event => { setLinkDraft(event.target.value); if (linkError) setLinkError(''); }} placeholder="https://" aria-label={t('链接地址', 'Link URL')}
-          onKeyDown={event => { if (event.key === 'Enter' && (event.nativeEvent.isComposing || event.keyCode === 229)) event.preventDefault(); }} />
+          onKeyDown={event => { if (event.key === 'Enter' && isImeEvent(event)) event.preventDefault(); }} />
           {linkError && <p className="ax-inline-error" role="alert">{linkError}</p>}
           <button className="ax-primary-button">{t('应用', 'Apply')}</button></form>}</Popover>
     </div>}

@@ -1,4 +1,5 @@
 import { documentMetrics, readingMinutes } from '../common/documentMetrics';
+import { formatForDisplay } from '../common/formulaDisplay';
 import { array, number, object, string } from './models';
 import type { DiffLine, DiffResult, Heading, NoteMetrics } from './models';
 
@@ -20,7 +21,7 @@ export function inspectDocument(document: unknown) {
         if (text || paragraph.isChecked) metrics.checklistTotal++;
         if (paragraph.isChecked) metrics.checklistCompleted++;
       } else if (text && paragraph.id) {
-        headings.push({ id: string(paragraph.id), text, level });
+        headings.push({ id: string(paragraph.id), text: formatForDisplay(text), level });
       }
     }
   }

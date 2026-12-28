@@ -6,15 +6,16 @@ import { EditorContent, useEditor } from "@tiptap/react";
 import { Extension } from "@tiptap/core";
 import type { Editor, JSONContent } from "@tiptap/core";
 import { Fragment, Slice, type Node as ProseMirrorNode } from "@tiptap/pm/model";
-import { Plugin, TextSelection, type Transaction } from "@tiptap/pm/state";
+import { NodeSelection, Plugin, TextSelection, type Transaction } from "@tiptap/pm/state";
 import { AddMarkStep, RemoveMarkStep } from "@tiptap/pm/transform";
 import { CalendarClock, CheckCheck, Clipboard, Columns3, Copy, Link2, ListChecks, Mic, Minus, Paperclip, PenTool, Plus, Scissors, Sigma, Square, Table2, Trash2, Workflow } from "lucide-react";
-import { withWorkspaceWriteBarrier } from "../../store";
+import { useWorkspaceStore, withWorkspaceWriteBarrier } from "../../store";
 import { canonicalEditorTextColor } from "../../styles/theme";
 import { InlineFormatColorMenu, SelectionFormatBar } from "../common/InlineFormatColorMenu";
 import type { ContextMenuEntry, InlineFormatAction } from "../common/InlineFormatColorMenu";
-import { extractCopiedBundle, paragraphToHtml } from "./noteClipboard";
+import { clearInMemoryBundles, extractCopiedBundle, paragraphToHtml } from "./noteClipboard";
 import type { CopiedNoteBundle } from "./noteClipboard";
+import { formatForDisplay } from "../common/formulaDisplay";
 import { isMac, modifierLabel } from "../common/models";
 import { activeNoteHighlightHex, recordColorUsage, resolveNoteHighlightPatch } from "../common/smartColorPalette";
 import type { SmartColorPaletteKind } from "../common/smartColorPalette";
@@ -298,9 +299,15 @@ export function RichTextSegment(props: RichTextSegmentProps) {
   const colorPickerOpenRef = useRef(false);
   colorPickerOpenRef.current = Boolean(colorPicker);
 
+  const isInlineMathSelection = (instance: Editor) => {
+    const sel = instance.state.selection;
+    if (sel instanceof NodeSelection && sel.node.type.name === "aexusMath") return true;
+    return !!document.querySelector(".ax-editor-inline-math-input");
+  };
+
   const readSelectionSnapshot = (instance: Editor) => {
     const { from, to, empty } = instance.state.selection;
-    if (empty || instance.isDestroyed || !instance.isEditable || instance.view.composing) return null;
+    if (empty || instance.isDestroyed || !instance.isEditable || instance.view.composing || isInlineMathSelection(instance)) return null;
     let rect: { left: number; right: number; top: number; bottom: number } | null = null;
     const domSel = window.getSelection();
     if (domSel && domSel.rangeCount > 0 && !domSel.isCollapsed) {
@@ -353,7 +360,7 @@ export function RichTextSegment(props: RichTextSegmentProps) {
       setSelBar(null);
       return;
     }
-    if (instance.state.selection.empty || instance.view.composing) {
+    if (instance.state.selection.empty || instance.view.composing || isInlineMathSelection(instance)) {
       setSelBar(null);
       return;
     }
@@ -414,8 +421,25 @@ export function RichTextSegment(props: RichTextSegmentProps) {
     typing.current = null;
     lastLiveDocRef.current = null;
   };
+  const syncLiveTitle = (instance: Editor) => {
+    if (!latest.current.firstSegment || latest.current.readOnly || applyingExternalRef.current || !latest.current.noteId) return;
+    const pmDoc = instance.state.doc;
+    let derived = "";
+    for (let i = 0; i < pmDoc.childCount; i += 1) {
+      const child = pmDoc.child(i);
+      if (i === 0 && child.attrs.style !== "monostyled" && (titleCommands.current.has(pmDoc) || child.textContent.trim() === "/")) {
+        continue;
+      }
+      const line = child.textContent.replace(/\u200B/g, "").trim();
+      if (line) {
+        derived = line;
+        break;
+      }
+    }
+    useWorkspaceStore.getState().setLiveNoteTitle(latest.current.noteId, derived);
+  };
   const emitDoc = (pmDoc: ProseMirrorNode, breakHistory: boolean, beforeSelection: { from: number; to: number }, historyGroup?: string): boolean => {
-    if (lastEmittedPmDoc.current === pmDoc) {
+    if (lastEmittedPmDoc.current === pmDoc || lastEmittedPmDoc.current?.eq(pmDoc)) {
       lastLiveDocRef.current = null;
       return false;
     }
@@ -442,6 +466,10 @@ export function RichTextSegment(props: RichTextSegmentProps) {
     const instance = target ?? editorRef.current;
     if (instance && !instance.isDestroyed) {
       if (instance.view.composing || !instance.isEditable) return false;
+      if (lastEmittedPmDoc.current === null && lastLiveDocRef.current === null && pendingEmitTimer.current === null) {
+        lastEmittedPmDoc.current = instance.state.doc;
+        return false;
+      }
       return emitDoc(instance.state.doc, false, pendingBeforeSel.current ?? preDocSelection.current);
     }
     if (lastLiveDocRef.current && lastLiveEditableRef.current) {
@@ -515,7 +543,8 @@ export function RichTextSegment(props: RichTextSegmentProps) {
     const clean = rawTitle.trim();
     if (!clean) return;
     const lower = clean.toLowerCase();
-    const match = latest.current.notes.find(note => note.title.trim().toLowerCase() === lower);
+    const match = latest.current.notes.find(note =>
+      note.title.trim().toLowerCase() === lower || formatForDisplay(note.title).trim().toLowerCase() === lower);
     if (match) { latest.current.onOpenNote(match.id); return; }
     if (!latest.current.readOnly && latest.current.onCreateNote) {
       const captured = latest.current;
@@ -531,13 +560,14 @@ export function RichTextSegment(props: RichTextSegmentProps) {
     const range = currentTrigger(active, target);
     if (!range) { closeTrigger(); return; }
     active.chain().focus().deleteRange(range).run();
-    insertInlineLink(active, { note: { noteId, title } }, title || editorText("无标题笔记", "Untitled Note"));
+    const displayTitle = formatForDisplay(title);
+    insertInlineLink(active, { note: { noteId, title } }, displayTitle || editorText("无标题笔记", "Untitled Note"));
     closeTrigger();
   };
   const extensions = useMemo(() => [
     StarterKit.configure({
       paragraph: false, heading: false, bulletList: false, orderedList: false, listItem: false, listKeymap: false,
-      blockquote: false, codeBlock: false, horizontalRule: false, hardBreak: false, trailingNode: false, link: false, code: false,
+      blockquote: false, codeBlock: false, horizontalRule: false, hardBreak: {}, trailingNode: false, link: false, code: false,
     }),
     Code.extend({ excludes: "" }), AexusParagraph, AexusRun, AexusStyle, AexusLink, AexusMath, AexusOpaqueInline, AexusVisualLink, FindHighlights, SyntaxHighlighting,
     AexusInteractions.configure({
@@ -605,6 +635,7 @@ export function RichTextSegment(props: RichTextSegmentProps) {
     },
     onUpdate: ({ editor: instance, transaction }) => {
       updateTrigger(instance, true);
+      syncLiveTitle(instance);
       scheduleEmit(instance, transaction);
       if (instance.state.selection.empty) setSelBar(null);
       else syncSelBar(instance);
@@ -731,6 +762,7 @@ export function RichTextSegment(props: RichTextSegmentProps) {
         },
         copy: (view, event) => {
           if (view.state.selection.empty || !event.clipboardData) return false;
+          clearInMemoryBundles();
           const content = view.state.selection.content().content.toJSON() as JSONContent[] | null;
           const paragraphs = tipTapToParagraphs({ type: "doc", content: content ?? [] });
           const plain = view.state.doc.textBetween(view.state.selection.from, view.state.selection.to, "\n", node => text(record(node.attrs.raw).text));
@@ -742,6 +774,7 @@ export function RichTextSegment(props: RichTextSegmentProps) {
         },
         cut: (view, event) => {
           if (!view.editable || view.composing || view.state.selection.empty || !event.clipboardData) return false;
+          clearInMemoryBundles();
           const content = view.state.selection.content().content.toJSON() as JSONContent[] | null;
           const paragraphs = tipTapToParagraphs({ type: "doc", content: content ?? [] });
           const plain = view.state.doc.textBetween(view.state.selection.from, view.state.selection.to, "\n", node => text(record(node.attrs.raw).text));
@@ -755,9 +788,9 @@ export function RichTextSegment(props: RichTextSegmentProps) {
         if (!view.editable || view.composing) return false;
         const instance = editorRef.current, clipboard = event.clipboardData;
         if (!instance || !clipboard) return false;
-        const noteBundle = extractCopiedBundle(clipboard);
-        if (noteBundle && latest.current.onPasteBundle) {
-          latest.current.onPasteBundle(noteBundle, instance);
+        const explicitBundle = extractCopiedBundle(clipboard, { allowPlainFallback: false });
+        if (explicitBundle && latest.current.onPasteBundle) {
+          latest.current.onPasteBundle(explicitBundle, instance);
           event.preventDefault();
           return true;
         }
@@ -782,6 +815,17 @@ export function RichTextSegment(props: RichTextSegmentProps) {
         }
         if (clipboard.files.length) { latest.current.onFiles(Array.from(clipboard.files)); event.preventDefault(); return true; }
         const html = clipboard.getData("text/html");
+        if (!html && latest.current.onPasteBundle) {
+          const { $from, $to } = view.state.selection;
+          const replacingEntireLine = $from.sameParent($to) && $from.parentOffset === 0 && $to.parentOffset === $to.parent.content.size;
+          const midSentence = !replacingEntireLine && !!$from.parent.textContent.trim();
+          const fallbackBundle = !midSentence ? extractCopiedBundle(clipboard, { allowPlainFallback: true }) : null;
+          if (fallbackBundle) {
+            latest.current.onPasteBundle(fallbackBundle, instance);
+            event.preventDefault();
+            return true;
+          }
+        }
         let plain = clipboard.getData("text/plain");
         const codeBlock = view.state.selection.$from.parent.attrs.style === "monostyled";
         const parsed = !plain || (!codeBlock && /data-aexus-visual-link|<(?:a|strong|b|em|i|u|s|strike|del|code)\b/i.test(html)) ? clipboardHtml(html) : null;
@@ -844,6 +888,7 @@ export function RichTextSegment(props: RichTextSegmentProps) {
   useEffect(() => {
     if (!editor || editor.isDestroyed) return;
     editorRef.current = editor;
+    lastEmittedPmDoc.current ??= editor.state.doc;
     const unregister = props.onReady(props.segmentId, editor);
     return () => {
       unregister();
@@ -974,9 +1019,13 @@ export function RichTextSegment(props: RichTextSegmentProps) {
         } });
       }
     } else if (target.kind === "note") {
-      const matches = props.notes.filter(note => note.id !== props.noteId && (!query || note.title.toLowerCase().includes(query) || note.folderName?.toLowerCase().includes(query))).slice(0, 8);
-      for (const note of matches) items.push({ id: note.id, title: note.title || t("无标题笔记", "Untitled Note"), subtitle: note.folderName, activate: () => applyNote(note.id, note.title, target) });
-      if (query && props.onCreateNote && !matches.some(note => note.title.toLowerCase() === query)) {
+      const matches = props.notes.filter(note => note.id !== props.noteId && (!query
+        || note.title.toLowerCase().includes(query)
+        || formatForDisplay(note.title).toLowerCase().includes(query)
+        || note.folderName?.toLowerCase().includes(query)
+        || (note.folderName ? formatForDisplay(note.folderName).toLowerCase().includes(query) : false))).slice(0, 8);
+      for (const note of matches) items.push({ id: note.id, title: formatForDisplay(note.title) || t("无标题笔记", "Untitled Note"), subtitle: note.folderName ? formatForDisplay(note.folderName) : undefined, activate: () => applyNote(note.id, note.title, target) });
+      if (query && props.onCreateNote && !matches.some(note => note.title.toLowerCase() === query || formatForDisplay(note.title).toLowerCase() === query)) {
         items.push({ id: "create-note", title: t("新建笔记“" + target.query.trim() + "”", "Create new note \"" + target.query.trim() + "\""), activate: () => {
           if (!currentTrigger(editor, target)) { closeTrigger(); return; }
           const captured = latest.current, before = editor.state.doc;

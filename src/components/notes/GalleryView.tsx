@@ -151,7 +151,7 @@ const GalleryCard = memo(function GalleryCard({ note, folder, selected, current,
       {!cardLocked && currentPreview?.error && <span className="ax-gallery-preview-error" title={currentPreview.error}>{t('预览不可用', 'Preview unavailable')}</span>}
     </span>
     <span className="ax-gallery-caption"><span className="ax-gallery-title">{note.isPinned && !note.isDeleted && <Pin size={10} />}{cardLocked && <LockKeyhole size={10} />}<strong>{title}</strong></span>
-      <span className="ax-gallery-metadata"><time>{cardDate(note, t)}</time>{folder && <span className="ax-gallery-folder"><Folder size={10} /><span>{folder.name}</span></span>}
+      <span className="ax-gallery-metadata"><time>{cardDate(note, t)}</time>{folder && <span className="ax-gallery-folder"><Folder size={10} /><span>{formatForDisplay(folder.name)}</span></span>}
         {!cardLocked && note.tags[0] && <span className="ax-gallery-tag">#{note.tags[0]}</span>}
       </span>
     </span>

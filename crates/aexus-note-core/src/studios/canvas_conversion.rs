@@ -34,10 +34,11 @@ pub(super) fn import(conn:&Connection,p:&Value,client:crate::Client)->Result<Val
     let content=if let Some(path)=util::optional_str(p,"path"){std::fs::read_to_string(util::expanded_path(path)?)?}
         else{util::optional_str(p,"content").or_else(||util::optional_str(p,"source"))
             .or_else(||util::optional_str(p,"xmlContent")).ok_or_else(||Error::Message("path or content is required".into()))?.to_owned()};
+    let content = content.strip_prefix('\u{feff}').unwrap_or(&content);
     let mut payload=p.clone();
     if content.trim_start().starts_with('<'){payload["xmlContent"]=json!(content);}
     else if content.trim_start().starts_with('{'){
-        let imported:Value=serde_json::from_str(&content)?;
+        let imported:Value=serde_json::from_str(content)?;
         if let Some(xml)=imported["xmlContent"].as_str(){payload["xmlContent"]=json!(xml);}
         else{
             let encoded=super::pure("canvas.dsl.compile",json!({"document":imported,"kind":"diagram"}))?;
@@ -54,18 +55,26 @@ pub(super) fn import(conn:&Connection,p:&Value,client:crate::Client)->Result<Val
 
 fn duplicate(conn:&Connection,p:&Value)->Result<Value>{
     let mut value=super::canvas::get(conn,util::required_str(p,"id")?)?;
-    let mut xml=util::required_str(&value,"xmlContent")?.to_owned();
-    let inspection=super::canvas_bindings::inspect(&xml)?;
-    for binding in inspection["bindings"].as_array().into_iter().flatten(){
-        let result=super::pure("canvas.xml.bind",json!({"xml":xml,"pageId":binding["pageId"],
-            "cellId":binding["cellId"],"noteId":null}))?;
-        xml=util::required_str(&result,"xml")?.to_owned();
-    }
+    let is_code = value["padKind"].as_str() == Some("code");
+    let xml = if is_code {
+        value["xmlContent"].as_str().unwrap_or("").to_owned()
+    } else {
+        let mut xml=util::required_str(&value,"xmlContent")?.to_owned();
+        let inspection=super::canvas_bindings::inspect(&xml)?;
+        for binding in inspection["bindings"].as_array().into_iter().flatten(){
+            let result=super::pure("canvas.xml.bind",json!({"xml":xml,"pageId":binding["pageId"],
+                "cellId":binding["cellId"],"noteId":null}))?;
+            xml=util::required_str(&result,"xml")?.to_owned();
+        }
+        xml
+    };
     value["id"]=json!(util::new_id());
     value["title"]=json!(util::optional_str(p,"title").map(str::to_owned)
         .unwrap_or_else(||format!("{} Copy",value["title"].as_str().unwrap_or("Untitled Diagram"))));
     value["xmlContent"]=json!(xml);value["isPinned"]=json!(false);
-    if let Some(object)=value.as_object_mut(){for key in ["sortOrder","bindings","directedEdges"]{object.remove(key);}}
+    if let Some(object)=value.as_object_mut(){
+        for key in ["sortOrder","createdAt","updatedAt","expectedUpdatedAt","bindings","directedEdges"]{object.remove(key);}
+    }
     super::canvas::save(conn,&value,true)
 }
 

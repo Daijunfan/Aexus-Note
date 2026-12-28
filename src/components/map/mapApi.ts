@@ -115,9 +115,11 @@ export const mapApi = {
     const tree = indexTree(library);
     const names = new Map(library.folders.map(f => [itemKey('folder', f.id), f.name]));
     for (const [key, entry] of tree.entries) names.set(key, entry.isLocked ? '🔒' : entry.title);
-    return library.notes.map(({ id, title, isLocked, isDeleted }) => {
+    return library.notes.map(note => {
+      const { id, title, isLocked, isDeleted } = note;
+      const isUnlocked = Boolean((note as { isUnlocked?: unknown }).isUnlocked);
       const path = [...tree.ancestorsOf(itemKey('notes', id))].reverse().map(key => names.get(key)).filter(Boolean).join(' / ');
-      return { id, title, isLocked, isDeleted, path };
+      return { id, title, isLocked, ...(isUnlocked ? { isUnlocked } : {}), isDeleted, path };
     });
   },
   createNote: (title: string): Promise<NoteSummary> => request('note.create', { title, text: title }),

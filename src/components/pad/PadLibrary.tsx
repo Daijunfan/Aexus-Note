@@ -7,6 +7,7 @@ import {
   Trash2, Users, WandSparkles, Workflow, X,
 } from 'lucide-react';
 import { useResource } from '../common/useResource';
+import { formatForDisplay } from '../common/formulaDisplay';
 import {
   anchorAt, CodeDiagramSymbol, DisclosureChevronSymbol, EllipsisSymbol, FolderBadgePlusSymbol, FolderSymbol,
   PadFlowchartSymbol, SidebarMenu, SquareAndArrowDownSymbol,
@@ -215,7 +216,7 @@ export function PadLibrary({ selectedId, onSelect }: PadLibraryProps = {}) {
         padKind: diag.padKind ?? 'drawio', hasChildren,
       }),
       filterActive: Boolean(needle),
-      matchesRow: row => row.title.toLocaleLowerCase().includes(needle),
+      matchesRow: row => row.title.toLocaleLowerCase().includes(needle) || formatForDisplay(row.title).toLocaleLowerCase().includes(needle),
     });
   }, [diagrams, folders, expanded, query, showSearch]);
 
@@ -460,16 +461,15 @@ export function PadLibrary({ selectedId, onSelect }: PadLibraryProps = {}) {
   const drag = usePointerTreeDrag<Row>({
     treeRef: tree,
     rows,
-    // The shared hit-test runs before placement is known. Check the final parent again on drop.
-    canDrop: (source, target) => canDrop(source, target) || canDrop(source, target, 'before'),
+    canDrop: (source, target, placement) => canDrop(source, target, placement),
     expanded,
     onExpand: expandBranch,
     onDrop: (source, target, placement) => moveRow(source, target, placement),
-    getLabel: row => row.title.trim() || (row.folder ? t('未命名文件夹', 'Untitled Folder') : t('未命名画板', 'Untitled Pad')),
+    getLabel: row => formatForDisplay(row.title.trim()) || (row.folder ? t('未命名文件夹', 'Untitled Folder') : t('未命名画板', 'Untitled Pad')),
     formatHint: active => {
       if (active.rootDrop) return t('移至顶层', 'Move to Top');
-      if (!active.target || !active.placement) return '';
-      if (!canDrop(active.source, active.target, active.placement)) return t('不允许此嵌套', 'Cannot nest here');
+      if (!active.target) return '';
+      if (!active.placement) return active.target.key === active.source.key ? '' : t('不允许此嵌套', 'Cannot nest here');
       if (active.placement === 'before') return t('移到上方', 'Move Before');
       if (active.placement === 'after') return t('移到下方', 'Move After');
       return active.target.folder ? t('放入文件夹', 'Into Folder') : t('嵌套为子画板', 'Nest Inside');
@@ -494,7 +494,7 @@ export function PadLibrary({ selectedId, onSelect }: PadLibraryProps = {}) {
 
   const convertCurrentNoteItem = (): SidebarMenuItem | null => {
     if (!activeNote || isPrivateNote(activeNote)) return null;
-    const noteTitle = activeNote.title.trim() || t('当前笔记', 'Current Note');
+    const noteTitle = formatForDisplay(activeNote.title.trim()) || t('当前笔记', 'Current Note');
     return {
       label: t(`将「${noteTitle}」转为画板`, `Convert “${noteTitle}” to Pad`),
       icon: <WandSparkles size={14} />,
@@ -588,8 +588,9 @@ export function PadLibrary({ selectedId, onSelect }: PadLibraryProps = {}) {
     if (menu.mode === 'header') {
       const focusedRow = focusedKey ? allRowsByKey.get(focusedKey) : null;
       const focusedFolderRow = focusedRow?.folder ? focusedRow : null;
+      const focusedFolderLabel = focusedFolderRow ? formatForDisplay(focusedFolderRow.title) : '';
       const items: SidebarMenuItem[] = focusedFolderRow ? [
-        { label: t(`在“${focusedFolderRow.title}”中新建子文件夹`, `New Subfolder in “${focusedFolderRow.title}”`), icon: <FolderBadgePlusSymbol size={15} />, onSelect: () => createFolder(focusedFolderRow.id) },
+        { label: t(`在“${focusedFolderLabel}”中新建子文件夹`, `New Subfolder in “${focusedFolderLabel}”`), icon: <FolderBadgePlusSymbol size={15} />, onSelect: () => createFolder(focusedFolderRow.id) },
         { label: t('新建顶层文件夹', 'New Top-Level Folder'), icon: <FolderBadgePlusSymbol size={15} />, onSelect: () => createFolder(null) },
       ] : [
         { label: t('新建文件夹', 'New Folder'), icon: <FolderBadgePlusSymbol size={15} />, onSelect: () => createFolder(null) },
@@ -628,7 +629,7 @@ export function PadLibrary({ selectedId, onSelect }: PadLibraryProps = {}) {
       for (const folder of folders) {
         const target = allRowsByKey.get(folderKey(folder.id));
         if (target && canDrop(row, target) && row.parentKey !== target.key) {
-          folderMoveTargets.push({ label: folder.name, icon: <FolderSymbol className="ax-sidebar-menu-folder" />, onSelect: () => moveRow(row, target, 'inside') });
+          folderMoveTargets.push({ label: formatForDisplay(folder.name), icon: <FolderSymbol className="ax-sidebar-menu-folder" />, onSelect: () => moveRow(row, target, 'inside') });
         }
       }
       if (folderMoveTargets.length) {
@@ -652,7 +653,7 @@ export function PadLibrary({ selectedId, onSelect }: PadLibraryProps = {}) {
       for (const folder of folders) {
         const target = allRowsByKey.get(folderKey(folder.id));
         if (target && canDrop(row, target)) {
-          moveTargets.push({ label: folder.name, icon: <FolderSymbol className="ax-sidebar-menu-folder" />, onSelect: () => moveRow(row, target, 'inside') });
+          moveTargets.push({ label: formatForDisplay(folder.name), icon: <FolderSymbol className="ax-sidebar-menu-folder" />, onSelect: () => moveRow(row, target, 'inside') });
         }
       }
       items.push(
@@ -669,7 +670,7 @@ export function PadLibrary({ selectedId, onSelect }: PadLibraryProps = {}) {
       const nestCandidates: SidebarMenuItem[] = [...allRowsByKey.values()]
         .filter((c) => !c.folder && canDrop(row, c))
         .map((target) => ({
-          label: target.title.trim() || t('未命名画板', 'Untitled Pad'),
+          label: formatForDisplay(target.title.trim()) || t('未命名画板', 'Untitled Pad'),
           icon: target.padKind === 'code' ? <CodeDiagramSymbol size={14} strokeWidth={1.5} /> : <PadFlowchartSymbol size={14} strokeWidth={1.5} />,
           onSelect: () => moveRow(row, target, 'inside'),
         }));
@@ -756,7 +757,7 @@ export function PadLibrary({ selectedId, onSelect }: PadLibraryProps = {}) {
       {rows.map((row) => {
         const selected = renaming ? renaming.key === row.key : focusedKey?.startsWith('folder:') ? focusedKey === row.key : !row.folder && row.id === currentId;
         const target = drag.dropTarget?.key === row.key ? drag.dropTarget.placement : null;
-        const title = row.title.trim() || (row.folder ? t('未命名文件夹', 'Untitled Folder') : t('未命名画板', 'Untitled Pad'));
+        const title = formatForDisplay(row.title.trim()) || (row.folder ? t('未命名文件夹', 'Untitled Folder') : t('未命名画板', 'Untitled Pad'));
         const iconNode = <span className="ax-sidebar-row-icon-box" aria-hidden="true">
           {row.folder ? <FolderSymbol />
             : row.padKind === 'code' ? <CodeDiagramSymbol className="ax-sidebar-row-icon is-note" strokeWidth={1.45} />

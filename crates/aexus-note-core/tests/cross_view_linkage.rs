@@ -746,3 +746,692 @@ fn math_label_migration_repairs_v1_once_without_rewriting_other_runs() -> Result
     assert_eq!(db.execute("note.get", get)?, edited);
     Ok(())
 }
+
+#[test]
+fn trash_and_restore_preserves_map_and_mindmap_node_metadata_and_search() -> Result<()> {
+    let mut db = AexusStore::open(":memory:")?;
+    let note = db.execute("note.create", json!({"title":"Architecture","text":"Core design notes"}))?;
+    let topo = db.execute(
+        "topology.create",
+        json!({
+            "title": "System Topology",
+            "nodes": [{
+                "id": "node-arch",
+                "title": "Recoverable Topo Node",
+                "noteText": "Important topo summary",
+                "tags": ["backend"],
+                "labels": ["critical"],
+                "x": 10,
+                "y": 20,
+                "noteBinding": {"kind": "linkedNote", "noteId": note["id"]}
+            }],
+            "edges": []
+        }),
+    )?;
+    let mindmap = db.execute(
+        "topology.create",
+        json!({
+            "title": "System MindMap",
+            "mapKind": "mindmap",
+            "mindmap": {
+                "id": "sheet-1",
+                "title": "Sheet",
+                "root": {
+                    "id": "root-1",
+                    "title": "Root",
+                    "children": [{
+                        "id": "topic-arch",
+                        "title": "Recoverable MindMap Topic",
+                        "notes": "Detailed topic notes",
+                        "callout": "Key Callout",
+                        "labels": ["design"],
+                        "markers": ["star-red"],
+                        "children": [],
+                        "extras": {
+                            "noteBinding": {"kind": "linkedNote", "noteId": note["id"]}
+                        }
+                    }]
+                },
+                "floating": []
+            }
+        }),
+    )?;
+
+    // Soft-delete the bound note: read-time guards redact to "Deleted Note", hide bindings & search.
+    db.execute("note.delete", json!({"id": note["id"]}))?;
+    let trashed_topo = db.execute("topology.get", json!({"id": topo["id"]}))?;
+    assert_eq!(trashed_topo["nodes"][0]["title"], "Deleted Note");
+    assert_eq!(trashed_topo["nodes"][0]["isRedacted"], true);
+    let trashed_mm = db.execute("topology.get", json!({"id": mindmap["id"]}))?;
+    let trashed_topic = &trashed_mm["mindmap"]["root"]["children"][0];
+    assert_eq!(trashed_topic["title"], "Deleted Note");
+    assert_eq!(trashed_topic["isRedacted"], true);
+    assert_eq!(
+        db.execute("topology.bindingsByNote", json!({"noteId": note["id"]}))?,
+        json!([])
+    );
+    let hidden_topo_search = db.execute("search", json!({"query": "Recoverable Topo Node"}))?;
+    assert_eq!(hidden_topo_search["results"], json!([]));
+    let hidden_mm_search = db.execute("search", json!({"query": "Recoverable MindMap Topic"}))?;
+    assert_eq!(hidden_mm_search["results"], json!([]));
+
+    // Restore the note: original titles, metadata, isRedacted, bindingsByNote, and search all recover.
+    db.execute("note.restore", json!({"id": note["id"]}))?;
+    let restored_topo = db.execute("topology.get", json!({"id": topo["id"]}))?;
+    let node = &restored_topo["nodes"][0];
+    assert_eq!(node["title"], "Recoverable Topo Node");
+    assert_eq!(node["noteText"], "Important topo summary");
+    assert_eq!(node["tags"], json!(["backend"]));
+    assert_eq!(node["labels"], json!(["critical"]));
+    assert_ne!(node["isRedacted"], json!(true));
+
+    let restored_mm = db.execute("topology.get", json!({"id": mindmap["id"]}))?;
+    let topic = &restored_mm["mindmap"]["root"]["children"][0];
+    assert_eq!(topic["title"], "Recoverable MindMap Topic");
+    assert_eq!(topic["notes"], "Detailed topic notes");
+    assert_eq!(topic["callout"], "Key Callout");
+    assert_eq!(topic["labels"], json!(["design"]));
+    assert_eq!(topic["markers"], json!(["star-red"]));
+    assert_ne!(topic["isRedacted"], json!(true));
+
+    let bindings = db.execute("topology.bindingsByNote", json!({"noteId": note["id"]}))?;
+    let labels: Vec<&str> = bindings
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|b| b["nodeLabel"].as_str())
+        .collect();
+    assert_eq!(labels.len(), 2);
+    assert!(labels.contains(&"Recoverable Topo Node"));
+    assert!(labels.contains(&"Recoverable MindMap Topic"));
+
+    let found_topo = db.execute("search", json!({"query": "Recoverable Topo Node"}))?;
+    assert!(found_topo["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| r["id"] == topo["id"]));
+    let found_mm = db.execute("search", json!({"query": "Recoverable MindMap Topic"}))?;
+    assert!(found_mm["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| r["id"] == mindmap["id"]));
+    Ok(())
+}
+
+#[test]
+fn subpage_inline_links_sync_on_child_title_update_rename_and_lock_state() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let path = tmp.path().join("subpage_sync.sqlite");
+    let mut db = AexusStore::open(&path)?;
+    let parent = db.execute("note.create", json!({"title": "Linear Algebra"}))?;
+    let child_note = db.execute(
+        "tree.create",
+        json!({"kind": "notes", "parentNoteId": parent["id"]}),
+    )?;
+    let child_page = db.execute(
+        "tree.create",
+        json!({"kind": "notion", "parentNoteId": parent["id"]}),
+    )?;
+
+    let find_subpage_text = |doc: &Value, kind: &str, target_id: &str| -> String {
+        doc["segments"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|s| s["richText"]["paragraphs"].as_array().into_iter().flatten())
+            .flat_map(|p| p["runs"].as_array().into_iter().flatten())
+            .find(|r| {
+                r["subpageKind"].as_str() == Some(kind)
+                    && if kind == "notes" {
+                        r["link"]["note"]["noteId"]
+                            .as_str()
+                            .is_some_and(|id| id.eq_ignore_ascii_case(target_id))
+                    } else {
+                        r["link"]["url"]["_0"]
+                            .as_str()
+                            .and_then(|u| u.strip_prefix("aexus://page/"))
+                            .is_some_and(|id| id.eq_ignore_ascii_case(target_id))
+                    }
+            })
+            .and_then(|r| r["text"].as_str())
+            .unwrap()
+            .to_owned()
+    };
+
+    let note_id = child_note["id"].as_str().unwrap();
+    let page_id = child_page["id"].as_str().unwrap();
+    let parent_doc = db.execute("note.get", json!({"id": parent["id"]}))?["document"].take();
+    assert_eq!(find_subpage_text(&parent_doc, "notes", note_id), "New Note");
+    assert_eq!(find_subpage_text(&parent_doc, "notion", page_id), "Untitled Page");
+
+    // 1. Editing child note content updates title -> parent link syncs with formatted math.
+    db.execute(
+        "note.update",
+        json!({"id": note_id, "text": format!("{RAW_TITLE}\nProof details")}),
+    )?;
+    let parent_doc = db.execute("note.get", json!({"id": parent["id"]}))?["document"].take();
+    assert_eq!(find_subpage_text(&parent_doc, "notes", note_id), DISPLAY_TITLE);
+
+    // 2. Sidebar rename via note.update(title) & pages.update(title) syncs formatted titles.
+    db.execute("note.update", json!({"id": note_id, "title": "向量x_1的性质"}))?;
+    let parent_doc = db.execute("note.get", json!({"id": parent["id"]}))?["document"].take();
+    assert_eq!(find_subpage_text(&parent_doc, "notes", note_id), "向量x₁的性质");
+
+    db.execute("pages.update", json!({"id": page_id, "title": r"S = \{x_1, x_2\}"}))?;
+    let parent_doc = db.execute("note.get", json!({"id": parent["id"]}))?["document"].take();
+    assert_eq!(find_subpage_text(&parent_doc, "notion", page_id), "S = {x₁, x₂}");
+
+    // 3. Locking child note redacts parent link on disk to "Locked Note".
+    db.execute("security.setPassword", json!({"password": "pw"}))?;
+    db.execute("note.lock", json!({"id": note_id, "password": "pw"}))?;
+    let parent_doc = db.execute("note.get", json!({"id": parent["id"]}))?["document"].take();
+    assert_eq!(find_subpage_text(&parent_doc, "notes", note_id), "Locked Note");
+
+    // 4. Session unlock projects formatted title in-memory without writing plaintext to disk.
+    db.execute("note.unlock", json!({"id": note_id, "password": "pw"}))?;
+    let parent_doc = db.execute("note.get", json!({"id": parent["id"]}))?["document"].take();
+    assert_eq!(find_subpage_text(&parent_doc, "notes", note_id), "向量x₁的性质");
+    let mut peer = AexusStore::open(&path)?;
+    let peer_doc = peer.execute("note.get", json!({"id": parent["id"]}))?["document"].take();
+    assert_eq!(find_subpage_text(&peer_doc, "notes", note_id), "Locked Note");
+
+    // 5. Closing unlock session reverts parent projection back to "Locked Note".
+    db.execute("note.close", json!({"id": note_id}))?;
+    let parent_doc = db.execute("note.get", json!({"id": parent["id"]}))?["document"].take();
+    assert_eq!(find_subpage_text(&parent_doc, "notes", note_id), "Locked Note");
+
+    // 6. Permanently removing lock persists formatted title back to disk.
+    db.execute("note.removeLock", json!({"id": note_id, "password": "pw"}))?;
+    let peer_doc = peer.execute("note.get", json!({"id": parent["id"]}))?["document"].take();
+    assert_eq!(find_subpage_text(&peer_doc, "notes", note_id), "向量x₁的性质");
+    Ok(())
+}
+
+#[test]
+fn topology_delete_cleans_up_associated_entity_cross_links() -> Result<()> {
+    let mut db = AexusStore::open(":memory:")?;
+    let note = db.execute("note.create", json!({"title": "Hub"}))?;
+    let map = db.execute(
+        "topology.create",
+        json!({"title": "Flow Map", "mapKind": "topology"}),
+    )?;
+    let mind = db.execute(
+        "topology.create",
+        json!({"title": "XMind Map", "mapKind": "mindmap"}),
+    )?;
+    db.execute(
+        "cross-link.create",
+        json!({
+            "sourceKind": "note",
+            "sourceId": note["id"],
+            "targetKind": "mindMap",
+            "targetId": map["id"],
+            "relationType": "reference"
+        }),
+    )?;
+    db.execute(
+        "cross-link.create",
+        json!({
+            "sourceKind": "mindMapNode",
+            "sourceId": mind["id"],
+            "sourceSubId": "topic-1",
+            "targetKind": "note",
+            "targetId": note["id"],
+            "relationType": "reference"
+        }),
+    )?;
+    assert_eq!(db.execute("cross-link.list", json!({}))?.as_array().unwrap().len(), 2);
+
+    db.execute("topology.delete", json!({"id": map["id"]}))?;
+    assert_eq!(
+        db.execute("cross-link.list", json!({"entityKind": "mindMap", "entityId": map["id"]}))?,
+        json!([])
+    );
+    assert_eq!(db.execute("cross-link.list", json!({}))?.as_array().unwrap().len(), 1);
+
+    db.execute("topology.delete", json!({"id": mind["id"]}))?;
+    assert_eq!(db.execute("cross-link.list", json!({}))?, json!([]));
+    Ok(())
+}
+
+#[test]
+fn topology_bindings_prefilter_and_privacy_cache_match_expected_outputs() -> Result<()> {
+    let mut db = AexusStore::open(":memory:")?;
+    let active = db.execute("note.create", json!({"title": "Active Note"}))?;
+    let locked = db.execute("note.create", json!({"title": "Locked Secret"}))?;
+    db.execute("security.setPassword", json!({"password": "pw"}))?;
+    db.execute("note.lock", json!({"id": locked["id"], "password": "pw"}))?;
+
+    // Unbound distractor maps must be skipped cleanly without breaking results.
+    for i in 0..5 {
+        db.execute(
+            "topology.create",
+            json!({
+                "title": format!("Distractor {i}"),
+                "nodes": [{"id": format!("n-{i}"), "title": "Plain", "x": 0, "y": 0}],
+                "edges": []
+            }),
+        )?;
+    }
+    let topo = db.execute(
+        "topology.create",
+        json!({
+            "title": "Bound Topo",
+            "nodes": [
+                {"id": "a1", "title": "Active Node", "x": 0, "y": 0, "noteBinding": {"kind": "linkedNote", "noteId": active["id"]}},
+                {"id": "l1", "title": "Leak 1", "x": 10, "y": 0, "noteBinding": {"kind": "linkedNote", "noteId": locked["id"]}}
+            ],
+            "edges": []
+        }),
+    )?;
+    let mind = db.execute(
+        "topology.create",
+        json!({
+            "title": "Bound MindMap",
+            "mapKind": "mindmap",
+            "mindmap": {
+                "id": "s1",
+                "title": "Sheet",
+                "root": {
+                    "id": "r1",
+                    "title": "Root",
+                    "children": [
+                        {"id": "m1", "title": "Active Topic", "children": [], "extras": {"noteBinding": {"kind": "linkedNote", "noteId": active["id"]}}},
+                        {"id": "m2", "title": "Leak Topic", "children": [], "extras": {"noteBinding": {"kind": "linkedNote", "noteId": locked["id"]}}}
+                    ]
+                },
+                "floating": []
+            }
+        }),
+    )?;
+    let fetched = db.execute("topology.get", json!({"id": topo["id"]}))?;
+    assert_eq!(fetched["nodes"][0]["title"], "Active Node");
+    assert_eq!(fetched["nodes"][1]["title"], "Locked Note");
+    let fetched_mm = db.execute("topology.get", json!({"id": mind["id"]}))?;
+    assert_eq!(fetched_mm["mindmap"]["root"]["children"][0]["title"], "Active Topic");
+    assert_eq!(fetched_mm["mindmap"]["root"]["children"][1]["title"], "Locked Note");
+
+    let filtered = db.execute("topology.bindingsByNote", json!({"noteId": active["id"].as_str().unwrap().to_lowercase()}))?;
+    assert_eq!(filtered.as_array().unwrap().len(), 2);
+    let filtered_labels: Vec<&str> = filtered.as_array().unwrap().iter().filter_map(|v| v["nodeLabel"].as_str()).collect();
+    assert!(filtered_labels.contains(&"Active Node"));
+    assert!(filtered_labels.contains(&"Active Topic"));
+
+    let all = db.execute("topology.bindingsByNote", json!({}))?;
+    let by_note = all["byNoteId"].as_object().unwrap();
+    assert_eq!(by_note.len(), 2);
+    assert_eq!(by_note[active["id"].as_str().unwrap()].as_array().unwrap().len(), 2);
+    assert_eq!(by_note[locked["id"].as_str().unwrap()].as_array().unwrap().len(), 2);
+    assert!(by_note[locked["id"].as_str().unwrap()].as_array().unwrap().iter().all(|v| v["nodeLabel"] == "Locked Note"));
+    Ok(())
+}
+
+#[test]
+fn saving_parent_or_template_while_locked_child_unlocked_never_leaks_plaintext() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let path = tmp.path().join("r2_locked_subpage_leak.sqlite");
+    let mut db = AexusStore::open(&path)?;
+    let parent = db.execute("note.create", json!({"title": "Parent Hub"}))?;
+    let child = db.execute(
+        "tree.create",
+        json!({"kind": "notes", "parentNoteId": parent["id"], "title": "TopSecretVaultFormula"}),
+    )?;
+    let child_id = child["id"].as_str().unwrap();
+
+    let subpage_text = |doc: &Value| -> String {
+        doc["segments"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|s| s["richText"]["paragraphs"].as_array().into_iter().flatten())
+            .flat_map(|p| p["runs"].as_array().into_iter().flatten())
+            .find(|r| {
+                r["subpageKind"].as_str() == Some("notes")
+                    && r["link"]["note"]["noteId"]
+                        .as_str()
+                        .is_some_and(|id| id.eq_ignore_ascii_case(child_id))
+            })
+            .and_then(|r| r["text"].as_str())
+            .unwrap()
+            .to_owned()
+    };
+
+    // Lock child C -> unlock C in-session -> fetch parent P (sees projected title in-memory).
+    db.execute("security.setPassword", json!({"password": "pw"}))?;
+    db.execute("note.lock", json!({"id": child_id, "password": "pw"}))?;
+    db.execute("note.unlock", json!({"id": child_id, "password": "pw"}))?;
+
+    let mut parent_doc = db.execute("note.get", json!({"id": parent["id"]}))?["document"].take();
+    assert_eq!(subpage_text(&parent_doc), "TopSecretVaultFormula");
+
+    // Edit & save parent P with the projected document, and also create a template from P.
+    parent_doc["segments"][0]["richText"]["paragraphs"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id": "extra-p", "style": "body", "runs": [{"text": "Edited parent body"}]}));
+    let updated = db.execute(
+        "note.update",
+        json!({"id": parent["id"], "document": parent_doc}),
+    )?;
+    // Active unlocked session still sees C's title in the note.update response.
+    assert_eq!(subpage_text(&updated["document"]), "TopSecretVaultFormula");
+
+    let tpl = db.execute(
+        "template.create",
+        json!({"name": "FromParent", "noteId": parent["id"]}),
+    )?;
+    let fetched_tpl = db.execute("template.get", json!({"id": tpl["id"]}))?;
+    assert_eq!(subpage_text(&fetched_tpl["document"]), "Locked Note");
+    assert!(!fetched_tpl.to_string().contains("TopSecretVaultFormula"));
+
+    // Peer store reading from disk sees "Locked Note" and 0 search hits for the locked child title.
+    let mut peer = AexusStore::open(&path)?;
+    let peer_parent = peer.execute("note.get", json!({"id": parent["id"]}))?;
+    assert_eq!(subpage_text(&peer_parent["document"]), "Locked Note");
+    assert!(!peer_parent["plainText"].as_str().unwrap_or("").contains("TopSecretVaultFormula"));
+    assert!(!peer_parent["snippet"].as_str().unwrap_or("").contains("TopSecretVaultFormula"));
+    let peer_search = peer.execute("search", json!({"query": "TopSecretVaultFormula"}))?;
+    assert_eq!(peer_search["results"], json!([]));
+
+    // Closing the unlock session reverts P back to "Locked Note" with 0 search hits.
+    db.execute("note.close", json!({"id": child_id}))?;
+    let closed_parent = db.execute("note.get", json!({"id": parent["id"]}))?;
+    assert_eq!(subpage_text(&closed_parent["document"]), "Locked Note");
+    let closed_search = db.execute("search", json!({"query": "TopSecretVaultFormula"}))?;
+    assert_eq!(closed_search["results"], json!([]));
+    Ok(())
+}
+
+#[test]
+fn purging_unlocked_note_marks_map_and_mindmap_nodes_deleted_while_locking_marks_locked() -> Result<()> {
+    let mut db = AexusStore::open(":memory:")?;
+    let purge_note = db.execute("note.create", json!({"title": "Purge Target"}))?;
+    let lock_note = db.execute("note.create", json!({"title": "Lock Target"}))?;
+
+    let topo = db.execute(
+        "topology.create",
+        json!({
+            "title": "Purge vs Lock Topo",
+            "nodes": [
+                {"id": "n-purge", "title": "Node Purge", "x": 0, "y": 0, "noteBinding": {"kind": "linkedNote", "noteId": purge_note["id"]}},
+                {"id": "n-lock", "title": "Node Lock", "x": 100, "y": 0, "noteBinding": {"kind": "linkedNote", "noteId": lock_note["id"]}}
+            ],
+            "edges": []
+        }),
+    )?;
+    let sheet_map = db.execute(
+        "topology.create",
+        json!({
+            "title": "Purge vs Lock Sheet",
+            "mapKind": "mindmap",
+            "mindmap": {
+                "id": "s-1",
+                "title": "Sheet",
+                "root": {
+                    "id": "r-1",
+                    "title": "Root",
+                    "children": [
+                        {"id": "t-purge", "title": "Topic Purge", "children": [], "extras": {"noteBinding": {"kind": "linkedNote", "noteId": purge_note["id"]}}},
+                        {"id": "t-lock", "title": "Topic Lock", "children": [], "extras": {"noteBinding": {"kind": "linkedNote", "noteId": lock_note["id"]}}}
+                    ]
+                },
+                "floating": []
+            }
+        }),
+    )?;
+    let mm_purge = db.execute(
+        "mindmap.create",
+        json!({
+            "title": "Purge Doc",
+            "linkedNoteId": purge_note["id"],
+            "nodes": [{"id": "root", "title": "MM Node Purge", "linkedNoteId": purge_note["id"]}]
+        }),
+    )?;
+    let mm_lock = db.execute(
+        "mindmap.create",
+        json!({
+            "title": "Lock Doc",
+            "linkedNoteId": lock_note["id"],
+            "nodes": [{"id": "root", "title": "MM Node Lock", "linkedNoteId": lock_note["id"]}]
+        }),
+    )?;
+
+    // Permanently purge the unlocked note -> "Deleted Note" everywhere (never "Locked Note").
+    db.execute("note.delete", json!({"id": purge_note["id"]}))?;
+    db.execute("note.purge", json!({"id": purge_note["id"]}))?;
+
+    let topo_after = db.execute("topology.get", json!({"id": topo["id"]}))?;
+    assert_eq!(topo_after["nodes"][0]["title"], "Deleted Note");
+    assert_eq!(topo_after["nodes"][0]["noteBinding"]["kind"], "none");
+    let sheet_after = db.execute("topology.get", json!({"id": sheet_map["id"]}))?;
+    assert_eq!(sheet_after["mindmap"]["root"]["children"][0]["title"], "Deleted Note");
+    assert_eq!(sheet_after["mindmap"]["root"]["children"][0]["extras"]["noteBinding"]["kind"], "none");
+    let mm_purge_after = db.execute("mindmap.get", json!({"id": mm_purge["id"]}))?;
+    assert_eq!(mm_purge_after["title"], "Deleted Note");
+    assert!(mm_purge_after["linkedNoteId"].is_null());
+    assert_eq!(mm_purge_after["nodes"][0]["title"], "Deleted Note");
+    assert!(mm_purge_after["nodes"][0]["linkedNoteId"].is_null());
+
+    // Lock the other note -> "Locked Note" everywhere.
+    db.execute("security.setPassword", json!({"password": "pw"}))?;
+    db.execute("note.lock", json!({"id": lock_note["id"], "password": "pw"}))?;
+
+    let topo_locked = db.execute("topology.get", json!({"id": topo["id"]}))?;
+    assert_eq!(topo_locked["nodes"][1]["title"], "Locked Note");
+    let sheet_locked = db.execute("topology.get", json!({"id": sheet_map["id"]}))?;
+    assert_eq!(sheet_locked["mindmap"]["root"]["children"][1]["title"], "Locked Note");
+    let mm_lock_after = db.execute("mindmap.get", json!({"id": mm_lock["id"]}))?;
+    assert_eq!(mm_lock_after["title"], "Locked Note");
+    assert_eq!(mm_lock_after["nodes"][0]["title"], "Locked Note");
+    Ok(())
+}
+
+#[test]
+fn code_diagram_create_copy_draft_and_duplicate_skip_drawio_xml_pipeline() -> Result<()> {
+    let mut db = AexusStore::open(":memory:")?;
+    let source = "sequenceDiagram\n  Alice->>Bob: Ping";
+    let created = db.execute(
+        "canvas.create",
+        json!({
+            "title": "Auth Sequence",
+            "padKind": "code",
+            "diagramType": "sequence",
+            "codeSource": source,
+            "xmlContent": ""
+        }),
+    )?;
+    assert_eq!(created["padKind"], "code");
+    assert_eq!(created["diagramType"], "sequence");
+    assert_eq!(created["codeSource"], source);
+    assert_eq!(created["xmlContent"], "");
+
+    // canvas.copyDraft with omitted xmlContent
+    let draft_omitted = db.execute(
+        "canvas.copyDraft",
+        json!({
+            "title": "Auth Sequence Draft Omitted",
+            "diagram": {
+                "title": "Auth Sequence",
+                "padKind": "code",
+                "diagramType": "sequence",
+                "codeSource": source
+            }
+        }),
+    )?;
+    assert_eq!(draft_omitted["padKind"], "code");
+    assert_eq!(draft_omitted["diagramType"], "sequence");
+    assert_eq!(draft_omitted["codeSource"], source);
+
+    // canvas.copyDraft with empty xmlContent
+    let draft_empty = db.execute(
+        "canvas.copyDraft",
+        json!({
+            "title": "Auth Sequence Draft Empty",
+            "diagram": {
+                "title": "Auth Sequence",
+                "padKind": "code",
+                "diagramType": "sequence",
+                "codeSource": source,
+                "xmlContent": ""
+            }
+        }),
+    )?;
+    assert_eq!(draft_empty["padKind"], "code");
+    assert_eq!(draft_empty["diagramType"], "sequence");
+    assert_eq!(draft_empty["codeSource"], source);
+
+    // canvas.duplicate on code diagram with empty xmlContent
+    let duplicated = db.execute("canvas.duplicate", json!({"id": created["id"]}))?;
+    assert_ne!(duplicated["id"], created["id"]);
+    assert_eq!(duplicated["padKind"], "code");
+    assert_eq!(duplicated["diagramType"], "sequence");
+    assert_eq!(duplicated["codeSource"], source);
+    assert_eq!(duplicated["title"], "Auth Sequence Copy");
+    Ok(())
+}
+
+#[test]
+fn canvas_import_and_xml_parser_strip_leading_utf8_bom() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut db = AexusStore::open(":memory:")?;
+    let raw_xml = xml("bom-target");
+
+    // 1. BOM-prefixed .drawio XML file via path
+    let xml_path = tmp.path().join("bom.drawio");
+    std::fs::write(&xml_path, format!("\u{feff}{raw_xml}"))?;
+    let imported_xml = db.execute(
+        "canvas.import",
+        json!({"path": xml_path.to_string_lossy(), "title": "BOM XML"}),
+    )?;
+    assert_eq!(imported_xml["title"], "BOM XML");
+    assert!(imported_xml["xmlContent"].as_str().unwrap().contains("<mxfile>"));
+
+    // 2. BOM-prefixed .json Pad export via content
+    let json_payload = format!("\u{feff}{}", json!({"xmlContent": format!("\u{feff}{raw_xml}")}));
+    let imported_json = db.execute(
+        "canvas.import",
+        json!({"content": json_payload, "title": "BOM JSON"}),
+    )?;
+    assert_eq!(imported_json["title"], "BOM JSON");
+    assert!(imported_json["xmlContent"].as_str().unwrap().contains("<mxfile>"));
+
+    // 3. Direct aexus-note-canvas XML inspect with leading BOM
+    let inspected = aexus_note_canvas::execute(
+        "canvas.xml.inspect",
+        json!({"xml": format!("\u{feff}{raw_xml}")}),
+    )
+    .map_err(aexus_note_core::Error::Message)?;
+    assert_eq!(inspected["pageCount"], 2);
+    Ok(())
+}
+
+#[test]
+fn locked_map_and_mindmap_nodes_project_title_in_session_and_restore_on_remove_lock() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let path = tmp.path().join("p3_lock_map_restore.sqlite");
+    let mut db = AexusStore::open(&path)?;
+    let note = db.execute("note.create", json!({"title": "Secret Kernel Plan", "text": "Confidential"}))?;
+    let note_id = note["id"].as_str().unwrap();
+
+    let topo = db.execute(
+        "topology.create",
+        json!({
+            "title": "Kernel Map",
+            "nodes": [{
+                "id": "n-1",
+                "title": "Secret Kernel Plan",
+                "x": 0,
+                "y": 0,
+                "noteBinding": {"kind": "linkedNote", "noteId": note_id}
+            }],
+            "edges": []
+        }),
+    )?;
+    let sheet_map = db.execute(
+        "topology.create",
+        json!({
+            "title": "Kernel MindMap",
+            "mapKind": "mindmap",
+            "mindmap": {
+                "id": "s-1",
+                "title": "Sheet",
+                "root": {
+                    "id": "r-1",
+                    "title": "Root",
+                    "children": [{
+                        "id": "t-1",
+                        "title": "Secret Kernel Plan",
+                        "children": [],
+                        "extras": {"noteBinding": {"kind": "linkedNote", "noteId": note_id}}
+                    }]
+                },
+                "floating": []
+            }
+        }),
+    )?;
+    let mm_doc = db.execute(
+        "mindmap.create",
+        json!({
+            "title": "Secret Kernel Plan",
+            "linkedNoteId": note_id,
+            "nodes": [{"id": "root", "title": "Secret Kernel Plan", "linkedNoteId": note_id}]
+        }),
+    )?;
+
+    // 1. Lock the note -> disk & reads show "Locked Note" + isRedacted=true.
+    db.execute("security.setPassword", json!({"password": "pw"}))?;
+    db.execute("note.lock", json!({"id": note_id, "password": "pw"}))?;
+
+    let locked_topo = db.execute("topology.get", json!({"id": topo["id"]}))?;
+    assert_eq!(locked_topo["nodes"][0]["title"], "Locked Note");
+    assert_eq!(locked_topo["nodes"][0]["isRedacted"], true);
+    let locked_sheet = db.execute("topology.get", json!({"id": sheet_map["id"]}))?;
+    assert_eq!(locked_sheet["mindmap"]["root"]["children"][0]["title"], "Locked Note");
+    assert_eq!(locked_sheet["mindmap"]["root"]["children"][0]["isRedacted"], true);
+    let locked_mm = db.execute("mindmap.get", json!({"id": mm_doc["id"]}))?;
+    assert_eq!(locked_mm["title"], "Locked Note");
+    assert_eq!(locked_mm["nodes"][0]["title"], "Locked Note");
+
+    // 2. Session unlock -> in-session reads project live title & clear isRedacted,
+    //    while a peer store reading disk STILL sees "Locked Note" (zero plaintext at rest!).
+    db.execute("note.unlock", json!({"id": note_id, "password": "pw"}))?;
+    let unlocked_topo = db.execute("topology.get", json!({"id": topo["id"]}))?;
+    assert_eq!(unlocked_topo["nodes"][0]["title"], "Secret Kernel Plan");
+    assert_ne!(unlocked_topo["nodes"][0]["isRedacted"], json!(true));
+    let unlocked_sheet = db.execute("topology.get", json!({"id": sheet_map["id"]}))?;
+    assert_eq!(unlocked_sheet["mindmap"]["root"]["children"][0]["title"], "Secret Kernel Plan");
+    assert_ne!(unlocked_sheet["mindmap"]["root"]["children"][0]["isRedacted"], json!(true));
+    let unlocked_mm = db.execute("mindmap.get", json!({"id": mm_doc["id"]}))?;
+    assert_eq!(unlocked_mm["title"], "Secret Kernel Plan");
+    assert_eq!(unlocked_mm["nodes"][0]["title"], "Secret Kernel Plan");
+    assert_ne!(unlocked_mm["nodes"][0]["isRedacted"], json!(true));
+
+    let mut peer = AexusStore::open(&path)?;
+    let peer_topo = peer.execute("topology.get", json!({"id": topo["id"]}))?;
+    assert_eq!(peer_topo["nodes"][0]["title"], "Locked Note");
+    let peer_sheet = peer.execute("topology.get", json!({"id": sheet_map["id"]}))?;
+    assert_eq!(peer_sheet["mindmap"]["root"]["children"][0]["title"], "Locked Note");
+    let peer_mm = peer.execute("mindmap.get", json!({"id": mm_doc["id"]}))?;
+    assert_eq!(peer_mm["title"], "Locked Note");
+    assert_eq!(peer_mm["nodes"][0]["title"], "Locked Note");
+
+    // 3. Permanent removeLock -> disk permanently restores live title & clears isRedacted,
+    //    so peer store and global search immediately see "Secret Kernel Plan".
+    db.execute("note.removeLock", json!({"id": note_id, "password": "pw"}))?;
+    let peer_topo_restored = peer.execute("topology.get", json!({"id": topo["id"]}))?;
+    assert_eq!(peer_topo_restored["nodes"][0]["title"], "Secret Kernel Plan");
+    assert_ne!(peer_topo_restored["nodes"][0]["isRedacted"], json!(true));
+    let peer_sheet_restored = peer.execute("topology.get", json!({"id": sheet_map["id"]}))?;
+    assert_eq!(peer_sheet_restored["mindmap"]["root"]["children"][0]["title"], "Secret Kernel Plan");
+    assert_ne!(peer_sheet_restored["mindmap"]["root"]["children"][0]["isRedacted"], json!(true));
+    let peer_mm_restored = peer.execute("mindmap.get", json!({"id": mm_doc["id"]}))?;
+    assert_eq!(peer_mm_restored["title"], "Secret Kernel Plan");
+    assert_eq!(peer_mm_restored["nodes"][0]["title"], "Secret Kernel Plan");
+    assert_ne!(peer_mm_restored["nodes"][0]["isRedacted"], json!(true));
+
+    let found = peer.execute("search", json!({"query": "Secret Kernel Plan"}))?;
+    assert!(found["results"].as_array().unwrap().iter().any(|r| r["id"] == topo["id"]));
+    Ok(())
+}

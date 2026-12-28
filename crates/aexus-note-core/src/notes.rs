@@ -283,7 +283,8 @@ pub(super) fn create_with_options(conn: &Connection, p: &Value, defer_links: boo
     uuid::Uuid::parse_str(&id).map_err(|_| Error::Message("Note id must be a UUID.".into()))?;
     let folder = optional_str(p, "folderId").map(str::to_owned).map(Ok).unwrap_or_else(|| default_folder(conn))?;
     let _ = crate::folders::get(conn, &folder)?;
-    let doc = initial_document(p)?;
+    let mut doc = initial_document(p)?;
+    crate::page_tree::redact_locked_subpage_links(conn, &mut doc)?;
     let metrics = document::analyze(&doc)?;
     let title = metrics["title"].as_str().unwrap_or("New Note");
     let timestamp = now();
@@ -396,6 +397,14 @@ pub(crate) fn write_content(conn: &Connection, id: &str, doc: &Value, allow_dele
     if !allow_deleted && current["isDeleted"].as_bool() == Some(true) {
         return Err(Error::Message("Cannot edit a deleted note.".into()));
     }
+    let mut redacted;
+    let doc = if crate::page_tree::has_note_subpage_link(doc) {
+        redacted = doc.clone();
+        crate::page_tree::redact_locked_subpage_links(conn, &mut redacted)?;
+        &redacted
+    } else {
+        doc
+    };
     let mut metrics = document::analyze(doc)?;
     let (attachment_count, thumbnail): (i64, Option<String>) = conn.query_row(
         "SELECT COUNT(*),(SELECT id FROM attachments WHERE note_id=? AND kind IN('image','sketch') ORDER BY created_at LIMIT 1) FROM attachments WHERE note_id=?",
@@ -431,6 +440,14 @@ pub(crate) fn write_content(conn: &Connection, id: &str, doc: &Value, allow_dele
     indexes::refresh_content(conn, id, doc, &metrics, deleted, false, false)?;
     if !deleted && current["title"] != metrics["title"] {
         indexes::refresh_incoming(conn, id, current["title"].as_str(), metrics["title"].as_str())?;
+        crate::page_tree::sync_subpage_link_title(
+            conn,
+            "notes",
+            id,
+            current["parentNoteId"].as_str(),
+            metrics["title"].as_str().unwrap_or("New Note"),
+            false,
+        )?;
     }
     Ok(())
 }

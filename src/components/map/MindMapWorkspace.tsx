@@ -5,6 +5,7 @@ import {
   Pencil, Plus, Redo2, SquareDashed, StickyNote, Trash2, Undo2, Waypoints, X,
 } from 'lucide-react';
 import { downloadTextFile, saveBinaryFile } from '../common/studioUtils';
+import { formatForDisplay } from '../common/formulaDisplay';
 import type { NoteActionTarget } from '../common/models';
 import { ResizableSplit } from '../workspace/ResizableSplit';
 import { MapBindingPopover } from './MapBindingPopover';
@@ -207,7 +208,13 @@ export function MindMapWorkspace({
     const seq = ++layoutSeq.current;
     const hostPaper = isDark ? '#1c1b18' : '#FAF8F4';
     const hostInk = isDark ? '#F3EFE6' : '#1F1D19';
-    void mapApi.mindLayout(layoutSheet(displaySheet), { dark: isDark, hostPaper, hostInk })
+    const formattedSheet = mapSheetTopics(layoutSheet(displaySheet), topic => {
+      const displayTitle = formatForDisplay(topic.title);
+      const displayCallout = topic.callout ? formatForDisplay(topic.callout) : topic.callout;
+      if (displayTitle === topic.title && displayCallout === topic.callout) return topic;
+      return { ...topic, title: displayTitle, callout: displayCallout };
+    });
+    void mapApi.mindLayout(formattedSheet, { dark: isDark, hostPaper, hostInk })
       .then(result => {
         if (active && seq === layoutSeq.current) setLayout(result);
       })
@@ -708,7 +715,7 @@ export function MindMapWorkspace({
               }
             }}
             onCancel={() => setRenamingMap(false)} />
-          : <span className="mind-header-title" onDoubleClick={() => setRenamingMap(true)} onClick={() => setRenamingMap(true)} title={t('点击重命名', 'Click to rename')}>{map.title}</span>}
+          : <span className="mind-header-title" onDoubleClick={() => setRenamingMap(true)} onClick={() => setRenamingMap(true)} title={t('点击重命名', 'Click to rename')}>{formatForDisplay(map.title)}</span>}
         <span className="mind-header-stats">
           {t(
             `${stats.topics} 节点 · ${stats.bound} 笔记`,

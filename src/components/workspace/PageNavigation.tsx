@@ -1,5 +1,6 @@
 import { useCallback, useMemo, useState } from 'react';
 import { ChevronRight, Folder, House, ListTree, MoreHorizontal, Pin, Plus } from 'lucide-react';
+import { formatForDisplay } from '../common/formulaDisplay';
 import { PageBadge } from '../common/PageBadge';
 export { PageBadge } from '../common/PageBadge';
 import type { TreeNode } from '../../types/tree';
@@ -28,7 +29,7 @@ export interface PageNavigationProps {
   creating: boolean;
 }
 const key = (ref: Pick<Destination, 'kind' | 'id'>) => ref.kind + ':' + ref.id.toUpperCase();
-const title = (entry: Destination) => entry.title?.trim() || t('无标题页面', 'Untitled Page');
+const title = (entry: Destination) => formatForDisplay(entry.title?.trim() || '') || t('无标题页面', 'Untitled Page');
 
 export function usePageRelations(page: BlockPage, catalog: PageCatalog) {
   return useMemo(() => {
@@ -99,8 +100,8 @@ export function PageBreadcrumbs({ page, ancestors, ...routing }: RouteProps & {
         <div className="ax-page-ancestors-menu"><span>/</span><Popover label={<MoreHorizontal size={14} />} title={t('上级页面和文件夹', 'Parent Pages & Folders')}>
           {close => ancestors.map(entry => <MenuRow key={key(entry)} onClick={() => { follow(entry, routing); close(); }}>{title(entry)}</MenuRow>)}
         </Popover></div></>}
-      <span>/</span><strong aria-current="page" title={page.title}>{explicitIcon && <PageBadge icon={page.icon} size={14} />}
-        <span>{page.title?.trim() || t('无标题页面', 'Untitled Page')}</span></strong>
+      <span>/</span><strong aria-current="page" title={formatForDisplay(page.title?.trim() || '') || undefined}>{explicitIcon && <PageBadge icon={page.icon} size={14} />}
+        <span>{formatForDisplay(page.title?.trim() || '') || t('无标题页面', 'Untitled Page')}</span></strong>
     </div>
   </nav>;
 }
@@ -164,7 +165,7 @@ export function PageOutline({ headings, activeId, pinned, onPin, onJump, metrics
       <header><ListTree size={14} />{t('目录大纲', 'Outline')}<IconButton icon={Pin} active={pinned}
         label={pinned ? t('取消固定大纲', 'Unpin Outline') : t('固定展开大纲', 'Pin Outline Open')} onClick={onPin} /></header>
       <div>{headings.map(item => <button key={item.id} className={item.id === current ? 'is-active' : ''}
-        style={{ paddingInlineStart: 10 + (item.level - 1) * 12 }} onClick={() => onJump(item.id)}>{item.title}</button>)}</div>
+        style={{ paddingInlineStart: 10 + (item.level - 1) * 12 }} onClick={() => onJump(item.id)}>{formatForDisplay(item.title)}</button>)}</div>
       <footer>{metrics.words} {t('字', metrics.words === 1 ? 'word' : 'words')} · {t('约 ' + metrics.minutes + ' 分钟阅读', metrics.minutes + ' min read')}
         {metrics.todos > 0 && <span>{metrics.done}/{metrics.todos} ✓</span>}</footer>
     </div>

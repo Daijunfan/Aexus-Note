@@ -84,7 +84,8 @@ export function TagsSidebar({ selectedId, revision, defaultSort = 'dateEdited', 
   }, [selectTagRequest]);
 
   const selectedFolder = folders.find(folder => folder.id === selectedFolderId);
-  const destination = selectedFolder?.name ?? l('全部笔记', 'All Notes');
+  const selectedFolderName = selectedFolder ? formatForDisplay(selectedFolder.name) : undefined;
+  const destination = selectedFolderName ?? l('全部笔记', 'All Notes');
   useEffect(() => { onNoteDestinationChange(destination); }, [destination, onNoteDestinationChange]);
   const hasFilters = selectedTags.size > 0 || selectedFolderId !== null;
   const filteredNotes = useMemo(() => {
@@ -144,7 +145,7 @@ export function TagsSidebar({ selectedId, revision, defaultSort = 'dateEdited', 
       await sidebarApi.deleteSmartFolder(folder.id); if (isCurrent() && selectedFolderId === folder.id) setSelectedFolderId(null);
     }).catch(report); } },
   ];
-  const filterTitle = [selectedFolder?.name, ...[...selectedTags].sort().map(tag => '#' + tag)].filter(Boolean).join(' · ');
+  const filterTitle = [selectedFolderName, ...[...selectedTags].sort().map(tag => '#' + tag)].filter(Boolean).join(' · ');
   return <section className="ax-sidebar-panel ax-tags-sidebar" data-tag-filter={selectedTags.size > 0 || undefined} aria-label={l('标签与智能文件夹', 'Tags & Smart Folders')}>
     <header className="ax-sidebar-header ax-sidebar-tall-header"><h2>{l('标签与智能文件夹', 'Tags & Smart Folders')}</h2>
       <button type="button" className="ax-sidebar-icon-button" disabled={busy} aria-label={l('新建智能文件夹', 'New Smart Folder')} onClick={() => setSmartEditor({})}><Plus size={16} /></button></header>
@@ -152,8 +153,11 @@ export function TagsSidebar({ selectedId, revision, defaultSort = 'dateEdited', 
     {error && <div className="ax-sidebar-error" role="alert"><span>{error}</span><button type="button" onClick={() => setEpoch(value => value + 1)}>{l('重试', 'Retry')}</button></div>}
     <div className="ax-tag-scroll"><h3>{l('智能文件夹', 'Smart Folders')}</h3>
       {!loading && folders.length === 0 && <button type="button" className="ax-tag-create" onClick={() => setSmartEditor({})}><CirclePlus size={14} />{l('新建智能文件夹…', 'New Smart Folder…')}</button>}
-      {folders.map(folder => <div className="ax-tag-row" key={folder.id}><button type="button" className={selectedFolderId === folder.id ? 'is-selected' : undefined} onClick={() => toggleFolder(folder.id)}><FolderCog size={15} /><span>{folder.name}</span>{matches.has(folder.id) && <span className="ax-sidebar-count">{matches.get(folder.id)?.length}</span>}</button>
-        <button type="button" className="ax-tag-more" aria-label={l('智能文件夹操作：', 'Smart folder actions: ') + folder.name} onClick={event => setMenu({ anchor: anchorAt(event.currentTarget, true), items: folderMenu(folder) })}><MoreHorizontal size={13} /></button></div>)}
+      {folders.map(folder => {
+        const displayFolderName = formatForDisplay(folder.name);
+        return <div className="ax-tag-row" key={folder.id}><button type="button" className={selectedFolderId === folder.id ? 'is-selected' : undefined} onClick={() => toggleFolder(folder.id)}><FolderCog size={15} /><span>{displayFolderName}</span>{matches.has(folder.id) && <span className="ax-sidebar-count">{matches.get(folder.id)?.length}</span>}</button>
+          <button type="button" className="ax-tag-more" aria-label={l('智能文件夹操作：', 'Smart folder actions: ') + displayFolderName} onClick={event => setMenu({ anchor: anchorAt(event.currentTarget, true), items: folderMenu(folder) })}><MoreHorizontal size={13} /></button></div>;
+      })}
       <h3 className="ax-tag-section-title">{l('标签', 'Tags')}</h3>
       {tags.length > 0 ? <><label className="ax-sidebar-search ax-tag-search"><Search size={13} /><input placeholder={l('查找标签', 'Find tags')} aria-label={l('查找标签', 'Find tags')} value={query} onChange={event => setQuery(event.currentTarget.value)}
         onKeyDown={event => { if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return; if (event.key === 'Escape' && query) { event.preventDefault(); setQuery(''); } else if (event.key === 'Enter' && matchingTags[0]) { event.preventDefault(); toggleTag(matchingTags[0].tag); } }} />

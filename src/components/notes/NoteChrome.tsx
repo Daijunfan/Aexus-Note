@@ -161,7 +161,7 @@ export function NoteTimestamp({ note, zoomScale, onError, folder, bindings, pair
       onClick={() => setTimestamp(created ? 'edited' : 'created')}>
       <span key={timestamp} data-changed={timestamp !== 'initial' || undefined}>{created ? t('创建于 ', 'Created ') : t('编辑于 ', 'Edited ')}{formatted}</span>
     </button>
-    {focus && folder && <span className="ax-note-folder"><Folder size={12} />{folder}</span>}
+    {focus && folder && <span className="ax-note-folder"><Folder size={12} />{formatForDisplay(folder)}</span>}
     {note.isLocked && note.isUnlocked && <span className="ax-note-unlocked"><UnlockKeyhole size={12} />{t('已解锁', 'Unlocked')}
       <button type="button" onClick={() => invokeCommand('file.closeLocked', onError)}>{t('立即锁定', 'Lock Now')}</button>
     </span>}

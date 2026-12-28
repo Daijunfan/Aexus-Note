@@ -7,6 +7,7 @@ import {
 } from 'lucide-react';
 import { isTextEditingTarget, isWorkspaceInert, registerWorkspaceCommand, registerWorkspaceFlush, useWorkspaceStore } from '../../store';
 import { writeClipboardText } from '../common/clipboard';
+import { installModalKeyTrap } from '../common/keyboard';
 import {
   downloadTextFile, exportSvgMarkupToPng, handleCodeTextareaKeyDown,
 } from '../common/studioUtils';
@@ -459,28 +460,12 @@ export function PadCodeDiagramWorkspace({
     if (!pendingConfirm) return;
     const previousFocus = document.activeElement as HTMLElement | null;
     confirmCancelRef.current?.focus();
-    const onKey = (e: globalThis.KeyboardEvent) => {
-      if (e.isComposing || e.keyCode === 229) return;
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        setPendingConfirm(null);
-        return;
-      }
-      if (e.key === 'Tab') {
-        const dialog = document.querySelector<HTMLElement>('.pad-code-confirm-dialog');
-        if (!dialog) return;
-        const focusables = Array.from(dialog.querySelectorAll<HTMLElement>('button:not(:disabled), [tabindex]:not([tabindex="-1"])'));
-        if (!focusables.length) return;
-        const first = focusables[0];
-        const last = focusables[focusables.length - 1];
-        if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
-        else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
-      }
-    };
-    document.addEventListener('keydown', onKey, true);
+    const disposeTrap = installModalKeyTrap({
+      container: () => document.querySelector<HTMLElement>('.pad-code-confirm-dialog'),
+      onEscape: () => setPendingConfirm(null),
+    });
     return () => {
-      document.removeEventListener('keydown', onKey, true);
+      disposeTrap();
       if (previousFocus && document.contains(previousFocus)) previousFocus.focus({ preventScroll: true });
     };
   }, [pendingConfirm]);

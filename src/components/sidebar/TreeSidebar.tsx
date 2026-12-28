@@ -426,11 +426,32 @@ export function TreeSidebar({ library: data, onLibraryChange: setData, section, 
   };
   type DragTreeRow = TreeRow & { isFolder: boolean };
   const dragRows = useMemo<DragTreeRow[]>(() => rows.map(row => ({ ...row, isFolder: row.kind === 'folder' })), [rows]);
+  const liveNoteTitles = useWorkspaceStore(state => state.liveNoteTitles);
+  useEffect(() => {
+    const keys = Object.keys(liveNoteTitles);
+    if (!keys.length) return;
+    const byId = new Map(data.notes.map(note => [note.id, note]));
+    for (const id of keys) {
+      const note = byId.get(id);
+      if (!note || note.isLocked || note.isDeleted) {
+        useWorkspaceStore.getState().clearLiveNoteTitle(id);
+        continue;
+      }
+      const live = liveNoteTitles[id].trim();
+      const persisted = (note.title ?? '').trim();
+      if (persisted === live || (!live && (persisted === '' || persisted === 'New Note'))) {
+        useWorkspaceStore.getState().clearLiveNoteTitle(id);
+      }
+    }
+  }, [data.notes, liveNoteTitles]);
   const formatRowTitle = useCallback((row: TreeRow) => {
-    const rawTitle = formatForDisplay(row.title);
+    const effective = row.kind === 'notes' && !row.isLocked && Object.prototype.hasOwnProperty.call(liveNoteTitles, row.id)
+      ? liveNoteTitles[row.id]
+      : row.title;
+    const rawTitle = formatForDisplay(effective);
     if (row.kind === 'notes' && (!rawTitle || rawTitle === 'New Note')) return l('无标题笔记', 'New Note');
     return rawTitle || (row.kind === 'folder' ? l('未命名文件夹', 'Untitled Folder') : l('无标题页面', 'Untitled Page'));
-  }, [l]);
+  }, [l, liveNoteTitles]);
   const commitDrop = (source: TreeRow, row: TreeRow | null, placement: DropPlacement) => {
     if (!branches.canDrop(source, row, placement)) return;
     void run(async () => {
@@ -483,8 +504,9 @@ export function TreeSidebar({ library: data, onLibraryChange: setData, section, 
     }
     if (!menu?.row) {
       const focusedFolder = selectedRow?.kind === 'folder' ? selectedRow : null;
+      const focusedFolderLabel = focusedFolder ? formatForDisplay(focusedFolder.title) : '';
       const folderItems: SidebarMenuItem[] = focusedFolder ? [
-        { label: l('在“' + focusedFolder.title + '”中新建子文件夹', 'New Subfolder in “' + focusedFolder.title + '”'), icon: <FolderBadgePlusSymbol size={15} />, onSelect: () => newFolder(focusedFolder.id) },
+        { label: l('在“' + focusedFolderLabel + '”中新建子文件夹', 'New Subfolder in “' + focusedFolderLabel + '”'), icon: <FolderBadgePlusSymbol size={15} />, onSelect: () => newFolder(focusedFolder.id) },
         { label: l('新建顶层文件夹', 'New Top-Level Folder'), icon: <FolderBadgePlusSymbol size={15} />, onSelect: () => newFolder() },
       ] : [{ label: l('新建文件夹', 'New Folder'), icon: <FolderBadgePlusSymbol size={15} />, onSelect: () => newFolder() }];
       return [...folderItems,
@@ -542,7 +564,7 @@ export function TreeSidebar({ library: data, onLibraryChange: setData, section, 
       for (const folder of data.folders.filter(folder => folder.id !== data.defaultFolderId)) {
         const target: TreeRow = { key: itemKey('folder', folder.id), id: folder.id, kind: 'folder', title: folder.name, icon: folder.icon, depth: 0, parentKey: null, hasChildren: false, isLocked: false };
         if (branches.canDrop(row, target) && row.parentKey !== target.key) {
-          folderMoveTargets.push({ label: folder.name, icon: <FolderSymbol className="ax-sidebar-menu-folder" />, onSelect: () => { void run(async () => { await sidebarApi.moveItem(row, { folderId: folder.id }); expandBranch(target.key); }); } });
+          folderMoveTargets.push({ label: formatForDisplay(folder.name), icon: <FolderSymbol className="ax-sidebar-menu-folder" />, onSelect: () => { void run(async () => { await sidebarApi.moveItem(row, { folderId: folder.id }); expandBranch(target.key); }); } });
         }
       }
       if (folderMoveTargets.length) {
@@ -570,7 +592,7 @@ export function TreeSidebar({ library: data, onLibraryChange: setData, section, 
       for (const folder of data.folders.filter(folder => folder.id !== data.defaultFolderId)) {
         const target: TreeRow = { key: itemKey('folder', folder.id), id: folder.id, kind: 'folder', title: folder.name, icon: folder.icon, depth: 0, parentKey: null, hasChildren: false, isLocked: false };
         if (branches.canDrop(row, target)) {
-          moveTargets.push({ label: folder.name, icon: <FolderSymbol className="ax-sidebar-menu-folder" />, onSelect: () => { void run(async () => { await sidebarApi.moveItem(row, { folderId: folder.id }); expandBranch(target.key); }); } });
+          moveTargets.push({ label: formatForDisplay(folder.name), icon: <FolderSymbol className="ax-sidebar-menu-folder" />, onSelect: () => { void run(async () => { await sidebarApi.moveItem(row, { folderId: folder.id }); expandBranch(target.key); }); } });
         }
       }
       const pages: SidebarMenuItem[] = branches.ordered
@@ -704,7 +726,7 @@ export function TreeSidebar({ library: data, onLibraryChange: setData, section, 
       }
     }}><SidebarRows rows={visibleNotes} active={selectedId} previews={!loading}>{note => <div key={note.id} className="ax-sidebar-note-item"><button type="button" data-note-id={note.id} className={'ax-sidebar-note-row' + (note.id === selectedId ? ' is-selected' : '')} onClick={event => { onSelect(note.id, 'notes'); event.currentTarget.focus({ preventScroll: true }); useWorkspaceStore.getState().setFocusContext('tree'); }}
       onContextMenu={event => { event.preventDefault(); const row = data.entries.find(entry => entry.kind === 'notes' && entry.id === note.id); if (row) setMenu({ anchor: { left: event.clientX, top: event.clientY, bottom: event.clientY }, row: { ...row, key: itemKey('notes', note.id), depth: 0, parentKey: null, hasChildren: false }, noteList: true }); }}>
-      <span className="ax-sidebar-note-title">{note.isPinned && <Pin size={10} />}{note.isLocked && <LockKeyhole size={11} />}{(() => { const f = formatForDisplay(note.title); return !f || f === 'New Note' ? l('无标题笔记', 'New Note') : f; })()}</span>{!loading && !note.isLocked && note.snippet && <span className="ax-sidebar-note-snippet">{formatForDisplay(note.snippet)}</span>}
+      <span className="ax-sidebar-note-title">{note.isPinned && <Pin size={10} />}{note.isLocked && <LockKeyhole size={11} />}{(() => { const eff = !note.isLocked && Object.prototype.hasOwnProperty.call(liveNoteTitles, note.id) ? liveNoteTitles[note.id] : note.title; const f = formatForDisplay(eff); return !f || f === 'New Note' ? l('无标题笔记', 'New Note') : f; })()}</span>{!loading && !note.isLocked && note.snippet && <span className="ax-sidebar-note-snippet">{formatForDisplay(note.snippet)}</span>}
     </button>{mapButton(note.id)}</div>}</SidebarRows>{!loading && visibleNotes.length === 0 && !error && <div className="ax-sidebar-empty"><FileText size={24} /><span>{l('没有笔记', 'No Notes')}</span></div>}</div>}
     {menu && <SidebarMenu anchor={menu.anchor} items={menuItems()} onClose={closeMenu} width={menu.newPageMenu ? 226 : menu.rootArea ? 196 : menu.quickAdd ? 216 : 244} />}
     {drag.dragGhost}

@@ -19,11 +19,14 @@ export interface WorkspaceState extends WorkspaceLayoutPreferences, WorkspaceHis
   focusContext: WorkspaceFocusContext;
   isComposing: boolean;
   isGlobalSearchOpen: boolean;
+  liveNoteTitles: Readonly<Record<string, string>>;
 
   /** Compatibility setters are synchronous; save owners must flush before calling. */
   setSection: (section: WorkspaceSection) => void;
   select: (id: string | null) => void;
   refresh: () => void;
+  setLiveNoteTitle: (id: string, title: string) => void;
+  clearLiveNoteTitle: (id?: string) => void;
   navigateTo: (section: WorkspaceSection, id?: string | null, context?: WorkspaceNavigationContext) => void;
   openNoteFromNodeFlow: (noteId: string, origin: NodeFlowOrigin) => void;
   returnToNodeFlowOrigin: () => void;
@@ -136,12 +139,26 @@ export const useWorkspaceStore = create<WorkspaceState>((set) => ({
   ...DEFAULT_WORKSPACE_LAYOUT,
   ...initialNavigation(),
   revision: 0,
+  liveNoteTitles: {},
 
   setSection: (section) => set((state) => navigationPatch(state, {
     section, id: state.selectedBySection[section],
   })),
   select: (id) => set((state) => navigationPatch(state, { section: state.section, id })),
   refresh: () => set((state) => ({ revision: state.revision + 1 })),
+  setLiveNoteTitle: (id, title) => set((state) => {
+    if (!id || state.liveNoteTitles[id] === title) return state;
+    return { liveNoteTitles: { ...state.liveNoteTitles, [id]: title } };
+  }),
+  clearLiveNoteTitle: (id) => set((state) => {
+    if (id === undefined) {
+      return Object.keys(state.liveNoteTitles).length === 0 ? state : { liveNoteTitles: {} };
+    }
+    if (!Object.prototype.hasOwnProperty.call(state.liveNoteTitles, id)) return state;
+    const next = { ...state.liveNoteTitles };
+    delete next[id];
+    return { liveNoteTitles: next };
+  }),
   navigateTo: (section, id, context) => set((state) => navigationPatch(state, {
     ...context, section, id: id === undefined ? state.selectedBySection[section] : id,
   })),
@@ -157,6 +174,13 @@ export const useWorkspaceStore = create<WorkspaceState>((set) => ({
     : historyState(state.navigationHistory.map(({ nodeFlowOrigin: _origin, ...target }) => target), state.historyIndex)),
   redactNodeFlowReturn: (noteIds) => set((state) => {
     const ids = noteIds && new Set(noteIds.map(id => id.toLowerCase()));
+    let nextLiveTitles: Record<string, string> | undefined;
+    for (const key of Object.keys(state.liveNoteTitles)) {
+      if (!ids || ids.has(key.toLowerCase())) {
+        nextLiveTitles ??= { ...state.liveNoteTitles };
+        delete nextLiveTitles[key];
+      }
+    }
     const redact = (target: WorkspaceNavigationTarget) => {
       const origin = target.nodeFlowOrigin;
       return origin?.shapeLabel && (!ids || ids.has(origin.noteId.toLowerCase()))
@@ -170,8 +194,12 @@ export const useWorkspaceStore = create<WorkspaceState>((set) => ({
       entries ??= state.navigationHistory.slice();
       entries[index] = next;
     }
-    if (!entries && activeTarget === state.activeTarget) return state;
-    return { activeTarget, navigationHistory: entries ?? state.navigationHistory };
+    if (!entries && activeTarget === state.activeTarget && !nextLiveTitles) return state;
+    return {
+      activeTarget,
+      navigationHistory: entries ?? state.navigationHistory,
+      ...(nextLiveTitles ? { liveNoteTitles: nextLiveTitles } : {}),
+    };
   }),
   navigateBack: () => set((state) => {
     return state.canNavigateBack ? historyPosition(state, state.historyIndex - 1) : state;
@@ -188,7 +216,13 @@ export const useWorkspaceStore = create<WorkspaceState>((set) => ({
       target.id === id && (section === undefined || target.section === section);
     const wasSelected = section === undefined
       ? Object.values(state.selectedBySection).includes(id) : state.selectedBySection[section] === id;
-    if (!wasSelected && !matches(state.activeTarget) && !state.navigationHistory.some(matches)) return state;
+    let nextLiveTitles = state.liveNoteTitles;
+    if (Object.prototype.hasOwnProperty.call(state.liveNoteTitles, id)) {
+      const copy = { ...state.liveNoteTitles };
+      delete copy[id];
+      nextLiveTitles = copy;
+    }
+    if (!wasSelected && !matches(state.activeTarget) && !state.navigationHistory.some(matches) && nextLiveTitles === state.liveNoteTitles) return state;
     const selectedBySection = { ...state.selectedBySection };
     for (const key of Object.keys(selectedBySection) as WorkspaceSection[]) {
       if (selectedBySection[key] === id && (section === undefined || key === section)) {
@@ -207,11 +241,13 @@ export const useWorkspaceStore = create<WorkspaceState>((set) => ({
       ...(activeWasRemoved ? selectionPatch(state, target) : {}),
       selectedBySection,
       ...history,
+      liveNoteTitles: nextLiveTitles,
     };
     });
   },
   resetSession: () => set((state) => ({
     ...initialNavigation(),
+    liveNoteTitles: {},
     revision: state.revision + 1,
   })),
 

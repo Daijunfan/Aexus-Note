@@ -28,6 +28,7 @@ pub(crate) fn execute(conn: &Connection, operation: &str, payload: &Value) -> Re
         "pages.update" | "blocks.update" => {
             let id = required(payload,"id")?;
             let existing = get(conn,id)?;
+            let previous_title = existing["title"].clone();
             let mut patch = payload.clone();
             if let Some(object)=patch.as_object_mut() {
                 for key in ["isDeleted","pageTrashRootId","createdAt","parentNoteId","parentPageId","folderId"] { object.remove(key); }
@@ -35,6 +36,16 @@ pub(crate) fn execute(conn: &Connection, operation: &str, payload: &Value) -> Re
             let prepared = input::prepare(existing, &patch)?;
             reject_nested_synced_source(&prepared)?;
             let mut value = save(conn, &prepared)?;
+            if previous_title != value["title"] && value["isDeleted"].as_bool() != Some(true) {
+                crate::page_tree::sync_subpage_link_title(
+                    conn,
+                    "notion",
+                    id,
+                    value["parentNoteId"].as_str(),
+                    value["title"].as_str().unwrap_or(""),
+                    false,
+                )?;
+            }
             attach_propagated_mirrors(conn, id, &mut value)?;
             Ok(value)
         }

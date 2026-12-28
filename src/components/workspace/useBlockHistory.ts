@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent, RefObject } from 'react';
 import { registerWorkspaceCommand } from '../../store';
+import { isImeEvent } from '../common/keyboard';
 import type { BlockPage, PageBlock } from './domain';
 import { moveBlock } from './blockTreeModel';
 import type { BlockFocusTarget, BlockTextSelection } from './RichBlockInput';
@@ -77,7 +78,7 @@ export function useBlockHistory(page: BlockPage, change: (update: (current: Bloc
     const host = root.current;
     if (!host || !host.isConnected || host.closest('[hidden], [inert]') || document.querySelector('[aria-modal="true"]')) return false;
     if (element?.closest('.ax-inline-database, .ax-database')) return false;
-    if (element?.matches('[data-block-input],.ax-code-block textarea') && element.closest('[data-block-history]') === host) return true;
+    if (element?.matches('[data-block-input],.ax-code-block textarea,.ax-rich-table-cell-editor') && element.closest('[data-block-history]') === host) return true;
     if (strictInput) return false;
     // Allow page-level undo/redo after block delete, drag reorder, checkbox toggle, or clicking page chrome.
     if (!element || element === document.body) return !host.parentElement?.closest('[data-block-history]');
@@ -91,7 +92,7 @@ export function useBlockHistory(page: BlockPage, change: (update: (current: Bloc
     return () => { offUndo(); offRedo(); };
   }, [readOnly]);
   const onKeyDownCapture = (event: KeyboardEvent<HTMLElement>) => {
-    if (readOnly || event.nativeEvent.isComposing || event.keyCode === 229 || !ownsEditor(event.target as Element, false)) return;
+    if (readOnly || isImeEvent(event) || !ownsEditor(event.target as Element, false)) return;
     const key = event.key.toLowerCase();
     if ((event.metaKey || event.ctrlKey) && !event.altKey && (key === 'z' || (event.ctrlKey && key === 'y'))) {
       event.preventDefault();

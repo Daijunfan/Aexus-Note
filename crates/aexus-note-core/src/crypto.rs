@@ -140,11 +140,44 @@ fn unlocked_value(mut note: Value, document: &Value) -> Result<Value> {
     Ok(note)
 }
 
+pub(crate) fn unlocked_note_title(sessions: &SessionState, id: &str) -> Option<String> {
+    let session = sessions.unlocked.get(id).or_else(|| {
+        sessions.unlocked.iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(id))
+            .map(|(_, value)| value)
+    })?;
+    let metrics = document::analyze(&session.document).ok()?;
+    Some(metrics["title"].as_str().unwrap_or("New Note").to_owned())
+}
+
+pub(crate) fn project_unlocked_subpages(sessions: &SessionState, document: &mut Value) -> Result<()> {
+    if sessions.unlocked.is_empty() { return Ok(()); }
+    let runs = document["segments"].as_array_mut().into_iter().flatten()
+        .filter_map(|s| s.get_mut("richText")?.get_mut("paragraphs")?.as_array_mut()).flatten()
+        .filter_map(|p| p.get_mut("runs")?.as_array_mut()).flatten();
+    for run in runs {
+        if run["subpageKind"].as_str() != Some("notes") { continue; }
+        let Some(target_id) = run["link"]["note"]["noteId"].as_str() else { continue; };
+        let unlocked = sessions.unlocked.get(target_id).or_else(|| {
+            sessions.unlocked.iter()
+                .find(|(key, _)| key.eq_ignore_ascii_case(target_id))
+                .map(|(_, value)| value)
+        });
+        let Some(session) = unlocked else { continue; };
+        let metrics = document::analyze(&session.document)?;
+        let title = metrics["title"].as_str().unwrap_or("New Note");
+        let label = crate::page_tree::subpage_display_title("notes", title, false);
+        run["text"] = Value::String(label);
+    }
+    Ok(())
+}
+
 pub(crate) fn note_get(conn: &Connection, sessions: &mut SessionState, id: &str) -> Result<Value> {
     let mut note = notes::get(conn,id)?;
     if !note["isLocked"].as_bool().unwrap_or(false) {
         // A note converted to plaintext elsewhere is still readable.
         sessions.unlocked.remove(id);
+        project_unlocked_subpages(sessions, &mut note["document"])?;
         return Ok(note);
     }
     if let Some(session) = sessions.unlocked.get(id) {
@@ -164,7 +197,8 @@ pub(crate) fn note_get(conn: &Connection, sessions: &mut SessionState, id: &str)
                 }
             }
         };
-        let value = unlocked_value(note,&document)?;
+        let mut value = unlocked_value(note,&document)?;
+        project_unlocked_subpages(sessions, &mut value["document"])?;
         sessions.pending.push(SessionEffect::Unlock(id.to_owned(),UnlockedNote {
             document,password:session.password.clone(),digest,accessed:session.accessed
         }));
@@ -223,7 +257,8 @@ pub(crate) fn save_locked(conn: &Connection, sessions: &mut SessionState, payloa
     // note_get checked the current ciphertext digest, re-authenticating any
     // external change. Use that same verified document inside this transaction.
     let original = verified["document"].take();
-    let document = notes::updated_document(payload,original)?;
+    let mut document = notes::updated_document(payload,original)?;
+    crate::page_tree::redact_locked_subpage_links(conn, &mut document)?;
     let mut metadata = json!({"id":id});
     for key in ["isPinned","isQuickNote","folderId","parentNoteId","parentPageId","parent","sortOrder"]{
         if let Some(value)=payload.get(key){metadata[key]=value.clone();}
@@ -237,7 +272,8 @@ pub(crate) fn save_locked(conn: &Connection, sessions: &mut SessionState, payloa
         params![metrics["title"].as_str().unwrap_or("New Note"),&encrypted,&encrypted[..SALT_BYTES],updated,id]
     )?;
     scrub_plaintext(conn,id)?;
-    let value = unlocked_value(notes::get(conn,id)?,&document)?;
+    let mut value = unlocked_value(notes::get(conn,id)?,&document)?;
+    project_unlocked_subpages(sessions, &mut value["document"])?;
     sessions.pending.push(SessionEffect::Unlock(id.to_owned(),UnlockedNote {
         document,password,digest:Sha256::digest(&encrypted).to_vec(),accessed:Instant::now()
     }));
@@ -277,6 +313,16 @@ fn lock_note(
         params![&encrypted, &encrypted[..SALT_BYTES], util::next_timestamp(updated)?, id],
     )?;
     scrub_plaintext(conn, id)?;
+    if current["isDeleted"].as_bool() != Some(true) {
+        crate::page_tree::sync_subpage_link_title(
+            conn,
+            "notes",
+            id,
+            current["parentNoteId"].as_str(),
+            "Locked Note",
+            true,
+        )?;
+    }
     sessions.pending.push(SessionEffect::Close(id.to_owned()));
     let mut value = notes::get(conn, id)?;
     value["document"] = Value::Null;
@@ -359,6 +405,18 @@ pub(crate) fn execute(conn: &Connection, sessions: &mut SessionState, operation:
             conn.execute("UPDATE notes SET is_locked=0,encrypted_payload=NULL,salt=NULL WHERE id=?1",[id])?;
             notes::write_content(conn,id,&document,true)?;
             let value = notes::get(conn,id)?;
+            if value["isDeleted"].as_bool() != Some(true) {
+                let live_title = value["title"].as_str().unwrap_or("New Note");
+                crate::page_tree::sync_subpage_link_title(
+                    conn,
+                    "notes",
+                    id,
+                    value["parentNoteId"].as_str(),
+                    live_title,
+                    false,
+                )?;
+                studios::restore_unlocked_note_titles(conn, id, live_title)?;
+            }
             sessions.pending.push(SessionEffect::Plaintext(id.to_owned()));
             Ok(value)
         }

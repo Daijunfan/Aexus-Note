@@ -19,15 +19,19 @@ pub(crate) fn to_markdown(document: &Value) -> Result<String> {
                     if style == "numberedList" { number += 1; } else { number = 0; }
                     let text = paragraph["runs"].as_array().map(|runs| runs.iter().map(markdown_run).collect::<String>()).unwrap_or_default();
                     let indent = "  ".repeat(paragraph["indentLevel"].as_u64().unwrap_or(0).min(64) as usize);
+                    let inline_breaks = |s: &str| s.replace("\r\n", "\n").replace('\r', "\n").replace('\n', "<br>");
                     output.push(match style {
-                        "title" => format!("# {text}"),
-                        "heading" => format!("## {text}"),
-                        "subheading" => format!("### {text}"),
+                        "title" => format!("# {}", inline_breaks(&text)),
+                        "heading" => format!("## {}", inline_breaks(&text)),
+                        "subheading" => format!("### {}", inline_breaks(&text)),
                         "monostyled" => format!("\u{0060}\u{0060}\u{0060}{}\n{}\n\u{0060}\u{0060}\u{0060}",paragraph["codeLanguage"].as_str().unwrap_or(""),paragraph_text(paragraph)),
-                        "blockQuote" => format!("{indent}> {text}"),
-                        "checklist" => format!("{indent}- [{}] {text}",if paragraph["isChecked"].as_bool().unwrap_or(false) {"x"} else {" "}),
-                        "bulletList" | "dashedList" => format!("{indent}- {text}"),
-                        "numberedList" => format!("{indent}{number}. {text}"),
+                        "blockQuote" => {
+                            let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+                            normalized.split('\n').map(|line| format!("{indent}> {line}")).collect::<Vec<_>>().join("\n")
+                        }
+                        "checklist" => format!("{indent}- [{}] {}",if paragraph["isChecked"].as_bool().unwrap_or(false) {"x"} else {" "}, inline_breaks(&text)),
+                        "bulletList" | "dashedList" => format!("{indent}- {}", inline_breaks(&text)),
+                        "numberedList" => format!("{indent}{number}. {}", inline_breaks(&text)),
                         _ => format!("{indent}{text}"),
                     });
                 }
@@ -36,13 +40,28 @@ pub(crate) fn to_markdown(document: &Value) -> Result<String> {
             if let Some(rendered) = extension(segment, document, false) {
                 output.push(rendered);
             } else if let Some(table) = segment.get("table") {
-                let rows = table["data"]["rows"].as_array().cloned().unwrap_or_default();
-                let width = rows.iter().filter_map(Value::as_array).map(Vec::len).max().unwrap_or(0);
+                let plain_rows = table["data"]["rows"].as_array().cloned().unwrap_or_default();
+                let rich_rows = table["data"]["richRows"].as_array().cloned().unwrap_or_default();
+                let row_count = plain_rows.len().max(rich_rows.len());
+                let width = plain_rows.iter().filter_map(Value::as_array).map(Vec::len).max().unwrap_or(0)
+                    .max(rich_rows.iter().filter_map(Value::as_array).map(Vec::len).max().unwrap_or(0));
                 let mut lines = Vec::new();
-                for (index,row) in rows.iter().enumerate() {
-                    let cells: Vec<String> = (0..width).map(|column| row[column].as_str().unwrap_or("").to_owned()).collect();
+                for row_idx in 0..row_count {
+                    let cells: Vec<String> = (0..width).map(|column| {
+                        let rich = rich_rows.get(row_idx)
+                            .and_then(Value::as_array)
+                            .and_then(|r| r.get(column))
+                            .and_then(Value::as_array)
+                            .map(Vec::as_slice);
+                        let plain = plain_rows.get(row_idx)
+                            .and_then(Value::as_array)
+                            .and_then(|r| r.get(column))
+                            .and_then(Value::as_str)
+                            .unwrap_or("");
+                        format_markdown_table_cell(rich, plain)
+                    }).collect();
                     lines.push(format!("| {} |",cells.join(" | ")));
-                    if index == 0 { lines.push(format!("| {} |",vec!["---";width].join(" | "))); }
+                    if row_idx == 0 && width > 0 { lines.push(format!("| {} |",vec!["---";width].join(" | "))); }
                 }
                 output.push(lines.join("\n"));
             } else if let Some(attachment) = segment.get("attachment") {
@@ -73,23 +92,88 @@ pub(crate) fn to_markdown(document: &Value) -> Result<String> {
     Ok(output.join("\n"))
 }
 
+fn escape_markdown_table_cell(rendered: &str) -> String {
+    let normalized = rendered.replace("\r\n", "\n").replace('\r', "\n");
+    let mut output = String::with_capacity(normalized.len());
+    for ch in normalized.chars() {
+        match ch {
+            '\n' => output.push_str("<br>"),
+            '|' => output.push_str("\\|"),
+            _ => output.push(ch),
+        }
+    }
+    output
+}
+
+fn format_markdown_table_cell(rich: Option<&[Value]>, fallback_plain: &str) -> String {
+    let rendered = match rich {
+        Some(runs) if !runs.is_empty() => runs.iter().map(markdown_run).collect::<String>(),
+        _ => super::markdown::decode_table_cell_breaks(fallback_plain),
+    };
+    escape_markdown_table_cell(&rendered)
+}
+
+fn format_inline_code(text: &str) -> String {
+    let mut max_run = 0_usize;
+    let mut current = 0_usize;
+    for ch in text.chars() {
+        if ch == '\u{0060}' {
+            current += 1;
+            max_run = max_run.max(current);
+        } else {
+            current = 0;
+        }
+    }
+    let fence = "\u{0060}".repeat(max_run + 1);
+    if text.starts_with('\u{0060}')
+        || text.ends_with('\u{0060}')
+        || (text.starts_with(' ') && text.ends_with(' ') && !text.bytes().all(|b| b == b' '))
+    {
+        format!("{fence} {text} {fence}")
+    } else {
+        format!("{fence}{text}{fence}")
+    }
+}
+
+fn format_markdown_segment(raw: &str, run: &Value) -> String {
+    if raw.is_empty() {
+        return String::new();
+    }
+    let mut text = raw.to_owned();
+    if run["isInlineCode"].as_bool().unwrap_or(false) {
+        text = format_inline_code(&text);
+    }
+    if run["isBold"].as_bool().unwrap_or(false) { text = format!("**{text}**"); }
+    if run["isItalic"].as_bool().unwrap_or(false) { text = format!("*{text}*"); }
+    if run["isStrikethrough"].as_bool().unwrap_or(false) { text = format!("~~{text}~~"); }
+    let highlighted = run["highlight"].as_str().is_some_and(|s| !s.is_empty())
+        || run["highlightHex"].as_str().is_some_and(|s| !s.is_empty());
+    if highlighted { text = format!("=={text}=="); }
+    if let Some(url) = run["link"]["url"]["_0"].as_str() {
+        text = format!("[{text}]({url})");
+    } else if let Some(note) = run["link"].get("note") {
+        text = format!("[[{}]]", note["title"].as_str().unwrap_or(raw));
+    }
+    text
+}
+
 fn markdown_run(run: &Value) -> String {
     if run["visualLink"].is_object() { return visual_link(&run["visualLink"], run["text"].as_str(), false); }
     let raw = run["text"].as_str().unwrap_or("");
     if let Some(latex) = run["latexExpression"].as_str().filter(|text| !text.is_empty()) {
         return format!("\u{0024}{latex}\u{0024}");
     }
-    let mut text = raw.to_owned();
-    if run["isInlineCode"].as_bool().unwrap_or(false) { text = format!("\u{0060}{text}\u{0060}"); }
-    if run["isBold"].as_bool().unwrap_or(false) { text = format!("**{text}**"); }
-    if run["isItalic"].as_bool().unwrap_or(false) { text = format!("*{text}*"); }
-    if run["isStrikethrough"].as_bool().unwrap_or(false) { text = format!("~~{text}~~"); }
-    if let Some(url) = run["link"]["url"]["_0"].as_str() {
-        text = format!("[{raw}]({url})");
-    } else if let Some(note) = run["link"].get("note") {
-        text = format!("[[{}]]",note["title"].as_str().unwrap_or(raw));
+    let is_code = run["isInlineCode"].as_bool().unwrap_or(false);
+    if raw == "\n" && !is_code {
+        return "\n".to_owned();
     }
-    text
+    if raw.is_empty() {
+        return String::new();
+    }
+    if !is_code && raw.contains('\n') {
+        return raw.split('\n').map(|line| format_markdown_segment(line, run)).collect::<Vec<_>>().join("\n");
+    }
+    format_markdown_segment(raw, run)
 }
 
 pub(crate) fn to_html(document: &Value, title: &str) -> Result<String> {
@@ -121,15 +205,34 @@ pub(crate) fn to_html(document: &Value, title: &str) -> Result<String> {
                 blocks.push(rendered);
             } else if let Some(table) = segment.get("table") {
                 let mut html = String::from("<table>");
-                if let Some(rows) = table["data"]["rows"].as_array() {
-                    for (index,row) in rows.iter().enumerate() {
-                        html.push_str("<tr>");
-                        let tag = if index == 0 && table["data"]["hasHeaderRow"].as_bool().unwrap_or(false) {"th"} else {"td"};
-                        if let Some(cells) = row.as_array() {
-                            for cell in cells { html.push_str(&format!("<{tag}>{}</{tag}>",escape_html(cell.as_str().unwrap_or("")))); }
-                        }
-                        html.push_str("</tr>");
+                let plain_rows = table["data"]["rows"].as_array().cloned().unwrap_or_default();
+                let rich_rows = table["data"]["richRows"].as_array().cloned().unwrap_or_default();
+                let row_count = plain_rows.len().max(rich_rows.len());
+                let width = plain_rows.iter().filter_map(Value::as_array).map(Vec::len).max().unwrap_or(0)
+                    .max(rich_rows.iter().filter_map(Value::as_array).map(Vec::len).max().unwrap_or(0));
+                let has_header = table["data"]["hasHeaderRow"].as_bool().unwrap_or(false);
+                for row_idx in 0..row_count {
+                    html.push_str("<tr>");
+                    let tag = if row_idx == 0 && has_header { "th" } else { "td" };
+                    for col_idx in 0..width {
+                        let rich = rich_rows.get(row_idx)
+                            .and_then(Value::as_array)
+                            .and_then(|r| r.get(col_idx))
+                            .and_then(Value::as_array);
+                        let cell_html = if let Some(runs) = rich {
+                            runs.iter().map(html_run).collect::<String>()
+                        } else {
+                            let plain = plain_rows.get(row_idx)
+                                .and_then(Value::as_array)
+                                .and_then(|r| r.get(col_idx))
+                                .and_then(Value::as_str)
+                                .unwrap_or("");
+                            let (_, runs) = super::markdown::parse_table_cell(plain);
+                            runs.iter().map(html_run).collect::<String>()
+                        };
+                        html.push_str(&format!("<{tag}>{cell_html}</{tag}>"));
                     }
+                    html.push_str("</tr>");
                 }
                 html.push_str("</table>");
                 blocks.push(html);
@@ -137,7 +240,12 @@ pub(crate) fn to_html(document: &Value, title: &str) -> Result<String> {
                 let url = bookmark["url"].as_str().unwrap_or("");
                 let title = bookmark["title"].as_str().unwrap_or(url);
                 let description = bookmark["descriptionText"].as_str().map(|text| format!("<div class=\"bookmark-desc\">{}</div>",escape_html(text))).unwrap_or_default();
-                blocks.push(format!("<div class=\"bookmark\"><a href=\"{}\">{}</a>{description}</div>",escape_html(url),escape_html(title)));
+                let anchor = if super::markdown::is_safe_href(url) {
+                    format!("<a href=\"{}\">{}</a>", escape_html(url), escape_html(title))
+                } else {
+                    format!("<span>{}</span>", escape_html(title))
+                };
+                blocks.push(format!("<div class=\"bookmark\">{anchor}{description}</div>"));
             } else if let Some(attachment) = segment.get("attachment") {
                 blocks.push(format!("<p class=\"attachment\">Attachment: {}</p>",escape_html(attachment["attachmentId"].as_str().unwrap_or(""))));
             } else if segment.get("sketch").is_some() {
@@ -164,7 +272,11 @@ fn html_run(run: &Value) -> String {
     if let Some(latex) = run["latexExpression"].as_str().filter(|text| !text.is_empty()) {
         return format!("<span class=\"math-inline\">\u{0024}{}\u{0024}</span>",escape_html(latex));
     }
-    let mut text = escape_html(run["text"].as_str().unwrap_or(""));
+    let raw = run["text"].as_str().unwrap_or("");
+    if raw == "\n" && !run["isInlineCode"].as_bool().unwrap_or(false) {
+        return "<br>".to_owned();
+    }
+    let mut text = escape_html(raw).replace('\n', "<br>");
     for (field,tag) in [("isInlineCode","code"),("isBold","strong"),("isItalic","em"),("isUnderline","u"),("isStrikethrough","s")] {
         if run[field].as_bool().unwrap_or(false) { text = format!("<{tag}>{text}</{tag}>"); }
     }
@@ -181,7 +293,7 @@ fn html_run(run: &Value) -> String {
             text = format!("<mark style=\"background:{background};color:{ink}\">{text}</mark>");
         }
     }
-    if let Some(url) = run["link"]["url"]["_0"].as_str() {
+    if let Some(url) = run["link"]["url"]["_0"].as_str().filter(|u| super::markdown::is_safe_href(u)) {
         text = format!("<a href=\"{}\">{text}</a>",escape_html(url));
     }
     text

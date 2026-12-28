@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { CSSProperties } from 'react';
 import { ArrowUpToLine, Blocks, Braces, ChevronDown, Fish, ListTree, Network, Orbit, TreePine, Waypoints, Copy, FolderInput, MoreHorizontal, Pencil, Plus, Search, Trash2, X } from 'lucide-react';
 import { isMac } from '../common/models';
+import { formatForDisplay } from '../common/formulaDisplay';
 import {
   anchorAt, DisclosureChevronSymbol, EllipsisSymbol, FolderBadgePlusSymbol, FolderSymbol,
   SidebarMenu, SquareAndArrowDownSymbol,
@@ -12,7 +13,7 @@ import {
 } from '../sidebar/libraryTree';
 import type { LibraryTreeRow } from '../sidebar/libraryTree';
 import { afterWorkspaceInert, isTextEditingTarget, registerWorkspaceCommand, registerWorkspaceFlush, useWorkspaceStore } from '../../store';
-import { flushWorkspaceChanges } from '../../store/transitions';
+import { flushWorkspaceChanges, withWorkspaceWriteBarrier } from '../../store/transitions';
 import { MapConfirmDialog } from './MapDialog';
 import { MindMapSymbol, TopologySymbol } from './MapSymbols';
 import { errorText, mapApi, requireEntityToken } from './mapApi';
@@ -104,6 +105,18 @@ function MapLibraryOwner({ selectedId, onSelect }: MapWorkspaceProps) {
     if (id) setFocusedKey(mapKey(id));
   }, [onSelect, store]);
 
+  const selectSeqRef = useRef(0);
+  const activateMap = useCallback((id: string) => {
+    const seq = ++selectSeqRef.current;
+    void withWorkspaceWriteBarrier(() => {
+      store.assert();
+      if (seq !== selectSeqRef.current) return;
+      select(id);
+    }).catch((cause: unknown) => {
+      if (store.current() && seq === selectSeqRef.current) setError(errorText(cause));
+    });
+  }, [select, store]);
+
   const reload = useCallback(async () => {
     store.assert();
     const [nextMaps, nextFolders] = await Promise.all([mapApi.list(), mapApi.folders()]);
@@ -194,8 +207,8 @@ function MapLibraryOwner({ selectedId, onSelect }: MapWorkspaceProps) {
       }),
       filterActive: Boolean(needle || kindFilter !== 'all'),
       matchesRow: row => row.kind === 'map'
-        ? (kindFilter === 'all' || row.mapKind === kindFilter) && (!needle || row.name.toLocaleLowerCase().includes(needle))
-        : Boolean(needle && kindFilter === 'all' && row.name.toLocaleLowerCase().includes(needle)),
+        ? (kindFilter === 'all' || row.mapKind === kindFilter) && (!needle || row.name.toLocaleLowerCase().includes(needle) || formatForDisplay(row.name).toLocaleLowerCase().includes(needle))
+        : Boolean(needle && kindFilter === 'all' && (row.name.toLocaleLowerCase().includes(needle) || formatForDisplay(row.name).toLocaleLowerCase().includes(needle))),
     });
   }, [maps, folders, expanded, query, showSearch, kindFilter]);
 
@@ -459,16 +472,15 @@ function MapLibraryOwner({ selectedId, onSelect }: MapWorkspaceProps) {
   const drag = usePointerTreeDrag<Row>({
     treeRef,
     rows,
-    // The shared hit-test runs before placement is known. Check the final parent again on drop.
-    canDrop: (source, target) => canDrop(source, target) || canDrop(source, target, 'before'),
+    canDrop: (source, target, placement) => canDrop(source, target, placement),
     expanded,
     onExpand: expandBranch,
     onDrop: (source, target, placement) => moveRow(source, target, placement),
-    getLabel: row => row.name.trim() || (row.kind === 'folder' ? t('未命名文件夹', 'Untitled Folder') : row.mapKind === 'mindmap' ? t('未命名脑图', 'Untitled Mind Map') : t('未命名图谱', 'Untitled Map')),
+    getLabel: row => formatForDisplay(row.name.trim()) || (row.kind === 'folder' ? t('未命名文件夹', 'Untitled Folder') : row.mapKind === 'mindmap' ? t('未命名脑图', 'Untitled Mind Map') : t('未命名图谱', 'Untitled Map')),
     formatHint: active => {
       if (active.rootDrop) return t('移至顶层', 'Move to Top');
-      if (!active.target || !active.placement) return '';
-      if (!canDrop(active.source, active.target, active.placement)) return t('不允许此嵌套', 'Cannot nest here');
+      if (!active.target) return '';
+      if (!active.placement) return active.target.key === active.source.key ? '' : t('不允许此嵌套', 'Cannot nest here');
       if (active.placement === 'before') return t('移到上方', 'Move Before');
       if (active.placement === 'after') return t('移到下方', 'Move After');
       return active.target.kind === 'folder' ? t('放入文件夹', 'Into Folder') : t('嵌套为子项', 'Nest Inside');
@@ -551,8 +563,9 @@ function MapLibraryOwner({ selectedId, onSelect }: MapWorkspaceProps) {
     if (menu.mode === 'header') {
       const focusedRow = focusedKey ? allRowsByKey.get(focusedKey) : null;
       const focusedFolderRow = focusedRow?.kind === 'folder' ? focusedRow : null;
+      const focusedFolderLabel = focusedFolderRow ? formatForDisplay(focusedFolderRow.name) : '';
       const items: SidebarMenuItem[] = focusedFolderRow ? [
-        { label: t(`在“${focusedFolderRow.name}”中新建子文件夹`, `New Subfolder in “${focusedFolderRow.name}”`), icon: <FolderBadgePlusSymbol size={15} />, onSelect: () => createFolder(focusedFolderRow.id) },
+        { label: t(`在“${focusedFolderLabel}”中新建子文件夹`, `New Subfolder in “${focusedFolderLabel}”`), icon: <FolderBadgePlusSymbol size={15} />, onSelect: () => createFolder(focusedFolderRow.id) },
         { label: t('新建顶层文件夹', 'New Top-Level Folder'), icon: <FolderBadgePlusSymbol size={15} />, onSelect: () => createFolder(null) },
       ] : [
         { label: t('新建文件夹', 'New Folder'), icon: <FolderBadgePlusSymbol size={15} />, onSelect: () => createFolder(null) },
@@ -593,7 +606,7 @@ function MapLibraryOwner({ selectedId, onSelect }: MapWorkspaceProps) {
       for (const folder of folders) {
         const target = allRowsByKey.get(folderKey(folder.id));
         if (target && canDrop(row, target) && row.parentKey !== target.key) {
-          folderMoveTargets.push({ label: folder.name, icon: <FolderSymbol className="ax-sidebar-menu-folder" />, onSelect: () => moveRow(row, target, 'inside') });
+          folderMoveTargets.push({ label: formatForDisplay(folder.name), icon: <FolderSymbol className="ax-sidebar-menu-folder" />, onSelect: () => moveRow(row, target, 'inside') });
         }
       }
       if (folderMoveTargets.length) {
@@ -617,7 +630,7 @@ function MapLibraryOwner({ selectedId, onSelect }: MapWorkspaceProps) {
       for (const folder of folders) {
         const target = allRowsByKey.get(folderKey(folder.id));
         if (target && canDrop(row, target)) {
-          moveTargets.push({ label: folder.name, icon: <FolderSymbol className="ax-sidebar-menu-folder" />, onSelect: () => moveRow(row, target, 'inside') });
+          moveTargets.push({ label: formatForDisplay(folder.name), icon: <FolderSymbol className="ax-sidebar-menu-folder" />, onSelect: () => moveRow(row, target, 'inside') });
         }
       }
       items.push(
@@ -635,7 +648,7 @@ function MapLibraryOwner({ selectedId, onSelect }: MapWorkspaceProps) {
       const nestCandidates: SidebarMenuItem[] = [...allRowsByKey.values()]
         .filter(c => c.kind === 'map' && canDrop(row, c))
         .map(target => ({
-          label: target.name || t('未命名图谱', 'Untitled Map'),
+          label: formatForDisplay(target.name) || t('未命名图谱', 'Untitled Map'),
           icon: target.mapKind === 'mindmap' ? <MindMapSymbol size={14} /> : <TopologySymbol size={14} />,
           onSelect: () => moveRow(row, target, 'inside'),
         }));
@@ -706,7 +719,7 @@ function MapLibraryOwner({ selectedId, onSelect }: MapWorkspaceProps) {
         onToggle: toggle,
         onActivate: row => {
           if (row.kind === 'folder') toggle(row.key);
-          else void flush().then(() => select(row.id)).catch((cause: unknown) => setError(errorText(cause)));
+          else activateMap(row.id);
         },
         onRename: row => updateRenaming({ row, value: row.name }),
         onDelete: row => setDeleting(row),
@@ -720,7 +733,7 @@ function MapLibraryOwner({ selectedId, onSelect }: MapWorkspaceProps) {
       {rows.map(row => {
         const isSelected = renaming ? renaming.row.key === row.key : focusedKey?.startsWith('folder:') ? focusedKey === row.key : row.kind === 'map' && row.id === selected;
         const target = drag.dropTarget?.key === row.key ? drag.dropTarget.placement : null;
-        const title = row.name.trim() || (row.kind === 'folder' ? t('未命名文件夹', 'Untitled Folder') : row.mapKind === 'mindmap' ? t('未命名脑图', 'Untitled Mind Map') : t('未命名图谱', 'Untitled Map'));
+        const title = formatForDisplay(row.name.trim()) || (row.kind === 'folder' ? t('未命名文件夹', 'Untitled Folder') : row.mapKind === 'mindmap' ? t('未命名脑图', 'Untitled Mind Map') : t('未命名图谱', 'Untitled Map'));
         const iconNode = <span className="ax-sidebar-row-icon-box" aria-hidden="true">
           {row.kind === 'folder'
             ? <FolderSymbol />
@@ -759,7 +772,7 @@ function MapLibraryOwner({ selectedId, onSelect }: MapWorkspaceProps) {
                 if (row.kind === 'folder') toggle(row.key);
                 else {
                   if (row.hasChildren) toggle(row.key);
-                  void flush().then(() => select(row.id)).catch((cause: unknown) => setError(errorText(cause)));
+                  activateMap(row.id);
                 }
               }}
               title={row.hasChildren ? title + t('（点击展开/折叠）', ' (Click to expand/collapse)') : title}>{iconNode}<span>{title}</span></button>}

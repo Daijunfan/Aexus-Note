@@ -61,6 +61,7 @@
   background: rgba(217, 119, 6, 0.11);
   color: #9a6700;
   flex-shrink: 0;
+  white-space: nowrap;
 }
 
 [data-resolved-theme='dark'] .ax-studio-kind-badge {
@@ -278,11 +279,8 @@
   .ax-studio-save-pill {
     display: none;
   }
-  .ax-studio-kind-badge > span {
-    max-width: 86px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+  .ax-studio-title-input {
+    min-width: 72px;
   }
   .ax-studio-segmented button {
     padding: 4px 6px;

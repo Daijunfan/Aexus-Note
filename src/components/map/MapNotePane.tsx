@@ -7,6 +7,7 @@ import { flushWorkspaceChanges, registerWorkspaceFlush, withWorkspaceWriteBarrie
 import NoteEditor from '../editor';
 import type { ExternalBlockKind, TaskCategoryReference } from '../editor';
 import { defaultPreferences, preferences as readPreferences } from '../common/models';
+import { formatForDisplay } from '../common/formulaDisplay';
 import type { NoteActionTarget } from '../common/models';
 import { useNoteActionTarget } from '../common/useNoteActionTarget';
 import { defaultConfig, selectView } from '../workspace/domain';
@@ -362,9 +363,9 @@ export function MapNotePane({ node, notes, revision, translate: t, masked, onClo
     onBlurCapture={event => {
       if (!event.currentTarget.contains(event.relatedTarget as Node | null)) useWorkspaceStore.getState().setComposing(false);
     }}>
-    <header><span title={!masked && !detached ? summary?.path : undefined} className={'map-note-badge ' + (detached ? 'is-detached' : '')}>
+    <header><span title={!masked && !detached && summary?.path ? formatForDisplay(summary.path) : undefined} className={'map-note-badge ' + (detached ? 'is-detached' : '')}>
       {detached ? <StickyNote size={11} /> : <FileText size={11} />}{detached ? t('Map 独立笔记', 'Map-local') : t('笔记库联动', 'Notes-linked')}
-    </span><strong>{awaiting || blocked ? t('绑定笔记', 'Bound Note') : (node.isRedacted && note && isReadable(note) ? (note.title.trim() || t('无标题笔记', 'Untitled Note')) : node.title)}</strong>
+    </span><strong>{awaiting || blocked ? t('绑定笔记', 'Bound Note') : formatForDisplay(node.isRedacted && note && isReadable(note) ? (note.title.trim() || t('无标题笔记', 'Untitled Note')) : node.title)}</strong>
       {saving && <span className="map-save-dot" title={t('正在保存', 'Saving')} />}
       {!detached && id && <button className="map-icon-button" onClick={() => open(id)} title={t('在 Notes 页面中打开', 'Open in Notes')} aria-label={t('在 Notes 页面中打开', 'Open in Notes')}><ArrowUpRight size={15} /></button>}
       <button className="map-icon-button" onClick={close} aria-label={t('关闭笔记面板', 'Close Note Pane')} title={t('关闭笔记面板 (Esc)', 'Close Note Pane (Esc)')}><X size={14} /></button>

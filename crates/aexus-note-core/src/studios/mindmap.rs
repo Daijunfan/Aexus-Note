@@ -1,6 +1,6 @@
 use rusqlite::{params,Connection,OptionalExtension};
 use serde_json::{json,Value};
-use crate::{util,Error,Result};
+use crate::{crypto::SessionState,util,Error,Result};
 
 const COLUMNS:&str="id,title,icon,folder_id,structure_raw,theme_id,root_node_id,nodes_json,annotations_json,
     linked_study_doc_id,linked_note_id,is_favorite,node_count,created_at,updated_at";
@@ -14,18 +14,27 @@ fn row(r:&rusqlite::Row<'_>)->rusqlite::Result<Value>{
         "createdAt":r.get::<_,f64>(13)?,"updatedAt":r.get::<_,f64>(14)?}))
 }
 
-fn protect(conn:&Connection,value:&mut Value)->Result<()>{
-    super::privacy::protect_mindmap_nodes(conn,&mut value["nodes"])?;
+fn protect(conn:&Connection,sessions:Option<&SessionState>,value:&mut Value)->Result<()>{
+    super::privacy::protect_mindmap_nodes_with_session(conn,sessions,&mut value["nodes"])?;
     if let Some(id)=value["linkedNoteId"].as_str(){
-        if let Some(label)=super::privacy::private_note_label(conn,id)?{value["title"]=json!(label);}
+        match super::privacy::note_visibility_with_session(conn,sessions,id)? {
+            super::privacy::NoteVisibility::Redacted(label)=>{value["title"]=json!(label);}
+            super::privacy::NoteVisibility::Readable(title)=>{
+                if value["title"].as_str()==Some("Locked Note"){value["title"]=json!(title);}
+            }
+        }
     }
     Ok(())
 }
 
 pub(super) fn get(conn:&Connection,id:&str)->Result<Value>{
+    get_with_session(conn,None,id)
+}
+
+pub(super) fn get_with_session(conn:&Connection,sessions:Option<&SessionState>,id:&str)->Result<Value>{
     let mut value=conn.query_row(&format!("SELECT {COLUMNS} FROM mindmap_documents WHERE id=?1"),[id],row)
         .optional()?.ok_or_else(||util::not_found("Mind map",id))?;
-    protect(conn,&mut value)?;
+    protect(conn,sessions,&mut value)?;
     Ok(value)
 }
 
@@ -70,7 +79,7 @@ pub(super) fn save(conn:&Connection,p:&Value,creating:bool)->Result<Value>{
     }
     if !value["annotations"].is_object(){return Err(Error::Message("Mind-map annotations must be an object".into()));}
     super::mindmap_tree::normalize(&mut value)?;
-    protect(conn,&mut value)?;
+    protect(conn,None,&mut value)?;
     value["updatedAt"]=json!(updated_at);
     let nodes=serde_json::to_string(&value["nodes"])?;
     let annotations=serde_json::to_string(&value["annotations"])?;
@@ -88,11 +97,17 @@ pub(super) fn save(conn:&Connection,p:&Value,creating:bool)->Result<Value>{
     get(conn,&id)
 }
 
-pub(super) fn execute(conn:&Connection,operation:&str,p:&Value)->Result<Value>{
+pub(super) fn execute(conn:&Connection,sessions:&SessionState,operation:&str,p:&Value)->Result<Value>{
     match operation{
-        "mindmap.get"=>get(conn,util::required_str(p,"id")?),
-        "mindmap.create"|"mindmap.import"=>save(conn,p,true),
-        "mindmap.update"|"mindmap.move"|"mindmap.rename"=>save(conn,p,false),
+        "mindmap.get"=>get_with_session(conn,Some(sessions),util::required_str(p,"id")?),
+        "mindmap.create"|"mindmap.import"=>{
+            let saved=save(conn,p,true)?;
+            get_with_session(conn,Some(sessions),util::required_str(&saved,"id")?)
+        }
+        "mindmap.update"|"mindmap.move"|"mindmap.rename"=>{
+            let saved=save(conn,p,false)?;
+            get_with_session(conn,Some(sessions),util::required_str(&saved,"id")?)
+        }
         "mindmap.list"=>{
             let mut statement=conn.prepare_cached("SELECT id,title,icon,folder_id,structure_raw,theme_id,root_node_id,
                 linked_study_doc_id,linked_note_id,is_favorite,node_count,created_at,updated_at FROM mindmap_documents
@@ -106,7 +121,12 @@ pub(super) fn execute(conn:&Connection,operation:&str,p:&Value)->Result<Value>{
             })))?.collect::<std::result::Result<Vec<_>,_>>()?;
             for row in &mut rows{
                 if let Some(id)=row["linkedNoteId"].as_str(){
-                    if let Some(label)=super::privacy::private_note_label(conn,id)?{row["title"]=json!(label);}
+                    match super::privacy::note_visibility_with_session(conn,Some(sessions),id)? {
+                        super::privacy::NoteVisibility::Redacted(label)=>{row["title"]=json!(label);}
+                        super::privacy::NoteVisibility::Readable(title)=>{
+                            if row["title"].as_str()==Some("Locked Note"){row["title"]=json!(title);}
+                        }
+                    }
                 }
             }
             Ok(json!(rows))

@@ -3,6 +3,7 @@ import type { CSSProperties, KeyboardEvent, ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { Braces, Check, ChevronRight, Code2, FileCode, Layers, PenTool, Presentation, Sigma, X } from 'lucide-react';
 import { primaryModifier } from '../../api/platform';
+import { installModalKeyTrap, isImeEvent } from '../common/keyboard';
 import { PageBadge } from '../common/PageBadge';
 import { isMac as isMacPlatform } from '../common/models';
 import { useLanguage } from '../common/useLanguage';
@@ -566,34 +567,27 @@ export function SidebarTextDialog({ state, onClose, onError }: { state: TextDial
   const l = useSidebarLabels();
   const [value, setValue] = useState(state.initialValue);
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
   const [error, setError] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const dialogRef = useRef<HTMLFormElement>(null);
   useEffect(() => {
     const before = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     inputRef.current?.focus(); inputRef.current?.select();
-    return () => { if (before?.isConnected) before.focus({ preventScroll: true }); };
+    const disposeTrap = installModalKeyTrap({
+      container: () => dialogRef.current,
+      onEscape: () => closeRef.current(),
+      canEscape: () => !busyRef.current,
+    });
+    return () => { disposeTrap(); if (before?.isConnected) before.focus({ preventScroll: true }); };
   }, []);
-  const keyboard = (event: KeyboardEvent<HTMLFormElement>) => {
-    if (event.nativeEvent.isComposing || event.keyCode === 229) {
-      if (event.key === 'Enter') event.preventDefault();
-      return;
-    }
-    if (event.key === 'Escape' && !busy) { event.preventDefault(); onClose(); }
-    if (event.key === 'Tab') {
-      const controls = Array.from(dialogRef.current?.querySelectorAll<HTMLElement>('input:not(:disabled), button:not(:disabled)') ?? []);
-      if (!controls.length) return;
-      const first = controls[0], last = controls[controls.length - 1];
-      const inside = document.activeElement instanceof HTMLElement && controls.includes(document.activeElement);
-      if (!inside) { event.preventDefault(); (event.shiftKey ? last : first)?.focus(); }
-      else if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
-      else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
-    }
-  };
-  return createPortal(<div className="ax-sidebar-dialog-backdrop" onPointerDown={event => { if (event.target === event.currentTarget && !busy) onClose(); }}>
-    <form ref={dialogRef} className="ax-sidebar-dialog" role="dialog" aria-modal="true" data-workspace-focus="dialog" aria-label={state.title} onKeyDown={keyboard}
-      onSubmit={event => { event.preventDefault(); if (!value.trim() || busy) return; setBusy(true);
-        void state.onSubmit(value.trim()).then(onClose).catch(reason => { const message = reason instanceof Error ? reason.message : String(reason); setError(message); onError(message); setBusy(false); }); }}>
+  return createPortal(<div className="ax-sidebar-dialog-backdrop" onPointerDown={event => { if (event.target === event.currentTarget && !busyRef.current) onClose(); }}>
+    <form ref={dialogRef} className="ax-sidebar-dialog" role="dialog" aria-modal="true" data-workspace-focus="dialog" aria-label={state.title} tabIndex={-1}
+      onKeyDown={event => { if (event.key === 'Enter' && isImeEvent(event)) event.preventDefault(); }}
+      onSubmit={event => { event.preventDefault(); if (!value.trim() || busyRef.current) return; busyRef.current = true; setBusy(true); setError(null);
+        void state.onSubmit(value.trim()).then(() => { busyRef.current = false; onClose(); }).catch(reason => { busyRef.current = false; const message = reason instanceof Error ? reason.message : String(reason); setError(message); onError(message); setBusy(false); }); }}>
       <header><h2>{state.title}</h2><button type="button" className="ax-sidebar-icon-button" onClick={onClose} disabled={busy} aria-label={l('关闭', 'Close')}><X size={15} /></button></header>
       {state.description && <p>{state.description}</p>}
       {error && <p className="ax-sidebar-error" role="alert">{error}</p>}
@@ -605,21 +599,27 @@ export function SidebarTextDialog({ state, onClose, onError }: { state: TextDial
 
 export function SidebarConfirmDialog({ title, description, confirmLabel, onConfirm, onClose }: { title: string; description: string; confirmLabel: string; onConfirm: () => Promise<void>; onClose: () => void }) {
   const l = useSidebarLabels();
+  const dialogRef = useRef<HTMLElement>(null);
   const cancelRef = useRef<HTMLButtonElement>(null);
   const confirmRef = useRef<HTMLButtonElement>(null);
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     const before = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     cancelRef.current?.focus();
-    return () => { if (before?.isConnected) before.focus({ preventScroll: true }); };
+    const disposeTrap = installModalKeyTrap({
+      container: () => dialogRef.current,
+      onEscape: () => closeRef.current(),
+      canEscape: () => !busyRef.current,
+    });
+    return () => { disposeTrap(); if (before?.isConnected) before.focus({ preventScroll: true }); };
   }, []);
-  return createPortal(<div className="ax-sidebar-dialog-backdrop"><section className="ax-sidebar-dialog" role="alertdialog" aria-modal="true" data-workspace-focus="dialog" aria-label={title}
-    onKeyDown={event => { if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-      if (event.key === 'Escape' && !busy) { event.preventDefault(); onClose(); }
-      if (event.key === 'Tab') { event.preventDefault(); if (document.activeElement === cancelRef.current) confirmRef.current?.focus(); else cancelRef.current?.focus(); } }}>
+  return createPortal(<div className="ax-sidebar-dialog-backdrop"><section ref={dialogRef} className="ax-sidebar-dialog" role="alertdialog" aria-modal="true" data-workspace-focus="dialog" aria-label={title} tabIndex={-1}>
     <h2>{title}</h2><p>{description}</p>{error && <p className="ax-sidebar-error" role="alert">{error}</p>}
     <footer><button ref={cancelRef} type="button" disabled={busy} onClick={onClose}>{l('取消', 'Cancel')}</button><button ref={confirmRef} type="button" disabled={busy} className="is-destructive"
-      onClick={() => { setBusy(true); setError(null); void onConfirm().then(onClose).catch(reason => { setError(reason instanceof Error ? reason.message : String(reason)); setBusy(false); }); }}>{confirmLabel}</button></footer>
+      onClick={() => { if (busyRef.current) return; busyRef.current = true; setBusy(true); setError(null); void onConfirm().then(() => { busyRef.current = false; onClose(); }).catch(reason => { busyRef.current = false; setError(reason instanceof Error ? reason.message : String(reason)); setBusy(false); }); }}>{confirmLabel}</button></footer>
   </section></div>, document.body);
 }

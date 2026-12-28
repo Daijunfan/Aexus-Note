@@ -109,7 +109,7 @@ function WindowedRows<T extends Item>({ rows, active, editing, previews, childre
       if (i + 1 < rows.length) rendered.add(i + 1);
     }
   }
-  return <div ref={host} role="presentation" style={{ position: 'relative', height: offsets[rows.length], overflowAnchor: 'none' }}>
+  return <div ref={host} role="presentation" style={{ position: 'relative', flexShrink: 0, height: offsets[rows.length], overflowAnchor: 'none' }}>
     {Array.from(rendered).sort((a, b) => a - b).map(i => {
       const row = rows[i], key = keyOf(row);
       return <div role="presentation" key={key}

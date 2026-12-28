@@ -59,14 +59,7 @@ pub(crate) fn raw_get(conn: &Connection, id: &str) -> Result<Option<Value>> {
     Ok(Some(value))
 }
 
-pub(crate) fn all(conn: &Connection) -> Result<Vec<Value>> {
-    let mut statement = conn.prepare_cached(
-        "SELECT key, CAST(value AS BLOB) FROM metadata WHERE key GLOB ?1 ORDER BY key",
-    )?;
-    let rows = statement.query_map([format!("{PREFIX}*")], |row| {
-        Ok((row.get::<_, String>(0)?, row.get::<_, Vec<u8>>(1)?))
-    })?.collect::<rusqlite::Result<Vec<_>>>()?;
-    drop(statement);
+fn decode_rows(conn: &Connection, rows: Vec<(String, Vec<u8>)>) -> Result<Vec<Value>> {
     let mut records = Vec::with_capacity(rows.len());
     for (stored_key, bytes) in rows {
         let value = checked_record(conn, &serde_json::from_slice::<Value>(&bytes)?)?;
@@ -82,9 +75,30 @@ pub(crate) fn all(conn: &Connection) -> Result<Vec<Value>> {
     Ok(records)
 }
 
+pub(crate) fn all(conn: &Connection) -> Result<Vec<Value>> {
+    let mut statement = conn.prepare_cached(
+        "SELECT key, CAST(value AS BLOB) FROM metadata WHERE key GLOB ?1 ORDER BY key",
+    )?;
+    let rows = statement.query_map([format!("{PREFIX}*")], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, Vec<u8>>(1)?))
+    })?.collect::<rusqlite::Result<Vec<_>>>()?;
+    drop(statement);
+    decode_rows(conn, rows)
+}
+
 pub(crate) fn records_for_note(conn: &Connection, note_id: &str) -> Result<Vec<Value>> {
     require_owner(conn, note_id)?;
-    Ok(all(conn)?.into_iter().filter(|record| record["noteId"].as_str() == Some(note_id)).collect())
+    let mut statement = conn.prepare_cached(
+        "SELECT key, CAST(value AS BLOB) FROM metadata
+         WHERE key GLOB ?1 AND json_valid(CAST(value AS TEXT))
+           AND json_extract(CAST(value AS TEXT), '$.noteId') = ?2
+         ORDER BY key",
+    )?;
+    let rows = statement.query_map(params![format!("{PREFIX}*"), note_id], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, Vec<u8>>(1)?))
+    })?.collect::<rusqlite::Result<Vec<_>>>()?;
+    drop(statement);
+    decode_rows(conn, rows)
 }
 
 pub(crate) fn insert_record(conn: &Connection, value: &Value) -> Result<()> {
@@ -164,4 +178,65 @@ pub(crate) fn clone_for_owner(
     }
     asset_files::remap_ids(document, &replacements);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn records_for_note_filters_in_sql_without_touching_sibling_owners() -> Result<()> {
+        let conn = Connection::open_in_memory()?;
+        conn.execute_batch(
+            "CREATE TABLE metadata(key TEXT PRIMARY KEY, value BLOB);
+             CREATE TABLE notes(id TEXT PRIMARY KEY);
+             CREATE TABLE attachments(id TEXT PRIMARY KEY);
+             CREATE TABLE drawio_diagrams(id TEXT PRIMARY KEY);
+             CREATE TABLE drawio_detached_notes(id TEXT PRIMARY KEY, diagram_id TEXT NOT NULL);
+             CREATE TABLE topology_maps(id TEXT PRIMARY KEY);
+             CREATE TABLE topology_detached_notes(id TEXT PRIMARY KEY, map_id TEXT NOT NULL);
+             INSERT INTO drawio_diagrams VALUES('PAD-1');
+             INSERT INTO drawio_detached_notes VALUES('DN-A', 'PAD-1'), ('DN-B', 'PAD-1');",
+        )?;
+        let make = |id: &str, owner: &str, created: f64| {
+            json!({
+                "id": id,
+                "noteId": owner,
+                "kind": "image",
+                "filename": format!("{id}.png"),
+                "mimeType": "image/png",
+                "byteSize": 12,
+                "relativePath": format!("Attachments/{owner}/{id}.png"),
+                "createdAt": created
+            })
+        };
+        insert_record(&conn, &make("ATT-2", "DN-A", 20.0))?;
+        insert_record(&conn, &make("ATT-1", "DN-A", 10.0))?;
+        insert_record(&conn, &make("ATT-B", "DN-B", 5.0))?;
+        // Insert an unrelated detached row referencing an orphan owner:
+        // SQL filtering by noteId must not deserialize or validate unrelated owners.
+        conn.execute(
+            "INSERT INTO metadata(key, value) VALUES(?1, ?2)",
+            params![
+                key("ATT-ORPHAN"),
+                serde_json::to_vec(&make("ATT-ORPHAN", "DN-MISSING", 1.0))?
+            ],
+        )?;
+
+        let for_a = records_for_note(&conn, "DN-A")?;
+        let ids_a: Vec<&str> = for_a.iter().filter_map(|v| v["id"].as_str()).collect();
+        assert_eq!(ids_a, vec!["ATT-1", "ATT-2"]);
+
+        let for_b = records_for_note(&conn, "DN-B")?;
+        let ids_b: Vec<&str> = for_b.iter().filter_map(|v| v["id"].as_str()).collect();
+        assert_eq!(ids_b, vec!["ATT-B"]);
+
+        // Sibling records remain completely untouched when deleting DN-A's records.
+        for rec in for_a {
+            delete_record(&conn, rec["id"].as_str().unwrap())?;
+        }
+        assert!(records_for_note(&conn, "DN-A")?.is_empty());
+        assert_eq!(records_for_note(&conn, "DN-B")?.len(), 1);
+        Ok(())
+    }
 }

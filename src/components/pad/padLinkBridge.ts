@@ -54,10 +54,16 @@ function linkXml(xml: string, targets?: Set<string>, catalog?: PadDiagram[]) {
         cell.setAttribute('aexusMini', '1');
         if (geometry.getAttribute('width') === '216' && geometry.getAttribute('height') === '82') {
           geometry.setAttribute('width', '204');
-          geometry.setAttribute('height', '56');
-          vertex.setAttribute('style', 'rounded=1;arcSize=18;html=1;overflow=hidden;whiteSpace=nowrap;fillColor=#EFF6FF;strokeColor=#8AB6EB;fontColor=#174F93;strokeWidth=1;fontSize=13;spacing=4;');
+          geometry.setAttribute('height', '60');
+          vertex.setAttribute('style', 'rounded=1;arcSize=18;whiteSpace=wrap;html=1;align=center;verticalAlign=middle;fillColor=#EFF6FF;strokeColor=#8AB6EB;fontColor=#174F93;strokeWidth=1;fontSize=13;spacing=6;');
           const label = cell.getAttribute('label') ?? '';
-          cell.setAttribute('label', label.replace('margin-top:3px;', 'margin:3px auto 0;padding:1px 6px;width:fit-content;border-radius:9px;background:#DCEBFF;'));
+          cell.setAttribute(
+            'label',
+            label.replace(
+              'margin-top:3px;font-size:11px;color:inherit;opacity:0.72;',
+              'display:table;margin:4px auto 0;padding:1px 8px;border-radius:9px;background:rgba(59,130,246,0.16);font-size:11px;line-height:1.35;color:inherit;',
+            ),
+          );
         }
       }
     } else {
@@ -74,9 +80,26 @@ function linkXml(xml: string, targets?: Set<string>, catalog?: PadDiagram[]) {
         label.textContent = matches[0].title;
         cell.setAttribute('label', label.outerHTML + '<div data-aexus-spec="1">' + old[1] + '</div>');
       } else {
-        // Earlier mini-nodes stored the decorative prefix in the label itself.
+        // Earlier mini-nodes stored the decorative prefix, opaque light pill, or opacity < 1
+        // (WebKit clips SVG foreignObject children with opacity < 1). Normalize on load.
         const label = cell.getAttribute('label');
-        if (label) cell.setAttribute('label', label.replace(/^(<b>)?↗ /, '$1'));
+        if (label) {
+          let nextLabel = label.replace(/^(<b>)?↗ /, '$1');
+          if (cell.hasAttribute('aexusMini')) {
+            nextLabel = nextLabel
+              .replace(/;?\s*opacity\s*:\s*0?\.\d+;?/gi, ';')
+              .replace(/background\s*:\s*#DCEBFF;?/gi, 'background:rgba(59,130,246,0.16);')
+              .replace(/width\s*:\s*fit-content;?/gi, 'display:table;');
+          }
+          if (nextLabel !== label) cell.setAttribute('label', nextLabel);
+        }
+        if (cell.hasAttribute('aexusMini')) {
+          const vertex = cell.querySelector('mxCell');
+          const style = vertex?.getAttribute('style') ?? '';
+          if (vertex && style.includes('overflow=hidden;whiteSpace=nowrap;')) {
+            vertex.setAttribute('style', style.replace('overflow=hidden;whiteSpace=nowrap;', 'whiteSpace=wrap;align=center;verticalAlign=middle;'));
+          }
+        }
       }
       targets.add(target);
       cell.removeAttribute('aexusLinkTarget');

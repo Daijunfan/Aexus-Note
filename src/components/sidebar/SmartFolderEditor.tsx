@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { KeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { ChevronDown, Plus, Trash2, X } from 'lucide-react';
+import { formatForDisplay } from '../common/formulaDisplay';
+import { installModalKeyTrap, isImeEvent } from '../common/keyboard';
 import { request } from '../../api';
 import type { SidebarFolder, SidebarSmartFolder } from './model';
 import { anchorAt, SidebarMenu, useSidebarLabels } from './ui';
@@ -37,6 +38,11 @@ export function SmartFolderEditor({ folder, initialTag, onClose, onSave }: Props
   const [folders, setFolders] = useState<SidebarFolder[]>([]);
   const [menu, setMenu] = useState<{ anchor: MenuAnchor; items: SidebarMenuItem[]; width?: number } | null>(null);
   const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
+  const menuOpenRef = useRef(false);
+  menuOpenRef.current = menu !== null;
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
   const [error, setError] = useState<string | null>(null);
   const formRef = useRef<HTMLFormElement>(null);
   const nameRef = useRef<HTMLInputElement>(null);
@@ -50,25 +56,16 @@ export function SmartFolderEditor({ folder, initialTag, onClose, onSave }: Props
     let active = true;
     const before = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     nameRef.current?.focus();
+    const disposeTrap = installModalKeyTrap({
+      container: () => formRef.current,
+      onEscape: () => closeRef.current(),
+      canEscape: () => !busyRef.current,
+      isSuspended: () => menuOpenRef.current,
+    });
     void request<SidebarFolder[]>('folder.list').then(value => { if (active) setFolders(value); }).catch(reason => { if (active) setError(reason instanceof Error ? reason.message : String(reason)); });
-    return () => { active = false; if (before?.isConnected) before.focus({ preventScroll: true }); };
+    return () => { active = false; disposeTrap(); if (before?.isConnected) before.focus({ preventScroll: true }); };
   }, []);
   const update = (index: number, rule: Rule) => setRules(previous => previous.map((value, current) => current === index ? rule : value));
-  const keyboard = (event: KeyboardEvent<HTMLFormElement>) => {
-    if (event.nativeEvent.isComposing || event.keyCode === 229) {
-      if (event.key === 'Enter') event.preventDefault();
-      return;
-    }
-    if (event.key === 'Escape' && !busy && !menu) { event.preventDefault(); onClose(); }
-    if (event.key !== 'Tab') return;
-    const controls = Array.from(formRef.current?.querySelectorAll<HTMLElement>('input:not(:disabled), button:not(:disabled)') ?? []);
-    if (!controls.length) return;
-    const first = controls[0], last = controls[controls.length - 1];
-    const inside = document.activeElement instanceof HTMLElement && controls.includes(document.activeElement);
-    if (!inside) { event.preventDefault(); (event.shiftKey ? last : first)?.focus(); }
-    else if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
-    else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
-  };
   const invalid = !name.trim() || rules.length === 0 || rules.some(rule => {
     const kind = Object.keys(rule)[0];
     const value = ruleValue(rule);
@@ -77,9 +74,10 @@ export function SmartFolderEditor({ folder, initialTag, onClose, onSave }: Props
   });
   const title = folder ? l('编辑智能文件夹', 'Edit Smart Folder') : l('新建智能文件夹', 'New Smart Folder');
   return createPortal(<div className="ax-sidebar-dialog-backdrop">
-    <form ref={formRef} className="ax-sidebar-dialog ax-smart-folder-dialog" role="dialog" aria-modal="true" data-workspace-focus="dialog" aria-label={title} onKeyDown={keyboard}
-      onSubmit={event => { event.preventDefault(); if (busy || invalid) return; setBusy(true); setError(null);
-        void onSave({ id: folder?.id, name: name.trim(), matchMode, rules }).then(onClose).catch(reason => { setError(reason instanceof Error ? reason.message : String(reason)); setBusy(false); }); }}>
+    <form ref={formRef} className="ax-sidebar-dialog ax-smart-folder-dialog" role="dialog" aria-modal="true" data-workspace-focus="dialog" aria-label={title} tabIndex={-1}
+      onKeyDown={event => { if (event.key === 'Enter' && isImeEvent(event)) event.preventDefault(); }}
+      onSubmit={event => { event.preventDefault(); if (busyRef.current || invalid) return; busyRef.current = true; setBusy(true); setError(null);
+        void onSave({ id: folder?.id, name: name.trim(), matchMode, rules }).then(() => { busyRef.current = false; onClose(); }).catch(reason => { busyRef.current = false; setError(reason instanceof Error ? reason.message : String(reason)); setBusy(false); }); }}>
       <header><h2>{title}</h2><button type="button" className="ax-sidebar-icon-button" aria-label={l('关闭', 'Close')} disabled={busy} onClick={onClose}><X size={15} /></button></header>
       <label className="ax-smart-name">{l('名称', 'Name')}<input ref={nameRef} value={name} onChange={event => setName(event.currentTarget.value)} placeholder={l('智能文件夹名称', 'Smart Folder Name')} disabled={busy} /></label>
       <div className="ax-smart-match"><span>{l('匹配以下', 'Match')}</span><div role="group" aria-label={l('匹配规则', 'Match rules')}><button type="button" disabled={busy} className={matchMode === 'all' ? 'is-active' : ''} onClick={() => setMatchMode('all')}>{l('全部条件', 'All Rules')}</button><button type="button" disabled={busy} className={matchMode === 'any' ? 'is-active' : ''} onClick={() => setMatchMode('any')}>{l('任一条件', 'Any Rule')}</button></div></div>
@@ -91,7 +89,7 @@ export function SmartFolderEditor({ folder, initialTag, onClose, onSave }: Props
         if (booleanRules.has(kind)) options = [{ label: l('是', 'Yes'), value: true }, { label: l('否', 'No'), value: false }];
         else if (kind === 'checklist') options = [{ label: l('包含清单', 'Any Checklist'), value: 'any' }, { label: l('有未完成项', 'Has Unchecked'), value: 'hasUnchecked' }, { label: l('全部完成', 'All Checked'), value: 'allChecked' }];
         else if (kind === 'hasAttachments') options = [{ label: l('任何附件', 'Any Attachment'), value: null }, { label: l('图像', 'Images'), value: 'image' }, { label: 'PDF', value: 'pdf' }, { label: l('录音', 'Audio'), value: 'audio' }, { label: l('手绘', 'Sketches'), value: 'sketch' }, { label: l('文件', 'Files'), value: 'file' }];
-        else if (kind === 'inFolder') options = folders.map(item => ({ label: item.name, value: item.id }));
+        else if (kind === 'inFolder') options = folders.map(item => ({ label: formatForDisplay(item.name) || item.name, value: item.id }));
         return <div className="ax-smart-rule" key={index}>
           <button type="button" className="ax-smart-select" disabled={busy} onClick={event => { const el = event.currentTarget; setMenu({ anchor: anchorAt(el), width: Math.max(200, Math.round(el.getBoundingClientRect().width)), items: ruleNames.map(key => ({ label: labels[key], selected: kind === key, onSelect: () => update(index, makeRule(key, initialValue(key))) })) }); }}>{labels[kind as RuleName] ?? kind}<ChevronDown size={12} /></button>
           {options ? <button type="button" className="ax-smart-select ax-smart-value" disabled={busy || options.length === 0} onClick={event => { const el = event.currentTarget; setMenu({ anchor: anchorAt(el), width: Math.max(220, Math.round(el.getBoundingClientRect().width)), items: options!.map(option => ({ label: option.label, selected: value === option.value, onSelect: () => setValue(option.value) })) }); }}>{options.length === 0 ? l('暂无文件夹', 'No folders') : (options.find(option => option.value === value)?.label ?? l('选择…', 'Choose…'))}<ChevronDown size={12} /></button>

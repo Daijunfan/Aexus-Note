@@ -1,5 +1,6 @@
 import { useMemo } from 'react';
 import type { CSSProperties } from 'react';
+import { formatForDisplay } from '../common/formulaDisplay';
 import type { NoteRelations, RelatedNote } from './models';
 
 interface GraphPoint extends RelatedNote { x: number; y: number; center: boolean; }
@@ -27,11 +28,14 @@ export function LocalGraph({ noteId, title, color, relations, onOpenNote, label 
       {points.filter((point) => !point.center).map((point) => <line key={point.id} x1="50%" y1="50%"
         x2={`${point.x}%`} y2={`${point.y}%`} className="ax-inspector-graph-edge" />)}
     </svg>
-    {points.map((point) => <button key={point.id} type="button" aria-label={point.title} title={point.title}
-      className={`ax-inspector-graph-node${point.center ? ' is-center' : ''}`}
-      style={{ left: `${point.x}%`, top: `${point.y}%`, '--node-color': point.center ? 'var(--inspector-accent, #E5A900)' : point.colorHex } as CSSProperties}
-      onClick={() => { if (!point.center) onOpenNote(point.id); }}>
-      <span className="ax-inspector-graph-dot" /><span className="ax-inspector-graph-label">{point.title}</span>
-    </button>)}
+    {points.map((point) => {
+      const displayTitle = formatForDisplay(point.title);
+      return <button key={point.id} type="button" aria-label={displayTitle} title={displayTitle}
+        className={`ax-inspector-graph-node${point.center ? ' is-center' : ''}`}
+        style={{ left: `${point.x}%`, top: `${point.y}%`, '--node-color': point.center ? 'var(--inspector-accent, #E5A900)' : point.colorHex } as CSSProperties}
+        onClick={() => { if (!point.center) onOpenNote(point.id); }}>
+        <span className="ax-inspector-graph-dot" /><span className="ax-inspector-graph-label">{displayTitle}</span>
+      </button>;
+    })}
   </div>;
 }

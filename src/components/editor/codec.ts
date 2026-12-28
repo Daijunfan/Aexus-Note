@@ -41,18 +41,26 @@ export function displayRunText(run: JsonRecord): string {
   return isRecord(run.link) && run.subpageKind ? formatForDisplay(rawText) || rawText : rawText;
 }
 
-function runContent(value: unknown): JSONContent | null {
-  if (!isRecord(value)) return { type: "aexusOpaqueInline", attrs: { raw: value } };
-  if (isRecord(value.visualLink)) return { type: "aexusVisualLink", attrs: { raw: value } };
-  if (isPlainEmptyRun(value)) return null;
+function runContent(value: unknown): JSONContent[] {
+  if (!isRecord(value)) return [{ type: "aexusOpaqueInline", attrs: { raw: value } }];
+  if (isRecord(value.visualLink)) return [{ type: "aexusVisualLink", attrs: { raw: value } }];
+  if (isPlainEmptyRun(value)) return [];
   const marks = runMarks(value);
   if (typeof value.latexExpression === "string" && value.latexExpression.length > 0) {
-    return { type: "aexusMath", attrs: { raw: value, expression: value.latexExpression }, marks };
+    return [{ type: "aexusMath", attrs: { raw: value, expression: value.latexExpression }, marks }];
   }
   if (typeof value.text !== "string" || value.text.length === 0) {
-    return { type: "aexusOpaqueInline", attrs: { raw: value, empty: value.text === "" }, marks };
+    return [{ type: "aexusOpaqueInline", attrs: { raw: value, empty: value.text === "" }, marks }];
   }
-  return { type: "text", text: displayRunText(value), marks };
+  const rendered = displayRunText(value);
+  if (!rendered.includes("\n")) return [{ type: "text", text: rendered, marks }];
+  const parts = rendered.split("\n");
+  const out: JSONContent[] = [];
+  for (let i = 0; i < parts.length; i += 1) {
+    if (i > 0) out.push({ type: "hardBreak" });
+    if (parts[i]) out.push({ type: "text", text: parts[i], marks });
+  }
+  return out;
 }
 
 /** The original record travels through the editor; unknown fields never get reconstructed away. */
@@ -70,10 +78,60 @@ export function paragraphsToTipTap(value: unknown): JSONContent {
           isCollapsed: paragraph.isCollapsed === true, alignment: text(paragraph.alignment, "leading"),
           codeLanguage: paragraph.codeLanguage ?? null, taskMeta: paragraph.taskMeta ?? null,
         },
-        content: array(paragraph.runs).map(runContent).filter((item): item is JSONContent => item !== null),
+        content: array(paragraph.runs).flatMap(runContent),
       };
     }),
   };
+}
+
+/** Encodes a single-cell `TextRun[]` into a single-paragraph TipTap document sharing Aexus marks + `hardBreak`. */
+export function runsToTipTapDoc(runs: readonly unknown[]): JSONContent {
+  return {
+    type: "doc",
+    content: [{
+      type: "paragraph",
+      content: runs.flatMap(runContent),
+    }],
+  };
+}
+
+/** Decodes a single-cell TipTap document back into canonical `TextRun[]`, joining multiple paragraphs via `\n`. */
+export function tipTapDocToRuns(document: JSONContent): JsonRecord[] {
+  const seenRunIds = new Set<string>();
+  const runs: JsonRecord[] = [];
+  const blocks = document.content ?? [];
+  blocks.forEach((block, blockIdx) => {
+    if (blockIdx > 0) runs.push(makeRun("\n"));
+    for (const child of block.content ?? []) {
+      const run = encodedRun(child);
+      if (!isRecord(run)) continue;
+      const previous = runs[runs.length - 1];
+      if (
+        previous
+        && child.type !== "aexusMath"
+        && child.type !== "hardBreak"
+        && !run.visualLink
+        && !previous.visualLink
+        && !run.latexExpression
+        && !previous.latexExpression
+        && run.id === previous.id
+        && previous.text !== "\n"
+        && run.text !== "\n"
+        && comparableRun(run) === comparableRun(previous)
+      ) {
+        previous.text = text(previous.text) + text(run.text);
+      } else {
+        runs.push({ ...run });
+      }
+    }
+  });
+  if (runs.length === 0) return [makeRun("")];
+  for (const run of runs) {
+    const id = text(run.id);
+    if (!id || seenRunIds.has(id)) run.id = newId();
+    seenRunIds.add(text(run.id));
+  }
+  return runs;
 }
 
 function encodedRun(node: JSONContent): unknown {

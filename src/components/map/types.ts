@@ -68,6 +68,7 @@ export interface NoteSummary {
   id: string;
   title: string;
   isLocked: boolean;
+  isUnlocked?: boolean;
   isDeleted: boolean;
   isRedacted?: boolean;
 }

@@ -9,7 +9,7 @@ pub(super) fn recognized(text: &str) -> bool {
     while index < chars.len() {
         if chars[index] == "\\" && index + 1 < chars.len() {
             let next = chars[index + 1];
-            if matches!(next, "," | ";" | ":" | "!" | "|" | "\\") {
+            if matches!(next, "," | ";" | ":" | "!" | "|" | "\\" | "{" | "}") {
                 return true;
             }
             if letter(next) {
@@ -50,7 +50,9 @@ pub(super) fn replace(input: &str) -> String {
                     "," | ";" | ":" | "!" | " " => output.push(' '),
                     "\\" => output.push_str("; "),
                     "|" => output.push('‖'),
-                    "{" | "}" | "%" | "&" | "_" | "#" | "$" => output.push_str(next),
+                    "{" => output.push_str(super::LITERAL_LBRACE),
+                    "}" => output.push_str(super::LITERAL_RBRACE),
+                    "%" | "&" | "_" | "#" | "$" => output.push_str(next),
                     _ => {
                         output.push('\\');
                         output.push_str(next);
@@ -72,6 +74,10 @@ pub(super) fn replace(input: &str) -> String {
                 }
             } else if tables::spacing(&command) {
                 output.push(' ');
+            } else if command == "lbrace" {
+                output.push_str(super::LITERAL_LBRACE);
+            } else if command == "rbrace" {
+                output.push_str(super::LITERAL_RBRACE);
             } else if let Some(symbol) = tables::symbol(&command) {
                 output.push_str(symbol);
             } else if tables::operator(&command) {

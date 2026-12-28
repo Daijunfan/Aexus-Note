@@ -25,8 +25,21 @@ export function number(value: unknown, fallback = 0): number {
 }
 export function array(value: unknown): unknown[] { return Array.isArray(value) ? value : []; }
 export function newId(): string { return crypto.randomUUID().toUpperCase(); }
+function canonicalJson(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonicalJson);
+  if (value !== null && typeof value === "object") {
+    const src = value as Record<string, unknown>;
+    const out: Record<string, unknown> = {};
+    for (const key of Object.keys(src).sort()) {
+      const entry = src[key];
+      if (entry !== undefined) out[key] = canonicalJson(entry);
+    }
+    return out;
+  }
+  return value;
+}
 export function jsonKey(value: unknown): string {
-  try { return JSON.stringify(value) ?? ""; } catch { return ""; }
+  try { return JSON.stringify(canonicalJson(value)) ?? ""; } catch { return ""; }
 }
 export interface DecodedDocument { root: JsonRecord; segments: unknown[]; valid: boolean; error?: string }
 export function readDocument(value: unknown): DecodedDocument {

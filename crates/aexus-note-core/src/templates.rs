@@ -88,6 +88,7 @@ fn save(conn: &Connection, payload: &Value, creating: bool, authorized: Option<&
     if let Some(source) = source_document(conn, payload, authorized)? {
         template["document"] = source;
     }
+    crate::page_tree::redact_locked_subpage_links(conn, &mut template["document"])?;
     document::analyze(&template["document"])?;
     let originals = attachments::sources(conn, &template)?;
     let owned = attachments::owned_records(&old)?;

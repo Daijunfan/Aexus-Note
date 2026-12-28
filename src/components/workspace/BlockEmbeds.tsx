@@ -4,6 +4,9 @@ import type { ReactNode } from 'react';
 import { ArrowUpRight, Copy, FileText, Globe, Link2, Network, Plus, RefreshCw, Table2, Trash2 } from 'lucide-react';
 import katex from 'katex';
 import { writeClipboardText } from '../common/clipboard';
+import { formatForDisplay } from '../common/formulaDisplay';
+import { isImeEvent, isModKey } from '../common/keyboard';
+import { RichTableEditor } from '../editor/RichTableEditor';
 import { reconcilePageDraft, workspaceApi, workspaceRequest } from './api';
 import { createStudioPageInit, STUDIO_PAGE_SPECS, type StudioPageKind } from './studioPageCatalog';
 import type { BlockPage, PageBlock, WorkspaceDatabase } from './domain';
@@ -159,7 +162,7 @@ export function CodeBlock({ block, update, context, focused = false, readOnly = 
         onEdit(value, before, group);
         prior.current = { from: caret, to: caret }; onSelect(prior.current);
       }} onKeyDown={event => {
-        if (readOnly || event.key !== 'Tab' || event.metaKey || event.ctrlKey || event.altKey || event.nativeEvent.isComposing || event.keyCode === 229) return;
+        if (readOnly || event.key !== 'Tab' || event.metaKey || event.ctrlKey || event.altKey || isImeEvent(event)) return;
         event.preventDefault();
         const target = event.currentTarget, from = target.selectionStart, to = target.selectionEnd;
         const src = block.text;
@@ -203,9 +206,17 @@ export function EquationBlock({ block, update, readOnly }: BlockEmbedProps) {
   const preview = block.text ? <span dangerouslySetInnerHTML={{ __html: result }} /> : <span className="ax-muted">{t('添加 LaTeX 公式…', 'Add a LaTeX equation…')}</span>;
   return <div className="ax-equation-block">{readOnly
     ? <div className="ax-equation-preview">{preview}</div>
-    : <button className="ax-equation-preview" onClick={() => setEditing(value => !value)} aria-label={t('编辑公式', 'Edit equation')}>{preview}</button>}
+    : <button type="button" className="ax-equation-preview" onClick={() => setEditing(value => !value)} aria-label={t('编辑公式', 'Edit equation')}>{preview}</button>}
     {showEditor && <textarea value={block.text} rows={2} aria-label="LaTeX" spellCheck={false}
-    placeholder="E = mc^2" onChange={event => update({ ...block, text: event.target.value, richRuns: [] })} />}</div>;
+    placeholder="E = mc^2" onChange={event => update({ ...block, text: event.target.value, richRuns: [] })}
+    onKeyDown={event => {
+      if (isImeEvent(event)) return;
+      if (event.key === 'Escape' || (event.key === 'Enter' && isModKey(event))) {
+        event.preventDefault();
+        event.stopPropagation();
+        setEditing(false);
+      }
+    }} />}</div>;
 }
 function tableRows(block: PageBlock): string[][] {
   try { const raw: unknown = JSON.parse(block.metadata.tableRowsJSON ?? '[]');
@@ -213,21 +224,64 @@ function tableRows(block: PageBlock): string[][] {
   } catch { /* Invalid imported table metadata remains untouched until a deliberate edit. */ }
   return [['', '', ''], ['', '', ''], ['', '', '']];
 }
-export function SimpleTable({ block, update, readOnly }: BlockEmbedProps) {
-  const rows = tableRows(block), count = Math.max(1, ...rows.map(row => row.length));
-  const save = (next: string[][]) => { if (!readOnly) update({ ...block, metadata: { ...block.metadata, tableRowsJSON: JSON.stringify(next) } }); };
-  return <div className="ax-simple-table">{!readOnly && <div className="ax-simple-table-tools">
-    <label className="ax-check-line"><input type="checkbox" checked={block.metadata.tableHasHeaderRow !== '0'}
-      onChange={event => update({ ...block, metadata: { ...block.metadata, tableHasHeaderRow: event.target.checked ? '1' : '0' } })} />{t('标题行', 'Header row')}</label>
-    <button onClick={() => save([...rows, Array.from({ length: count }, () => '')])}><Plus size={12} />{t('行', 'Row')}</button>
-    <button onClick={() => save(rows.map(row => [...row, '']))}><Plus size={12} />{t('列', 'Column')}</button>
-  </div>}<div className="ax-simple-table-scroll"><table><tbody>{rows.map((row, rowIndex) => <tr key={rowIndex} className={rowIndex === 0 && block.metadata.tableHasHeaderRow !== '0' ? 'is-heading' : ''}>
-    {Array.from({ length: count }, (_, columnIndex) => <td key={columnIndex}><input value={row[columnIndex] ?? ''} readOnly={readOnly} aria-label={t(`第 ${rowIndex + 1} 行，第 ${columnIndex + 1} 列`, `Row ${rowIndex + 1}, column ${columnIndex + 1}`)}
-      onChange={event => save(rows.map((candidate, index) => index === rowIndex ? Array.from({ length: count }, (_, column) => column === columnIndex ? event.target.value : candidate[column] ?? '') : candidate))} />
-      {!readOnly && rowIndex === 0 && count > 1 && <button className="ax-table-remove-column" title={t('删除列', 'Remove column')}
-        onClick={() => save(rows.map(candidate => candidate.filter((_, index) => index !== columnIndex)))}><Trash2 size={10} /></button>}</td>)}
-    {!readOnly && <td className="ax-simple-table-row-action">{rows.length > 1 && <IconButton icon={Trash2} label={t('删除行', 'Remove row')} onClick={() => save(rows.filter((_, index) => index !== rowIndex))} />}</td>}
-  </tr>)}</tbody></table></div></div>;
+function tableRichRows(block: PageBlock): unknown {
+  if (!block.metadata.tableRichRowsJSON) return undefined;
+  try {
+    const raw: unknown = JSON.parse(block.metadata.tableRichRowsJSON);
+    if (Array.isArray(raw)) return raw;
+  } catch { /* Fall back to hydrating plain rows cleanly. */ }
+  return undefined;
+}
+function tableNumberArray(raw?: string): number[] | undefined {
+  if (!raw) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (Array.isArray(parsed)) return parsed.map(v => (typeof v === 'number' && Number.isFinite(v) ? v : 0));
+  } catch { /* ignore invalid persisted sizes */ }
+  return undefined;
+}
+export function SimpleTable({ block, update, context, readOnly }: BlockEmbedProps) {
+  const rows = useMemo(() => tableRows(block), [block.metadata.tableRowsJSON]);
+  const richRows = useMemo(() => tableRichRows(block), [block.metadata.tableRichRowsJSON]);
+  const columnWidths = useMemo(() => tableNumberArray(block.metadata.tableColumnWidthsJSON), [block.metadata.tableColumnWidthsJSON]);
+  const rowHeights = useMemo(() => tableNumberArray(block.metadata.tableRowHeightsJSON), [block.metadata.tableRowHeightsJSON]);
+  const hasHeaderRow = block.metadata.tableHasHeaderRow !== '0';
+  const typingGroupRef = useRef<symbol | null>(null);
+  return (
+    <RichTableEditor
+      variant="page"
+      rows={rows}
+      richRows={richRows}
+      hasHeaderRow={hasHeaderRow}
+      columnWidths={columnWidths}
+      rowHeights={rowHeights}
+      readOnly={!!readOnly}
+      beforeFlush={context.beforeFlush}
+      onOpenNote={context.onOpenNote}
+      onChange={(next, streaming) => {
+        if (readOnly) return;
+        let group: symbol;
+        if (streaming) {
+          typingGroupRef.current ??= Symbol();
+          group = typingGroupRef.current;
+        } else {
+          typingGroupRef.current = null;
+          group = Symbol();
+        }
+        update({
+          ...block,
+          metadata: {
+            ...block.metadata,
+            tableRowsJSON: JSON.stringify(next.rows),
+            tableRichRowsJSON: JSON.stringify(next.richRows),
+            ...(next.hasHeaderRow !== undefined ? { tableHasHeaderRow: next.hasHeaderRow ? '1' : '0' } : {}),
+            ...(next.columnWidths !== undefined ? { tableColumnWidthsJSON: JSON.stringify(next.columnWidths) } : {}),
+            ...(next.rowHeights !== undefined ? { tableRowHeightsJSON: JSON.stringify(next.rowHeights) } : {}),
+          },
+        }, undefined, block.id, group);
+      }}
+    />
+  );
 }
 export function InlineDatabaseBlock(props: BlockEmbedProps) {
   const { block, context, readOnly, onRemove } = props;
@@ -297,7 +351,7 @@ export function ReferenceBlock({ block, update, context, readOnly }: BlockEmbedP
   if (block.type === 'tableOfContents') {
     const headings = deferredHeadings ?? headingList(context.allBlocks);
     return <nav className="ax-page-toc" aria-label={t('页面目录', 'Table of contents')}><strong>{t('目录', 'Table of Contents')}</strong>
-      {headings.length ? headings.map(heading => <button key={heading.id} style={{ paddingInlineStart: (heading.level - 1) * 14 }} onClick={event => (event.currentTarget.closest('.ax-note-editor')?.querySelector('[data-paragraph-id="' + CSS.escape(heading.id) + '"]') ?? document.getElementById('ax-block-' + heading.id))?.scrollIntoView({ block: 'center', behavior: 'smooth' })}>{heading.title || t('无标题', 'Untitled')}</button>)
+      {headings.length ? headings.map(heading => <button key={heading.id} style={{ paddingInlineStart: (heading.level - 1) * 14 }} onClick={event => (event.currentTarget.closest('.ax-note-editor')?.querySelector('[data-paragraph-id="' + CSS.escape(heading.id) + '"]') ?? document.getElementById('ax-block-' + heading.id))?.scrollIntoView({ block: 'center', behavior: 'smooth' })}>{formatForDisplay(heading.title) || t('无标题', 'Untitled')}</button>)
         : <span className="ax-muted">{t('添加一级、二级或三级标题后将自动生成目录。', 'Add H1, H2 or H3 headings to generate a table of contents.')}</span>}</nav>;
   }
   if (block.type === 'subpageLink') {

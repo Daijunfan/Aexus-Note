@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { Search, Workflow } from 'lucide-react';
+import { formatForDisplay } from '../common/formulaDisplay';
 import { withWorkspaceWriteBarrier } from '../../store/transitions';
 import type { PadController } from './PadController';
 import { PadModal } from './PadDialogs';
@@ -32,9 +33,9 @@ export function PadCanvasLinks({ controller, diagram, catalog, open, onClose, t 
   const place = async (x: number, y: number) => {
     setPlacing(null);
     if (!placing || !current()) return;
-    const title = Array.from(placing.title.trim() || t('未命名', 'Untitled'));
+    const title = Array.from(formatForDisplay(placing.title.trim()) || t('未命名', 'Untitled'));
     const short = title.length > 20 ? title.slice(0, 19).join('') + '…' : title.join('');
-    const card = { aexusLinkTarget: placing.id, title: short, subtitle: typeLabel(placing, t), width: 204, height: 56 };
+    const card = { aexusLinkTarget: placing.id, title: short, subtitle: typeLabel(placing, t), width: 204, height: 60 };
     await withWorkspaceWriteBarrier(async () => {
       if (!current()) return;
       const count = await controller.run('insertNotesOnCanvas', [[card], [], { x, y }]);
@@ -53,7 +54,8 @@ export function PadCanvasLinks({ controller, diagram, catalog, open, onClose, t 
   };
 
   if (!open && !placing) return null;
-  const other = catalog.filter(item => item.id !== diagram.id && item.title.toLowerCase().includes(query.trim().toLowerCase()));
+  const needle = query.trim().toLowerCase();
+  const other = catalog.filter(item => item.id !== diagram.id && (!needle || item.title.toLowerCase().includes(needle) || formatForDisplay(item.title).toLowerCase().includes(needle)));
   const groups = [
     { label: t('子页面', 'Child pages'), items: other.filter(item => item.parentDiagramId === diagram.id) },
     { label: t('其他画板与图表', 'Other Pads & Diagrams'), items: other.filter(item => item.parentDiagramId !== diagram.id) },
@@ -67,7 +69,7 @@ export function PadCanvasLinks({ controller, diagram, catalog, open, onClose, t 
           {groups.map(group => group.items.length > 0 && <div key={group.label}>
             <div className="pad-menu-section">{group.label}</div>
             {group.items.map(item => <button key={item.id} onClick={() => { close(); setPlacing(item); }}>
-              <Workflow size={14}/><span>{item.title}</span><small>{typeLabel(item, t)}</small>
+              <Workflow size={14}/><span>{formatForDisplay(item.title)}</span><small>{typeLabel(item, t)}</small>
             </button>)}
           </div>)}
           {!other.length && <p>{t('没有可插入的子图或画板', 'No matching diagrams or Pads')}</p>}

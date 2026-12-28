@@ -214,3 +214,42 @@ fn cli_document_list_reuses_note_content_without_exposing_locked_data_or_link_me
     assert!(store.execute("note.list",opts).is_err());
     Ok(())
 }
+
+#[test]
+fn tree_list_sql_deleted_filter_and_sidebar_projection_match_full_listing() -> Result<()> {
+    let mut store = AexusStore::open(":memory:")?;
+    let active_parent = store.execute("note.create", json!({"text": "Active Parent\nLong snippet body"}))?;
+    let active_child = store.execute("note.create", json!({"text": "Active Child\nChild body", "parentNoteId": active_parent["id"]}))?;
+    let trashed_note = store.execute("note.create", json!({"text": "Trashed Note\nTrashed body"}))?;
+    let trashed_page = store.execute("pages.create", json!({"title": "Trashed Page"}))?;
+    store.execute("note.delete", json!({"id": trashed_note["id"]}))?;
+    store.execute("pages.delete", json!({"id": trashed_page["id"]}))?;
+
+    let active_full = store.execute("tree.list", json!({}))?;
+    let active_sidebar = store.execute("tree.list", json!({"projection": "sidebar"}))?;
+    assert_eq!(active_full.as_array().unwrap().len(), 2);
+    assert_eq!(active_sidebar.as_array().unwrap().len(), 2);
+    for (row, full) in active_sidebar.as_array().unwrap().iter().zip(active_full.as_array().unwrap()) {
+        assert_eq!(row["id"], full["id"]);
+        assert_eq!(row["parent"], full["parent"]);
+        assert_eq!(row["isDeleted"], false);
+        assert!(row.get("snippet").is_none());
+        assert!(full["snippet"].as_str().is_some_and(|s| !s.is_empty()));
+    }
+
+    let trash_only = store.execute("trash.list", json!({}))?;
+    assert_eq!(trash_only.as_array().unwrap().len(), 2);
+    assert!(trash_only.as_array().unwrap().iter().all(|r| r["isDeleted"] == true));
+
+    let all_rows = store.execute("tree.list", json!({"includeDeleted": true}))?;
+    assert_eq!(all_rows.as_array().unwrap().len(), 4);
+
+    let direct_active = store.execute(
+        "tree.list",
+        json!({"directParent": {"kind": "notes", "id": active_parent["id"]}, "projection": "sidebar"}),
+    )?;
+    assert_eq!(direct_active.as_array().unwrap().len(), 1);
+    assert_eq!(direct_active[0]["id"], active_child["id"]);
+    assert!(direct_active[0].get("snippet").is_none());
+    Ok(())
+}

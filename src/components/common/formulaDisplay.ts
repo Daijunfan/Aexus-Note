@@ -3,9 +3,11 @@
  */
 type CharacterMap = Readonly<Record<string, string>>;
 interface Argument { value: string; next: number; }
-const letters = /^\p{L}/u, numbers = /^\p{N}/u;
+const letters = /^\p{L}/u, latinLetters = /^\p{Script=Latin}/u, numbers = /^\p{N}/u;
 const isLetter = (value: string | undefined): boolean => !!value && letters.test(value);
+const isLatinLetter = (value: string | undefined): boolean => !!value && latinLetters.test(value);
 const isNumber = (value: string | undefined): boolean => !!value && numbers.test(value);
+const LITERAL_LBRACE = '\uE000', LITERAL_RBRACE = '\uE001';
 const isWhitespace = (value: string | undefined): boolean => !!value && /^\s+$/u.test(value);
 const trimHorizontal = (value: string): string => value.replace(/^[\t\p{Zs}]+|[\t\p{Zs}]+$/gu, '');
 const graphemes = typeof Intl.Segmenter === 'function' ? new Intl.Segmenter(undefined, { granularity: 'grapheme' }) : null;
@@ -48,7 +50,7 @@ const symbols: CharacterMap = {
   coprod:'∐', int:'∫', iint:'∬', iiint:'∭', oint:'∮', hbar:'ℏ', ell:'ℓ', Re:'ℜ', Im:'ℑ', aleph:'ℵ', wp:'℘', prime:'′', degree:'°', to:'→', rightarrow:'→', longrightarrow:'⟶',
   leftarrow:'←', longleftarrow:'⟵', leftrightarrow:'↔', longleftrightarrow:'⟷', Rightarrow:'⇒', Longrightarrow:'⟹', implies:'⇒', Leftarrow:'⇐', Longleftarrow:'⟸', Leftrightarrow:'⇔',
   Longleftrightarrow:'⟺', iff:'⇔', mapsto:'↦', longmapsto:'⟼', uparrow:'↑', downarrow:'↓', updownarrow:'↕', nearrow:'↗', searrow:'↘', swarrow:'↙', nwarrow:'↖', hookrightarrow:'↪', hookleftarrow:'↩',
-  Vert:'‖', lVert:'‖', rVert:'‖', vert:'|', lvert:'|', rvert:'|', langle:'⟨', rangle:'⟩', lfloor:'⌊', rfloor:'⌋', lceil:'⌈', rceil:'⌉', lbrace:'{', rbrace:'}', angle:'∠', triangle:'△',
+  Vert:'‖', lVert:'‖', rVert:'‖', vert:'|', lvert:'|', rvert:'|', langle:'⟨', rangle:'⟩', lfloor:'⌊', rfloor:'⌋', lceil:'⌈', rceil:'⌉', lbrace:LITERAL_LBRACE, rbrace:LITERAL_RBRACE, angle:'∠', triangle:'△',
   square:'□', blacksquare:'■', diamond:'◇', dagger:'†', ddagger:'‡', colon:':', checkmark:'✓',
 };
 const accents: ReadonlyArray<readonly [ReadonlySet<string>, string]> = [
@@ -96,11 +98,18 @@ function expandCommands(input: string, names: ReadonlySet<string>, arity: number
   }
   return output;
 }
+const subscriptValues = new Set(Object.values(subscript));
 const mapScript = (value: string, map: CharacterMap): string => characters(value).map((char) => lookup(map, char) ?? char).join('');
-function tryMapScript(value: string, map: CharacterMap): string | null {
+function tryMapScript(value: string, map: CharacterMap, alreadyMapped?: ReadonlySet<string>): string | null {
   if (!value) return null;
   let result = '';
-  for (const char of characters(value)) { if (char === ' ') continue; const mapped = lookup(map, char); if (!mapped) return null; result += mapped; }
+  for (const char of characters(value)) {
+    if (char === ' ') continue;
+    const mapped = lookup(map, char);
+    if (mapped) { result += mapped; continue; }
+    if (alreadyMapped?.has(char)) { result += char; continue; }
+    return null;
+  }
   return result || null;
 }
 function expandSqrt(input: string): string {
@@ -186,7 +195,9 @@ function replaceCommands(input: string): string {
         else if (next === '!') { /* Native negative thin space emits no glyph. */ }
         else if (next === '\\') output += '; ';
         else if (next === '|') output += '‖';
-        else if (['{', '}', '%', '&', '_', '#', '$'].includes(next)) output += next;
+        else if (next === '{') output += LITERAL_LBRACE;
+        else if (next === '}') output += LITERAL_RBRACE;
+        else if (['%', '&', '_', '#', '$'].includes(next)) output += next;
         else output += '\\' + next;
         index += 2; continue;
       }
@@ -203,20 +214,39 @@ function replaceCommands(input: string): string {
   }
   return output;
 }
-function validScriptBase(previous: string | undefined, before: string | undefined, sub: boolean): boolean {
+function validScriptBase(chars: string[], index: number, sub: boolean): boolean {
+  const previous = index > 0 ? chars[index - 1] : undefined;
   if (!previous) return false;
   const scalar = previous.codePointAt(0) ?? 0;
-  if ([')', ']', '}', '‖', '|'].includes(previous) || scalar >= 0x370 && scalar <= 0x3ff || scalar >= 0x2100 && scalar <= 0x214f || scalar >= 0x2200 && scalar <= 0x22ff) return true;
-  if (isLetter(previous)) return !sub || !(isLetter(before) || isNumber(before) || before === '_' || before === '@');
+  if ([')', ']', '}', LITERAL_RBRACE, '‖', '|'].includes(previous) || scalar >= 0x370 && scalar <= 0x3ff || scalar >= 0x2100 && scalar <= 0x214f || scalar >= 0x2200 && scalar <= 0x22ff) return true;
+  if (isLatinLetter(previous)) {
+    if (!sub) return true;
+    if (index >= 2) {
+      const before = chars[index - 2];
+      if (isLatinLetter(before) || before === '_' || before === '@') return false;
+      if (isNumber(before)) {
+        let cursor = index - 2;
+        while (cursor > 0 && isNumber(chars[cursor - 1])) cursor -= 1;
+        if (cursor > 0) {
+          const beforeDigits = chars[cursor - 1];
+          if (isLatinLetter(beforeDigits) || beforeDigits === '_' || beforeDigits === '@') return false;
+        }
+      }
+    }
+    return true;
+  }
   return !sub && isNumber(previous);
 }
 function hasScriptCandidate(input: string, sub: boolean): boolean {
   if (input.includes(sub ? '_{' : '^{')) return true;
   const chars = characters(input), target = sub ? '_' : '^', map = sub ? subscript : superscript;
   for (let index = 1; index < chars.length - 1; index += 1) {
-    if (chars[index] !== target || !validScriptBase(chars[index - 1], chars[index - 2], sub)) continue;
+    if (chars[index] !== target || !validScriptBase(chars, index, sub)) continue;
     const next = chars[index + 1];
-    if (isNumber(next) || lookup(map, next) && (!sub || index + 2 >= chars.length || !isLetter(chars[index + 2]) && chars[index + 2] !== '_')) return true;
+    if (isNumber(next)) {
+      let cursor = index + 1; while (cursor < chars.length && isNumber(chars[cursor])) cursor += 1;
+      if (!sub || cursor >= chars.length || !isLatinLetter(chars[cursor]) && chars[cursor] !== '_') return true;
+    } else if (lookup(map, next) && (!sub || index + 2 >= chars.length || !isLatinLetter(chars[index + 2]) && chars[index + 2] !== '_')) return true;
   }
   return false;
 }
@@ -228,12 +258,23 @@ function convertScripts(input: string): string {
     if ((char === '^' || sub) && index + 1 < chars.length) {
       if (chars[index + 1] === '{') {
         const parsed = readArgument(chars, index + 1);
-        if (parsed) { const inner = trimHorizontal(parsed.value); output += tryMapScript(inner, map) ?? (sub ? '_' + inner : '^(' + inner + ')'); index = parsed.next; continue; }
-      } else if (validScriptBase(chars[index - 1], chars[index - 2], sub)) {
+        if (parsed) {
+          const inner = trimHorizontal(parsed.value);
+          const mapped = tryMapScript(inner, map);
+          if (mapped) {
+            output += mapped;
+          } else {
+            const nested = convertScripts(inner);
+            const nestedMapped = sub ? tryMapScript(nested, map, subscriptValues) : null;
+            output += nestedMapped ?? (sub ? '_' + nested : '^(' + nested + ')');
+          }
+          index = parsed.next; continue;
+        }
+      } else if (validScriptBase(chars, index, sub)) {
         if (isNumber(chars[index + 1])) {
           let cursor = index + 1; while (cursor < chars.length && isNumber(chars[cursor])) cursor += 1;
-          if (!sub || cursor >= chars.length || !isLetter(chars[cursor])) { output += mapScript(chars.slice(index + 1, cursor).join(''), map); index = cursor; continue; }
-        } else if (lookup(map, chars[index + 1]) && (index + 2 >= chars.length || !isLetter(chars[index + 2]) && (!sub || chars[index + 2] !== '_'))) {
+          if (!sub || cursor >= chars.length || !isLatinLetter(chars[cursor]) && chars[cursor] !== '_') { output += mapScript(chars.slice(index + 1, cursor).join(''), map); index = cursor; continue; }
+        } else if (lookup(map, chars[index + 1]) && (index + 2 >= chars.length || !isLatinLetter(chars[index + 2]) && (!sub || chars[index + 2] !== '_'))) {
           output += lookup(map, chars[index + 1]); index += 2; continue;
         }
       }
@@ -261,6 +302,7 @@ function mathFragment(input: string, stripBraces: boolean): string {
   else if (trimmed.startsWith('$') && characters(trimmed).length >= 2) { const candidate = trimmed.slice(1); if (!currencySpan(candidate)) value = candidate.endsWith('$') ? candidate.slice(0, -1) : candidate; }
   value = convertScripts(replaceCommands(expandStructured(foldEnvironments(value))));
   if (stripBraces) { value = value.replaceAll('{}', ''); if (!value.includes('{ ')) value = value.replaceAll('{', '').replaceAll('}', ''); }
+  value = value.replaceAll(LITERAL_LBRACE, '{').replaceAll(LITERAL_RBRACE, '}');
   return normalizeWhitespace(value);
 }
 function dollarSpans(input: string): string {
@@ -285,7 +327,7 @@ function recognizedCommand(input: string): boolean {
   while (index < chars.length) {
     if (chars[index] === '\\' && index + 1 < chars.length) {
       const next = chars[index + 1];
-      if ([',', ';', ':', '!', '|', '\\'].includes(next)) return true;
+      if (['{', '}', ',', ';', ':', '!', '|', '\\'].includes(next)) return true;
       if (isLetter(next)) {
         let cursor = index + 1; while (cursor < chars.length && isLetter(chars[cursor])) cursor += 1;
         const command = chars.slice(index + 1, cursor).join('');
