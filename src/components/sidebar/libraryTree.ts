@@ -3,6 +3,7 @@ import type { DragEvent, KeyboardEvent, MouseEvent as ReactMouseEvent, PointerEv
 import { createPortal } from 'react-dom';
 import { createElement } from 'react';
 import { afterWorkspaceInert, useWorkspaceStore } from '../../store';
+import { isDeleteShortcut } from '../common/keyboard';
 
 export interface LibraryTreeRow {
   key: string;
@@ -636,8 +637,7 @@ export function handleLibraryTreeKeyDown<R extends LibraryTreeRow>(params: {
   } else if (row && event.key === 'F2') {
     event.preventDefault();
     onRename(row);
-  } else if (row && (((isMac ? event.metaKey : event.ctrlKey) && (event.key === 'Backspace' || event.key === 'Delete'))
-    || (!isMac && event.key === 'Delete' && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey))) {
+  } else if (row && isDeleteShortcut(event, isMac)) {
     event.preventDefault();
     event.stopPropagation();
     onDelete(row);

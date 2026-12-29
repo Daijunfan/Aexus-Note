@@ -189,6 +189,35 @@ export function Modal({ title, children, onClose, footer, className = '' }: {
         if (hasExternalPickerOpen()) return;
         event.preventDefault(); event.stopImmediatePropagation(); closeRef.current(); return;
       }
+      if (!hasExternalPickerOpen() && ref.current) {
+        const active = document.activeElement as HTMLElement | null;
+        const footerBtns = Array.from(ref.current.querySelectorAll<HTMLButtonElement>('.ax-modal-footer button:not([disabled]), footer button:not([disabled])')).filter(n => n.getClientRects().length);
+        const onFooterBtn = Boolean(active && footerBtns.includes(active as HTMLButtonElement));
+        const onContainer = active === ref.current;
+        if ((onFooterBtn || onContainer) && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
+          if (footerBtns.length >= 2) {
+            event.preventDefault(); event.stopImmediatePropagation();
+            const idx = active ? footerBtns.indexOf(active as HTMLButtonElement) : -1;
+            const step = event.key === 'ArrowRight' ? 1 : -1;
+            const next = idx < 0 ? (event.key === 'ArrowRight' ? footerBtns[footerBtns.length - 1] : footerBtns[0])
+              : footerBtns[(idx + step + footerBtns.length) % footerBtns.length];
+            next?.focus();
+            return;
+          }
+        }
+        if ((onFooterBtn || onContainer) && event.key === 'Enter' && !event.metaKey && !event.ctrlKey && !event.altKey) {
+          if (onFooterBtn) {
+            event.preventDefault(); event.stopImmediatePropagation();
+            (active as HTMLButtonElement).click();
+            return;
+          }
+          if (onContainer && footerBtns.length > 0) {
+            event.preventDefault(); event.stopImmediatePropagation();
+            footerBtns[footerBtns.length - 1].click();
+            return;
+          }
+        }
+      }
       if (event.key !== 'Tab' || !ref.current || hasExternalPickerOpen()) return;
       const nodes = Array.from(ref.current.querySelectorAll<HTMLElement>('button:not([disabled]),input:not([disabled]),textarea:not([disabled]),select:not([disabled]),a[href],[tabindex="0"]')).filter(node => node.getClientRects().length);
       const first = nodes[0], last = nodes[nodes.length - 1];
@@ -200,9 +229,11 @@ export function Modal({ title, children, onClose, footer, className = '' }: {
     };
     document.addEventListener('keydown', keydown, false);
     if (!ref.current?.contains(document.activeElement)) {
+      const footerAction = Array.from(ref.current?.querySelectorAll<HTMLElement>('.ax-modal-footer button:not([disabled]), footer button:not([disabled])') ?? []).at(-1);
       const preferred = ref.current?.querySelector<HTMLElement>('[data-autofocus],[autofocus]')
         ?? ref.current?.querySelector<HTMLElement>('.ax-modal-body input:not([disabled]),.ax-modal-body textarea:not([disabled]),.ax-modal-body select:not([disabled])')
         ?? ref.current?.querySelector<HTMLElement>('.ax-modal-body button:not([disabled])')
+        ?? footerAction
         ?? ref.current?.querySelector<HTMLElement>('button:not([disabled])');
       preferred?.focus({ preventScroll: true });
     }

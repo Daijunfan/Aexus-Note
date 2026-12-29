@@ -53,7 +53,7 @@ export function useMoreActions(app: ReturnType<typeof useAppController>): MenuIt
   items.push({ id: 'delete-divider', separator: true }, { id: 'delete', label: note.isDeleted ? t('永久删除', 'Delete Permanently') : t('删除笔记', 'Move to Trash'), icon: <Trash2 size={15} />, shortcut: getPlatform() === 'macos' ? '⌘⌫' : 'Delete', danger: true, onSelect: () => {
     if (gallery) { app.run(() => dispatchWorkspaceCommand('gallery.deleteSelection')); return; }
     const title = note.title || (note.isLocked ? t('已锁定笔记', 'Locked Note') : t('无标题笔记', 'Untitled Note'));
-    app.setDeleting({ id: note.id, title, permanent: note.isDeleted });
+    app.setDeleting({ id: note.id, title, permanent: note.isDeleted, updatedAt: 'updatedAt' in note && typeof note.updatedAt === 'number' ? note.updatedAt : undefined });
   } });
   return items;
 }

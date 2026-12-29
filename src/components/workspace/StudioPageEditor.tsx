@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { KeyboardEvent, PointerEvent, ReactElement } from 'react';
+import type { KeyboardEvent, ReactElement } from 'react';
 import 'katex/dist/katex.min.css';
 import { renderMarkdownToHtml, renderLatexPaperToHtml, splitSlides } from './studioRender';
 import { filterJson, formatCsv, parseStudioData } from './studioData';
-import { cleanSvg, HtmlPreview, SvgSurface } from './StudioPreview';
+import { cleanSvg, HtmlPreview } from './StudioPreview';
+import { DiagramViewport, type DiagramViewportHandle } from '../common/DiagramViewport';
 import {
   Braces, Check, ChevronLeft, ChevronRight, Code2, Columns2, Copy, Download,
   Eye, FileCode, Grid2X2, Laptop, Maximize2, Minimize2, Minus, MoreHorizontal,
@@ -12,7 +13,7 @@ import {
 import { isTextEditingTarget, isWorkspaceInert, registerWorkspaceCommand, registerWorkspaceFlush, useWorkspaceStore } from '../../store';
 import { writeClipboardText } from '../common/clipboard';
 import {
-  downloadTextFile, exportSvgMarkupToPng, handleCodeTextareaKeyDown, parseSvgIntrinsicSize, useWheelZoom,
+  downloadTextFile, exportSvgMarkupToPng, handleCodeTextareaKeyDown,
 } from '../common/studioUtils';
 import { workspaceApi } from './api';
 import type { BlockPage } from './domain';
@@ -122,10 +123,8 @@ export function StudioPageEditor({
   const [htmlViewport, setHtmlViewport] = useState<HtmlViewport>('full');
   const [iframeNonce, setIframeNonce] = useState(0);
   const [svgBg, setSvgBg] = useState<SvgBg>('grid');
-  const [svgCam, setSvgCam] = useState({ x: 0, y: 0, zoom: 1 });
-  const svgUserZoomedRef = useRef(false);
-  const svgPanRef = useRef<{ x: number; y: number; sx: number; sy: number } | null>(null);
-  const svgStageRef = useRef<HTMLDivElement>(null);
+  const [svgZoomPct, setSvgZoomPct] = useState(100);
+  const svgViewportRef = useRef<DiagramViewportHandle>(null);
   const [slideIndex, setSlideIndex] = useState(0);
   const [slideGrid, setSlideGrid] = useState(false);
   const [slideFullscreen, setSlideFullscreen] = useState(false);
@@ -374,17 +373,6 @@ export function StudioPageEditor({
     };
   }, [page.id]);
 
-  // Native non-passive wheel zoom for SVG canvas
-  useWheelZoom(
-    svgStageRef,
-    kind === 'svg',
-    factor => {
-      svgUserZoomedRef.current = true;
-      setSvgCam(c => ({ ...c, zoom: Math.max(0.01, Math.min(6, c.zoom * factor)) }));
-    },
-    [kind, viewMode],
-  );
-
   const handleEditorKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     rememberSelection(event.currentTarget);
@@ -449,10 +437,6 @@ export function StudioPageEditor({
       : ''),
     [kind, debouncedSource],
   );
-  const svgIntrinsicSize = useMemo(
-    () => (kind === 'svg' ? (parseSvgIntrinsicSize(sanitizedSvg) ?? { width: 640, height: 360 }) : { width: 640, height: 360 }),
-    [kind, sanitizedSvg],
-  );
   const renderedSlides = useMemo(() => kind === 'slides' ? splitSlides(debouncedSource).map(renderMarkdownToHtml) : [], [kind, debouncedSource]);
   const safeSlideIndex = Math.max(0, Math.min(slideIndex, Math.max(0, renderedSlides.length - 1)));
 
@@ -507,46 +491,6 @@ export function StudioPageEditor({
     updateSource(data.mode === 'csv' ? formatCsv([data.headers, ...data.rows]) : JSON.stringify(data.value, null, pretty ? 2 : 0));
     scheduleSave();
   };
-
-  const fitSvgToStage = useCallback((force = false) => {
-    if (kind !== 'svg') return;
-    if (!force && svgUserZoomedRef.current) return;
-    const stage = svgStageRef.current;
-    if (!stage) return;
-    const sw = stage.clientWidth;
-    const sh = stage.clientHeight;
-    if (sw <= 0 || sh <= 0) return;
-    const iw = svgIntrinsicSize.width;
-    const ih = svgIntrinsicSize.height;
-    if (iw <= 0 || ih <= 0) return;
-    const pad = 28;
-    const fitZoom = Number(Math.max(0.01, Math.min(1, (sw - pad * 2) / iw, (sh - pad * 2) / ih)).toFixed(3));
-    setSvgCam(prev => (prev.x === 0 && prev.y === 0 && prev.zoom === fitZoom ? prev : { x: 0, y: 0, zoom: fitZoom }));
-  }, [kind, svgIntrinsicSize.width, svgIntrinsicSize.height]);
-
-  useEffect(() => {
-    if (kind !== 'svg' || viewMode === 'code') return;
-    const stage = svgStageRef.current;
-    if (!stage) return;
-    const runFit = () => fitSvgToStage(false);
-    const raf = requestAnimationFrame(runFit);
-    const ro = new ResizeObserver(runFit);
-    ro.observe(stage);
-    return () => { cancelAnimationFrame(raf); ro.disconnect(); };
-  }, [kind, viewMode, fitSvgToStage]);
-
-  const onSvgPointerDown = (e: PointerEvent<HTMLDivElement>) => {
-    if (e.button !== 0) return;
-    e.currentTarget.setPointerCapture(e.pointerId);
-    svgUserZoomedRef.current = true;
-    svgPanRef.current = { x: svgCam.x, y: svgCam.y, sx: e.clientX, sy: e.clientY };
-  };
-  const onSvgPointerMove = (e: PointerEvent<HTMLDivElement>) => {
-    const pan = svgPanRef.current;
-    if (!pan) return;
-    setSvgCam(c => ({ ...c, x: pan.x + (e.clientX - pan.sx), y: pan.y + (e.clientY - pan.sy) }));
-  };
-  const onSvgPointerUp = () => { svgPanRef.current = null; };
 
   const confirmDeletePage = async () => {
     if (deletingRef.current) return;
@@ -745,15 +689,15 @@ export function StudioPageEditor({
                   <button
                     type="button"
                     className="ax-studio-mini-btn"
-                    onClick={() => { svgUserZoomedRef.current = true; setSvgCam(c => ({ ...c, zoom: Math.max(0.01, Number((c.zoom / 1.2).toFixed(3))) })); }}
+                    onClick={() => svgViewportRef.current?.zoomBy(1 / 1.2)}
                     title={t('缩小', 'Zoom Out')}
                     aria-label={t('缩小', 'Zoom Out')}
                   ><Minus size={12} /></button>
-                  <button type="button" className="ax-studio-mini-btn" onClick={() => { svgUserZoomedRef.current = false; fitSvgToStage(true); }} title={t('适应画布', 'Fit to Canvas')}>{Math.round(svgCam.zoom * 100)}%</button>
+                  <button type="button" className="ax-studio-mini-btn" onClick={() => svgViewportRef.current?.fit()} title={t('适应画布', 'Fit to Canvas')}>{svgZoomPct}%</button>
                   <button
                     type="button"
                     className="ax-studio-mini-btn"
-                    onClick={() => { svgUserZoomedRef.current = true; setSvgCam(c => ({ ...c, zoom: Math.min(6, Number((c.zoom * 1.2).toFixed(3))) })); }}
+                    onClick={() => svgViewportRef.current?.zoomBy(1.2)}
                     title={t('放大', 'Zoom In')}
                     aria-label={t('放大', 'Zoom In')}
                   ><Plus size={12} /></button>
@@ -804,22 +748,20 @@ export function StudioPageEditor({
             )}
 
             {kind === 'svg' && (
-              <div
-                ref={svgStageRef}
-                className={`ax-studio-svg-stage bg-${svgBg}`}
-                onPointerDown={onSvgPointerDown}
-                onPointerMove={onSvgPointerMove}
-                onPointerUp={onSvgPointerUp}
-                onPointerCancel={onSvgPointerUp}
-                onLostPointerCapture={onSvgPointerUp}
-              >
-                {sanitizedSvg ? (
-                  <SvgSurface svg={sanitizedSvg} {...svgCam} />
-                ) : (
+              <div className={`ax-studio-svg-stage bg-${svgBg}`}>
+                <DiagramViewport
+                  ref={svgViewportRef}
+                  svg={sanitizedSvg}
+                  fitKey={page.id}
+                  isolateShadow
+                  bottomHudInset={28}
+                  ariaLabel={t('SVG 矢量画布', 'SVG Vector Canvas')}
+                  onZoomChange={setSvgZoomPct}
+                >
                   <div className="ax-studio-empty-preview">
                     <p>{t('源代码为空，输入 SVG 代码后将在此实时渲染。', 'Source is empty. Paste SVG markup to render a live preview.')}</p>
                   </div>
-                )}
+                </DiagramViewport>
               </div>
             )}
 
@@ -901,7 +843,7 @@ export function StudioPageEditor({
             <button type="button" className="ax-secondary-button" disabled={deleting} onClick={() => setConfirmDelete(false)}>
               {t('取消', 'Cancel')}
             </button>
-            <button type="button" className="ax-danger-button" disabled={deleting} onClick={() => void confirmDeletePage()}>
+            <button type="button" data-autofocus="true" className="ax-danger-button" disabled={deleting} onClick={() => void confirmDeletePage()}>
               {deleting ? t('正在删除…', 'Moving…') : t('移到最近删除', 'Move to Recently Deleted')}
             </button>
           </>}

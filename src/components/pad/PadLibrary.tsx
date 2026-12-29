@@ -305,9 +305,53 @@ export function PadLibrary({ selectedId, onSelect }: PadLibraryProps = {}) {
       await withWorkspaceWriteBarrier(() => { assertPadStore(store); if (alive.current) installRename(value); });
     });
   };
-  const requestDelete = (row: Row) => {
+  const inFlightDeleteIds = useRef(new Set<string>());
+  const confirmDelete = (row: Row) => {
     try { setDeleting({ ...row, acknowledged: acknowledge(row) }); }
     catch (reason) { setError(errorMessage(reason)); }
+  };
+  const requestDelete = (row: Row) => {
+    if (inFlightDeleteIds.current.has(row.id)) return;
+    let acknowledged: { updatedAt: number };
+    try { acknowledged = acknowledge(row); }
+    catch (reason) { setError(errorMessage(reason)); return; }
+    inFlightDeleteIds.current.add(row.id);
+    const target: DeleteTarget = { ...row, acknowledged };
+    const beforeIndex = rows.findIndex((r) => r.key === target.key);
+    const isRemoved = (r: Row) => r.key === target.key || (target.folder && r.folder && ancestorsOf(r.key).has(target.key));
+    const nextSibling = rows.slice(beforeIndex + 1).find((r) => !isRemoved(r))
+      ?? rows.slice(0, Math.max(0, beforeIndex)).reverse().find((r) => !isRemoved(r)) ?? null;
+    const store = padStoreVersion();
+    void act(async () => {
+      try {
+        if (target.folder) {
+          await withWorkspaceWriteBarrier(async () => {
+            assertPadStore(store);
+            await request('canvas.folder.delete', { id: target.id, expectedUpdatedAt: target.acknowledged.updatedAt });
+            assertPadStore(store); if (!alive.current) return;
+            if (nextSibling?.folder) setFocusKey(nextSibling.key);
+            else { setFocusKey(nextSibling?.key ?? null); if (nextSibling) chooseRef.current(nextSibling.id); }
+          });
+        } else {
+          await deletePad(target.id, target.acknowledged);
+          assertPadStore(store); if (!alive.current) return;
+          if (currentId === target.id) {
+            const visible = rows.filter((r) => !r.folder);
+            const idx = visible.findIndex((r) => r.id === target.id);
+            chooseRef.current(visible[idx + 1]?.id ?? visible[idx - 1]?.id ?? null);
+          }
+          setFocusKey(nextSibling?.key ?? null);
+        }
+        pendingDeleteFocusId.current = nextSibling?.id ?? null;
+        assertPadStore(store);
+        await reload(); assertPadStore(store); if (alive.current) refreshAndSkip();
+        window.dispatchEvent(new CustomEvent('aexus:toast', {
+          detail: { message: target.folder ? t('已删除文件夹', 'Folder deleted') : t('已删除画板', 'Pad deleted') },
+        }));
+      } finally {
+        inFlightDeleteIds.current.delete(row.id);
+      }
+    });
   };
 
   const creationDestination = (row?: Row | null, inside = false): { padFolderId: string | null; parentDiagramId: string | null } => {
@@ -368,17 +412,21 @@ export function PadLibrary({ selectedId, onSelect }: PadLibraryProps = {}) {
   const createCodeDiagram = (
     dest: { padFolderId: string | null; parentDiagramId: string | null },
     diagramType: PadCodeDiagramType,
+    options?: { blank?: boolean; customTitle?: string },
   ) => act(async () => {
     const store = padStoreVersion();
     const isChinese = language === 'zh';
     const spec = getPadDiagramSpec(diagramType);
-    const title = isChinese ? spec.defaultTitleZh : spec.defaultTitleEn;
-    const code = starterPadDiagramCode(diagramType, isChinese);
+    const title = options?.customTitle ?? (isChinese ? spec.defaultTitleZh : spec.defaultTitleEn);
+    const code = options?.blank ? '' : starterPadDiagramCode(diagramType, isChinese);
     await withWorkspaceWriteBarrier(async () => {
       assertPadStore(store); if (!alive.current) return;
       setShowSearch(false); setQuery('');
       const value = await padApi.createCodeDiagram(title, diagramType, code, dest.padFolderId, dest.parentDiagramId);
       assertPadStore(store); if (!alive.current) return;
+      if (options?.blank) {
+        (window as unknown as Record<string, unknown>).__aexusFocusCodeDiagramId = value.id;
+      }
       if (dest.parentDiagramId) expandBranch(diagramKey(dest.parentDiagramId));
       else if (dest.padFolderId) expandBranch(folderKey(dest.padFolderId));
       chooseRef.current(value.id);
@@ -549,25 +597,39 @@ export function PadLibrary({ selectedId, onSelect }: PadLibraryProps = {}) {
     dest: { padFolderId: string | null; parentDiagramId: string | null },
     expandRowKey?: string,
   ): SidebarMenuItem[] => {
-    // Group the diagram types into clean category cascading submenus so the
-    // menu fits comfortably above the floating dock even on 720p viewports.
-    const items: SidebarMenuItem[] = PAD_DIAGRAM_CATEGORIES.map((cat) => {
-      const specs = PAD_CODE_DIAGRAM_SPECS.filter(s => s.category === cat.id);
-      const firstIcon = specs[0] ? diagramTypeIcon(specs[0].type) : <CodeDiagramSymbol size={14} strokeWidth={1.5} />;
-      return {
-        label: t(cat.labelZh, cat.labelEn),
-        icon: firstIcon,
-        submenuWidth: 224,
-        children: specs.map((spec) => ({
-          label: t(spec.labelZh, spec.labelEn),
-          icon: diagramTypeIcon(spec.type),
-          onSelect: () => {
-            if (expandRowKey) expandBranch(expandRowKey);
-            createCodeDiagram(dest, spec.type);
-          },
-        })),
-      };
-    });
+    // Lead with an unmistakable direct Mermaid entry so users never have to hunt
+    // for where to paste raw Mermaid code, followed by the 3 categorized templates.
+    const items: SidebarMenuItem[] = [
+      {
+        label: t('粘贴 / 编写 Mermaid 代码', 'Paste / Write Mermaid Code'),
+        icon: <CodeDiagramSymbol size={14} strokeWidth={1.55} />,
+        onSelect: () => {
+          if (expandRowKey) expandBranch(expandRowKey);
+          createCodeDiagram(dest, 'flowchart', {
+            blank: true,
+            customTitle: t('Mermaid 图表', 'Mermaid Diagram'),
+          });
+        },
+      },
+      { type: 'separator' },
+      ...PAD_DIAGRAM_CATEGORIES.map((cat) => {
+        const specs = PAD_CODE_DIAGRAM_SPECS.filter(s => s.category === cat.id);
+        const firstIcon = specs[0] ? diagramTypeIcon(specs[0].type) : <CodeDiagramSymbol size={14} strokeWidth={1.5} />;
+        return {
+          label: t(cat.labelZh, cat.labelEn),
+          icon: firstIcon,
+          submenuWidth: 224,
+          children: specs.map((spec) => ({
+            label: t(spec.labelZh, spec.labelEn),
+            icon: diagramTypeIcon(spec.type),
+            onSelect: () => {
+              if (expandRowKey) expandBranch(expandRowKey);
+              createCodeDiagram(dest, spec.type);
+            },
+          })),
+        };
+      }),
+    ];
     return items;
   };
 
@@ -685,7 +747,7 @@ export function PadLibrary({ selectedId, onSelect }: PadLibraryProps = {}) {
     }
     items.push(
       { type: 'separator' },
-      { label: row.folder ? t('删除文件夹', 'Delete Folder') : t('删除画板', 'Delete Pad'), icon: <Trash2 size={15} />, destructive: true, onSelect: () => requestDelete(row) },
+      { label: row.folder ? t('删除文件夹', 'Delete Folder') : t('删除画板', 'Delete Pad'), icon: <Trash2 size={15} />, destructive: true, onSelect: () => confirmDelete(row) },
     );
     return items;
   };

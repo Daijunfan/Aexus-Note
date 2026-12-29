@@ -1,3 +1,4 @@
+import type { PadCodeDiagramType } from './padDiagramCatalog';
 import { isUseCaseDsl, renderUseCaseDiagramSvg } from './useCaseRenderer';
 
 export const DIAGRAM_THEME_OPTIONS = [
@@ -17,7 +18,74 @@ export function normalizeDiagramTheme(raw?: string): DiagramTheme {
   return DIAGRAM_THEME_OPTIONS.find(option => option.id === raw)?.id ?? 'warm';
 }
 
-const fontFamily = 'Arial, "PingFang SC", "Microsoft YaHei", sans-serif';
+/**
+ * Strip accidental Markdown code fences (e.g. ```mermaid ... ```) copied from AI chats or docs,
+ * and normalize CRLF line endings cleanly.
+ */
+export function stripMermaidFences(raw: string): string {
+  const normalized = raw.replace(/\r\n?/g, '\n');
+  const trimmed = normalized.trim();
+  const fenced = trimmed.match(/^`{3,}\s*(?:mermaid|mmd|usecase|uml)?[ \t]*\n([\s\S]*?)\n[ \t]*`{3,}\s*$/i);
+  return fenced ? fenced[1].trim() : trimmed;
+}
+
+/**
+ * Detect the diagram type from raw Mermaid or UML Use Case DSL (ignoring YAML frontmatter,
+ * single-line `%%` comments, and multi-line `%%{init: ...}%%` directive blocks).
+ */
+export function detectDiagramType(raw: string): PadCodeDiagramType | null {
+  const cleaned = stripMermaidFences(raw);
+  if (!cleaned) return null;
+  if (isUseCaseDsl(cleaned)) return 'usecase';
+  const lines = cleaned.split('\n');
+  let i = 0;
+  // Skip optional YAML frontmatter (`--- ... ---`).
+  if (lines[0]?.trim() === '---') {
+    i = 1;
+    while (i < lines.length && lines[i].trim() !== '---') i += 1;
+    i += 1;
+  }
+  let inDirective = false;
+  let header = '';
+  for (; i < lines.length; i += 1) {
+    const line = lines[i].trim();
+    if (!line) continue;
+    if (inDirective) {
+      if (line.includes('}%%')) inDirective = false;
+      continue;
+    }
+    if (line.startsWith('%%{')) {
+      if (!line.includes('}%%')) inDirective = true;
+      continue;
+    }
+    if (line.startsWith('%%')) continue;
+    header = line;
+    break;
+  }
+  if (!header) return null;
+  if (/^(?:flowchart|graph)(?:\s+(?:TB|TD|BT|RL|LR))?(?:\s*;.*|\s*)$/i.test(header)) return 'flowchart';
+  if (/^sequenceDiagram\b/i.test(header)) return 'sequence';
+  if (/^architecture(?:-beta)?\b/i.test(header)) return 'architecture';
+  if (/^classDiagram(?:-v2)?\b/i.test(header)) return 'class';
+  if (/^erDiagram\b/i.test(header)) return 'er';
+  if (/^stateDiagram(?:-v2)?\b/i.test(header)) return 'state';
+  if (/^C4(?:Context|Container|Component|Dynamic|Deployment)\b/i.test(header)) return 'c4';
+  if (/^requirementDiagram\b/i.test(header)) return 'requirement';
+  if (/^gitGraph\b/i.test(header)) return 'git';
+  if (/^gantt\b/i.test(header)) return 'gantt';
+  if (/^timeline\b/i.test(header)) return 'timeline';
+  if (/^packet(?:-beta)?\b/i.test(header)) return 'packet';
+  if (/^mindmap\b/i.test(header)) return 'mindmap';
+  if (/^block(?:-beta)?\b/i.test(header)) return 'block';
+  if (/^journey\b/i.test(header)) return 'journey';
+  if (/^quadrantChart\b/i.test(header)) return 'quadrant';
+  if (/^xychart(?:-beta)?\b/i.test(header)) return 'xychart';
+  if (/^sankey(?:-beta)?\b/i.test(header)) return 'sankey';
+  if (/^pie\b/i.test(header)) return 'pie';
+  return null;
+}
+
+const fontFamily = '-apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", Arial, "Microsoft YaHei", sans-serif';
 let sequence = 0;
 let pending = Promise.resolve();
 
@@ -29,7 +97,7 @@ export function diagramBackground(theme: DiagramTheme) {
   return swatches(theme)[0];
 }
 
-// Separate light/dark label surfaces from the higher-contrast series inks.
+// Separate light/dark label surfaces from higher-contrast series inks.
 const palettes = {
   paper:    { ink: '#111111', line: '#111111', border: '#111111', surfaces: ['#ECECEC', '#EAEAEA', '#DFDFDF', '#F4F4F4', '#E4E4E4', '#F6F6F6'], series: ['#141414', '#727272', '#404040', '#A3A3A3'] },
   warm:     { ink: '#1C1917', line: '#57534E', border: '#8C7A63', surfaces: ['#F3EDE2', '#E2E8DD', '#EBDFD5', '#DBE5E6', '#E6DFE7', '#DDD6C8'], series: ['#786E5F', '#526C5B', '#995A3D', '#3D6075'] },
@@ -55,57 +123,157 @@ function configuration(theme: DiagramTheme, code: string) {
   }
   const connector = dark && /^\s*(?:flowchart|graph)\s+/m.test(code) ? '#E4E9F0' : line;
   return {
-    startOnLoad: false, suppressErrorRendering: true, securityLevel: 'strict' as const,
+    startOnLoad: false,
+    suppressErrorRendering: true,
+    securityLevel: 'strict' as const,
+    maxTextSize: 200000,
+    maxEdges: 1500,
     secure: ['secure', 'securityLevel', 'startOnLoad', 'maxTextSize', 'suppressErrorRendering', 'maxEdges', 'htmlLabels'],
-    look: 'classic' as const, htmlLabels: false, fontFamily, theme: 'base' as const,
+    look: 'classic' as const,
+    htmlLabels: false,
+    fontFamily,
+    fontSize: 14,
+    theme: 'base' as const,
     themeCSS: '.commit-label-bkg { opacity: 1; }',
     themeVariables: {
-      ...scales, darkMode: dark, background, fontFamily, textColor: ink, titleColor: ink,
-      primaryColor: fill, primaryTextColor: ink, primaryBorderColor: border,
-      secondaryColor: surfaces[0], secondaryTextColor: ink, tertiaryColor: background, tertiaryTextColor: ink,
-      lineColor: connector, defaultLinkColor: connector, edgeLabelBackground: background,
-      clusterBkg: background, clusterBorder: border, nodeTextColor: ink, labelTextColor: ink,
-      actorBkg: fill, actorBorder: border, actorTextColor: ink, actorLineColor: line,
-      signalColor: line, signalTextColor: ink, sequenceNumberColor: background,
-      noteBkgColor: surfaces[0], noteBorderColor: border, noteTextColor: ink,
-      sectionBkgColor: background, sectionBkgColor2: background, altSectionBkgColor: fill, gridColor: border,
-      critBkgColor: surfaces[1], critBorderColor: series[1],
-      taskBkgColor: fill, taskBorderColor: border, taskTextColor: ink, taskTextOutsideColor: ink,
-      taskTextDarkColor: ink, taskTextLightColor: ink, doneTaskBkgColor: surfaces[0], doneTaskBorderColor: border,
-      activeTaskBkgColor: surfaces[2], activeTaskBorderColor: series[2],
-      pieTitleTextColor: ink, pieLegendTextColor: ink, pieSectionTextColor: ink, pieStrokeColor: line, pieOuterStrokeColor: line,
-      quadrantPointFill: border, quadrant1Fill: fill, quadrant2Fill: surfaces[0], quadrant3Fill: fill, quadrant4Fill: surfaces[1],
-      git0: series[0], git1: series[1], git2: series[2], git3: series[3],
-      gitBranchLabel0: background, gitBranchLabel1: background, gitBranchLabel2: background, gitBranchLabel3: background,
-      commitLabelColor: ink, commitLabelBackground: background, commitLabelFontSize: '12px',
-      tagLabelColor: ink, tagLabelBackground: fill, tagLabelBorder: border, tagLabelFontSize: '12px',
+      ...scales,
+      darkMode: dark,
+      background,
+      fontFamily,
+      fontSize: '14px',
+      textColor: ink,
+      titleColor: ink,
+      primaryColor: fill,
+      primaryTextColor: ink,
+      primaryBorderColor: border,
+      secondaryColor: surfaces[0],
+      secondaryTextColor: ink,
+      tertiaryColor: background,
+      tertiaryTextColor: ink,
+      lineColor: connector,
+      defaultLinkColor: connector,
+      edgeLabelBackground: background,
+      clusterBkg: background,
+      clusterBorder: border,
+      nodeTextColor: ink,
+      labelTextColor: ink,
+      actorBkg: fill,
+      actorBorder: border,
+      actorTextColor: ink,
+      actorLineColor: line,
+      signalColor: line,
+      signalTextColor: ink,
+      sequenceNumberColor: background,
+      noteBkgColor: surfaces[0],
+      noteBorderColor: border,
+      noteTextColor: ink,
+      sectionBkgColor: background,
+      sectionBkgColor2: background,
+      altSectionBkgColor: fill,
+      gridColor: border,
+      critBkgColor: surfaces[1],
+      critBorderColor: series[1],
+      taskBkgColor: fill,
+      taskBorderColor: border,
+      taskTextColor: ink,
+      taskTextOutsideColor: ink,
+      taskTextDarkColor: ink,
+      taskTextLightColor: ink,
+      doneTaskBkgColor: surfaces[0],
+      doneTaskBorderColor: border,
+      activeTaskBkgColor: surfaces[2],
+      activeTaskBorderColor: series[2],
+      pieTitleTextColor: ink,
+      pieLegendTextColor: ink,
+      pieSectionTextColor: ink,
+      pieStrokeColor: line,
+      pieOuterStrokeColor: line,
+      quadrantPointFill: border,
+      quadrant1Fill: fill,
+      quadrant2Fill: surfaces[0],
+      quadrant3Fill: fill,
+      quadrant4Fill: surfaces[1],
+      git0: series[0],
+      git1: series[1],
+      git2: series[2],
+      git3: series[3],
+      gitBranchLabel0: background,
+      gitBranchLabel1: background,
+      gitBranchLabel2: background,
+      gitBranchLabel3: background,
+      commitLabelColor: ink,
+      commitLabelBackground: background,
+      commitLabelFontSize: '12px',
+      tagLabelColor: ink,
+      tagLabelBackground: fill,
+      tagLabelBorder: border,
+      tagLabelFontSize: '12px',
       xyChart: {
         backgroundColor: background,
         plotColorPalette: [bars[theme], dark ? series[0] : line, ...series].join(','),
-        xAxisLineColor: border, xAxisTickColor: border, yAxisLineColor: border, yAxisTickColor: border,
-        titleColor: ink, xAxisLabelColor: ink, xAxisTitleColor: ink, yAxisLabelColor: ink, yAxisTitleColor: ink,
+        xAxisLineColor: border,
+        xAxisTickColor: border,
+        yAxisLineColor: border,
+        yAxisTickColor: border,
+        titleColor: ink,
+        xAxisLabelColor: ink,
+        xAxisTitleColor: ink,
+        yAxisLabelColor: ink,
+        yAxisTitleColor: ink,
       },
     },
-    sankey: { width: 760, height: 410, nodePadding: 28, nodeWidth: 15, showValues: false },
-    quadrantChart: { chartWidth: 620, chartHeight: 530, pointTextPadding: 10, pointLabelFontSize: 13 },
-    sequence: { diagramMarginX: 20, actorMargin: 42, width: 136, height: 46, messageMargin: 23, boxMargin: 16 },
-    packet: { bitWidth: 22, paddingY: 16 },
+    // Generous wrappingWidth (480px vs Mermaid's cramped 200px default) prevents mid-word
+    // chopping of paths/identifiers like `modules/patches/` or `client-web/src/plugins/loaders/bof.ts`.
+    flowchart: {
+      htmlLabels: false,
+      useMaxWidth: false,
+      wrappingWidth: 480,
+      padding: 18,
+      nodeSpacing: 46,
+      rankSpacing: 56,
+      diagramPadding: 20,
+      subGraphTitleMargin: { top: 12, bottom: 16 },
+    },
+    sankey: { useMaxWidth: false, width: 780, height: 420, nodePadding: 28, nodeWidth: 15, showValues: false },
+    quadrantChart: { useMaxWidth: false, chartWidth: 640, chartHeight: 540, pointTextPadding: 10, pointLabelFontSize: 13 },
+    sequence: { useMaxWidth: false, diagramMarginX: 24, actorMargin: 44, width: 150, height: 48, messageMargin: 24, boxMargin: 16 },
+    packet: { useMaxWidth: false, bitWidth: 22, paddingY: 16 },
     journey: {
-      textPlacement: 'tspan', taskFontFamily: fontFamily, taskFontSize: 14, actorColours: series,
-      width: 100, leftMargin: 90, taskMargin: 12, diagramMarginX: 18,
+      useMaxWidth: false,
+      textPlacement: 'tspan',
+      taskFontFamily: fontFamily,
+      taskFontSize: 14,
+      actorColours: series,
+      width: 110,
+      leftMargin: 96,
+      taskMargin: 12,
+      diagramMarginX: 18,
     },
-    timeline: { textPlacement: 'tspan', leftMargin: 40 },
+    timeline: { useMaxWidth: false, textPlacement: 'tspan', leftMargin: 44 },
     c4: {
-      diagramMarginX: 24, diagramMarginY: 18, c4ShapeMargin: 50, c4ShapePadding: 14, width: 190, height: 76, textPlacement: 'tspan',
-      person_bg_color: surfaces[0], person_border_color: border,
-      system_bg_color: fill, system_border_color: border,
-      container_bg_color: fill, container_border_color: border,
-      external_system_bg_color: surfaces[1], external_system_border_color: border,
+      useMaxWidth: false,
+      diagramMarginX: 24,
+      diagramMarginY: 18,
+      c4ShapeMargin: 50,
+      c4ShapePadding: 14,
+      width: 200,
+      height: 78,
+      textPlacement: 'tspan',
+      person_bg_color: surfaces[0],
+      person_border_color: border,
+      system_bg_color: fill,
+      system_border_color: border,
+      container_bg_color: fill,
+      container_border_color: border,
+      external_system_bg_color: surfaces[1],
+      external_system_border_color: border,
     },
-    er: { nodeSpacing: 34, rankSpacing: 156 },
-    class: { nodeSpacing: 84, rankSpacing: 42 },
-    flowchart: { padding: 16, subGraphTitleMargin: { top: 10, bottom: 14 } },
-    gantt: { useWidth: 840, barHeight: 28, barGap: 11, fontSize: 13, leftPadding: 108, rightPadding: 112 },
+    er: { useMaxWidth: false, nodeSpacing: 38, rankSpacing: 156 },
+    class: { useMaxWidth: false, nodeSpacing: 84, rankSpacing: 46 },
+    state: { useMaxWidth: false },
+    gitGraph: { useMaxWidth: false },
+    pie: { useMaxWidth: false },
+    gantt: { useMaxWidth: false, useWidth: 880, barHeight: 28, barGap: 11, fontSize: 13, leftPadding: 116, rightPadding: 116 },
   };
 }
 
@@ -126,7 +294,6 @@ function localPaint(value: string) {
     const resolved = new URL(ref, location.href);
     if (!resolved.hash || resolved.origin !== location.origin ||
         resolved.pathname !== location.pathname || resolved.search !== location.search) return '';
-    // Custom schemes can share the opaque origin "null" across different hosts.
     if (resolved.origin === 'null' && (resolved.protocol !== location.protocol || resolved.host !== location.host)) return '';
     return 'url(' + resolved.hash + ')';
   } catch {
@@ -138,8 +305,6 @@ function isBlack(value: string | null) {
   return /^(?:black|#000(?:000)?|rgb\(\s*0\s*,\s*0\s*,\s*0\s*\))$/i.test(value ?? '');
 }
 
-// A CSP-blocked stylesheet has no active sheet. Read only SVG presentation
-// declarations from the generated rules; never install a replacement sheet.
 function recoverPaint(svg: SVGSVGElement) {
   function apply(el: Element, style: CSSStyleDeclaration) {
     for (const key of Array.from(style)) {
@@ -178,8 +343,6 @@ function recoverPaint(svg: SVGSVGElement) {
 function bakePresentation(svg: SVGSVGElement, colors: Colors) {
   const shapes = 'path,rect,circle,ellipse,line,polygon,polyline,use';
   const text = 'text,tspan,textPath';
-  // Snapshot before writing: changing a parent can alter every child's
-  // inherited paint. Do not copy visibility from the offscreen host.
   const snapshots = Array.from(svg.querySelectorAll<SVGElement>(
     shapes + ',' + text + ',g,marker,stop,svg'
   ), el => {
@@ -195,7 +358,7 @@ function bakePresentation(svg: SVGSVGElement, colors: Colors) {
     }
     const size = attrs.get('font-size');
     if (size && /^\d*\.?\d+em$/.test(size)) {
-      attrs.set('font-size', parseFloat(size) * 16 + 'px');
+      attrs.set('font-size', parseFloat(size) * 14 + 'px');
     }
     if (css.display === 'none') attrs.set('display', 'none');
     if (el.localName === 'rect') {
@@ -217,7 +380,7 @@ function bakePresentation(svg: SVGSVGElement, colors: Colors) {
     for (const [key, value] of attrs) el.setAttribute(key, value);
     if (label) {
       for (const [key, fallback] of Object.entries({
-        fill: colors.textColor, 'font-family': fontFamily, 'font-size': '16px', 'font-weight': '400', 'text-anchor': 'start',
+        fill: colors.textColor, 'font-family': fontFamily, 'font-size': '14px', 'font-weight': '400', 'text-anchor': 'start',
       })) {
         if (!el.getAttribute(key)) el.setAttribute(key, el.parentElement?.closest('[' + key + ']')?.getAttribute(key) || fallback);
       }
@@ -243,7 +406,6 @@ function bakePresentation(svg: SVGSVGElement, colors: Colors) {
       if (!el.hasAttribute('stroke-width')) el.setAttribute('stroke-width', '1.5');
       if (!el.hasAttribute('stroke-dasharray')) el.setAttribute('stroke-dasharray', 'none');
     } else if (el.matches(shapes)) {
-      // Some SVG engines leave inherited paint unresolved in the CSSOM.
       for (const key of ['fill', 'stroke']) {
         if (!el.getAttribute(key)) el.setAttribute(key, el.parentElement?.closest('[' + key + ']')?.getAttribute(key) || 'none');
       }
@@ -251,7 +413,6 @@ function bakePresentation(svg: SVGSVGElement, colors: Colors) {
   }
 }
 
-// Shield labels from connectors, Sankey ribbons or intersecting lifelines.
 function addLabelBackdrops(svg: SVGSVGElement, background: string, type: 'sequence' | 'sankey' | 'c4') {
   const lifelines = type === 'sequence'
     ? Array.from(svg.querySelectorAll('line.actor-line'), line => Number(line.getAttribute('x1'))) : null;
@@ -272,7 +433,6 @@ function addLabelBackdrops(svg: SVGSVGElement, background: string, type: 'sequen
     if (type === 'c4') {
       plate.setAttribute('rx', '2');
       plate.setAttribute('fill-opacity', '1');
-      // Mermaid interleaves relations and labels. Paint above later edges too.
       text.parentNode?.appendChild(text);
     } else if (type === 'sankey') {
       plate.setAttribute('rx', '3');
@@ -282,32 +442,59 @@ function addLabelBackdrops(svg: SVGSVGElement, background: string, type: 'sequen
   }
 }
 
-// Mermaid already measures these label backgrounds, but paints them at 50%.
-// Clusters and edges live in sibling groups, so use their shared screen space.
+/**
+ * Guarantee every edge label in flowcharts / state diagrams has a clean, properly sized opaque
+ * pill backdrop directly behind its `<text>` AND sits above `.edgePaths` so arrows never cut through text.
+ */
 function coverEdgeLabels(svg: SVGSVGElement, background: string) {
   const surfaces = Array.from(svg.querySelectorAll('.cluster > rect, .statediagram-cluster rect.inner'),
     el => ({ box: el.getBoundingClientRect(), fill: el.getAttribute('fill') }))
     .sort((a, b) => a.box.width * a.box.height - b.box.width * b.box.height);
-  const labels = Array.from(svg.querySelectorAll('.edgeLabel rect.background'), rect => {
-    const box = rect.getBoundingClientRect();
-    const x = box.x + box.width / 2, y = box.y + box.height / 2;
-    const surface = surfaces.find(({ box }) => x >= box.left && x <= box.right && y >= box.top && y <= box.bottom);
-    return { rect, fill: surface?.fill };
+
+  const pickFill = (el: Element) => {
+    const box = el.getBoundingClientRect();
+    const cx = box.x + box.width / 2;
+    const cy = box.y + box.height / 2;
+    const surface = surfaces.find(s => cx >= s.box.left && cx <= s.box.right && cy >= s.box.top && cy <= s.box.bottom);
+    return surface?.fill && surface.fill !== 'none' ? surface.fill : background;
+  };
+
+  svg.querySelectorAll<SVGGElement>('.edgeLabel').forEach(labelGroup => {
+    const textEl = labelGroup.querySelector<SVGTextElement>('text');
+    if (!textEl || !(textEl.textContent ?? '').trim()) return;
+    const fill = pickFill(textEl);
+    let box: DOMRect;
+    try {
+      box = textEl.getBBox();
+    } catch {
+      return;
+    }
+    if (!box.width || !box.height) return;
+    const padX = 6;
+    const padY = 3;
+    // Remove Mermaid's undersized or semi-transparent default backdrop rect so we draw one crisp pill.
+    labelGroup.querySelectorAll('rect.background').forEach(r => r.remove());
+    const plate = document.createElementNS(svg.namespaceURI, 'rect');
+    plate.setAttribute('class', 'background');
+    plate.setAttribute('x', String(box.x - padX));
+    plate.setAttribute('y', String(box.y - padY));
+    plate.setAttribute('width', String(box.width + padX * 2));
+    plate.setAttribute('height', String(box.height + padY * 2));
+    plate.setAttribute('rx', '4');
+    plate.setAttribute('ry', '4');
+    plate.setAttribute('fill', fill);
+    plate.setAttribute('fill-opacity', '1');
+    plate.setAttribute('opacity', '1');
+    plate.setAttribute('stroke', 'none');
+    textEl.before(plate);
   });
-  for (const { rect, fill } of labels) {
-    rect.setAttribute('fill', fill && fill !== 'none' ? fill : background);
-    rect.setAttribute('opacity', '1');
-    rect.setAttribute('fill-opacity', '1');
-    rect.setAttribute('rx', '2');
-  }
+
   svg.querySelectorAll('.edgeLabels').forEach(group => {
     const edges = group.parentElement?.querySelector(':scope > .edgePaths');
     if (edges && edges.nextElementSibling !== group) edges.after(group);
   });
 }
 
-// Mermaid 12 scales data points to the ticks but extends bars into the bottom
-// label padding. Only correct vertical bars on a zero-based Y axis.
 function alignChartBaseline(svg: SVGSVGElement) {
   const lastLabel = svg.querySelector('.left-axis .label text:last-child');
   const tick = svg.querySelector('.left-axis .ticks path:last-child');
@@ -315,14 +502,12 @@ function alignChartBaseline(svg: SVGSVGElement) {
   const vertical = svg.querySelector<SVGPathElement>('.left-axis .axisl-line path');
   const bars = Array.from(svg.querySelectorAll('[class^="bar-plot-"] rect'));
   if (lastLabel?.textContent !== '0' || !tick || !horizontal || !vertical || !bars.length) return;
-  // Read the serialized tick ordinate to avoid rounding it through a float32 bbox.
   const zero = Number(tick.getAttribute('d')?.match(/,([\d.-]+)/)?.[1]);
   const xAxis = horizontal.getBBox(), yAxis = vertical.getBBox();
   if (!Number.isFinite(zero) || zero >= xAxis.y) return;
   const heights = bars.map(bar => zero - Number(bar.getAttribute('y')));
   if (heights.some(height => height < 0)) return;
   bars.forEach((bar, i) => {
-    // Derive both serialized values from one baseline to avoid rounding drift.
     bar.setAttribute('height', String(heights[i]));
     bar.setAttribute('y', String(zero - heights[i]));
   });
@@ -337,9 +522,6 @@ function alignChartBaseline(svg: SVGSVGElement) {
   });
 }
 
-// Resolve named, HSL, RGB and hex paint with the browser's color parser. Each
-// distinct paint is sampled once. The print ramp has strictly equal channels,
-// unlike the subtly cool UI chips. Local gradients keep their IDs and geometry.
 function enforceMonochromePaper(svg: SVGSVGElement) {
   const canvas = document.createElement('canvas');
   canvas.width = canvas.height = 1;
@@ -377,7 +559,6 @@ function enforceMonochromePaper(svg: SVGSVGElement) {
     el.removeAttribute('paint-order');
     el.removeAttribute('stroke-linejoin');
   });
-  // After conversion every opaque wedge has equal RGB channels, so R is luma.
   const wedges = svg.querySelectorAll('path.pieCircle');
   svg.querySelectorAll('text.slice').forEach((text, i) => {
     const fill = wedges[i]?.getAttribute('fill');
@@ -385,8 +566,6 @@ function enforceMonochromePaper(svg: SVGSVGElement) {
   });
 }
 
-// Some Mermaid renderers use fixed colors or CSS geometry outside themeVariables.
-// Finish them in SVG coordinates so the editor and standalone exports agree.
 function finishArtwork(svg: SVGSVGElement, type: string | null, theme: DiagramTheme) {
   const { ink, line, border, surfaces, series } = palettes[theme];
   const [background, fill] = swatches(theme);
@@ -402,15 +581,12 @@ function finishArtwork(svg: SVGSVGElement, type: string | null, theme: DiagramTh
   if (type === 'stateDiagram' || type === 'state' || type === 'flowchart' || type === 'flowchart-v2') {
     set('.edgeLabel text, .edgeLabel tspan', { stroke: 'none' });
     svg.querySelectorAll('.statediagram-cluster rect.inner').forEach(rect => {
-      // Keep the outer frame's 1px stroke visible on both sides.
       rect.setAttribute('stroke', 'none');
       rect.setAttribute('x', String(Number(rect.getAttribute('x')) + .5));
       rect.setAttribute('width', String(Number(rect.getAttribute('width')) - 1));
     });
     coverEdgeLabels(svg, background);
   } else if (type === 'er') {
-    // Mermaid's markers scale with line weight, crowding the first elbow
-    // and the relation label. Size the glyphs independently in SVG units.
     svg.querySelectorAll<SVGMarkerElement>('marker.er').forEach(marker => {
       const w = Number(marker.getAttribute('markerWidth')), h = Number(marker.getAttribute('markerHeight'));
       marker.setAttribute('markerUnits', 'userSpaceOnUse');
@@ -435,8 +611,6 @@ function finishArtwork(svg: SVGSVGElement, type: string | null, theme: DiagramTh
     set('.c4-shape .label-container rect, .c4-shape .label-container circle', { stroke: border, ...weight });
     set('.c4-shape text, .c4-shape tspan', { fill: ink, 'font-family': fontFamily, 'text-anchor': 'middle' });
     set('.c4-type text, .c4-type tspan, .c4-descr text, .c4-descr tspan', { 'font-size': '12px' });
-    // Mermaid offsets each line for start alignment. Anchor each at the
-    // card center instead, preserving the layout engine's vertical offsets.
     svg.querySelectorAll('.c4-shape > .label, .c4-shape > .label > g').forEach(group => {
       const transform = group.getAttribute('transform');
       if (transform) group.setAttribute('transform', transform.replace(/^translate\([^,]+,/, 'translate(0,'));
@@ -469,7 +643,6 @@ function finishArtwork(svg: SVGSVGElement, type: string | null, theme: DiagramTh
     set('path.pieCircle', { opacity: '1', stroke: line, ...weight });
     set('.legend rect', { stroke: line, 'stroke-width': '0.75' });
   } else if (type === 'sankey' || type === 'sankey-beta') {
-    // Use the same color for a node and both ends of its gradient links.
     const byColor = new Map<string, string>();
     svg.querySelectorAll('.nodes rect').forEach((rect, i) => {
       const color = series[i % series.length];
@@ -481,7 +654,6 @@ function finishArtwork(svg: SVGSVGElement, type: string | null, theme: DiagramTh
       if (color) stop.setAttribute('stop-color', color);
     });
     set('text, tspan', { fill: ink, stroke: 'none', 'font-weight': '600' });
-    // Paint text above the ribbons, with the backdrop measured at final weight.
     set('.links, .links .link, .links path', { 'stroke-opacity': theme === 'dark' ? '0.84' : '0.62' });
     const labels = svg.querySelector('.node-labels');
     if (labels) labels.parentNode?.appendChild(labels);
@@ -490,7 +662,6 @@ function finishArtwork(svg: SVGSVGElement, type: string | null, theme: DiagramTh
     set('.tick line', { stroke: line, 'stroke-dasharray': '3 4', 'stroke-width': '0.7', 'stroke-opacity': '0.45' });
     set('rect.task', weight);
     if (theme === 'paper') set('rect.task', { stroke: border });
-    // Mermaid rotates the milestone using CSS, which the SVG export strips.
     svg.querySelectorAll<SVGRectElement>('rect.milestone').forEach(rect => {
       const { x, y, width, height } = rect.getBBox();
       const cx = x + width / 2, cy = y + height / 2;
@@ -506,7 +677,6 @@ function finishArtwork(svg: SVGSVGElement, type: string | null, theme: DiagramTh
     if (theme !== 'paper') set('text[class*="taskTextOutside"]', { stroke: background, 'stroke-width': '3', 'paint-order': 'stroke' });
   } else if (type === 'gitGraph') {
     if (theme === 'paper') set('.branchLabelBkg', { fill: '#F4F4F4', stroke: '#111111' });
-    // Anchor diagonal captions to the left of their branch instead of masking it.
     svg.querySelectorAll('g[transform*="rotate"] > .commit-label-bkg').forEach(rect => {
       const text = rect.nextElementSibling;
       if (!text?.matches('text.commit-label')) return;
@@ -520,7 +690,6 @@ function finishArtwork(svg: SVGSVGElement, type: string | null, theme: DiagramTh
     set('marker[id$="sequencenumber"] circle', { fill: '#FFFFFF', stroke: '#111111' });
   }
   if (type === 'c4' || type === 'timeline') {
-    // Exclude the empty origin groups and old title from the content bounds.
     svg.querySelectorAll(':scope > g:empty').forEach(group => group.remove());
     const title = svg.querySelector<SVGTextElement>(':scope > text');
     if (title) {
@@ -535,25 +704,109 @@ function finishArtwork(svg: SVGSVGElement, type: string | null, theme: DiagramTh
   }
 }
 
-// Measure the mounted, styled SVG at its intrinsic scale. The engine's viewBox can
-// include intentional margins and negative origins that are absent from getBBox().
+/**
+ * Compute the exact union bounding box in SVG root user coordinates across EVERY visible
+ * geometric element (nodes, subgraphs, paths, labels, markers). This guarantees the paper
+ * background rect and serialized viewBox NEVER clip or truncate tall/wide diagrams.
+ */
+function computeTrueSvgBounds(svg: SVGSVGElement, type: string | null) {
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+
+  const include = (x1: number, y1: number, x2: number, y2: number) => {
+    if (!Number.isFinite(x1) || !Number.isFinite(y1) || !Number.isFinite(x2) || !Number.isFinite(y2)) return;
+    if (x2 < x1 || y2 < y1) return;
+    if (x1 < minX) minX = x1;
+    if (y1 < minY) minY = y1;
+    if (x2 > maxX) maxX = x2;
+    if (y2 > maxY) maxY = y2;
+  };
+
+  const rootCtm = svg.getScreenCTM();
+  const invRoot = rootCtm ? rootCtm.inverse() : null;
+  if (invRoot) {
+    const pt = svg.createSVGPoint();
+    const candidates = svg.querySelectorAll<SVGGraphicsElement>(
+      'path, rect, circle, ellipse, line, polygon, polyline, text',
+    );
+    for (const el of candidates) {
+      if (el.closest('defs, marker, clipPath, mask')) continue;
+      if (el.getAttribute('display') === 'none' || el.getAttribute('visibility') === 'hidden') continue;
+      let b: DOMRect;
+      try {
+        b = el.getBBox();
+      } catch {
+        continue;
+      }
+      if (b.width === 0 && b.height === 0) continue;
+      const elCtm = el.getScreenCTM();
+      if (!elCtm) continue;
+      const m = invRoot.multiply(elCtm);
+      const strokePad = Math.max(2, (parseFloat(el.getAttribute('stroke-width') || '0') || 0));
+      const corners = [
+        [b.x - strokePad, b.y - strokePad],
+        [b.x + b.width + strokePad, b.y - strokePad],
+        [b.x + b.width + strokePad, b.y + b.height + strokePad],
+        [b.x - strokePad, b.y + b.height + strokePad],
+      ];
+      let ex1 = Infinity, ey1 = Infinity, ex2 = -Infinity, ey2 = -Infinity;
+      for (const [cx, cy] of corners) {
+        pt.x = cx;
+        pt.y = cy;
+        const t = pt.matrixTransform(m);
+        if (t.x < ex1) ex1 = t.x;
+        if (t.y < ey1) ey1 = t.y;
+        if (t.x > ex2) ex2 = t.x;
+        if (t.y > ey2) ey2 = t.y;
+      }
+      include(ex1, ey1, ex2, ey2);
+    }
+  }
+
+  try {
+    const rootBox = svg.getBBox();
+    if (rootBox.width > 0 && rootBox.height > 0) {
+      include(rootBox.x, rootBox.y, rootBox.x + rootBox.width, rootBox.y + rootBox.height);
+    }
+  } catch {
+    // Fallback handled below
+  }
+
+  const vb = svg.viewBox.baseVal;
+  if (type !== 'c4' && vb.width > 0 && vb.height > 0) {
+    include(vb.x, vb.y, vb.x + vb.width, vb.y + vb.height);
+  }
+
+  if (!Number.isFinite(minX) || !Number.isFinite(minY) || maxX <= minX || maxY <= minY) {
+    return { left: 0, top: 0, width: 800, height: 600 };
+  }
+
+  const padX = type === 'er' || type === 'requirement' ? 44 : 38;
+  const padY = 34;
+  const left = Math.floor(minX) - padX;
+  const top = Math.floor(minY) - padY;
+  const right = Math.ceil(maxX) + padX;
+  const bottom = Math.ceil(maxY) + padY;
+  return { left, top, width: Math.max(120, right - left), height: Math.max(80, bottom - top) };
+}
+
 function normalize(markup: string, host: HTMLElement, colors: Colors, theme: DiagramTheme) {
   host.innerHTML = markup;
   const svg = host.querySelector('svg');
   if (!svg) throw new Error('Missing SVG');
   svg.style.removeProperty('max-width');
+  svg.removeAttribute('height');
   recoverPaint(svg);
-  // Correct presentation attributes emitted directly by individual renderers.
   const type = svg.getAttribute('aria-roledescription');
   if (type === 'journey') {
     svg.querySelectorAll<SVGTextElement>('text.journey-section, text.task').forEach(text => { text.style.fill = colors.textColor; });
   } else if (type === 'timeline') {
-    // The first tspan already carries the baseline offset of its parent.
     svg.querySelectorAll('.timeline-node text[dy="1em"] > tspan:first-child[dy="1em"]').forEach(span => {
       span.parentElement?.removeAttribute('dy');
     });
   } else if (type === 'c4') {
-    // Mermaid 12 adds half the label width to an already centered relation.
     svg.querySelectorAll<SVGTextElement>('text[fill="#444444"]').forEach(text => {
       text.style.fontFamily = fontFamily;
       text.style.fontSize = '12px';
@@ -581,7 +834,6 @@ function normalize(markup: string, host: HTMLElement, colors: Colors, theme: Dia
       el.setAttribute('stroke', 'none');
     });
   }
-  // Keep relations visible without drawing through vertical service labels.
   const halo = type === 'architecture' ? 'text, tspan'
     : type === 'er' || type === 'requirement' ? '.edgeLabel text, .edgeLabel tspan' : '';
   if (theme !== 'paper' && halo) {
@@ -593,22 +845,18 @@ function normalize(markup: string, host: HTMLElement, colors: Colors, theme: Dia
       el.setAttribute('paint-order', 'stroke');
     });
   }
-  const vb = svg.viewBox.baseVal;
-  const box = svg.getBBox();
-  const hasView = type !== 'c4' && vb.width > 0 && vb.height > 0;
-  const padX = type === 'er' || type === 'requirement' ? 36 : 32;
-  const padY = 26;
-  const left = Math.floor(hasView ? Math.min(vb.x, box.x) : box.x) - padX;
-  const top = Math.floor(hasView ? Math.min(vb.y, box.y) : box.y) - padY;
-  const right = Math.ceil(Math.max(hasView ? vb.x + vb.width : -Infinity, box.x + box.width)) + padX;
-  const bottom = Math.ceil(Math.max(hasView ? vb.y + vb.height : -Infinity, box.y + box.height)) + padY;
-  const width = right - left, height = bottom - top;
+
+  const { left, top, width, height } = computeTrueSvgBounds(svg, type);
   svg.setAttribute('data-diagram-theme', theme);
-  svg.setAttribute('viewBox', [left, top, width, height].join(' '));
+  svg.setAttribute('viewBox', `${left} ${top} ${width} ${height}`);
   svg.setAttribute('width', String(width));
   svg.setAttribute('height', String(height));
-  // A real background keeps the exported file readable in external viewers.
+  svg.setAttribute('preserveAspectRatio', 'xMidYMid meet');
+  svg.setAttribute('overflow', 'hidden');
+
+  // Crisp full-bleed background covering 100% of the exact union bounds.
   const background = document.createElementNS(svg.namespaceURI, 'rect');
+  background.setAttribute('data-diagram-bg', 'true');
   background.setAttribute('x', String(left));
   background.setAttribute('y', String(top));
   background.setAttribute('width', String(width));
@@ -619,24 +867,72 @@ function normalize(markup: string, host: HTMLElement, colors: Colors, theme: Dia
   return new XMLSerializer().serializeToString(svg);
 }
 
-// Mermaid's configuration and diagram databases are global. Keep initialization,
-// rendering and measurement together even when multiple editors are mounted.
+/**
+ * For flowcharts with ultra-long file paths inside quoted node labels (exceeding Mermaid's
+ * 480px wrapping threshold), insert clean `<br/>` breaks at `/` path separators so Mermaid
+ * never chops English path segments mid-word (e.g., `reconcilia` / `tion`).
+ */
+function wrapLongFlowchartPaths(code: string): string {
+  const detected = detectDiagramType(code);
+  if (detected !== 'flowchart') return code;
+  const approxWidth = (s: string) => {
+    let w = 0;
+    for (const ch of s) w += ch.charCodeAt(0) > 0x7f ? 14 : 7.6;
+    return w;
+  };
+  const wrapPathLine = (line: string): string => {
+    if (!line.includes('/') || approxWidth(line) <= 420) return line;
+    const segments = line.split('/');
+    if (segments.length < 3) return line;
+    const out: string[] = [];
+    let current = '';
+    for (let i = 0; i < segments.length; i += 1) {
+      const piece = i < segments.length - 1 ? `${segments[i]}/` : segments[i];
+      if (current && approxWidth(current + piece) > 410) {
+        out.push(current);
+        current = piece;
+      } else {
+        current += piece;
+      }
+    }
+    if (current) out.push(current);
+    return out.join('<br/>');
+  };
+  // Only transform quoted node label strings (`"..."`), leaving syntax & subgraph headers intact.
+  return code.replace(/"([^"\n]+)"/g, (full, inner: string) => {
+    if (!inner.includes('/') || approxWidth(inner) <= 420) return full;
+    const wrapped = inner
+      .split(/<br\s*\/?>/i)
+      .map(wrapPathLine)
+      .join('<br/>');
+    return `"${wrapped}"`;
+  });
+}
+
+// Mermaid's configuration and diagram databases are global. Serialize initialization,
+// rendering, and full root-space measurement cleanly across all mounted editors.
 export function renderDiagram(code: string, rawTheme: DiagramTheme | 'default' | 'forest', active: () => boolean) {
   const theme = normalizeDiagramTheme(rawTheme);
+  const cleanedCode = stripMermaidFences(code);
+  const renderSource = wrapLongFlowchartPaths(cleanedCode);
   const task = pending.then(async () => {
-    if (!active()) return null;
-    const useCase = isUseCaseDsl(code);
+    if (!active() || !cleanedCode) return null;
+    const useCase = isUseCaseDsl(cleanedCode);
     const mermaid = useCase ? null : (await import('mermaid')).default;
     await document.fonts.ready;
     if (!active()) return null;
     const host = document.createElement('div');
-    host.style.cssText = 'position:fixed;left:-20000px;top:0;width:1200px;visibility:hidden;pointer-events:none';
+    // Use opacity:0 + spacious unconstrained offscreen canvas so WebKit measures true
+    // SVG geometry without clamping wide subgraphs or skipping visibility:hidden layout.
+    host.style.cssText = 'position:fixed;left:-24000px;top:0;width:4096px;height:4096px;overflow:visible;opacity:0;pointer-events:none;z-index:-1';
     document.body.append(host);
     const id = 'aexus-pad-mmd-' + ++sequence;
     try {
-      const config = configuration(theme, code);
+      const config = configuration(theme, renderSource);
       mermaid?.initialize(config);
-      const svg = mermaid ? (await mermaid.render(id, code, host)).svg : renderUseCaseDiagramSvg(code, theme, id);
+      const svg = mermaid
+        ? (await mermaid.render(id, renderSource, host)).svg
+        : renderUseCaseDiagramSvg(cleanedCode, theme, id);
       return active() ? normalize(svg, host, config.themeVariables, theme) : null;
     } finally {
       host.remove();

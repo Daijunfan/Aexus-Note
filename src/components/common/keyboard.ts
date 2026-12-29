@@ -65,6 +65,21 @@ export function isModKey(event: KeyboardLikeEvent, mac = isMac()): boolean {
   return mac ? Boolean(event.metaKey && !event.ctrlKey) : Boolean(event.ctrlKey && !event.metaKey);
 }
 
+/**
+ * Unified non-repeating delete shortcut for library trees and gallery views:
+ * - Rejects key-repeat (holding the key must never chain-delete multiple documents).
+ * - Rejects extra Shift/Alt modifiers (Cmd+Shift+Backspace must not trigger delete).
+ * - Accepts Cmd+Backspace / Cmd+Delete (macOS), Ctrl+Backspace / Ctrl+Delete (Win/Linux),
+ *   and plain unmodified Delete on both platforms.
+ */
+export function isDeleteShortcut(event: KeyboardLikeEvent & { repeat?: boolean }, mac = isMac()): boolean {
+  if (isImeEvent(event) || event.repeat) return false;
+  if (event.shiftKey || event.altKey) return false;
+  if (event.key === "Delete" && !event.metaKey && !event.ctrlKey) return true;
+  if (isModKey(event, mac) && (event.key === "Backspace" || event.key === "Delete")) return true;
+  return false;
+}
+
 const MODAL_FOCUSABLE_SELECTOR =
   'button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), a[href], [tabindex="0"]';
 
@@ -94,16 +109,28 @@ export interface ModalKeyTrapOptions {
   canEscape?: () => boolean;
   /** Optional predicate to skip handling when a nested menu/popover owns the keyboard. */
   isSuspended?: () => boolean;
+  /** Enable ArrowLeft/ArrowRight navigation across dialog footer buttons and Enter fallback. */
+  enableButtonArrows?: boolean;
 }
 
 const activeModalStack: ModalKeyTrapOptions[] = [];
 
+function queryFooterButtons(node: HTMLElement): HTMLButtonElement[] {
+  const buttons = Array.from(
+    node.querySelectorAll<HTMLButtonElement>(
+      'footer button:not(:disabled), .ax-dialog-footer button:not(:disabled), .pad-code-confirm-actions button:not(:disabled)',
+    ),
+  );
+  return buttons.filter(el => el.getClientRects().length > 0 && !el.closest('[inert]'));
+}
+
 /**
- * Hardened window-capture Escape + Tab focus trap shared across ALL dialogs:
- * - LIFO stack so only the topmost open modal intercepts Escape / Tab.
+ * Hardened window-capture Escape + Tab + Footer Arrow/Enter focus trap shared across ALL dialogs:
+ * - LIFO stack so only the topmost open modal intercepts Escape / Tab / Arrows.
  * - Yields Escape to open portaled menus/dropdowns/popovers (e.g. GlobalSearch scope menu).
  * - Always programmatically steps focusables on Tab / Shift+Tab so macOS WebKit
  *   (which skips <button> in native Tab order) never escapes to <body> or background <iframe>.
+ * - Supports ArrowLeft / ArrowRight cycling across confirmation footer buttons and Enter activation.
  * - Never calls preventDefault() on IME composition events at capture phase.
  */
 export function installModalKeyTrap(options: ModalKeyTrapOptions): () => void {
@@ -120,6 +147,41 @@ export function installModalKeyTrap(options: ModalKeyTrapOptions): () => void {
       event.stopPropagation();
       if (options.canEscape ? options.canEscape() : true) options.onEscape();
       return;
+    }
+
+    if (options.enableButtonArrows && !hasOpenTransientOverlay(node)) {
+      const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      const footerBtns = queryFooterButtons(node);
+      const onFooterBtn = Boolean(active && footerBtns.includes(active as HTMLButtonElement));
+      const onDialogContainer = active === node;
+      if ((onFooterBtn || onDialogContainer) && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
+        if (footerBtns.length >= 2) {
+          event.preventDefault();
+          event.stopPropagation();
+          const idx = active ? footerBtns.indexOf(active as HTMLButtonElement) : -1;
+          const step = event.key === "ArrowRight" ? 1 : -1;
+          const next = idx < 0
+            ? (event.key === "ArrowRight" ? footerBtns[footerBtns.length - 1] : footerBtns[0])
+            : footerBtns[(idx + step + footerBtns.length) % footerBtns.length];
+          next?.focus();
+          return;
+        }
+      }
+      if ((onFooterBtn || onDialogContainer) && event.key === "Enter" && !event.metaKey && !event.ctrlKey && !event.altKey) {
+        if (onFooterBtn) {
+          // Ensure Enter reliably activates the focused dialog button in WKWebView too.
+          event.preventDefault();
+          event.stopPropagation();
+          (active as HTMLButtonElement).click();
+          return;
+        }
+        if (onDialogContainer && footerBtns.length > 0) {
+          event.preventDefault();
+          event.stopPropagation();
+          footerBtns[footerBtns.length - 1].click();
+          return;
+        }
+      }
     }
 
     if (event.key !== "Tab") return;

@@ -670,14 +670,7 @@
   position: relative;
   overflow: hidden;
   display: flex;
-  align-items: center;
-  justify-content: center;
-  cursor: grab;
-  user-select: none;
-}
-
-.ax-studio-svg-stage:active {
-  cursor: grabbing;
+  flex-direction: column;
 }
 
 .ax-studio-svg-stage.bg-grid {

@@ -19,6 +19,7 @@ export function PadModal({ title, children, onClose, closeLabel = 'Close', accen
     const disposeTrap = installModalKeyTrap({
       container: () => dialog.current,
       onEscape: () => closeRef.current(),
+      enableButtonArrows: true,
     });
     return () => {
       disposeTrap();
@@ -54,7 +55,7 @@ export function PadTextDialog({ title, initialValue, description, submitLabel, t
       {description && <p className="pad-dialog-description">{description}</p>}
       {initialValue !== undefined && <input className="pad-text-field" autoFocus value={value} aria-label={title} disabled={busy} onChange={(event) => setValue(event.target.value)} onFocus={(event) => event.target.select()}/>}
       {error && <p className="pad-inline-error" role="alert">{error}</p>}
-      <footer><button type="button" data-autofocus={danger || undefined} disabled={busy} onClick={onClose}>{t('取消', 'Cancel')}</button><button type="submit" data-autofocus={initialValue === undefined && !danger ? 'true' : undefined} className={danger ? 'pad-danger-button' : 'pad-primary-button'} disabled={busy || (initialValue !== undefined && !value.trim())}>{busy ? t('处理中…', 'Working…') : submitLabel}</button></footer>
+      <footer><button type="button" disabled={busy} onClick={onClose}>{t('取消', 'Cancel')}</button><button type="submit" data-autofocus={initialValue === undefined ? 'true' : undefined} className={danger ? 'pad-danger-button' : 'pad-primary-button'} disabled={busy || (initialValue !== undefined && !value.trim())}>{busy ? t('处理中…', 'Working…') : submitLabel}</button></footer>
     </form>
   </PadModal>;
 }

@@ -116,7 +116,7 @@ export function useShellCommands(handlers: Record<string, ShellCommand>, onError
         event.preventDefault(); run(({ '1': 'view.notes', '3': 'view.tags', '4': 'view.sidebarAttachments', '6': 'view.trash' } as Record<string, string>)[key]); return;
       }
       if (!primaryKey(event)) return;
-      if (['backspace', 'delete'].includes(key)) {
+      if (['backspace', 'delete'].includes(key) && !event.altKey && !event.shiftKey && !(event.metaKey && event.ctrlKey)) {
         if (textTarget || (state.focusContext !== 'tree' && state.focusContext !== 'canvas')) return;
         event.preventDefault(); run('file.delete'); return;
       }

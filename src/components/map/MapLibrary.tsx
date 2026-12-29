@@ -495,16 +495,19 @@ function MapLibraryOwner({ selectedId, onSelect }: MapWorkspaceProps) {
     const key = focused?.dataset.mapKey ?? focusedKey ?? (selected ? mapKey(selected) : null);
     const match = rowsRef.current.find(item => item.key === key);
     if (!match) return false;
-    setDeleting(match);
+    void removeRef.current(match);
     return true;
   }, {
     priority: 90,
     when: () => useWorkspaceStore.getState().section === 'map' && useWorkspaceStore.getState().focusContext === 'tree' && !useWorkspaceStore.getState().isComposing && !isTextEditingTarget(document.activeElement),
   }), [focusedKey, selected]);
 
-  const remove = async () => {
-    if (!deleting) return;
-    const target = deleting;
+  const inFlightDeleteIds = useRef(new Set<string>());
+  const removeRef = useRef<(target: Row) => Promise<void>>(async () => {});
+  const remove = async (explicit?: Row) => {
+    const target = explicit ?? deleting;
+    if (!target || inFlightDeleteIds.current.has(target.id)) return;
+    inFlightDeleteIds.current.add(target.id);
     const before = rowsRef.current;
     // SQLite ON DELETE SET NULL promotes child maps to top level rather than deleting them.
     const isRemovedSubtree = (item: Row) => target.kind === 'folder'
@@ -530,11 +533,16 @@ function MapLibraryOwner({ selectedId, onSelect }: MapWorkspaceProps) {
           if (nextSibling?.kind === 'map') select(nextSibling.id);
         }
         pendingDeleteFocusId.current = nextSibling?.id ?? null;
+        window.dispatchEvent(new CustomEvent('aexus:toast', {
+          detail: { message: target.kind === 'folder' ? t('已删除文件夹', 'Folder deleted') : t('已删除', 'Deleted') },
+        }));
       });
     } finally {
+      inFlightDeleteIds.current.delete(target.id);
       if (store.current()) setDeleting(null);
     }
   };
+  removeRef.current = remove;
 
   useRestoreDeleteFocus({
     section: 'map',
@@ -722,7 +730,7 @@ function MapLibraryOwner({ selectedId, onSelect }: MapWorkspaceProps) {
           else activateMap(row.id);
         },
         onRename: row => updateRenaming({ row, value: row.name }),
-        onDelete: row => setDeleting(row),
+        onDelete: row => { void remove(row); },
       })}>
       {drag.showRootDropZone && (
         <div className={'ax-tree-root-dropzone' + (drag.rootDropTopActive ? ' is-active' : '')} data-tree-root-drop="true">

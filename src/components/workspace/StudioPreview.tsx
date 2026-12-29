@@ -65,6 +65,8 @@ export function cleanSvg(source: string) {
   // The stage controls scaling. Relative root styles otherwise override its intrinsic bounds.
   root.style.removeProperty('width');
   root.style.removeProperty('height');
+  root.style.removeProperty('max-width');
+  root.style.removeProperty('max-height');
   root.setAttribute('width', String(size.width));
   root.setAttribute('height', String(size.height));
   return xml.serializeToString(root);

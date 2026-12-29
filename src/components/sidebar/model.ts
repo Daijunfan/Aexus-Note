@@ -14,6 +14,7 @@ export interface TreeEntry {
   sortOrder: number;
   isDeleted: boolean;
   isLocked: boolean;
+  updatedAt?: number;
 }
 export interface SidebarFolder {
   id: string;
@@ -22,6 +23,7 @@ export interface SidebarFolder {
   icon: string;
   colorHex: string | null;
   sortOrder: number;
+  updatedAt?: number;
 }
 export interface SidebarNote {
   id: string;
@@ -33,6 +35,7 @@ export interface SidebarNote {
   isQuickNote: boolean;
   isDeleted: boolean;
   tags: string[];
+  updatedAt?: number;
 }
 export interface SidebarTag { tag: string; count: number }
 export interface SidebarSmartFolder { id: string; name: string; icon: string; matchCount: number | null; matchMode: 'all' | 'any'; rules: Record<string, unknown>[] }
@@ -52,6 +55,7 @@ export interface TreeRow {
   parentKey: string | null;
   hasChildren: boolean;
   isLocked: boolean;
+  updatedAt?: number;
 }
 export type TreeDestination = { folderId: string | null } | { parent: PageReference };
 export type DropPlacement = 'before' | 'inside' | 'after';
@@ -82,12 +86,12 @@ export function indexTree(data: LibraryData) {
   const byOrder = (a: { sortOrder: number }, b: { sortOrder: number }) => a.sortOrder - b.sortOrder;
   for (const folder of [...folders.values()].sort(byOrder)) {
     add({ key: itemKey('folder', folder.id), id: folder.id, kind: 'folder', title: folder.name,
-      icon: folder.icon, parentKey: folderKey(folder.parentId), isLocked: false, depth: 0, hasChildren: false });
+      icon: folder.icon, parentKey: folderKey(folder.parentId), isLocked: false, depth: 0, hasChildren: false, updatedAt: folder.updatedAt });
   }
   for (const entry of [...entries.values()].sort(byOrder)) {
-    const { id, kind, title, icon, isLocked, parent } = entry;
+    const { id, kind, title, icon, isLocked, parent, updatedAt } = entry;
     const key = parent && itemKey(parent.kind, parent.id);
-    add({ key: itemKey(kind, id), id, kind, title, icon, isLocked, depth: 0, hasChildren: false,
+    add({ key: itemKey(kind, id), id, kind, title, icon, isLocked, depth: 0, hasChildren: false, updatedAt,
       parentKey: key && entries.has(key) ? key : folderKey(entry.folderId) });
   }
   const ancestorsOf = (key: string) => {

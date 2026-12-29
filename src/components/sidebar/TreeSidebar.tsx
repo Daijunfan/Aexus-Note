@@ -6,6 +6,7 @@ import type { MapBindingRef } from '../../types/cross-links';
 import { useResource } from '../common/useResource';
 import { MapLinkButton } from '../notes/NoteChrome';
 import { formatForDisplay } from '../common/formulaDisplay';
+import { isDeleteShortcut } from '../common/keyboard';
 import { makeRichText } from '../editor/model';
 import { requestNewNoteFocus } from '../editor/NoteEditor';
 import { createStudioPageInit } from '../workspace/studioPageCatalog';
@@ -341,9 +342,13 @@ export function TreeSidebar({ library: data, onLibraryChange: setData, section, 
       requestAnimationFrame(() => { apply(); requestAnimationFrame(apply); });
     };
     const emitDeletedToast = () => {
-      if (row.kind !== 'folder') {
-        window.dispatchEvent(new CustomEvent('aexus:toast', { detail: { message: l('已移至最近删除', 'Moved to Recently Deleted') } }));
-      }
+      window.dispatchEvent(new CustomEvent('aexus:toast', {
+        detail: {
+          message: row.kind === 'folder'
+            ? l('已删除文件夹', 'Folder deleted')
+            : l('已移至最近删除', 'Moved to Recently Deleted'),
+        },
+      }));
     };
     if (scope !== 'tree') {
       const noteIndex = visibleNotes.findIndex(note => note.id === row.id);
@@ -403,8 +408,7 @@ export function TreeSidebar({ library: data, onLibraryChange: setData, section, 
       else setShowTreeSearch(true);
       return;
     }
-    if ((primaryModifier(event) && (event.key === 'Backspace' || event.key === 'Delete'))
-      || (!isMacPlatform() && event.key === 'Delete' && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey)) {
+    if (isDeleteShortcut(event, isMacPlatform())) {
       event.preventDefault(); event.stopPropagation();
       const targetRow = row ?? rows.find(item => item.kind === (section === 'pages' ? 'notion' : 'notes') && item.id === selectedId);
       if (targetRow && !busyRef.current) deleteRow(targetRow);
@@ -715,8 +719,7 @@ export function TreeSidebar({ library: data, onLibraryChange: setData, section, 
           button?.focus({ preventScroll: true });
           button?.scrollIntoView({ block: 'nearest' });
         }
-      } else if ((primaryModifier(event) && (event.key === 'Backspace' || event.key === 'Delete'))
-        || (!isMacPlatform() && event.key === 'Delete' && !event.altKey && !event.shiftKey)) {
+      } else if (isDeleteShortcut(event, isMacPlatform())) {
         event.preventDefault(); event.stopPropagation();
         const note = idx >= 0 ? visibleNotes[idx] : undefined;
         const entry = note ? data.entries.find(item => item.kind === 'notes' && item.id === note.id) : undefined;

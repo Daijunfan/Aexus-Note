@@ -1,0 +1,57 @@
+/* Shared WebKit-hardened 2D CAD pan/zoom viewport for Mermaid & SVG diagrams. */
+.ax-diagram-viewport {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  contain: layout paint style;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: grab;
+}
+
+.ax-diagram-viewport.is-dragging {
+  cursor: grabbing;
+}
+
+.ax-diagram-stage {
+  position: absolute;
+  top: 0;
+  left: 0;
+  transform-origin: 0 0;
+  will-change: transform;
+  pointer-events: none;
+}
+
+/* Crisp elevation lives on the HTML frame, NEVER as CSS `filter: drop-shadow` on <svg>
+   (which triggers WKWebView GPU tile clipping and tearing when panning large diagrams).
+   Use an outer 1px box-shadow ring rather than `border` so content box stays 100% uncropped. */
+.ax-diagram-paper-frame {
+  position: relative;
+  overflow: hidden;
+  border-radius: 10px;
+  box-shadow: 0 0 0 1px rgba(31, 29, 25, 0.09), 0 10px 30px rgba(31, 29, 25, 0.08), 0 1px 4px rgba(31, 29, 25, 0.05);
+}
+
+[data-resolved-theme='dark'] .ax-diagram-paper-frame,
+[data-palette='dark'] .ax-diagram-paper-frame {
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.11), 0 14px 36px rgba(0, 0, 0, 0.36), 0 1px 4px rgba(0, 0, 0, 0.24);
+}
+
+.ax-diagram-svg-host {
+  width: 100%;
+  height: 100%;
+  line-height: 0;
+}
+
+.ax-diagram-svg-host > svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  max-width: none !important;
+  max-height: none !important;
+}

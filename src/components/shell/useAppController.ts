@@ -92,7 +92,8 @@ export function useAppController() {
   const [notice, setNotice] = useState<{ text: string; error: boolean } | null>(null);
   const storeGeneration = useRef(0);
   const initializedStudios = useRef(new Set<StudioSection>());
-  const [deleting, setDeleting] = useState<{ id: string; title: string; permanent?: boolean } | null>(null);
+  const [deleting, setDeleting] = useState<{ id: string; title: string; permanent?: boolean; updatedAt?: number } | null>(null);
+  const deletingNoteRef = useRef<string | null>(null);
   const [restoreOpen, setRestoreOpen] = useState(false);
   const [visibleNoteIds, publishVisibleIds] = useState<string[] | undefined>(undefined);
   const setVisibleNoteIds = useCallback((next: string[] | undefined) => {
@@ -497,11 +498,26 @@ export function useAppController() {
       if (!state.isGlobalSearchOpen && isTextInput(document.activeElement) && window.getSelection()?.isCollapsed === false && command('link')) return;
       toggleSearch();
     },
-    'file.delete': () => {
+    'file.delete': async () => {
       const current = useWorkspaceStore.getState();
       if (!notesActive || current.section !== section || !session.note || session.note.isDeleted
         || current.selectedId !== session.note.id || isTextInput(document.activeElement)) return false;
-      setDeleting({ id: session.note.id, title: session.note.title });
+      const targetId = session.note.id;
+      if (deletingNoteRef.current === targetId) return true;
+      const expectedUpdatedAt = typeof session.note.updatedAt === 'number' && Number.isFinite(session.note.updatedAt)
+        ? session.note.updatedAt
+        : undefined;
+      deletingNoteRef.current = targetId;
+      try {
+        await withWorkspaceWriteBarrier(async () => {
+          await request('note.delete', { id: targetId, ...(expectedUpdatedAt !== undefined ? { expectedUpdatedAt } : {}) });
+          state.forgetEntity(targetId);
+          state.refresh();
+        });
+        notify(isEnglishDocument() ? 'Moved to Recently Deleted' : '已移至最近删除');
+      } finally {
+        if (deletingNoteRef.current === targetId) deletingNoteRef.current = null;
+      }
     },
     'file.duplicate': duplicate,
     'file.closeLocked': noteActions.closeLockedNotes,

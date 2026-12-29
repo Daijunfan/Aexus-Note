@@ -164,7 +164,7 @@ fn entry(record:&Record,by_ref:&HashMap<Reference,&Record>,fallback:&str,sidebar
         "parent":parent.as_ref().map(Reference::value),
         "folderId":folder_of(record,by_ref).unwrap_or_else(||fallback.to_owned()),
         "title":record.title,"icon":record.icon,"isDeleted":record.deleted,"isLocked":record.locked,
-        "sortOrder":record.order
+        "sortOrder":record.order,"updatedAt":record.updated
     });
     if !sidebar {
         item["ref"] = record.reference.value();
@@ -175,7 +175,6 @@ fn entry(record:&Record,by_ref:&HashMap<Reference,&Record>,fallback:&str,sidebar
         item["isPinned"] = json!(record.favorite);
         item["isFavorite"] = json!(record.favorite);
         item["createdAt"] = json!(record.created);
-        item["updatedAt"] = json!(record.updated);
         item["pageTrashRootId"] = json!(record.trash_root);
         item["snippet"] = json!(record.snippet);
     }

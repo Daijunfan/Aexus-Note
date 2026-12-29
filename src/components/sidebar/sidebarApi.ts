@@ -23,6 +23,9 @@ function reference(value: unknown): PageReference | null {
   const id = nullableText(object.id);
   return id && (object.kind === 'notes' || object.kind === 'notion') ? { id, kind: object.kind } : null;
 }
+function optionalNumber(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+}
 export function normalizeNote(value: unknown): SidebarNote {
   const object = record(value);
   const id = nullableText(object.id);
@@ -32,13 +35,14 @@ export function normalizeNote(value: unknown): SidebarNote {
     folderId: nullableText(object.folderId), isPinned: flag(object.isPinned), isLocked: flag(object.isLocked),
     isQuickNote: flag(object.isQuickNote), isDeleted: flag(object.isDeleted),
     tags: !flag(object.isLocked) && Array.isArray(object.tags) ? object.tags.filter((tag): tag is string => typeof tag === 'string') : [],
+    updatedAt: optionalNumber(object.updatedAt),
   };
 }
 function normalizeFolder(value: unknown): SidebarFolder {
   const object = record(value);
   const id = nullableText(object.id);
   if (!id) throw new Error(errMsg('文件夹缺少标识符。', 'A folder is missing its identifier.'));
-  return { id, name: text(object.name), parentId: nullableText(object.parentId), icon: text(object.icon, 'folder'), colorHex: nullableText(object.colorHex), sortOrder: number(object.sortOrder) };
+  return { id, name: text(object.name), parentId: nullableText(object.parentId), icon: text(object.icon, 'folder'), colorHex: nullableText(object.colorHex), sortOrder: number(object.sortOrder), updatedAt: optionalNumber(object.updatedAt) };
 }
 function normalizeEntry(value: unknown): TreeEntry {
   const object = record(value);
@@ -48,7 +52,7 @@ function normalizeEntry(value: unknown): TreeEntry {
     ?? (nullableText(object.parentNoteId) ? { kind: 'notes' as const, id: text(object.parentNoteId) } : null)
     ?? (nullableText(object.parentPageId) ? { kind: 'notion' as const, id: text(object.parentPageId) } : null);
   return { id: ref.id, kind: ref.kind, title: text(object.title), icon: text(object.icon),
-    folderId: nullableText(object.folderId), parent, sortOrder: number(object.sortOrder), isDeleted: flag(object.isDeleted), isLocked: flag(object.isLocked) };
+    folderId: nullableText(object.folderId), parent, sortOrder: number(object.sortOrder), isDeleted: flag(object.isDeleted), isLocked: flag(object.isLocked), updatedAt: optionalNumber(object.updatedAt) };
 }
 
 export async function loadLibrary(sortOptions: RecordValue = {}): Promise<LibraryData> {
@@ -130,7 +134,10 @@ export async function renameItem(row: TreeRow, title: string, expectedUpdatedAt?
   return nextRevision;
 }
 export async function deleteItem(row: TreeRow): Promise<void> {
-  await request(row.kind === 'folder' ? 'folder.delete' : 'tree.delete', { id: row.id, kind: row.kind });
+  const expected = typeof row.updatedAt === 'number' && Number.isFinite(row.updatedAt)
+    ? { expectedUpdatedAt: row.updatedAt }
+    : {};
+  await request(row.kind === 'folder' ? 'folder.delete' : 'tree.delete', { id: row.id, kind: row.kind, ...expected });
 }
 export async function duplicateItem(row: TreeRow): Promise<PageReference> {
   const result = record(await request<unknown>('tree.duplicate', { id: row.id, kind: row.kind }));

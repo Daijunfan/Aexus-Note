@@ -609,11 +609,12 @@ export function SidebarConfirmDialog({ title, description, confirmLabel, onConfi
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     const before = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    cancelRef.current?.focus();
+    confirmRef.current?.focus();
     const disposeTrap = installModalKeyTrap({
       container: () => dialogRef.current,
       onEscape: () => closeRef.current(),
       canEscape: () => !busyRef.current,
+      enableButtonArrows: true,
     });
     return () => { disposeTrap(); if (before?.isConnected) before.focus({ preventScroll: true }); };
   }, []);

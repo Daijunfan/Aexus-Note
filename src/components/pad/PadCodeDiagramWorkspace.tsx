@@ -1,12 +1,13 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { KeyboardEvent, MutableRefObject, PointerEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { KeyboardEvent, MutableRefObject } from 'react';
 import { createPortal } from 'react-dom';
 import {
-  AlertCircle, Check, ChevronDown, Code2, Columns2, Copy, Download,
+  AlertCircle, Check, ChevronDown, ClipboardPaste, Code2, Columns2, Copy, Download,
   Eye, Maximize, Minus, Plus, RefreshCw, WrapText, X,
 } from 'lucide-react';
 import { isTextEditingTarget, isWorkspaceInert, registerWorkspaceCommand, registerWorkspaceFlush, useWorkspaceStore } from '../../store';
-import { writeClipboardText } from '../common/clipboard';
+import { readClipboardText, writeClipboardText } from '../common/clipboard';
+import { DiagramViewport, type DiagramViewportHandle } from '../common/DiagramViewport';
 import { installModalKeyTrap } from '../common/keyboard';
 import {
   downloadTextFile, exportSvgMarkupToPng, handleCodeTextareaKeyDown,
@@ -16,7 +17,10 @@ import {
   appendPadDiagramSnippet, getPadDiagramSpec, PAD_CODE_DIAGRAM_SPECS, PAD_DIAGRAM_CATEGORIES, starterPadDiagramCode,
 } from './padDiagramCatalog';
 import type { PadCodeDiagramType } from './padDiagramCatalog';
-import { DIAGRAM_THEME_OPTIONS, diagramBackground, normalizeDiagramTheme, renderDiagram, type DiagramTheme } from './diagramRenderer';
+import {
+  detectDiagramType, DIAGRAM_THEME_OPTIONS, diagramBackground, normalizeDiagramTheme, renderDiagram, stripMermaidFences,
+  type DiagramTheme,
+} from './diagramRenderer';
 import type { PadDiagram, Translate } from './types';
 import './padCodeDiagram.css';
 
@@ -76,12 +80,9 @@ export function PadCodeDiagramWorkspace({
   const [typeMenuAnchor, setTypeMenuAnchor] = useState<DOMRect | null>(null);
   const [pendingConfirm, setPendingConfirm] = useState<{ kind: 'switch'; nextType: PadCodeDiagramType } | { kind: 'reset' } | null>(null);
 
-  const [cam, setCam] = useState({ x: 0, y: 0, zoom: 1 });
-  const cameraMode = useRef<'fit' | 'manual'>('fit');
-  const panRef = useRef<{ x: number; y: number; sx: number; sy: number } | null>(null);
-  const viewportRef = useRef<HTMLDivElement>(null);
-  const svgWrapRef = useRef<HTMLDivElement>(null);
-  const confirmCancelRef = useRef<HTMLButtonElement>(null);
+  const [zoomPct, setZoomPct] = useState(100);
+  const viewportRef = useRef<DiagramViewportHandle>(null);
+  const confirmActionRef = useRef<HTMLButtonElement>(null);
 
   const aliveRef = useRef(true);
   const editSeqRef = useRef(0);
@@ -216,6 +217,16 @@ export function PadCodeDiagramWorkspace({
     const timer = window.setTimeout(() => setDebouncedSource(source), 160);
     return () => window.clearTimeout(timer);
   }, [source]);
+
+  // Auto-focus editor ONLY when explicitly created via "Paste / Write Mermaid Code"
+  // (never stealing sidebar tree focus when a blank diagram is selected after deleting a neighbor).
+  useEffect(() => {
+    const win = window as unknown as Record<string, unknown>;
+    if (win.__aexusFocusCodeDiagramId === diagramId && viewMode !== 'preview') {
+      delete win.__aexusFocusCodeDiagramId;
+      requestAnimationFrame(() => editorRef.current?.focus({ preventScroll: true }));
+    }
+  }, [diagramId]);
 
   const persistNow = useCallback((rethrow = false): Promise<void> => {
     if (saveTimerRef.current !== null) {
@@ -363,65 +374,6 @@ export function PadCodeDiagramWorkspace({
     return () => { active = false; };
   }, [debouncedSource, theme, renderKey, scheduleSave]);
 
-  const fitView = useCallback(() => {
-    const vp = viewportRef.current;
-    const svg = svgWrapRef.current?.querySelector('svg');
-    if (!vp || !svg || !vp.clientWidth || !vp.clientHeight) return;
-    const { width, height } = svg.viewBox.baseVal;
-    if (!width || !height) return;
-    const availableWidth = Math.max(1, vp.clientWidth - 72);
-    const availableHeight = Math.max(1, vp.clientHeight - 116);
-    // A minimum zoom would crop wide diagrams in a narrow split pane.
-    const zoom = Math.min(1.1, availableWidth / width, availableHeight / height);
-    setCam({ x: 0, y: -22, zoom });
-  }, []);
-
-  // A theme change can alter SVG dimensions, but should preserve manual pan/zoom.
-  useLayoutEffect(() => {
-    cameraMode.current = 'fit';
-  }, [diagramId, diagramType]);
-
-  useLayoutEffect(() => {
-    if (rendered.svg && viewMode !== 'code' && cameraMode.current === 'fit') fitView();
-  }, [rendered.svg, viewMode, fitView]);
-
-  // Re-fit when viewport resizes (e.g. toggling Split <-> Preview or resizing window) unless user manually zoomed/panned
-  useEffect(() => {
-    const vp = viewportRef.current;
-    if (!vp || viewMode === 'code' || typeof ResizeObserver === 'undefined') return;
-    let raf = 0;
-    const observer = new ResizeObserver(() => {
-      if (raf) cancelAnimationFrame(raf);
-      raf = requestAnimationFrame(() => {
-        if (cameraMode.current !== 'manual') fitView();
-      });
-    });
-    observer.observe(vp);
-    return () => {
-      if (raf) cancelAnimationFrame(raf);
-      observer.disconnect();
-    };
-  }, [viewMode, fitView]);
-
-  useEffect(() => {
-    const viewport = viewportRef.current;
-    if (!viewport) return;
-    const zoomAtPointer = (event: WheelEvent) => {
-      event.preventDefault();
-      cameraMode.current = 'manual';
-      const rect = viewport.getBoundingClientRect();
-      const x = event.clientX - rect.left - rect.width / 2;
-      const y = event.clientY - rect.top - rect.height / 2;
-      const factor = Math.exp(-event.deltaY * (event.deltaMode ? .04 : .002));
-      setCam(c => {
-        const zoom = Math.max(.01, Math.min(8, c.zoom * factor));
-        return { zoom, x: x - (x - c.x) * zoom / c.zoom, y: y - (y - c.y) * zoom / c.zoom };
-      });
-    };
-    viewport.addEventListener('wheel', zoomAtPointer, { passive: false });
-    return () => viewport.removeEventListener('wheel', zoomAtPointer);
-  }, [viewMode]);
-
   // Both toolbar popovers render outside the clipped studio header.
   useEffect(() => {
     if (!typeMenuAnchor && !themeAnchor) return;
@@ -459,10 +411,11 @@ export function PadCodeDiagramWorkspace({
   useEffect(() => {
     if (!pendingConfirm) return;
     const previousFocus = document.activeElement as HTMLElement | null;
-    confirmCancelRef.current?.focus();
+    confirmActionRef.current?.focus();
     const disposeTrap = installModalKeyTrap({
       container: () => document.querySelector<HTMLElement>('.pad-code-confirm-dialog'),
       onEscape: () => setPendingConfirm(null),
+      enableButtonArrows: true,
     });
     return () => {
       disposeTrap();
@@ -578,20 +531,56 @@ export function PadCodeDiagramWorkspace({
     }
   };
 
-  const onPointerDown = (e: PointerEvent<HTMLDivElement>) => {
-    if (e.button !== 0) return;
-    e.currentTarget.setPointerCapture(e.pointerId);
-    panRef.current = { x: cam.x, y: cam.y, sx: e.clientX, sy: e.clientY };
+  const handlePasteMermaidCode = async () => {
+    try {
+      setActionError(null);
+      const text = await readClipboardText();
+      if (!text || !text.trim()) {
+        if (viewMode === 'preview') setViewMode('split');
+        requestAnimationFrame(() => {
+          editorRef.current?.focus();
+          editorRef.current?.select();
+        });
+        return;
+      }
+      const cleaned = stripMermaidFences(text);
+      const detected = detectDiagramType(cleaned);
+      const hasCustomExisting = !isSourceStarter(latestDraftRef.current.source, latestDraftRef.current.diagramType);
+      if (!detected && hasCustomExisting) {
+        setActionError(t(
+          '剪贴板内容未识别为有效的 Mermaid / 用例图代码，已保留当前图表。如需手动编辑请切换到代码视图。',
+          'Clipboard text was not recognized as valid Mermaid or Use Case syntax. Existing diagram preserved.',
+        ));
+        return;
+      }
+      const nextType = detected ?? latestDraftRef.current.diagramType;
+      if (hasCustomExisting) {
+        // Dry-run validation render before mutating or saving an existing custom diagram so
+        // malformed clipboard syntax can never overwrite saved work.
+        try {
+          const validatedSvg = await renderDiagram(cleaned, theme, () => aliveRef.current);
+          if (!aliveRef.current || !validatedSvg) return;
+          const nextRenderKey = `${diagramId}:${nextType}:${theme}`;
+          setRendered({ svg: validatedSvg, key: nextRenderKey, source: cleaned });
+          setRenderError(null);
+        } catch (parseCause) {
+          if (!aliveRef.current) return;
+          const detail = parseCause instanceof Error ? parseCause.message : String(parseCause);
+          setActionError(t(
+            '剪贴板中的图表代码存在语法错误，已保留当前图表：',
+            'Clipboard diagram code has a syntax error; existing diagram preserved: ',
+          ) + detail);
+          return;
+        }
+      }
+      updateSource(cleaned, nextType);
+      setDebouncedSource(cleaned);
+      scheduleSave();
+    } catch (cause) {
+      setActionError(cause instanceof Error ? cause.message : String(cause));
+    }
   };
-  const onPointerMove = (e: PointerEvent<HTMLDivElement>) => {
-    const pan = panRef.current;
-    if (!pan) return;
-    cameraMode.current = 'manual';
-    setCam(c => ({ ...c, x: pan.x + (e.clientX - pan.sx), y: pan.y + (e.clientY - pan.sy) }));
-  };
-  const onPointerUp = () => { panRef.current = null; };
 
-  const svgContent = useMemo(() => ({ __html: rendered.svg }), [rendered.svg]);
   const canExport = Boolean(rendered.svg && rendered.key === renderKey && rendered.source === source.trim() && !renderError);
   return (
     <section className="pad-code-studio" aria-label={t('代码绘图工作台', 'Code Diagram Studio')}>
@@ -657,6 +646,11 @@ export function PadCodeDiagramWorkspace({
             <ThemeSwatches colors={activeTheme.swatches} />
             {t(activeTheme.labelZh, activeTheme.labelEn)}
             <ChevronDown size={12} />
+          </button>
+
+          <button type="button" className="pad-code-btn" onClick={() => void handlePasteMermaidCode()} title={t('从剪贴板直接粘贴并渲染 Mermaid 代码', 'Paste & Render Mermaid Code from Clipboard')}>
+            <ClipboardPaste size={13} />
+            <span>{t('粘贴代码', 'Paste')}</span>
           </button>
 
           <button type="button" className="pad-code-btn" onClick={() => void handleCopyCode()} title={t('复制图表代码', 'Copy Code')}>
@@ -757,9 +751,31 @@ export function PadCodeDiagramWorkspace({
               className={'pad-code-textarea' + (wordWrap ? ' is-wrapped' : '')}
               spellCheck={false}
               value={source}
+              placeholder={t('在此直接粘贴或编写 Mermaid 代码（支持自动去除 ```mermaid 围栏并自动识别图表类型）…', 'Paste or write Mermaid code here (automatically strips ```mermaid fences and detects diagram type)…')}
               aria-label={t('图表代码编辑器', 'Diagram Code Editor')}
+              onPaste={e => {
+                const pasted = e.clipboardData.getData('text/plain');
+                if (!pasted) return;
+                const cleaned = stripMermaidFences(pasted);
+                const detected = detectDiagramType(cleaned);
+                const el = e.currentTarget;
+                const replacesAll = el.selectionStart === 0 && el.selectionEnd === el.value.length;
+                const replaceStarterWithFullDiagram = Boolean(detected && isSourceStarter(el.value, diagramType));
+                if (cleaned !== pasted.trim() || replacesAll || replaceStarterWithFullDiagram) {
+                  e.preventDefault();
+                  const next = (replacesAll || replaceStarterWithFullDiagram)
+                    ? cleaned
+                    : el.value.slice(0, el.selectionStart) + cleaned + el.value.slice(el.selectionEnd);
+                  const nextType = detectDiagramType(next) ?? diagramType;
+                  updateSource(next, nextType, 'insertFromPaste');
+                  setDebouncedSource(next);
+                  scheduleSave();
+                }
+              }}
               onChange={e => {
-                updateSource(e.currentTarget.value, diagramType, (e.nativeEvent as InputEvent).inputType);
+                const next = e.currentTarget.value;
+                const detected = detectDiagramType(next) ?? diagramType;
+                updateSource(next, detected, (e.nativeEvent as InputEvent).inputType);
                 scheduleSave();
               }}
               onSelect={({ currentTarget }) => { selection.current = { start: currentTarget.selectionStart, end: currentTarget.selectionEnd }; }}
@@ -783,22 +799,25 @@ export function PadCodeDiagramWorkspace({
           }} />}
         {viewMode !== 'code' && (
           <div className="pad-code-canvas-pane" data-palette={theme}>
-            <div
+            <DiagramViewport
               ref={viewportRef}
-              className="pad-code-viewport"
-              onPointerDown={onPointerDown}
-              onPointerMove={onPointerMove}
-              onPointerUp={onPointerUp}
-              onPointerCancel={onPointerUp}
-              onLostPointerCapture={onPointerUp}
+              svg={rendered.svg}
+              fitKey={`${diagramId}:${diagramType}`}
+              paperBackground={diagramBackground(theme)}
+              bottomHudInset={72}
+              ariaLabel={t('图表预览画布', 'Diagram Preview Canvas')}
+              onZoomChange={setZoomPct}
             >
-              <div
-                ref={svgWrapRef}
-                className="pad-code-svg-wrap"
-                style={{ transform: `translate(${cam.x}px, ${cam.y}px) scale(${cam.zoom})` }}
-                dangerouslySetInnerHTML={svgContent}
-              />
-            </div>
+              {!renderError && (
+                <div className="pad-code-empty-canvas">
+                  <p>{t('在左侧粘贴或编写 Mermaid 代码，即可实时渲染高清矢量图。', 'Paste or write Mermaid code on the left to render a crisp vector diagram.')}</p>
+                  <button type="button" className="pad-code-btn is-primary" onClick={() => void handlePasteMermaidCode()}>
+                    <ClipboardPaste size={13} />
+                    <span>{t('粘贴 Mermaid 代码', 'Paste Mermaid Code')}</span>
+                  </button>
+                </div>
+              )}
+            </DiagramViewport>
 
             {renderError && (
               <div className="pad-code-error-pill" role="alert">
@@ -817,21 +836,23 @@ export function PadCodeDiagramWorkspace({
               </div>
             )}
 
-            <div className="pad-code-hud">
-              <button type="button" onClick={() => { cameraMode.current = 'manual'; setCam(c => ({ ...c, zoom: Math.max(.01, c.zoom / 1.15) })); }} title={t('缩小', 'Zoom Out')}>
-                <Minus size={13} />
-              </button>
-              <button type="button" onClick={() => { cameraMode.current = 'manual'; setCam({ x: 0, y: 0, zoom: 1 }); }} title={t('重置为 100%', 'Reset to 100%')}>
-                {Math.round(cam.zoom * 100)}%
-              </button>
-              <button type="button" onClick={() => { cameraMode.current = 'manual'; setCam(c => ({ ...c, zoom: Math.min(8, c.zoom * 1.15) })); }} title={t('放大', 'Zoom In')}>
-                <Plus size={13} />
-              </button>
-              <div className="pad-code-hud-sep" />
-              <button type="button" onClick={() => { cameraMode.current = 'fit'; fitView(); }} title={t('适应画布', 'Fit to Canvas')}>
-                <Maximize size={13} />
-              </button>
-            </div>
+            {rendered.svg && (
+              <div className="pad-code-hud">
+                <button type="button" onClick={() => viewportRef.current?.zoomBy(1 / 1.18)} title={t('缩小', 'Zoom Out')}>
+                  <Minus size={13} />
+                </button>
+                <button type="button" onClick={() => viewportRef.current?.reset100()} title={t('重置为 100%', 'Reset to 100%')}>
+                  {zoomPct}%
+                </button>
+                <button type="button" onClick={() => viewportRef.current?.zoomBy(1.18)} title={t('放大', 'Zoom In')}>
+                  <Plus size={13} />
+                </button>
+                <div className="pad-code-hud-sep" />
+                <button type="button" onClick={() => viewportRef.current?.fit()} title={t('适应画布（双击画布也可适应）', 'Fit to Canvas (Double-click canvas)')}>
+                  <Maximize size={13} />
+                </button>
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -927,8 +948,9 @@ export function PadCodeDiagramWorkspace({
                 : t('重置示例模板将覆盖当前编辑的代码，是否继续？', 'Resetting to the starter template will overwrite your edited source. Continue?')}
             </p>
             <div className="pad-code-confirm-actions">
-              <button ref={confirmCancelRef} type="button" className="pad-code-btn" onClick={() => setPendingConfirm(null)}>{t('取消', 'Cancel')}</button>
+              <button type="button" className="pad-code-btn" onClick={() => setPendingConfirm(null)}>{t('取消', 'Cancel')}</button>
               <button
+                ref={confirmActionRef}
                 type="button"
                 className="pad-code-btn is-primary"
                 onClick={() => {

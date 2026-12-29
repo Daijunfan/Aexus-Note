@@ -5,6 +5,7 @@ import { ArrowUpRight, CheckCircle2, Circle, CircleX, Copy, Folder, Grid2X2, Lis
 import { request } from '../../api';
 import { registerWorkspaceCommand, withWorkspaceWriteBarrier } from '../../store';
 import { ConfirmDialog } from '../common/Dialog';
+import { isDeleteShortcut } from '../common/keyboard';
 import type { MenuItem } from '../common/Dropdown';
 import { resolveAttachment } from '../common/files';
 import { formatForDisplay } from '../common/formulaDisplay';
@@ -171,7 +172,7 @@ function ContextMenu({ point, entries, onClose }: { point: { x: number; y: numbe
     const outside = (event: PointerEvent) => { if (event.target instanceof Node && !node.contains(event.target)) close.current(); };
     const dismiss = () => close.current();
     document.addEventListener('pointerdown', outside, true); window.addEventListener('resize', dismiss); window.addEventListener('blur', dismiss);
-    return () => { document.removeEventListener('pointerdown', outside, true); window.removeEventListener('resize', dismiss); window.removeEventListener('blur', dismiss); if (previous?.isConnected) previous.focus(); };
+    return () => { document.removeEventListener('pointerdown', outside, true); window.removeEventListener('resize', dismiss); window.removeEventListener('blur', dismiss); if (previous?.isConnected && !document.querySelector('[aria-modal="true"]')) previous.focus(); };
   }, [point.x, point.y]);
   return createPortal(<div ref={host} className="ax-dropdown ax-gallery-context" role="menu" style={position} onKeyDown={(event) => {
     // Portal events bubble through the gallery in React. Let Enter/Space
@@ -262,12 +263,58 @@ function GallerySession({ revision, selectedId, onSelect, onOpen, onChanged, onE
     const measure = () => setColumns(Math.max(1, Math.floor((element.clientWidth - 36 + 16) / (175 + 16))));
     measure(); const observer = new ResizeObserver(measure); observer.observe(element); return () => observer.disconnect();
   }, [!!data, projection.error, notes.length === 0]);
+  const pendingFocusCandidatesRef = useRef<{ removedIds: Set<string>; candidates: string[] } | null>(null);
   const deleteRef = useRef(() => {});
+  const confirmDeleteRef = useRef(() => {});
   useLayoutEffect(() => {
     deleteRef.current = () => {
+      if (pending.current) return;
+      const targetsToRemove = ordered.filter(note => selection.has(note.id)).map(note => note.target);
+      if (!targetsToRemove.length) return;
+      void mutate('tree.delete', targetsToRemove).then((succeeded) => {
+        if (succeeded) {
+          window.dispatchEvent(new CustomEvent('aexus:toast', {
+            detail: { message: t('已移至最近删除', 'Moved to Recently Deleted') },
+          }));
+        }
+      });
+    };
+    confirmDeleteRef.current = () => {
       if (!pending.current) setDeleting(ordered.filter(note => selection.has(note.id)).map(note => note.target));
     };
   });
+  useEffect(() => {
+    const plan = pendingFocusCandidatesRef.current;
+    if (!plan) return;
+    const active = document.activeElement;
+    const focusMovedOutside = active instanceof HTMLElement
+      && active !== document.body
+      && active !== host.current
+      && !host.current?.contains(active);
+    if (isTextInput(active) || focusMovedOutside || document.querySelector('[aria-modal="true"]')) {
+      pendingFocusCandidatesRef.current = null;
+      return;
+    }
+    // Wait until the projection reload has actually removed the deleted cards before consuming focus.
+    const stillContainsRemoved = ids.some(id => plan.removedIds.has(id));
+    if (stillContainsRemoved) return;
+    const existingId = plan.candidates.find(id => host.current?.querySelector(`[data-gallery-id="${CSS.escape(id)}"]`));
+    const fallbackCard = existingId
+      ? host.current?.querySelector<HTMLButtonElement>(`[data-gallery-id="${CSS.escape(existingId)}"]`)
+      : host.current?.querySelector<HTMLButtonElement>('[data-gallery-id]');
+    if (fallbackCard) {
+      pendingFocusCandidatesRef.current = null;
+      const resolvedId = fallbackCard.dataset.galleryId;
+      if (resolvedId && resolvedId !== selectedId) {
+        setSelection(new Set([resolvedId]));
+        onSelect(resolvedId);
+      }
+      fallbackCard.focus({ preventScroll: true });
+    } else if (ids.length === 0) {
+      pendingFocusCandidatesRef.current = null;
+      host.current?.focus({ preventScroll: true });
+    }
+  }, [idSignature, ids, selectedId, onSelect]);
   useLayoutEffect(() => {
     const allowed = new Set(idSignature ? idSignature.split('\u0000') : []);
     setSelection((value) => {
@@ -277,21 +324,45 @@ function GallerySession({ revision, selectedId, onSelect, onOpen, onChanged, onE
     });
   }, [selectedId, idSignature]);
   useLayoutEffect(() => {
-    const deleteSelection = () => { deleteRef.current(); return true; };
-    const releaseFile = registerWorkspaceCommand('file.delete', deleteSelection, {
+    const deleteSelectionDirect = () => { deleteRef.current(); return true; };
+    const deleteSelectionConfirmed = () => { confirmDeleteRef.current(); return true; };
+    const releaseFile = registerWorkspaceCommand('file.delete', deleteSelectionDirect, {
       priority: 20, when: () => !document.querySelector('[aria-modal="true"]') && !!host.current?.contains(document.activeElement) && !isTextInput(document.activeElement),
     });
-    const releaseToolbar = registerWorkspaceCommand('gallery.deleteSelection', deleteSelection);
+    const releaseToolbar = registerWorkspaceCommand('gallery.deleteSelection', deleteSelectionConfirmed);
     return () => { releaseToolbar(); releaseFile(); };
   }, []);
-  const mutate = async (operation: 'tree.delete' | 'tree.duplicate' | 'note.pin', requested: GalleryTarget[]) => {
-    if (!data || pending.current || !requested.length || !requested.every(valid)) return;
+  const mutate = async (operation: 'tree.delete' | 'tree.duplicate' | 'note.pin', requested: GalleryTarget[]): Promise<boolean> => {
+    if (!data || pending.current || !requested.length || !requested.every(valid)) return false;
     const batch = new Set(requested);
     const removed = new Set<string>();
     const roots = operation === 'tree.delete' ? deletionRoots(requested, data.parents) : requested;
     const stale = () => new Error(t('笔记已更改，请重新选择。', 'These notes have changed. Select them again.'));
+    const deleteFocusPlan = operation === 'tree.delete'
+      ? (() => {
+        const directRemovedKeys = new Set(requested.map(note => 'notes:' + note.id));
+        const cascadeRemoved = new Set(requested.map(note => note.id));
+        for (const id of ids) {
+          if (cascadeRemoved.has(id)) continue;
+          const seen = new Set<string>();
+          for (let cur = data.parents.get('notes:' + id); cur && !seen.has(cur); cur = data.parents.get(cur)) {
+            seen.add(cur);
+            if (directRemovedKeys.has(cur)) { cascadeRemoved.add(id); break; }
+          }
+        }
+        const firstIdx = ids.findIndex(id => cascadeRemoved.has(id));
+        const candidates = firstIdx < 0
+          ? []
+          : [
+            ...ids.slice(firstIdx + 1).filter(id => !cascadeRemoved.has(id)),
+            ...ids.slice(0, firstIdx).reverse().filter(id => !cascadeRemoved.has(id)),
+          ];
+        return { removedIds: cascadeRemoved, candidates };
+      })()
+      : null;
     pending.current = batch;
     setBusy(true); setActionError(null);
+    let succeeded = false;
     try {
       // The barrier flushes the mounted editors and keeps replacement queued
       // until the entire batch settles. Every write also uses the core CAS.
@@ -309,24 +380,34 @@ function GallerySession({ revision, selectedId, onSelect, onOpen, onChanged, onE
           if (operation === 'tree.delete') removed.add(note.id);
         }
         if (operation === 'tree.delete') requested.forEach(note => removed.add(note.id));
+        succeeded = true;
       });
     } catch (failure) {
       if (pending.current === batch) {
         const detail = message(failure);
         setActionError(detail); onError?.(detail);
       }
+      return false;
     } finally {
       if (pending.current === batch) {
         pending.current = null;
         setBusy(false);
-        if (removed.size) {
-          setSelection(current => new Set([...current].filter(id => !removed.has(id))));
-          if (selectedId && removed.has(selectedId)) onSelect(null);
+        if (removed.size && deleteFocusPlan) {
+          pendingFocusCandidatesRef.current = deleteFocusPlan;
+          const nextId = deleteFocusPlan.candidates[0] ?? null;
+          if (nextId) {
+            setSelection(new Set([nextId]));
+            onSelect(nextId);
+          } else {
+            setSelection(current => new Set([...current].filter(id => !deleteFocusPlan.removedIds.has(id))));
+            if (selectedId && deleteFocusPlan.removedIds.has(selectedId)) onSelect(null);
+          }
         }
         onChanged?.();
         projection.reload();
       }
     }
+    return succeeded;
   };
   const rangeAnchor = useRef<string | null>(null);
   const select = (id: string, modifiers: { shiftKey: boolean; metaKey: boolean; ctrlKey: boolean }) => {
@@ -373,7 +454,7 @@ function GallerySession({ revision, selectedId, onSelect, onOpen, onChanged, onE
   const keydown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     if (event.nativeEvent.isComposing || event.keyCode === 229 || isTextInput(event.target) || document.querySelector('[aria-modal="true"]')) return;
     if (primaryKey(event) && event.key.toLowerCase() === 'a') { event.preventDefault(); event.stopPropagation(); setSelection(new Set(ids)); return; }
-    if ((event.key === 'Delete' || event.key === 'Backspace') && (primaryKey(event) || (!isMac() && event.key === 'Delete' && !event.altKey && !event.shiftKey))) { event.preventDefault(); event.stopPropagation(); deleteRef.current(); return; }
+    if (isDeleteShortcut(event, isMac())) { event.preventDefault(); event.stopPropagation(); deleteRef.current(); return; }
     const active = selectedId && idIndex.has(selectedId) ? selectedId : ids[0];
     if (!active) return;
     if (event.key === 'Enter') { event.preventDefault(); event.stopPropagation(); onOpen(active); return; }
@@ -428,7 +509,9 @@ function GallerySession({ revision, selectedId, onSelect, onOpen, onChanged, onE
       <strong>{destination}</strong>
       <span>{t(`${notes.length} 篇笔记`, `${notes.length} ${notes.length === 1 ? 'Note' : 'Notes'}`)}</span>
       <label className="ax-gallery-search"><Search size={12} aria-hidden="true" />
-        <input ref={searchField} value={query} aria-label={searchLabel} placeholder={searchLabel} onChange={event => onQueryChange(event.currentTarget.value)}
+        <input ref={searchField} value={query} aria-label={searchLabel} placeholder={searchLabel}
+          onFocus={() => { pendingFocusCandidatesRef.current = null; }}
+          onChange={event => onQueryChange(event.currentTarget.value)}
           onKeyDown={event => { if (event.key === 'Escape' && !event.nativeEvent.isComposing && event.keyCode !== 229) onQueryChange(''); }} />
         {query.trim() && <button type="button" aria-label={t('清除搜索', 'Clear Search')} onClick={() => { onQueryChange(''); searchField.current?.focus(); }}><CircleX size={12} /></button>}
       </label>
@@ -439,7 +522,7 @@ function GallerySession({ revision, selectedId, onSelect, onOpen, onChanged, onE
     {projection.error ? <ErrorState error={projection.error} onRetry={projection.reload} />
       : !data ? <LoadingState label={t('正在载入画廊…', 'Loading Gallery…')} />
       : !notes.length ? <div className="ax-gallery-empty"><EmptyState title={t('当前视图暂无笔记', 'No Notes in This View')} description={t('新建一篇笔记或选择其他文件夹，即可在此浏览纸质卡片预览。', 'Create a new note or choose another folder to browse rich paper cards here.')} icon={<Grid2X2 size={26} strokeWidth={1.3} />}><p><kbd>{modifierLabel()}N</kbd> {t('新建笔记', 'to create a note')}</p></EmptyState></div>
-      : <div ref={host} className="ax-gallery" data-workspace-focus="tree" role="listbox" aria-multiselectable="true" aria-label={t('笔记画廊', 'Notes Gallery')} onKeyDown={keydown}>
+      : <div ref={host} tabIndex={-1} className="ax-gallery" data-workspace-focus="tree" role="listbox" aria-multiselectable="true" aria-label={t('笔记画廊', 'Notes Gallery')} onKeyDown={keydown}>
     {actionError && <div className="ax-gallery-action-error" role="alert">{actionError}</div>}
     {sections.map((section) => <section className="ax-gallery-section" key={section.id} aria-label={section.title || t('笔记', 'Notes')}>
       {section.title && <h2>{section.pinned && <Pin size={11} />}<span>{section.title}</span><small>{section.notes.length}</small></h2>}
@@ -447,8 +530,21 @@ function GallerySession({ revision, selectedId, onSelect, onOpen, onChanged, onE
         onSelectNote={handleSelectNote} onOpenNote={handleOpenNote} onContextNote={handleContextNote} />)}</div>
     </section>)}
     {context && <ContextMenu point={{ x: context.x, y: context.y }} entries={menu} onClose={() => setContext(null)} />}
-    {deleting.length > 0 && <ConfirmDialog title={t('移到最近删除？', 'Move to Recently Deleted?')} description={t(`将 ${deleting.length} 篇笔记及其子页面移到最近删除。`, deleting.length === 1 ? 'Move 1 note and its subpages to Recently Deleted.' : `Move ${deleting.length} notes and their subpages to Recently Deleted.`)} confirmLabel={t('移到最近删除', 'Move to Recently Deleted')} destructive onClose={() => setDeleting([])}
-      onConfirm={() => mutate('tree.delete', deleting)} />}
+    {deleting.length > 0 && <ConfirmDialog title={t('移到最近删除？', 'Move to Recently Deleted?')} description={t(`将 ${deleting.length} 篇笔记及其子页面移到最近删除。`, deleting.length === 1 ? 'Move 1 note and its subpages to Recently Deleted.' : `Move ${deleting.length} notes and their subpages to Recently Deleted.`)} confirmLabel={t('移到最近删除', 'Move to Recently Deleted')} destructive onClose={() => {
+      const targetId = selectedId ?? deleting[0]?.id ?? null;
+      setDeleting([]);
+      // If opened from a context menu (whose button unmounted), Dialog cleanup cannot restore
+      // focus automatically; return focus cleanly to the active gallery card unless a delete succeeded.
+      requestAnimationFrame(() => {
+        if (pendingFocusCandidatesRef.current || document.querySelector('[aria-modal="true"]')) return;
+        const active = document.activeElement;
+        if (active && active !== document.body && active !== host.current) return;
+        const card = (targetId ? host.current?.querySelector<HTMLButtonElement>(`[data-gallery-id="${CSS.escape(targetId)}"]`) : null)
+          ?? host.current?.querySelector<HTMLButtonElement>('[data-gallery-id]');
+        (card ?? host.current)?.focus({ preventScroll: true });
+      });
+    }}
+      onConfirm={async () => { await mutate('tree.delete', deleting); }} />}
   </div>}</>;
 }
 

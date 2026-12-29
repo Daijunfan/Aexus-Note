@@ -421,36 +421,24 @@
   background-image: radial-gradient(rgba(255, 255, 255, 0.1) 1px, transparent 1px);
 }
 
-.pad-code-viewport {
-  flex: 1 1 auto;
-  min-height: 0;
-  overflow: hidden;
+.pad-code-empty-canvas {
+  position: absolute;
+  inset: 0;
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
-  touch-action: none;
-  cursor: grab;
-  user-select: none;
-  position: relative;
+  gap: 12px;
+  padding: 24px;
+  text-align: center;
+  color: var(--ax-text-secondary, #78716c);
+  font-size: 13px;
 }
 
-.pad-code-viewport:active {
-  cursor: grabbing;
-}
-
-.pad-code-svg-wrap {
-  transform-origin: center center;
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.pad-code-svg-wrap > svg {
-  display: block;
-  max-width: none !important;
-  height: auto;
-  filter: drop-shadow(0 8px 24px rgba(31, 29, 25, 0.06));
+.pad-code-empty-canvas p {
+  margin: 0;
+  max-width: 340px;
+  line-height: 1.55;
 }
 
 .pad-code-hud {
