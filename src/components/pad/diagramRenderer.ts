@@ -16,30 +16,44 @@ import {
   normalizeDiagramTheme,
   type DiagramTheme,
 } from './diagramThemes';
+import {
+  isD2Code,
+  isGraphvizDotCode,
+  isPlantUmlCode,
+  isRawSvgCode,
+  renderGraphvizDotSvg,
+  renderRawSvg,
+  transpileD2ToFlowchart,
+  transpilePlantUml,
+} from './multiEngineRenderers';
 import { isUseCaseDsl, renderUseCaseDiagramSvg } from './useCaseRenderer';
 
 export { DIAGRAM_THEME_OPTIONS, diagramBackground, normalizeDiagramTheme };
 export type { DiagramTheme };
 
 /**
- * Strip accidental Markdown code fences (e.g. ```mermaid ... ```) copied from AI chats or docs,
- * and normalize CRLF line endings cleanly.
+ * Strip accidental Markdown code fences (e.g. ```mermaid, ```dot, ```plantuml, ```d2, ```svg)
+ * copied from AI chats or docs, and normalize CRLF line endings cleanly.
  */
 export function stripMermaidFences(raw: string): string {
   const normalized = raw.replace(/\r\n?/g, '\n');
   const trimmed = normalized.trim();
-  const fenced = trimmed.match(/^`{3,}\s*(?:mermaid|mmd|usecase|uml)?[ \t]*\n([\s\S]*?)\n[ \t]*`{3,}\s*$/i);
+  const fenced = trimmed.match(/^`{3,}\s*(?:mermaid|mmd|usecase|uml|dot|graphviz|plantuml|puml|d2|svg|xml)?[ \t]*\n([\s\S]*?)\n[ \t]*`{3,}\s*$/i);
   return fenced ? fenced[1].trim() : trimmed;
 }
 
 /**
- * Detect the diagram type from raw Mermaid or UML Use Case DSL (ignoring YAML frontmatter,
- * single-line `%%` comments, and multi-line `%%{init: ...}%%` directive blocks).
+ * Detect the diagram type from ANY supported language:
+ * Raw SVG, Graphviz DOT, PlantUML, D2, UML Use Case DSL, or all 19 Mermaid syntaxes.
  */
 export function detectDiagramType(raw: string): PadCodeDiagramType | null {
   const cleaned = stripMermaidFences(raw);
   if (!cleaned) return null;
+  if (isRawSvgCode(cleaned)) return 'svg';
+  if (isPlantUmlCode(cleaned)) return 'plantuml';
+  if (isGraphvizDotCode(cleaned)) return 'graphviz';
   if (isUseCaseDsl(cleaned)) return 'usecase';
+  if (isD2Code(cleaned)) return 'd2';
   const lines = cleaned.split('\n');
   let i = 0;
   if (lines[0]?.trim() === '---') {
@@ -956,18 +970,37 @@ function tryCustomRenderer(cleanedCode: string, theme: DiagramTheme, id: string)
 export function renderDiagram(code: string, rawTheme: DiagramTheme | 'default' | 'forest', active: () => boolean) {
   const theme = normalizeDiagramTheme(rawTheme);
   const cleanedCode = stripMermaidFences(code);
-  const renderSource = wrapLongFlowchartPaths(cleanedCode);
   const task = pending.then(async () => {
     if (!active() || !cleanedCode) return null;
     await document.fonts.ready;
     if (!active()) return null;
     const id = 'aexus-pad-mmd-' + ++sequence;
 
-    // 1. Try our bespoke publication-grade native SVG engines first (zero Mermaid bloat/glitches).
-    const customSvg = tryCustomRenderer(cleanedCode, theme, id);
+    // 1. Raw SVG -> DOMPurify-sanitized direct vector render
+    if (isRawSvgCode(cleanedCode)) {
+      return active() ? renderRawSvg(cleanedCode, theme) : null;
+    }
+
+    // 2. Graphviz DOT -> genuine offline WASM Graphviz engine
+    if (isGraphvizDotCode(cleanedCode)) {
+      const svg = await renderGraphvizDotSvg(cleanedCode, theme);
+      return active() ? svg : null;
+    }
+
+    // 3. Offline transpilers for PlantUML & D2 -> feed into our bespoke/Mermaid SVG pipeline
+    let effectiveCode = cleanedCode;
+    if (isPlantUmlCode(cleanedCode)) {
+      effectiveCode = transpilePlantUml(cleanedCode);
+    } else if (isD2Code(cleanedCode)) {
+      effectiveCode = transpileD2ToFlowchart(cleanedCode);
+    }
+
+    // 4. Bespoke publication-grade native SVG engines (Use Case, Mind Map, Journey, XY, Donut, Timeline, Packet, Quadrant)
+    const customSvg = tryCustomRenderer(effectiveCode, theme, id);
     if (customSvg) return active() ? customSvg : null;
 
-    // 2. Fall back to Mermaid with publication-grade palette & SVG polish.
+    // 5. Mermaid core engine with publication-grade palette & SVG post-processing
+    const renderSource = wrapLongFlowchartPaths(effectiveCode);
     const mermaid = (await import('mermaid')).default;
     if (!active()) return null;
     const host = document.createElement('div');

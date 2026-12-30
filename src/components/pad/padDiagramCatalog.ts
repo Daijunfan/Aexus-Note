@@ -18,14 +18,20 @@ export type PadCodeDiagramType =
   | 'quadrant'
   | 'xychart'
   | 'sankey'
-  | 'pie';
+  | 'pie'
+  | 'graphviz'
+  | 'plantuml'
+  | 'd2'
+  | 'svg';
 
-export type PadDiagramCategory = 'se' | 'data' | 'standalone';
+export type PadDiagramCategory = 'se' | 'engines' | 'data';
+
+export type PadDiagramEngine = 'mermaid' | 'usecase' | 'graphviz' | 'plantuml' | 'd2' | 'svg';
 
 export interface PadCodeDiagramSpec {
   type: PadCodeDiagramType;
   category: PadDiagramCategory;
-  engine: 'mermaid' | 'usecase';
+  engine: PadDiagramEngine;
   labelZh: string;
   labelEn: string;
   defaultTitleZh: string;
@@ -37,7 +43,7 @@ export interface PadCodeDiagramSpec {
 }
 
 export interface PadQuickCreatePreset {
-  id: 'se' | 'data' | 'blank' | 'usecase';
+  id: 'se' | 'plan' | 'charts' | 'blank';
   diagramType: PadCodeDiagramType;
   blank?: boolean;
   separated?: boolean;
@@ -53,51 +59,51 @@ export const PAD_QUICK_CREATE_PRESETS: readonly PadQuickCreatePreset[] = [
   {
     id: 'se',
     diagramType: 'flowchart',
-    labelZh: '软件工程图（通用 Mermaid）',
-    labelEn: 'Software Engineering (Mermaid)',
+    labelZh: '软件工程图',
+    labelEn: 'Software Engineering',
     titleZh: '软件工程图',
-    titleEn: 'Software Engineering Diagram',
-    hintZh: '流程 / 时序 / 架构 / 类图 / ER / 状态机 / C4 / Git，改代码自动切换',
-    hintEn: 'Flow, Sequence, Architecture, Class, ER, State, C4 & Git — edit code to switch',
+    titleEn: 'Software Engineering',
+    hintZh: '流程 / 时序 / 架构 / 类图 / ER / 状态机 / 用例 / DOT / PlantUML / D2',
+    hintEn: 'Flow, Sequence, Architecture, Class, ER, State, UML, DOT, PlantUML & D2',
   },
   {
-    id: 'data',
+    id: 'plan',
     diagramType: 'mindmap',
-    labelZh: '导图与数据规划（通用 Mermaid）',
-    labelEn: 'Mind Map & Data Charts (Mermaid)',
-    titleZh: '导图与数据规划',
-    titleEn: 'Mind Map & Planning Diagram',
-    hintZh: '思维导图 / 甘特 / 时间轴 / 折线柱图 / 象限 / 桑基 / 协议 / 旅程',
-    hintEn: 'Mind Map, Gantt, Timeline, XY, Quadrant, Sankey, Pie, Packet & Journey',
+    labelZh: '思维导图与规划',
+    labelEn: 'Mind Map & Planning',
+    titleZh: '思维导图与规划',
+    titleEn: 'Mind Map & Planning',
+    hintZh: '思维导图 / 甘特图 / 时间轴 / 用户旅程 / 协议帧结构',
+    hintEn: 'Mind Map, Gantt, Timeline, User Journey & Protocol Packet',
+  },
+  {
+    id: 'charts',
+    diagramType: 'xychart',
+    labelZh: '数据与矢量可视化',
+    labelEn: 'Data Charts & Vector',
+    titleZh: '数据与可视化图表',
+    titleEn: 'Data & Vector Chart',
+    hintZh: '柱折线图 / 环形饼图 / 象限矩阵 / 桑基流向 / 原生 SVG',
+    hintEn: 'XY Chart, Donut Pie, Quadrant, Sankey & Raw SVG',
   },
   {
     id: 'blank',
     diagramType: 'flowchart',
     blank: true,
-    labelZh: '粘贴 / 空白代码图',
-    labelEn: 'Paste / Blank Code Diagram',
+    separated: true,
+    labelZh: '空白代码图（粘贴即渲染）',
+    labelEn: 'Blank Code Diagram (Auto-Detect)',
     titleZh: '代码图表',
     titleEn: 'Code Diagram',
-    hintZh: '直接粘贴任意 Mermaid 或用例图代码，自动识别渲染',
-    hintEn: 'Paste any Mermaid or Use Case code to auto-detect and render',
-  },
-  {
-    id: 'usecase',
-    diagramType: 'usecase',
-    separated: true,
-    labelZh: 'UML 用例图（独立语法）',
-    labelEn: 'UML Use Case (Standalone DSL)',
-    titleZh: 'UML 用例图',
-    titleEn: 'UML Use Case Diagram',
-    hintZh: '专用 UML 语法：参与者小人、系统边界与 «include» / «extend»',
-    hintEn: 'Dedicated UML syntax: actors, system boundary & include/extend ovals',
+    hintZh: '自动识别 Mermaid / Graphviz DOT / PlantUML / D2 / UML / SVG',
+    hintEn: 'Auto-detects Mermaid, Graphviz DOT, PlantUML, D2, UML & SVG',
   },
 ];
 
 export const PAD_DIAGRAM_CATEGORIES: readonly { id: PadDiagramCategory; labelZh: string; labelEn: string; tagZh: string; tagEn: string }[] = [
-  { id: 'se', labelZh: '软件工程', labelEn: 'Software Engineering', tagZh: '通用 Mermaid · 改代码自动切换', tagEn: 'Unified Mermaid · Auto-Detect' },
-  { id: 'data', labelZh: '导图、规划与数据', labelEn: 'Mind Map, Planning & Data', tagZh: '通用 Mermaid · 改代码自动切换', tagEn: 'Unified Mermaid · Auto-Detect' },
-  { id: 'standalone', labelZh: '独立语法', labelEn: 'Standalone DSL', tagZh: '专用 UML 语法', tagEn: 'Dedicated UML Syntax' },
+  { id: 'se', labelZh: '软件工程', labelEn: 'Software Engineering', tagZh: '改代码自动识别切换', tagEn: 'Auto-Detect by Code' },
+  { id: 'engines', labelZh: '多引擎语法', labelEn: 'Multi-Engine Languages', tagZh: 'DOT · PlantUML · D2 · SVG', tagEn: 'DOT · PlantUML · D2 · SVG' },
+  { id: 'data', labelZh: '导图、规划与数据', labelEn: 'Mind Map, Planning & Data', tagZh: '出版级矢量渲染', tagEn: 'Publication-Grade Vector' },
 ];
 
 export const PAD_CODE_DIAGRAM_SPECS: readonly PadCodeDiagramSpec[] = [
@@ -150,7 +156,7 @@ export const PAD_CODE_DIAGRAM_SPECS: readonly PadCodeDiagramSpec[] = [
   },
   {
     type: 'usecase',
-    category: 'standalone',
+    category: 'se',
     engine: 'usecase',
     labelZh: '用例图',
     labelEn: 'Use Case Diagram',
@@ -368,13 +374,67 @@ export const PAD_CODE_DIAGRAM_SPECS: readonly PadCodeDiagramSpec[] = [
     type: 'pie',
     category: 'data',
     engine: 'mermaid',
-    labelZh: '饼图',
-    labelEn: 'Pie Chart',
-    defaultTitleZh: '占比分布饼图',
-    defaultTitleEn: 'Distribution Pie Chart',
+    labelZh: '环形 / 饼图',
+    labelEn: 'Donut / Pie Chart',
+    defaultTitleZh: '占比分布图',
+    defaultTitleEn: 'Distribution Chart',
     descZh: '占比结构与分类统计可视化',
-    descEn: 'Proportional breakdown pie chart',
+    descEn: 'Proportional breakdown donut & pie chart',
     accentHex: '#E11D48',
+    snippets: [],
+  },
+  {
+    type: 'graphviz',
+    category: 'engines',
+    engine: 'graphviz',
+    labelZh: 'Graphviz DOT',
+    labelEn: 'Graphviz DOT',
+    defaultTitleZh: 'Graphviz 拓扑图',
+    defaultTitleEn: 'Graphviz DOT Graph',
+    descZh: '经典 Graphviz DOT 有向/无向图、依赖树、CFG 与论文架构图',
+    descEn: 'Offline Graphviz DOT directed/undirected graphs, CFGs & paper figures',
+    accentHex: '#2563EB',
+    snippets: [
+      { labelZh: '+ 子图集群', labelEn: '+ Subgraph Cluster', code: '\n  subgraph cluster_new {\n    label="Module";\n    X -> Y;\n  }' },
+    ],
+  },
+  {
+    type: 'plantuml',
+    category: 'engines',
+    engine: 'plantuml',
+    labelZh: 'PlantUML',
+    labelEn: 'PlantUML',
+    defaultTitleZh: 'PlantUML 图表',
+    defaultTitleEn: 'PlantUML Diagram',
+    descZh: '离线支持 @startuml 时序 / 用例 / 类图 / 状态 / 组件与 @startmindmap',
+    descEn: 'Offline @startuml Sequence, Use Case, Class, State, Component & Mindmap',
+    accentHex: '#0F766E',
+    snippets: [],
+  },
+  {
+    type: 'd2',
+    category: 'engines',
+    engine: 'd2',
+    labelZh: 'D2 架构语言',
+    labelEn: 'D2 Diagram',
+    defaultTitleZh: 'D2 系统架构图',
+    defaultTitleEn: 'D2 Architecture Diagram',
+    descZh: '现代声明式 D2 容器与节点连接语法（支持 cylinder / diamond 等形状）',
+    descEn: 'Modern declarative D2 containers, shapes & connectors',
+    accentHex: '#7C3AED',
+    snippets: [],
+  },
+  {
+    type: 'svg',
+    category: 'engines',
+    engine: 'svg',
+    labelZh: '原生 SVG 矢量图',
+    labelEn: 'Raw SVG Vector',
+    defaultTitleZh: 'SVG 矢量图',
+    defaultTitleEn: 'SVG Vector Graphic',
+    descZh: '直接粘贴或编辑任意 <svg> 矢量代码，实时预览并导出高清 PNG',
+    descEn: 'Paste or edit raw <svg> markup with pan/zoom and 2x PNG export',
+    accentHex: '#D97706',
     snippets: [],
   },
 ];
@@ -842,5 +902,92 @@ Summarize,GPU,180`;
   "${t('索引', 'Indexes')}" : 12
   "${t('缩略图', 'Thumbnails')}" : 10
   "${t('其他附件', 'Other files')}" : 8`;
+
+    case 'graphviz':
+      return `// engine: dot
+digraph CompilerPipeline {
+  rankdir=LR;
+  subgraph cluster_front {
+    label="${t('前端解析', 'Frontend')}";
+    Lexer [label="${t('词法分析\\nLexer', 'Lexer')}"];
+    Parser [label="${t('语法树\\nAST', 'Parser (AST)')}"];
+    TypeCheck [label="${t('类型推导\\nIR Gen', 'Type Checker')}"];
+    Lexer -> Parser -> TypeCheck;
+  }
+  subgraph cluster_opt {
+    label="${t('优化与代码生成', 'Optimizer & Backend')}";
+    SSA [label="SSA IR"];
+    Opt [label="${t('死代码消除\\n内联优化', 'DCE & Inline')}"];
+    Codegen [label="${t('机器码生成\\nARM64 / x86', 'Codegen\\nARM64 / x86')}"];
+    SSA -> Opt -> Codegen;
+  }
+  TypeCheck -> SSA [label="lower"];
+}`;
+
+    case 'plantuml':
+      return `@startuml
+autonumber
+actor "${t('作者', 'Author')}" as U
+participant "${t('本地编辑器', 'Editor')}" as E
+participant "${t('Rust 核心', 'Rust Core')}" as R
+database "SQLite WAL" as DB
+
+U -> E : ${t('输入并保存', 'Edit & Save')}
+E -> R : invoke("note.update")
+R -> DB : BEGIN IMMEDIATE
+alt ${t('校验通过', 'Revision OK')}
+  DB --> R : COMMIT (0.8 ms)
+  R --> E : 200 OK
+  E --> U : ${t('实时已保存', 'Saved')}
+else ${t('版本冲突', 'Conflict')}
+  R --> E : 409 Conflict
+  E --> U : ${t('提示合并', 'Merge Dialog')}
+end
+@enduml`;
+
+    case 'd2':
+      return `direction: right
+
+clients: "${t('客户端', 'Clients')}" {
+  mac: "macOS App"
+  win: "Windows App"
+}
+
+core: "${t('本地 Rust 引擎', 'Local Rust Engine')}" {
+  ipc: "${t('IPC 调度层', 'Typed IPC')}"
+  fts: "${t('FTS5 检索', 'FTS5 Search')}"
+  vault: "${t('AES-256 加密', 'AES-256 Vault')}"
+}
+
+storage: "${t('持久化存储', 'Persistence')}" {
+  db: "SQLite WAL"
+  db.shape: cylinder
+  blobs: "${t('本地附件库', 'Blob Store')}"
+  blobs.shape: cylinder
+}
+
+clients.mac -> core.ipc: "Tauri RPC"
+clients.win -> core.ipc: "Tauri RPC"
+core.ipc -> core.fts
+core.ipc -> core.vault
+core.fts -> storage.db
+core.vault -> storage.blobs`;
+
+    case 'svg':
+      return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 320" width="680" height="320">
+  <rect x="0" y="0" width="680" height="320" rx="14" fill="#FAF8F4" />
+  <text x="340" y="46" text-anchor="middle" font-family="-apple-system, sans-serif" font-size="18" font-weight="700" fill="#1C1917">${t('三视图知识架构（原生 SVG）', 'Three-View Knowledge Core (Raw SVG)')}</text>
+  <rect x="52" y="106" width="160" height="128" rx="14" fill="#EDF4FC" stroke="#3B6EA8" stroke-width="1.6" />
+  <text x="132" y="158" text-anchor="middle" font-family="-apple-system, sans-serif" font-size="16" font-weight="700" fill="#1C1917">Notes</text>
+  <text x="132" y="184" text-anchor="middle" font-family="-apple-system, sans-serif" font-size="12" fill="#57534E">${t('Markdown · LaTeX · 表格', 'Markdown · LaTeX · Tables')}</text>
+  <rect x="260" y="106" width="160" height="128" rx="14" fill="#E9F6F2" stroke="#1F7A68" stroke-width="1.6" />
+  <text x="340" y="158" text-anchor="middle" font-family="-apple-system, sans-serif" font-size="16" font-weight="700" fill="#1C1917">Pad</text>
+  <text x="340" y="184" text-anchor="middle" font-family="-apple-system, sans-serif" font-size="12" fill="#57534E">${t('白板 · 多引擎代码图', 'Canvas · Code Diagrams')}</text>
+  <rect x="468" y="106" width="160" height="128" rx="14" fill="#FDF1E8" stroke="#C56833" stroke-width="1.6" />
+  <text x="548" y="158" text-anchor="middle" font-family="-apple-system, sans-serif" font-size="16" font-weight="700" fill="#1C1917">Map</text>
+  <text x="548" y="184" text-anchor="middle" font-family="-apple-system, sans-serif" font-size="12" fill="#57534E">${t('知识拓扑 · 双向联动', 'Topology · Live Links')}</text>
+  <path d="M 212 170 L 260 170" stroke="#57534E" stroke-width="2" />
+  <path d="M 420 170 L 468 170" stroke="#57534E" stroke-width="2" />
+</svg>`;
   }
 }

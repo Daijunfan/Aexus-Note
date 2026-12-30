@@ -1,7 +1,7 @@
 {
   "name": "aexus-note",
   "private": true,
-  "version": "2.2.9",
+  "version": "2.2.10",
   "type": "module",
   "scripts": {
     "dev": "vite --host 127.0.0.1 --port 1420 --strictPort",
@@ -29,6 +29,7 @@
     "@tiptap/extension-typography": "^3.35.2",
     "@tiptap/react": "^3.35.2",
     "@tiptap/starter-kit": "^3.35.2",
+    "@viz-js/viz": "^3.32.0",
     "clsx": "^2",
     "dompurify": "^3",
     "katex": "^0.16.22",

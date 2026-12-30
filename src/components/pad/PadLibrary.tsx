@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import {
-  ArrowUpToLine, ChevronDown, FolderInput, Layers3, MoreHorizontal, Network, Pencil, Plus,
-  Search, Trash2, Users, WandSparkles, X,
+  ArrowUpToLine, BarChart3, ChevronDown, FolderInput, Layers3, MoreHorizontal, Network, Pencil, Plus,
+  Search, Trash2, WandSparkles, X,
 } from 'lucide-react';
 import { useResource } from '../common/useResource';
 import { formatForDisplay } from '../common/formulaDisplay';
@@ -554,11 +554,11 @@ export function PadLibrary({ selectedId, onSelect }: PadLibraryProps = {}) {
     };
   };
 
-  const presetIcon = (id: 'se' | 'data' | 'blank' | 'usecase') => {
+  const presetIcon = (id: 'se' | 'plan' | 'charts' | 'blank') => {
     switch (id) {
       case 'se': return <Layers3 size={14} />;
-      case 'data': return <Network size={14} />;
-      case 'usecase': return <Users size={14} />;
+      case 'plan': return <Network size={14} />;
+      case 'charts': return <BarChart3 size={14} />;
       default: return <CodeDiagramSymbol size={14} strokeWidth={1.55} />;
     }
   };

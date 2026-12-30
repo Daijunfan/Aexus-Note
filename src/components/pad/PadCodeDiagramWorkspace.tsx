@@ -543,8 +543,8 @@ export function PadCodeDiagramWorkspace({
       const hasCustomExisting = !isSourceStarter(latestDraftRef.current.source, latestDraftRef.current.diagramType);
       if (!detected && hasCustomExisting) {
         setActionError(t(
-          '剪贴板内容未识别为有效的 Mermaid / 用例图代码，已保留当前图表。如需手动编辑请切换到代码视图。',
-          'Clipboard text was not recognized as valid Mermaid or Use Case syntax. Existing diagram preserved.',
+          '剪贴板内容未识别为有效的图表代码（支持 Mermaid / Graphviz DOT / PlantUML / D2 / UML / SVG），已保留当前图表。',
+          'Clipboard text was not recognized as valid diagram syntax (Mermaid, Graphviz DOT, PlantUML, D2, UML, or SVG). Existing diagram preserved.',
         ));
         return;
       }
@@ -588,14 +588,10 @@ export function PadCodeDiagramWorkspace({
               const rect = e.currentTarget.getBoundingClientRect();
               setTypeMenuAnchor(prev => (prev ? null : rect));
             }}
-            title={t('查看所有示例并一键切换（改代码也可直接自动识别）', 'Browse Examples & Switch Type (Editing Code Auto-Detects)')}
+            title={t('查看示例并一键切换（直接改代码可自动识别 Mermaid / DOT / PlantUML / D2 / UML / SVG）', 'Browse Examples (Auto-Detects Mermaid, DOT, PlantUML, D2, UML & SVG)')}
           >
             <CodeDiagramSymbol size={13} />
-            <span>
-              {spec.engine === 'usecase'
-                ? t('UML 用例图', 'UML Use Case')
-                : `Mermaid · ${t(spec.labelZh, spec.labelEn)}`}
-            </span>
+            <span>{t(spec.labelZh, spec.labelEn)}</span>
             <ChevronDown size={11} />
           </button>
 
@@ -647,7 +643,7 @@ export function PadCodeDiagramWorkspace({
             <ChevronDown size={12} />
           </button>
 
-          <button type="button" className="pad-code-btn" onClick={() => void handlePasteMermaidCode()} title={t('从剪贴板直接粘贴并渲染 Mermaid 代码', 'Paste & Render Mermaid Code from Clipboard')}>
+          <button type="button" className="pad-code-btn" onClick={() => void handlePasteMermaidCode()} title={t('从剪贴板直接粘贴并渲染图表代码（Mermaid / DOT / PlantUML / D2 / UML / SVG）', 'Paste & Render Diagram Code (Mermaid, DOT, PlantUML, D2, UML, SVG)')}>
             <ClipboardPaste size={13} />
             <span>{t('粘贴代码', 'Paste')}</span>
           </button>
@@ -709,7 +705,14 @@ export function PadCodeDiagramWorkspace({
         {viewMode !== 'preview' && (
           <div style={viewMode === 'split' ? { flexBasis: split + '%' } : undefined} className={'pad-code-editor-pane' + (viewMode === 'code' ? ' is-solo' : '')}>
             <div className="pad-code-subbar">
-              <span>{spec.engine === 'usecase' ? 'UML Use Case DSL / Mermaid' : 'Mermaid DSL'} · {lineCount} {t('行', 'lines')}</span>
+              <span>
+                {spec.engine === 'graphviz' ? 'Graphviz DOT'
+                  : spec.engine === 'plantuml' ? 'PlantUML'
+                    : spec.engine === 'd2' ? 'D2'
+                      : spec.engine === 'svg' ? 'SVG Vector'
+                        : spec.engine === 'usecase' ? 'UML Use Case'
+                          : 'Mermaid'} · {t('自动识别', 'Auto')} · {lineCount} {t('行', 'lines')}
+              </span>
               <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
                 <button
                   type="button"
@@ -750,7 +753,7 @@ export function PadCodeDiagramWorkspace({
               className={'pad-code-textarea' + (wordWrap ? ' is-wrapped' : '')}
               spellCheck={false}
               value={source}
-              placeholder={t('在此直接粘贴或编写 Mermaid 代码（支持自动去除 ```mermaid 围栏并自动识别图表类型）…', 'Paste or write Mermaid code here (automatically strips ```mermaid fences and detects diagram type)…')}
+              placeholder={t('在此粘贴或编写任意图表代码（支持 Mermaid / Graphviz DOT / PlantUML / D2 / UML / SVG，自动识别并渲染）…', 'Paste or write diagram code here (Mermaid, Graphviz DOT, PlantUML, D2, UML, or SVG — auto-detected)…')}
               aria-label={t('图表代码编辑器', 'Diagram Code Editor')}
               onPaste={e => {
                 const pasted = e.clipboardData.getData('text/plain');
@@ -809,10 +812,10 @@ export function PadCodeDiagramWorkspace({
             >
               {!renderError && (
                 <div className="pad-code-empty-canvas">
-                  <p>{t('在左侧粘贴或编写 Mermaid 代码，即可实时渲染高清矢量图。', 'Paste or write Mermaid code on the left to render a crisp vector diagram.')}</p>
+                  <p>{t('在左侧粘贴或编写任意图表代码（支持 Mermaid / Graphviz DOT / PlantUML / D2 / UML / SVG），自动识别渲染高清矢量图。', 'Paste or write Mermaid, Graphviz DOT, PlantUML, D2, UML, or SVG code on the left to auto-detect and render crisp vector diagrams.')}</p>
                   <button type="button" className="pad-code-btn is-primary" onClick={() => void handlePasteMermaidCode()}>
                     <ClipboardPaste size={13} />
-                    <span>{t('粘贴 Mermaid 代码', 'Paste Mermaid Code')}</span>
+                    <span>{t('粘贴图表代码', 'Paste Diagram Code')}</span>
                   </button>
                 </div>
               )}
@@ -913,8 +916,8 @@ export function PadCodeDiagramWorkspace({
         >
           <div className="pad-code-type-hint">
             {t(
-              '通用画布：直接改代码或粘贴任意代码即可自动切换图表，点下方示例一键载入。',
-              'Universal canvas: edit or paste any code to auto-switch — click an example below to load.',
+              '全引擎通用画布：直接编写或粘贴 Mermaid / Graphviz DOT / PlantUML / D2 / UML / SVG 均可自动识别渲染，点下方示例一键载入。',
+              'Universal canvas: write or paste Mermaid, Graphviz DOT, PlantUML, D2, UML, or SVG — auto-detected & rendered. Click any example below.',
             )}
           </div>
           {PAD_DIAGRAM_CATEGORIES.map(cat => (
