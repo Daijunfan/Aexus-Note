@@ -84,7 +84,7 @@
 }
 
 .pad-narrow .pad-code-type-select {
-  max-width: 132px;
+  max-width: 185px;
 }
 
 .pad-narrow .pad-code-type-select > span {
@@ -548,15 +548,59 @@
 .pad-code-type-popover {
   position: fixed;
   z-index: var(--z-popover, 1500);
-  width: 276px;
-  max-height: min(460px, calc(100vh - 16px));
+  width: min(476px, calc(100vw - 16px));
+  max-height: min(540px, calc(100vh - 16px));
   overflow-y: auto;
-  padding: 6px;
-  border-radius: 12px;
+  padding: 10px;
+  border-radius: 14px;
   background: var(--ax-surface, #ffffff);
   color: var(--ax-text, #1f1d19);
   border: 1px solid var(--ax-divider, rgba(31, 29, 25, 0.12));
-  box-shadow: 0 16px 40px rgba(31, 29, 25, 0.18);
+  box-shadow: 0 18px 44px rgba(31, 29, 25, 0.18), 0 2px 6px rgba(31, 29, 25, 0.06);
+}
+
+.pad-code-type-hint {
+  padding: 7px 10px;
+  margin-bottom: 8px;
+  border-radius: 8px;
+  background: rgba(217, 119, 6, 0.08);
+  color: #8a5a00;
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+[data-resolved-theme='dark'] .pad-code-type-hint {
+  background: rgba(245, 158, 11, 0.13);
+  color: #fcd34d;
+}
+
+.pad-code-type-section + .pad-code-type-section {
+  margin-top: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--ax-divider, rgba(31, 29, 25, 0.08));
+}
+
+.pad-code-type-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 3px 6px;
+}
+
+.pad-code-type-option-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pad-code-type-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  flex-shrink: 0;
 }
 
 .pad-code-confirm-backdrop {
@@ -612,12 +656,21 @@
 }
 
 .pad-code-type-group {
-  font-size: 10.5px;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
   font-weight: 700;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.03em;
   color: var(--ax-text-secondary, #78716c);
-  padding: 8px 8px 4px;
-  text-transform: uppercase;
+  padding: 4px 6px 5px;
+}
+
+.pad-code-type-group small {
+  font-size: 10.5px;
+  font-weight: 500;
+  opacity: 0.78;
 }
 
 .pad-code-type-option {

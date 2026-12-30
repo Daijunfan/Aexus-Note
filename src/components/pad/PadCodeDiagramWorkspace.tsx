@@ -14,7 +14,7 @@ import {
 } from '../common/studioUtils';
 import { CodeDiagramSymbol } from '../sidebar/ui';
 import {
-  appendPadDiagramSnippet, getPadDiagramSpec, PAD_CODE_DIAGRAM_SPECS, PAD_DIAGRAM_CATEGORIES, starterPadDiagramCode,
+  appendPadDiagramSnippet, getPadDiagramSpec, isAnyStarterPadDiagramCode, PAD_CODE_DIAGRAM_SPECS, PAD_DIAGRAM_CATEGORIES, starterPadDiagramCode,
 } from './padDiagramCatalog';
 import type { PadCodeDiagramType } from './padDiagramCatalog';
 import {
@@ -425,12 +425,7 @@ export function PadCodeDiagramWorkspace({
 
   const spec = useMemo(() => getPadDiagramSpec(diagramType), [diagramType]);
 
-  const isSourceStarter = (text: string, type: PadCodeDiagramType) => {
-    const trimmed = text.trim();
-    return !trimmed
-      || trimmed === starterPadDiagramCode(type, true).trim()
-      || trimmed === starterPadDiagramCode(type, false).trim();
-  };
+  const isSourceStarter = (text: string, _type?: PadCodeDiagramType) => isAnyStarterPadDiagramCode(text);
 
   const applySwitchDiagramType = (nextType: PadCodeDiagramType) => {
     setPendingConfirm(null);
@@ -593,10 +588,14 @@ export function PadCodeDiagramWorkspace({
               const rect = e.currentTarget.getBoundingClientRect();
               setTypeMenuAnchor(prev => (prev ? null : rect));
             }}
-            title={t('切换图表类型并加载模板', 'Switch Diagram Type')}
+            title={t('查看所有示例并一键切换（改代码也可直接自动识别）', 'Browse Examples & Switch Type (Editing Code Auto-Detects)')}
           >
             <CodeDiagramSymbol size={13} />
-            <span>{t(spec.labelZh, spec.labelEn)}</span>
+            <span>
+              {spec.engine === 'usecase'
+                ? t('UML 用例图', 'UML Use Case')
+                : `Mermaid · ${t(spec.labelZh, spec.labelEn)}`}
+            </span>
             <ChevronDown size={11} />
           </button>
 
@@ -908,24 +907,39 @@ export function PadCodeDiagramWorkspace({
         <div
           className="pad-code-type-popover"
           style={{
-            left: Math.max(8, Math.min(typeMenuAnchor.left, window.innerWidth - 284)),
-            top: Math.max(8, Math.min(typeMenuAnchor.bottom + 6, window.innerHeight - Math.min(460, window.innerHeight - 16) - 8)),
+            left: Math.max(8, Math.min(typeMenuAnchor.left, window.innerWidth - 492)),
+            top: Math.max(8, Math.min(typeMenuAnchor.bottom + 6, window.innerHeight - Math.min(540, window.innerHeight - 16) - 8)),
           }}
         >
+          <div className="pad-code-type-hint">
+            {t(
+              '通用画布：直接改代码或粘贴任意代码即可自动切换图表，点下方示例一键载入。',
+              'Universal canvas: edit or paste any code to auto-switch — click an example below to load.',
+            )}
+          </div>
           {PAD_DIAGRAM_CATEGORIES.map(cat => (
-            <div key={cat.id}>
-              <div className="pad-code-type-group">{t(cat.labelZh, cat.labelEn)}</div>
-              {PAD_CODE_DIAGRAM_SPECS.filter(item => item.category === cat.id).map(item => (
-                <button
-                  key={item.type}
-                  type="button"
-                  className={'pad-code-type-option' + (item.type === diagramType ? ' is-active' : '')}
-                  onClick={() => switchDiagramType(item.type)}
-                >
-                  <span>{t(item.labelZh, item.labelEn)}</span>
-                  {item.type === diagramType && <Check size={13} />}
-                </button>
-              ))}
+            <div key={cat.id} className="pad-code-type-section">
+              <div className="pad-code-type-group">
+                <span>{t(cat.labelZh, cat.labelEn)}</span>
+                <small>{t(cat.tagZh, cat.tagEn)}</small>
+              </div>
+              <div className="pad-code-type-grid">
+                {PAD_CODE_DIAGRAM_SPECS.filter(item => item.category === cat.id).map(item => (
+                  <button
+                    key={item.type}
+                    type="button"
+                    className={'pad-code-type-option' + (item.type === diagramType ? ' is-active' : '')}
+                    onClick={() => switchDiagramType(item.type)}
+                    title={t(item.descZh, item.descEn)}
+                  >
+                    <span className="pad-code-type-option-label">
+                      <i className="pad-code-type-dot" style={{ backgroundColor: item.accentHex }} aria-hidden="true" />
+                      <span>{t(item.labelZh, item.labelEn)}</span>
+                    </span>
+                    {item.type === diagramType && <Check size={13} />}
+                  </button>
+                ))}
+              </div>
             </div>
           ))}
         </div>,

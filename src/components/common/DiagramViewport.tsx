@@ -195,7 +195,7 @@ export const DiagramViewport = forwardRef<DiagramViewportHandle, DiagramViewport
       const padBottom = Math.max(32, bottomHudInset);
       const availW = Math.max(80, vw - padX);
       const availH = Math.max(80, vh - padTop - padBottom);
-      const scale = clamp(Math.min(1, availW / sw, availH / sh), MIN_SCALE, 1);
+      const scale = clamp(Math.min(1.25, availW / sw, availH / sh), MIN_SCALE, 1.25);
       const tx = (vw - sw * scale) / 2;
       const ty = padTop + Math.max(0, (availH - sh * scale) / 2);
       return { tx, ty, scale };

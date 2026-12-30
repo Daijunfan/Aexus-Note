@@ -1,0 +1,1061 @@
+/**
+ * Bespoke Publication-Grade SVG Renderers for standard Mermaid syntaxes whose built-in
+ * Mermaid SVG layouts are visually subpar (mindmap, journey, xychart, pie, timeline,
+ * packet, quadrantChart). Every renderer parses standard Mermaid DSL natively and
+ * returns `null` on unsupported/exotic directives so the caller falls back cleanly.
+ */
+import {
+  DIAGRAM_FONT_FAMILY,
+  DIAGRAM_MONO_FAMILY,
+  DIAGRAM_PALETTES,
+  escapeSvgText,
+  measureTextWidth,
+  wrapTextLines,
+  type DiagramTheme,
+} from './diagramThemes';
+
+function wrapSvg(width: number, height: number, theme: DiagramTheme, body: string): string {
+  const p = DIAGRAM_PALETTES[theme];
+  const w = Math.ceil(width);
+  const h = Math.ceil(height);
+  return `<svg xmlns="http://www.w3.org/2000/svg" data-diagram-theme="${theme}" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" preserveAspectRatio="xMidYMid meet" font-family='${DIAGRAM_FONT_FAMILY}'>
+<rect data-diagram-bg="true" x="0" y="0" width="${w}" height="${h}" fill="${p.bg}" stroke="none" />
+${body}
+</svg>`;
+}
+
+function renderMultilineText(
+  lines: string[],
+  x: number,
+  centerY: number,
+  lineHeight: number,
+  attrs: string,
+): string {
+  const totalH = (lines.length - 1) * lineHeight;
+  const startY = centerY - totalH / 2;
+  if (lines.length === 1) {
+    return `<text x="${x.toFixed(1)}" y="${startY.toFixed(1)}" dominant-baseline="central" ${attrs}>${escapeSvgText(lines[0])}</text>`;
+  }
+  const tspans = lines
+    .map((line, idx) => `<tspan x="${x.toFixed(1)}" y="${(startY + idx * lineHeight).toFixed(1)}" dominant-baseline="central">${escapeSvgText(line)}</tspan>`)
+    .join('');
+  return `<text ${attrs}>${tspans}</text>`;
+}
+
+/* ============================================================================
+ * 1. PUBLICATION-GRADE BALANCED HORIZONTAL BÉZIER MIND MAP (replaces dead-spider Mermaid mindmap)
+ * ========================================================================== */
+
+interface MindNode {
+  label: string;
+  shape: 'pill' | 'rect' | 'hex' | 'circle' | 'plain';
+  depth: number;
+  children: MindNode[];
+  branchIndex: number;
+  lines: string[];
+  width: number;
+  height: number;
+  subtreeH: number;
+  x: number;
+  y: number;
+  side: 'center' | 'left' | 'right';
+}
+
+function stripMindNodeSyntax(raw: string): { label: string; shape: MindNode['shape'] } {
+  let s = raw.trim();
+  // Strip optional Mermaid mindmap prefix ID like `root((Text))` or `id[Text]`
+  const shapes: Array<[RegExp, MindNode['shape']]> = [
+    [/^(?:[A-Za-z0-9_-]+)?\(\(([\s\S]+)\)\)$/, 'circle'],
+    [/^(?:[A-Za-z0-9_-]+)?\)\)(([\s\S]+))\(\($/, 'pill'],
+    [/^(?:[A-Za-z0-9_-]+)?\{\{([\s\S]+)\}\}$/, 'hex'],
+    [/^(?:[A-Za-z0-9_-]+)?\[([\s\S]+)\]$/, 'rect'],
+    [/^(?:[A-Za-z0-9_-]+)?\(([\s\S]+)\)$/, 'pill'],
+  ];
+  for (const [re, shape] of shapes) {
+    const m = s.match(re);
+    if (m) {
+      s = m[1].trim();
+      if ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith('`') && s.endsWith('`'))) {
+        s = s.slice(1, -1).trim();
+      }
+      return { label: s, shape };
+    }
+  }
+  if ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith('`') && s.endsWith('`'))) {
+    s = s.slice(1, -1).trim();
+  }
+  return { label: s, shape: 'plain' };
+}
+
+export function renderMindMapSvg(source: string, theme: DiagramTheme): string | null {
+  const rawLines = source.replace(/\r\n?/g, '\n').split('\n');
+  const contentLines: Array<{ indent: number; text: string }> = [];
+  let sawHeader = false;
+
+  for (const line of rawLines) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('%%')) continue;
+    if (!sawHeader) {
+      if (!/^mindmap\b/i.test(trimmed)) return null;
+      sawHeader = true;
+      continue;
+    }
+    if (/^::icon\(/i.test(trimmed) || /^:::/.test(trimmed)) continue;
+    const expanded = line.replace(/\t/g, '  ');
+    const indent = expanded.length - expanded.trimStart().length;
+    contentLines.push({ indent, text: trimmed });
+  }
+
+  if (!sawHeader || contentLines.length === 0) return null;
+
+  // Build tree from indentation
+  const stack: Array<{ indent: number; node: MindNode }> = [];
+  let root: MindNode | null = null;
+
+  for (const entry of contentLines) {
+    const { label, shape } = stripMindNodeSyntax(entry.text);
+    if (!label) continue;
+    const node: MindNode = {
+      label,
+      shape,
+      depth: 0,
+      children: [],
+      branchIndex: 0,
+      lines: [label],
+      width: 0,
+      height: 0,
+      subtreeH: 0,
+      x: 0,
+      y: 0,
+      side: 'center',
+    };
+    while (stack.length > 0 && stack[stack.length - 1].indent >= entry.indent) {
+      stack.pop();
+    }
+    if (stack.length === 0) {
+      if (root) return null; // Multiple roots — fall back to Mermaid
+      root = node;
+    } else {
+      const parent = stack[stack.length - 1].node;
+      node.depth = parent.depth + 1;
+      parent.children.push(node);
+    }
+    stack.push({ indent: entry.indent, node });
+  }
+
+  if (!root) return null;
+
+  // Assign branch index & compute exact node box dimensions
+  const assignMetrics = (node: MindNode, branchIdx: number) => {
+    node.branchIndex = branchIdx;
+    const fontSize = node.depth === 0 ? 15.5 : node.depth === 1 ? 13.5 : 12.5;
+    const fontWeight = node.depth === 0 ? 700 : node.depth === 1 ? 600 : 500;
+    const maxTextW = node.depth === 0 ? 190 : node.depth === 1 ? 185 : 210;
+    node.lines = wrapTextLines(node.label, maxTextW, fontSize, fontWeight);
+    const maxLineW = Math.max(...node.lines.map(l => measureTextWidth(l, fontSize, fontWeight)));
+    const padX = node.depth === 0 ? 28 : node.depth === 1 ? 20 : 14;
+    const padY = node.depth === 0 ? 14 : node.depth === 1 ? 9 : 7;
+    const lineH = fontSize * 1.38;
+    node.width = Math.max(node.depth === 0 ? 118 : 74, Math.ceil(maxLineW + padX * 2));
+    node.height = Math.ceil(node.lines.length * lineH + padY * 2);
+
+    const vGap = node.depth === 0 ? 28 : node.depth === 1 ? 16 : 12;
+    if (node.children.length === 0) {
+      node.subtreeH = node.height;
+    } else {
+      let sum = 0;
+      node.children.forEach((child, i) => {
+        assignMetrics(child, node.depth === 0 ? i : branchIdx);
+        sum += child.subtreeH;
+      });
+      sum += vGap * (node.children.length - 1);
+      node.subtreeH = Math.max(node.height, sum);
+    }
+  };
+  assignMetrics(root, 0);
+
+  // Balance top-level branches cleanly between Right and Left sides (like XMind / academic taxonomy)
+  const rightBranches: MindNode[] = [];
+  const leftBranches: MindNode[] = [];
+  if (root.children.length <= 2) {
+    rightBranches.push(...root.children);
+  } else {
+    // Greedy height-balanced split preserving reading order
+    let rightH = 0;
+    let leftH = 0;
+    const half = Math.ceil(root.children.length / 2);
+    root.children.forEach((child, idx) => {
+      if (idx < half) {
+        rightBranches.push(child);
+        rightH += child.subtreeH;
+      } else {
+        leftBranches.push(child);
+        leftH += child.subtreeH;
+      }
+    });
+    // Rebalance if one side is much heavier
+    while (rightBranches.length > 1 && rightH - leftH > rightBranches[rightBranches.length - 1].subtreeH) {
+      const moved = rightBranches.pop()!;
+      leftBranches.unshift(moved);
+      rightH -= moved.subtreeH;
+      leftH += moved.subtreeH;
+    }
+  }
+
+  const branchGap = 30;
+  const hGapForDepth = (depth: number) => (depth === 1 ? 74 : depth === 2 ? 56 : 44);
+
+  const stackHeight = (nodes: MindNode[]) =>
+    nodes.length === 0 ? 0 : nodes.reduce((s, n) => s + n.subtreeH, 0) + branchGap * (nodes.length - 1);
+
+  const layoutSide = (nodes: MindNode[], side: 'left' | 'right', rootX: number, rootY: number) => {
+    const totalH = stackHeight(nodes);
+    let cursorY = rootY - totalH / 2;
+
+    const placeNode = (node: MindNode, parentEdgeX: number, topY: number) => {
+      node.side = side;
+      const gap = hGapForDepth(node.depth);
+      const cy = topY + node.subtreeH / 2;
+      node.y = cy;
+      node.x = side === 'right' ? parentEdgeX + gap + node.width / 2 : parentEdgeX - gap - node.width / 2;
+
+      if (node.children.length > 0) {
+        const vGap = node.depth === 1 ? 16 : 12;
+        const childrenH = node.children.reduce((s, c) => s + c.subtreeH, 0) + vGap * (node.children.length - 1);
+        let childY = cy - childrenH / 2;
+        const nextEdgeX = side === 'right' ? node.x + node.width / 2 : node.x - node.width / 2;
+        for (const child of node.children) {
+          placeNode(child, nextEdgeX, childY);
+          childY += child.subtreeH + vGap;
+        }
+      }
+    };
+
+    const rootEdgeX = side === 'right' ? rootX + root.width / 2 : rootX - root.width / 2;
+    for (const branch of nodes) {
+      placeNode(branch, rootEdgeX, cursorY);
+      cursorY += branch.subtreeH + branchGap;
+    }
+  };
+
+  root.x = 0;
+  root.y = 0;
+  layoutSide(rightBranches, 'right', 0, 0);
+  layoutSide(leftBranches, 'left', 0, 0);
+
+  // Measure full bounds
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  const collectBounds = (n: MindNode) => {
+    minX = Math.min(minX, n.x - n.width / 2);
+    maxX = Math.max(maxX, n.x + n.width / 2);
+    minY = Math.min(minY, n.y - n.height / 2);
+    maxY = Math.max(maxY, n.y + n.height / 2);
+    n.children.forEach(collectBounds);
+  };
+  collectBounds(root);
+
+  const padX = 48;
+  const padY = 42;
+  const shiftX = padX - minX;
+  const shiftY = padY - minY;
+  const totalW = maxX - minX + padX * 2;
+  const totalH = maxY - minY + padY * 2;
+
+  const p = DIAGRAM_PALETTES[theme];
+  const edges: string[] = [];
+  const nodesSvg: string[] = [];
+
+  const drawEdges = (parent: MindNode) => {
+    for (const child of parent.children) {
+      const side = child.side;
+      const sx = parent.x + shiftX + (side === 'right' ? parent.width / 2 : -parent.width / 2);
+      const sy = parent.y + shiftY;
+      const ex = child.x + shiftX + (side === 'right' ? -child.width / 2 : child.width / 2);
+      const ey = child.y + shiftY;
+      const dx = Math.abs(ex - sx);
+      const c1x = side === 'right' ? sx + dx * 0.52 : sx - dx * 0.52;
+      const c2x = side === 'right' ? ex - dx * 0.44 : ex + dx * 0.44;
+      const stroke = p.series[child.branchIndex % p.series.length];
+      const sw = child.depth === 1 ? 2.6 : child.depth === 2 ? 1.75 : 1.3;
+      const op = child.depth === 1 ? 0.92 : 0.72;
+      edges.push(
+        `<path d="M ${sx.toFixed(1)} ${sy.toFixed(1)} C ${c1x.toFixed(1)} ${sy.toFixed(1)}, ${c2x.toFixed(1)} ${ey.toFixed(1)}, ${ex.toFixed(1)} ${ey.toFixed(1)}" fill="none" stroke="${stroke}" stroke-width="${sw}" stroke-opacity="${op}" stroke-linecap="round" />`,
+      );
+      drawEdges(child);
+    }
+  };
+  drawEdges(root);
+
+  const drawNodes = (n: MindNode) => {
+    const cx = n.x + shiftX;
+    const cy = n.y + shiftY;
+    const x = cx - n.width / 2;
+    const y = cy - n.height / 2;
+    const accent = p.series[n.branchIndex % p.series.length];
+    const tint = p.surfaces[n.branchIndex % p.surfaces.length];
+    const strokeAccent = p.strokes[n.branchIndex % p.strokes.length];
+
+    if (n.depth === 0) {
+      const rx = Math.min(22, n.height / 2);
+      const rootFill = theme === 'paper' ? '#171717' : theme === 'dark' ? '#25334B' : '#1E293B';
+      const rootInk = '#FFFFFF';
+      const rootStroke = theme === 'dark' ? '#60A5FA' : rootFill;
+      nodesSvg.push(
+        `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${n.width}" height="${n.height}" rx="${rx}" fill="${rootFill}" stroke="${rootStroke}" stroke-width="1.8" />`,
+      );
+      nodesSvg.push(
+        renderMultilineText(
+          n.lines,
+          cx,
+          cy,
+          21,
+          `text-anchor="middle" font-size="15.5" font-weight="700" fill="${rootInk}" letter-spacing="0.01em"`,
+        ),
+      );
+    } else if (n.depth === 1) {
+      const rx = 10;
+      const barW = 4;
+      const barX = n.side === 'right' ? x + 1 : x + n.width - barW - 1;
+      nodesSvg.push(
+        `<g>
+          <rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${n.width}" height="${n.height}" rx="${rx}" fill="${tint}" stroke="${strokeAccent}" stroke-width="1.4" />
+          <rect x="${barX.toFixed(1)}" y="${(y + 5).toFixed(1)}" width="${barW}" height="${Math.max(8, n.height - 10)}" rx="2" fill="${accent}" />
+          ${renderMultilineText(n.lines, cx + (n.side === 'right' ? 2 : -2), cy, 18.5, `text-anchor="middle" font-size="13.5" font-weight="600" fill="${p.ink}"`)}
+        </g>`,
+      );
+    } else {
+      const rx = 8;
+      const leafFill = theme === 'paper' ? '#FFFFFF' : p.card;
+      nodesSvg.push(
+        `<g>
+          <rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${n.width}" height="${n.height}" rx="${rx}" fill="${leafFill}" stroke="${strokeAccent}" stroke-opacity="${theme === 'paper' ? '0.65' : '0.42'}" stroke-width="1.15" />
+          ${renderMultilineText(n.lines, cx, cy, 17, `text-anchor="middle" font-size="12.5" font-weight="500" fill="${p.ink}"`)}
+        </g>`,
+      );
+    }
+    n.children.forEach(drawNodes);
+  };
+  drawNodes(root);
+
+  return wrapSvg(totalW, totalH, theme, `${edges.join('\n')}\n${nodesSvg.join('\n')}`);
+}
+
+/* ============================================================================
+ * 2. PUBLICATION-GRADE SERVICE BLUEPRINT / USER JOURNEY (NO cartoon smiley sticks!)
+ * ========================================================================== */
+
+interface JourneyTask {
+  section: string;
+  sectionIdx: number;
+  label: string;
+  score: number;
+  actors: string[];
+}
+
+export function renderJourneySvg(source: string, theme: DiagramTheme): string | null {
+  const lines = source.replace(/\r\n?/g, '\n').split('\n').map(l => l.trim()).filter(l => l && !l.startsWith('%%'));
+  if (!lines.length || !/^journey\b/i.test(lines[0])) return null;
+
+  let title = '';
+  const sections: string[] = [];
+  const tasks: JourneyTask[] = [];
+  const actorOrder: string[] = [];
+  let curSection = '';
+
+  for (let i = 1; i < lines.length; i++) {
+    const line = lines[i];
+    if (/^title\s+/i.test(line)) {
+      title = line.replace(/^title\s+/i, '').trim();
+      continue;
+    }
+    if (/^section\s+/i.test(line)) {
+      curSection = line.replace(/^section\s+/i, '').trim();
+      sections.push(curSection);
+      continue;
+    }
+    const parts = line.split(':');
+    if (parts.length < 2) continue;
+    const label = parts[0].trim();
+    const score = Number(parts[1].trim());
+    if (!Number.isFinite(score)) continue;
+    const actors = (parts[2] ?? '')
+      .split(',')
+      .map(s => s.trim())
+      .filter(Boolean);
+    for (const a of actors) {
+      if (!actorOrder.includes(a)) actorOrder.push(a);
+    }
+    if (!curSection) {
+      curSection = 'Stage';
+      sections.push(curSection);
+    }
+    tasks.push({
+      section: curSection,
+      sectionIdx: Math.max(0, sections.length - 1),
+      label,
+      score: Math.max(1, Math.min(5, score)),
+      actors,
+    });
+  }
+
+  if (tasks.length === 0) return null;
+
+  const p = DIAGRAM_PALETTES[theme];
+  const padX = 48;
+  const topY = title ? 76 : 36;
+  const colW = Math.max(118, Math.min(148, 920 / tasks.length));
+  const axisW = 36;
+  const plotLeft = padX + axisW;
+  const plotW = colW * tasks.length;
+  const sectionBarH = 34;
+  const taskCardY = topY + sectionBarH + 12;
+  const taskCardH = 66;
+  const chartTop = taskCardY + taskCardH + 26;
+  const chartH = 192;
+  const chartBottom = chartTop + chartH;
+  const totalW = plotLeft + plotW + padX;
+  const totalH = chartBottom + 44;
+
+  const scoreToY = (score: number) => chartBottom - ((score - 1) / 4) * (chartH - 28) - 14;
+  const out: string[] = [];
+
+  // Title + Actor Legend
+  if (title) {
+    out.push(`<text x="${plotLeft}" y="42" font-size="18" font-weight="700" fill="${p.ink}">${escapeSvgText(title)}</text>`);
+  }
+  let legX = plotLeft + plotW;
+  for (let i = actorOrder.length - 1; i >= 0; i--) {
+    const a = actorOrder[i];
+    const tw = measureTextWidth(a, 11.5, 600);
+    const pillW = tw + 24;
+    legX -= pillW;
+    const c = p.series[i % p.series.length];
+    out.push(`<rect x="${legX.toFixed(1)}" y="${(title ? 26 : 10)}" width="${pillW}" height="22" rx="11" fill="${p.card}" stroke="${p.grid}" stroke-width="1" />`);
+    out.push(`<circle cx="${(legX + 11).toFixed(1)}" cy="${(title ? 37 : 21)}" r="4" fill="${c}" />`);
+    out.push(`<text x="${(legX + 20).toFixed(1)}" y="${(title ? 37 : 21)}" dominant-baseline="central" font-size="11.5" font-weight="600" fill="${p.ink}">${escapeSvgText(a)}</text>`);
+    legX -= 8;
+  }
+
+  // Group columns by section for clean tinted swimlane bands
+  let idx = 0;
+  while (idx < tasks.length) {
+    const secIdx = tasks[idx].sectionIdx;
+    const start = idx;
+    while (idx < tasks.length && tasks[idx].sectionIdx === secIdx) idx++;
+    const span = idx - start;
+    const sx = plotLeft + start * colW;
+    const sw = span * colW;
+    const fill = p.surfaces[secIdx % p.surfaces.length];
+    const accent = p.series[secIdx % p.series.length];
+
+    // Subtle column backdrop
+    out.push(`<rect x="${(sx + 3).toFixed(1)}" y="${topY}" width="${(sw - 6).toFixed(1)}" height="${(chartBottom - topY)}" rx="10" fill="${fill}" fill-opacity="${theme === 'dark' ? '0.26' : '0.42'}" />`);
+    // Section pill header
+    out.push(`<rect x="${(sx + 3).toFixed(1)}" y="${topY}" width="${(sw - 6).toFixed(1)}" height="${sectionBarH}" rx="10" fill="${fill}" stroke="${accent}" stroke-opacity="0.35" stroke-width="1.2" />`);
+    out.push(`<text x="${(sx + sw / 2).toFixed(1)}" y="${(topY + sectionBarH / 2).toFixed(1)}" text-anchor="middle" dominant-baseline="central" font-size="13" font-weight="700" fill="${p.ink}">${escapeSvgText(tasks[start].section)}</text>`);
+  }
+
+  // Horizontal score gridlines (1..5)
+  for (let s = 1; s <= 5; s++) {
+    const gy = scoreToY(s);
+    out.push(`<line x1="${plotLeft}" y1="${gy.toFixed(1)}" x2="${(plotLeft + plotW).toFixed(1)}" y2="${gy.toFixed(1)}" stroke="${p.grid}" stroke-width="1" stroke-dasharray="${s === 3 ? 'none' : '4 4'}" />`);
+    out.push(`<text x="${(plotLeft - 12).toFixed(1)}" y="${gy.toFixed(1)}" text-anchor="end" dominant-baseline="central" font-size="11" font-family='${DIAGRAM_MONO_FAMILY}' fill="${p.muted}">${s}</text>`);
+  }
+
+  // Task cards
+  const points: Array<{ x: number; y: number; task: JourneyTask }> = [];
+  tasks.forEach((task, i) => {
+    const cx = plotLeft + (i + 0.5) * colW;
+    const cy = scoreToY(task.score);
+    points.push({ x: cx, y: cy, task });
+
+    const cw = colW - 16;
+    const cx0 = cx - cw / 2;
+    const accent = p.series[task.sectionIdx % p.series.length];
+    out.push(`<rect x="${cx0.toFixed(1)}" y="${taskCardY}" width="${cw.toFixed(1)}" height="${taskCardH}" rx="8" fill="${p.card}" stroke="${p.grid}" stroke-width="1.2" />`);
+    const labelLines = wrapTextLines(task.label, cw - 14, 12.5, 600).slice(0, 2);
+    out.push(renderMultilineText(labelLines, cx, taskCardY + 23, 15.5, `text-anchor="middle" font-size="12.5" font-weight="600" fill="${p.ink}"`));
+
+    // Actor color dots + initials inside card bottom
+    if (task.actors.length > 0) {
+      const dotRowW = task.actors.length * 14 - 4;
+      let dx = cx - dotRowW / 2 + 4;
+      for (const a of task.actors) {
+        const ai = actorOrder.indexOf(a);
+        const ac = p.series[(ai >= 0 ? ai : 0) % p.series.length];
+        out.push(`<circle cx="${dx.toFixed(1)}" cy="${taskCardY + taskCardH - 13}" r="4.2" fill="${ac}" />`);
+        dx += 14;
+      }
+    }
+    // Delicate guide drop-line from card to curve dot
+    out.push(`<line x1="${cx.toFixed(1)}" y1="${taskCardY + taskCardH}" x2="${cx.toFixed(1)}" y2="${(cy - 8).toFixed(1)}" stroke="${accent}" stroke-opacity="0.28" stroke-width="1.2" stroke-dasharray="3 3" />`);
+  });
+
+  // Smooth Bézier experience curve + soft area fill
+  if (points.length >= 2) {
+    let d = `M ${points[0].x.toFixed(1)} ${points[0].y.toFixed(1)}`;
+    for (let i = 1; i < points.length; i++) {
+      const prev = points[i - 1];
+      const cur = points[i];
+      const midX = ((prev.x + cur.x) / 2).toFixed(1);
+      d += ` C ${midX} ${prev.y.toFixed(1)}, ${midX} ${cur.y.toFixed(1)}, ${cur.x.toFixed(1)} ${cur.y.toFixed(1)}`;
+    }
+    const areaD = `${d} L ${points[points.length - 1].x.toFixed(1)} ${chartBottom} L ${points[0].x.toFixed(1)} ${chartBottom} Z`;
+    const curveColor = p.series[0];
+    out.push(`<path d="${areaD}" fill="${curveColor}" fill-opacity="${theme === 'dark' ? '0.16' : '0.09'}" stroke="none" />`);
+    out.push(`<path d="${d}" fill="none" stroke="${curveColor}" stroke-width="2.6" stroke-linecap="round" />`);
+  }
+
+  // Crisp data point rings + non-colliding score badges
+  for (const pt of points) {
+    const accent = p.series[pt.task.sectionIdx % p.series.length];
+    out.push(`<circle cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="7" fill="${p.card}" stroke="${accent}" stroke-width="2.5" />`);
+    const badgeY = pt.task.score >= 3.5 ? pt.y + 22 : pt.y - 22;
+    out.push(`<rect x="${(pt.x - 16).toFixed(1)}" y="${(badgeY - 9).toFixed(1)}" width="32" height="18" rx="9" fill="${p.card}" stroke="${accent}" stroke-opacity="0.45" stroke-width="1" />`);
+    out.push(`<text x="${pt.x.toFixed(1)}" y="${badgeY.toFixed(1)}" text-anchor="middle" dominant-baseline="central" font-size="10.5" font-weight="700" font-family='${DIAGRAM_MONO_FAMILY}' fill="${p.ink}">${pt.task.score}/5</text>`);
+  }
+
+  return wrapSvg(totalW, totalH, theme, out.join('\n'));
+}
+
+/* ============================================================================
+ * 3. PUBLICATION-GRADE XY BAR / LINE CHART (Nature / Economist style)
+ * ========================================================================== */
+
+export function renderXyChartSvg(source: string, theme: DiagramTheme): string | null {
+  const lines = source.replace(/\r\n?/g, '\n').split('\n').map(l => l.trim()).filter(l => l && !l.startsWith('%%'));
+  if (!lines.length || !/^xychart(?:-beta)?\b/i.test(lines[0])) return null;
+  if (/horizontal/i.test(lines[0])) return null; // Let Mermaid handle horizontal orientation
+
+  let title = '';
+  let xLabels: string[] = [];
+  let yTitle = '';
+  let yMin: number | null = null;
+  let yMax: number | null = null;
+  const bars: number[][] = [];
+  const lineSeries: number[][] = [];
+
+  const parseArray = (raw: string) =>
+    raw.split(',').map(s => s.trim().replace(/^["']|["']$/g, '')).filter(Boolean);
+
+  for (let i = 1; i < lines.length; i++) {
+    const l = lines[i];
+    const titleM = l.match(/^title\s+"?([^"]+)"?$/i);
+    if (titleM) { title = titleM[1].trim(); continue; }
+    const xM = l.match(/^x-axis\s+(?:"[^"]*"\s+)?\[([^\]]+)\]/i);
+    if (xM) { xLabels = parseArray(xM[1]); continue; }
+    const yM = l.match(/^y-axis\s+(?:"([^"]+)"\s*)?(?:(-?[\d.]+)\s*-->\s*(-?[\d.]+))?/i);
+    if (yM) {
+      if (yM[1]) yTitle = yM[1].trim();
+      if (yM[2] && yM[3]) {
+        yMin = Number(yM[2]);
+        yMax = Number(yM[3]);
+      }
+      continue;
+    }
+    const barM = l.match(/^bar\s+(?:"[^"]*"\s+)?\[([^\]]+)\]/i);
+    if (barM) { bars.push(parseArray(barM[1]).map(Number)); continue; }
+    const lineM = l.match(/^line\s+(?:"[^"]*"\s+)?\[([^\]]+)\]/i);
+    if (lineM) { lineSeries.push(parseArray(lineM[1]).map(Number)); continue; }
+  }
+
+  const allVals = [...bars.flat(), ...lineSeries.flat()].filter(Number.isFinite);
+  if (allVals.length === 0) return null;
+  const count = Math.max(xLabels.length, ...bars.map(b => b.length), ...lineSeries.map(l => l.length));
+  if (xLabels.length < count) {
+    for (let i = xLabels.length; i < count; i++) xLabels.push(String(i + 1));
+  }
+
+  const dataMin = Math.min(0, ...allVals);
+  const dataMax = Math.max(...allVals);
+  const minVal = yMin !== null && Number.isFinite(yMin) ? yMin : dataMin;
+  const rawMax = yMax !== null && Number.isFinite(yMax) ? yMax : dataMax * 1.12;
+  const span = Math.max(1e-6, rawMax - minVal);
+  const maxVal = rawMax;
+
+  const p = DIAGRAM_PALETTES[theme];
+  const padLeft = 64;
+  const padRight = 36;
+  const padTop = title ? (yTitle ? 84 : 68) : (yTitle ? 54 : 34);
+  const padBottom = 52;
+  const plotW = Math.max(560, Math.min(760, count * 58));
+  const plotH = 330;
+  const totalW = padLeft + plotW + padRight;
+  const totalH = padTop + plotH + padBottom;
+
+  const valToY = (v: number) => padTop + plotH - ((v - minVal) / span) * plotH;
+  const out: string[] = [];
+
+  if (title) {
+    out.push(`<text x="${padLeft}" y="34" font-size="16" font-weight="700" fill="${p.ink}">${escapeSvgText(title)}</text>`);
+  }
+  if (yTitle) {
+    out.push(`<text x="${padLeft}" y="${(title ? 58 : 30)}" font-size="12" font-weight="600" fill="${p.muted}">${escapeSvgText(yTitle)}</text>`);
+  }
+
+  // Horizontal dashed gridlines & clean Y ticks
+  const tickCount = 5;
+  for (let t = 0; t <= tickCount; t++) {
+    const v = minVal + (span * t) / tickCount;
+    const y = valToY(v);
+    const label = Math.abs(v) >= 100 || Number.isInteger(v) ? String(Math.round(v)) : v.toFixed(1);
+    out.push(`<line x1="${padLeft}" y1="${y.toFixed(1)}" x2="${(padLeft + plotW).toFixed(1)}" y2="${y.toFixed(1)}" stroke="${t === 0 ? p.border : p.grid}" stroke-width="${t === 0 ? 1.4 : 1}" stroke-dasharray="${t === 0 ? 'none' : '4 4'}" />`);
+    out.push(`<text x="${(padLeft - 10).toFixed(1)}" y="${y.toFixed(1)}" text-anchor="end" dominant-baseline="central" font-size="11.5" font-family='${DIAGRAM_MONO_FAMILY}' fill="${p.muted}">${escapeSvgText(label)}</text>`);
+  }
+
+  // Y axis spine
+  out.push(`<line x1="${padLeft}" y1="${padTop}" x2="${padLeft}" y2="${padTop + plotH}" stroke="${p.border}" stroke-width="1.2" />`);
+
+  const slotW = plotW / count;
+  const zeroY = valToY(Math.max(minVal, Math.min(maxVal, 0)));
+
+  // Bars
+  if (bars.length > 0) {
+    const groupW = Math.min(slotW * 0.62, 44 * bars.length);
+    const singleW = groupW / bars.length;
+    bars.forEach((series, sIdx) => {
+      const fill = theme === 'paper' ? (sIdx === 0 ? '#A3A3A3' : '#525252') : p.series[sIdx % p.series.length];
+      series.forEach((val, i) => {
+        if (!Number.isFinite(val)) return;
+        const cx = padLeft + (i + 0.5) * slotW;
+        const bx = cx - groupW / 2 + sIdx * singleW + 1;
+        const bw = Math.max(8, singleW - 2);
+        const y = valToY(val);
+        const top = Math.min(y, zeroY);
+        const bh = Math.max(1, Math.abs(zeroY - y));
+        const r = Math.min(5, bw / 2, bh / 2);
+        // Rounded top corners path
+        const path = `M ${bx.toFixed(1)} ${(top + bh).toFixed(1)} L ${bx.toFixed(1)} ${(top + r).toFixed(1)} Q ${bx.toFixed(1)} ${top.toFixed(1)} ${(bx + r).toFixed(1)} ${top.toFixed(1)} L ${(bx + bw - r).toFixed(1)} ${top.toFixed(1)} Q ${(bx + bw).toFixed(1)} ${top.toFixed(1)} ${(bx + bw).toFixed(1)} ${(top + r).toFixed(1)} L ${(bx + bw).toFixed(1)} ${(top + bh).toFixed(1)} Z`;
+        out.push(`<path d="${path}" fill="${fill}" fill-opacity="${theme === 'dark' ? '0.82' : '0.78'}" stroke="${fill}" stroke-width="0.8" />`);
+      });
+    });
+  }
+
+  // Lines
+  lineSeries.forEach((series, sIdx) => {
+    const stroke = theme === 'paper' ? '#111111' : p.series[(bars.length + sIdx) % p.series.length];
+    const pts: Array<{ x: number; y: number }> = [];
+    series.forEach((val, i) => {
+      if (!Number.isFinite(val)) return;
+      pts.push({ x: padLeft + (i + 0.5) * slotW, y: valToY(val) });
+    });
+    if (pts.length >= 2) {
+      const poly = pts.map((pt, i) => `${i === 0 ? 'M' : 'L'} ${pt.x.toFixed(1)} ${pt.y.toFixed(1)}`).join(' ');
+      out.push(`<path d="${poly}" fill="none" stroke="${stroke}" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" />`);
+    }
+    for (const pt of pts) {
+      out.push(`<circle cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="4.5" fill="${p.card}" stroke="${stroke}" stroke-width="2.4" />`);
+    }
+  });
+
+  // X labels
+  xLabels.forEach((label, i) => {
+    const cx = padLeft + (i + 0.5) * slotW;
+    out.push(`<line x1="${cx.toFixed(1)}" y1="${padTop + plotH}" x2="${cx.toFixed(1)}" y2="${padTop + plotH + 5}" stroke="${p.border}" stroke-width="1" />`);
+    out.push(`<text x="${cx.toFixed(1)}" y="${padTop + plotH + 20}" text-anchor="middle" font-size="12" font-weight="500" fill="${p.ink}">${escapeSvgText(label)}</text>`);
+  });
+
+  return wrapSvg(totalW, totalH, theme, out.join('\n'));
+}
+
+/* ============================================================================
+ * 4. PUBLICATION-GRADE CLEAN DONUT CHART (replaces Excel-97 black-outline pie)
+ * ========================================================================== */
+
+export function renderPieSvg(source: string, theme: DiagramTheme): string | null {
+  const lines = source.replace(/\r\n?/g, '\n').split('\n').map(l => l.trim()).filter(l => l && !l.startsWith('%%'));
+  if (!lines.length || !/^pie\b/i.test(lines[0])) return null;
+  const showData = /\bshowData\b/i.test(lines[0]);
+
+  let title = '';
+  const items: Array<{ label: string; value: number }> = [];
+  for (let i = 1; i < lines.length; i++) {
+    const l = lines[i];
+    if (/^title\s+/i.test(l)) { title = l.replace(/^title\s+/i, '').trim(); continue; }
+    const m = l.match(/^"([^"]+)"\s*:\s*([\d.]+)/);
+    if (m) {
+      const val = Number(m[2]);
+      if (Number.isFinite(val) && val > 0) items.push({ label: m[1].trim(), value: val });
+    }
+  }
+  if (items.length === 0) return null;
+
+  const p = DIAGRAM_PALETTES[theme];
+  const total = items.reduce((s, it) => s + it.value, 0);
+  const outerR = 148;
+  const innerR = 78;
+  const cx = 200;
+  const topPad = title ? 76 : 36;
+  const cy = topPad + outerR + 12;
+
+  const maxLabelW = Math.max(...items.map(it => measureTextWidth(it.label, 13, 500)));
+  const legendX = cx + outerR + 58;
+  const legendW = Math.max(180, maxLabelW + (showData ? 118 : 76));
+  const totalW = legendX + legendW + 36;
+  const totalH = Math.max(cy + outerR + 40, topPad + items.length * 36 + 60);
+
+  const wedges = theme === 'paper'
+    ? ['#171717', '#404040', '#737373', '#A3A3A3', '#D4D4D4', '#E5E5E5']
+    : p.series;
+
+  const out: string[] = [];
+  if (title) {
+    out.push(`<text x="${(totalW / 2).toFixed(1)}" y="40" text-anchor="middle" font-size="17" font-weight="700" fill="${p.ink}">${escapeSvgText(title)}</text>`);
+  }
+
+  let angle = -Math.PI / 2;
+  items.forEach((it, idx) => {
+    const frac = it.value / total;
+    const sweep = frac * Math.PI * 2;
+    const nextAngle = angle + sweep;
+    const largeArc = sweep > Math.PI ? 1 : 0;
+
+    const x1 = cx + outerR * Math.cos(angle);
+    const y1 = cy + outerR * Math.sin(angle);
+    const x2 = cx + outerR * Math.cos(nextAngle);
+    const y2 = cy + outerR * Math.sin(nextAngle);
+    const x3 = cx + innerR * Math.cos(nextAngle);
+    const y3 = cy + innerR * Math.sin(nextAngle);
+    const x4 = cx + innerR * Math.cos(angle);
+    const y4 = cy + innerR * Math.sin(angle);
+
+    const color = wedges[idx % wedges.length];
+    const d = `M ${x1.toFixed(2)} ${y1.toFixed(2)} A ${outerR} ${outerR} 0 ${largeArc} 1 ${x2.toFixed(2)} ${y2.toFixed(2)} L ${x3.toFixed(2)} ${y3.toFixed(2)} A ${innerR} ${innerR} 0 ${largeArc} 0 ${x4.toFixed(2)} ${y4.toFixed(2)} Z`;
+    out.push(`<path d="${d}" fill="${color}" stroke="${p.bg}" stroke-width="2.5" stroke-linejoin="round" />`);
+
+    // Crisp percentage callout on sufficiently wide slices
+    if (frac >= 0.075) {
+      const mid = angle + sweep / 2;
+      const lr = (outerR + innerR) / 2;
+      const lx = cx + lr * Math.cos(mid);
+      const ly = cy + lr * Math.sin(mid);
+      const darkText = theme === 'paper' && idx >= 3;
+      out.push(`<text x="${lx.toFixed(1)}" y="${ly.toFixed(1)}" text-anchor="middle" dominant-baseline="central" font-size="12" font-weight="700" font-family='${DIAGRAM_MONO_FAMILY}' fill="${darkText ? '#111111' : '#FFFFFF'}">${Math.round(frac * 100)}%</text>`);
+    }
+    angle = nextAngle;
+  });
+
+  // Donut center total callout
+  const totalStr = Number.isInteger(total) ? String(total) : total.toFixed(1);
+  out.push(`<text x="${cx}" y="${cy - 8}" text-anchor="middle" dominant-baseline="central" font-size="24" font-weight="700" font-family='${DIAGRAM_MONO_FAMILY}' fill="${p.ink}">${escapeSvgText(totalStr)}</text>`);
+  out.push(`<text x="${cx}" y="${cy + 16}" text-anchor="middle" dominant-baseline="central" font-size="11.5" font-weight="500" fill="${p.muted}">TOTAL</text>`);
+
+  // Tabular right legend
+  const legendStartY = cy - ((items.length - 1) * 36) / 2;
+  const isPercentScale = Math.abs(total - 100) < 0.01;
+  items.forEach((it, idx) => {
+    const ly = legendStartY + idx * 36;
+    const color = wedges[idx % wedges.length];
+    const pct = `${Math.round((it.value / total) * 100)}%`;
+    out.push(`<rect x="${legendX}" y="${(ly - 6).toFixed(1)}" width="12" height="12" rx="3.5" fill="${color}" />`);
+    out.push(`<text x="${legendX + 22}" y="${ly.toFixed(1)}" dominant-baseline="central" font-size="13" font-weight="500" fill="${p.ink}">${escapeSvgText(it.label)}</text>`);
+    const rightVal = showData && !isPercentScale ? `${it.value} (${pct})` : pct;
+    out.push(`<text x="${(legendX + legendW).toFixed(1)}" y="${ly.toFixed(1)}" text-anchor="end" dominant-baseline="central" font-size="12" font-weight="600" font-family='${DIAGRAM_MONO_FAMILY}' fill="${p.muted}">${escapeSvgText(rightVal)}</text>`);
+  });
+
+  return wrapSvg(totalW, totalH, theme, out.join('\n'));
+}
+
+/* ============================================================================
+ * 5. PUBLICATION-GRADE HORIZONTAL EDITORIAL ROADMAP TIMELINE
+ * ========================================================================== */
+
+export function renderTimelineSvg(source: string, theme: DiagramTheme): string | null {
+  const lines = source.replace(/\r\n?/g, '\n').split('\n').map(l => l.trim()).filter(l => l && !l.startsWith('%%'));
+  if (!lines.length || !/^timeline\b/i.test(lines[0])) return null;
+
+  let title = '';
+  const columns: Array<{ period: string; events: string[] }> = [];
+  for (let i = 1; i < lines.length; i++) {
+    const l = lines[i];
+    if (/^title\s+/i.test(l)) { title = l.replace(/^title\s+/i, '').trim(); continue; }
+    if (/^section\s+/i.test(l)) continue;
+    if (l.startsWith(':')) {
+      const ev = l.slice(1).trim();
+      if (columns.length > 0 && ev) columns[columns.length - 1].events.push(ev);
+      continue;
+    }
+    const parts = l.split(':').map(s => s.trim()).filter(Boolean);
+    if (parts.length >= 1) {
+      columns.push({ period: parts[0], events: parts.slice(1) });
+    }
+  }
+  if (columns.length === 0) return null;
+
+  const p = DIAGRAM_PALETTES[theme];
+  const padX = 44;
+  const colGap = 24;
+  const colW = Math.max(176, Math.min(220, 880 / columns.length));
+  const topY = title ? 78 : 38;
+  const pillH = 38;
+  const spineY = topY + pillH + 26;
+  const cardStartY = spineY + 26;
+  const cardGap = 12;
+
+  const measuredCols = columns.map(col => ({
+    period: col.period,
+    cards: col.events.map(ev => {
+      const wrapped = wrapTextLines(ev, colW - 30, 13, 500);
+      return { lines: wrapped, h: Math.max(42, wrapped.length * 18 + 20) };
+    }),
+  }));
+
+  const maxStackH = Math.max(
+    80,
+    ...measuredCols.map(c => c.cards.reduce((s, k) => s + k.h, 0) + Math.max(0, c.cards.length - 1) * cardGap),
+  );
+
+  const totalW = padX * 2 + columns.length * colW + Math.max(0, columns.length - 1) * colGap;
+  const totalH = cardStartY + maxStackH + 38;
+  const out: string[] = [];
+
+  if (title) {
+    out.push(`<text x="${(totalW / 2).toFixed(1)}" y="42" text-anchor="middle" font-size="18" font-weight="700" fill="${p.ink}">${escapeSvgText(title)}</text>`);
+  }
+
+  // Spine track
+  const firstCx = padX + colW / 2;
+  const lastCx = padX + (columns.length - 1) * (colW + colGap) + colW / 2;
+  out.push(`<line x1="${(firstCx - 24).toFixed(1)}" y1="${spineY}" x2="${(lastCx + 24).toFixed(1)}" y2="${spineY}" stroke="${p.border}" stroke-opacity="0.45" stroke-width="2.5" stroke-linecap="round" />`);
+
+  measuredCols.forEach((col, i) => {
+    const x = padX + i * (colW + colGap);
+    const cx = x + colW / 2;
+    const accent = p.series[i % p.series.length];
+    const tint = p.surfaces[i % p.surfaces.length];
+
+    // Period pill badge
+    out.push(`<rect x="${x.toFixed(1)}" y="${topY}" width="${colW}" height="${pillH}" rx="10" fill="${tint}" stroke="${accent}" stroke-width="1.5" />`);
+    out.push(`<text x="${cx.toFixed(1)}" y="${(topY + pillH / 2).toFixed(1)}" text-anchor="middle" dominant-baseline="central" font-size="14" font-weight="700" fill="${p.ink}">${escapeSvgText(col.period)}</text>`);
+
+    // Connector from pill through spine down to cards
+    out.push(`<line x1="${cx.toFixed(1)}" y1="${topY + pillH}" x2="${cx.toFixed(1)}" y2="${cardStartY}" stroke="${accent}" stroke-opacity="0.55" stroke-width="1.5" />`);
+    out.push(`<circle cx="${cx.toFixed(1)}" cy="${spineY}" r="6.5" fill="${p.card}" stroke="${accent}" stroke-width="2.8" />`);
+
+    // Stacked cards with subtle left accent bar
+    let curY = cardStartY;
+    col.cards.forEach(card => {
+      out.push(`<rect x="${x.toFixed(1)}" y="${curY.toFixed(1)}" width="${colW}" height="${card.h}" rx="9" fill="${p.card}" stroke="${p.grid}" stroke-width="1.2" />`);
+      out.push(`<rect x="${(x + 1).toFixed(1)}" y="${(curY + 6).toFixed(1)}" width="3.5" height="${card.h - 12}" rx="1.75" fill="${accent}" />`);
+      out.push(renderMultilineText(card.lines, x + 16, curY + card.h / 2, 18, `text-anchor="start" font-size="13" font-weight="500" fill="${p.ink}"`));
+      curY += card.h + cardGap;
+    });
+  });
+
+  return wrapSvg(totalW, totalH, theme, out.join('\n'));
+}
+
+/* ============================================================================
+ * 6. IEEE / RFC 32-BIT PROTOCOL PACKET FRAME DIAGRAM
+ * ========================================================================== */
+
+interface PacketField {
+  start: number;
+  end: number;
+  label: string;
+}
+
+export function renderPacketSvg(source: string, theme: DiagramTheme): string | null {
+  const lines = source.replace(/\r\n?/g, '\n').split('\n').map(l => l.trim()).filter(l => l && !l.startsWith('%%'));
+  if (!lines.length || !/^packet(?:-beta)?\b/i.test(lines[0])) return null;
+
+  let title = '';
+  const fields: PacketField[] = [];
+  let cursor = 0;
+
+  for (let i = 1; i < lines.length; i++) {
+    const l = lines[i];
+    if (/^title\s+/i.test(l)) { title = l.replace(/^title\s+/i, '').trim(); continue; }
+    const rangeM = l.match(/^(\d+)\s*-\s*(\d+)\s*:\s*"?([^"]+)"?$/);
+    if (rangeM) {
+      const start = Number(rangeM[1]);
+      const end = Number(rangeM[2]);
+      if (end >= start) {
+        fields.push({ start, end, label: rangeM[3].trim() });
+        cursor = end + 1;
+      }
+      continue;
+    }
+    const plusM = l.match(/^\+(\d+)\s*:\s*"?([^"]+)"?$/);
+    if (plusM) {
+      const len = Number(plusM[1]);
+      if (len > 0) {
+        fields.push({ start: cursor, end: cursor + len - 1, label: plusM[2].trim() });
+        cursor += len;
+      }
+      continue;
+    }
+    const singleM = l.match(/^(\d+)\s*:\s*"?([^"]+)"?$/);
+    if (singleM) {
+      const bit = Number(singleM[1]);
+      fields.push({ start: bit, end: bit, label: singleM[2].trim() });
+      cursor = bit + 1;
+    }
+  }
+  if (fields.length === 0) return null;
+
+  const p = DIAGRAM_PALETTES[theme];
+  const bitsPerRow = 32;
+  const maxBit = Math.max(...fields.map(f => f.end));
+  const rowCount = Math.floor(maxBit / bitsPerRow) + 1;
+  const bitW = 24;
+  const rowH = 54;
+  const padLeft = 72;
+  const padRight = 36;
+  const topY = title ? 76 : 38;
+  const rulerH = 26;
+  const gridTop = topY + rulerH;
+  const gridW = bitsPerRow * bitW;
+  const totalW = padLeft + gridW + padRight;
+  const totalH = gridTop + rowCount * rowH + 34;
+
+  const out: string[] = [];
+  if (title) {
+    out.push(`<text x="${(padLeft + gridW / 2).toFixed(1)}" y="38" text-anchor="middle" font-size="16" font-weight="700" fill="${p.ink}">${escapeSvgText(title)}</text>`);
+  }
+
+  // Top bit ruler (0..31)
+  for (let b = 0; b <= bitsPerRow; b++) {
+    const bx = padLeft + b * bitW;
+    const major = b % 8 === 0 || b === 32;
+    out.push(`<line x1="${bx}" y1="${gridTop - (major ? 10 : 5)}" x2="${bx}" y2="${gridTop}" stroke="${p.border}" stroke-opacity="${major ? 0.8 : 0.35}" stroke-width="1" />`);
+    if (b < bitsPerRow && (b % 4 === 0 || b === 31)) {
+      out.push(`<text x="${(bx + bitW / 2).toFixed(1)}" y="${gridTop - 14}" text-anchor="middle" font-size="10.5" font-weight="${b % 8 === 0 ? 700 : 500}" font-family='${DIAGRAM_MONO_FAMILY}' fill="${p.muted}">${b}</text>`);
+    }
+  }
+
+  // Byte offset gutter
+  for (let r = 0; r < rowCount; r++) {
+    const ry = gridTop + r * rowH;
+    const hex = '0x' + (r * 4).toString(16).toUpperCase().padStart(2, '0');
+    out.push(`<text x="${padLeft - 14}" y="${(ry + rowH / 2).toFixed(1)}" text-anchor="end" dominant-baseline="central" font-size="11" font-family='${DIAGRAM_MONO_FAMILY}' fill="${p.muted}">${hex}</text>`);
+  }
+
+  // Render fields (split cleanly if a field spans across 32-bit row boundaries)
+  fields.forEach((f, idx) => {
+    const tint = p.surfaces[idx % p.surfaces.length];
+    const stroke = p.strokes[idx % p.strokes.length];
+    let cur = f.start;
+    while (cur <= f.end) {
+      const row = Math.floor(cur / bitsPerRow);
+      const colStart = cur % bitsPerRow;
+      const rowEndBit = Math.min(f.end, (row + 1) * bitsPerRow - 1);
+      const colSpan = rowEndBit - cur + 1;
+      const x = padLeft + colStart * bitW + 1.5;
+      const y = gridTop + row * rowH + 2;
+      const w = colSpan * bitW - 3;
+      const h = rowH - 4;
+      const bitLen = f.end - f.start + 1;
+      out.push(`<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${w.toFixed(1)}" height="${h}" rx="6" fill="${tint}" stroke="${stroke}" stroke-opacity="${theme === 'paper' ? 0.85 : 0.55}" stroke-width="1.2" />`);
+      if (w >= 48) {
+        out.push(`<text x="${(x + w / 2).toFixed(1)}" y="${(y + h / 2 - 4).toFixed(1)}" text-anchor="middle" dominant-baseline="central" font-size="${w < 84 ? 11.5 : 13}" font-weight="600" fill="${p.ink}">${escapeSvgText(f.label)}</text>`);
+        out.push(`<text x="${(x + w / 2).toFixed(1)}" y="${(y + h - 10).toFixed(1)}" text-anchor="middle" dominant-baseline="central" font-size="9.5" font-family='${DIAGRAM_MONO_FAMILY}' fill="${p.muted}">${bitLen}b</text>`);
+      } else {
+        out.push(`<text x="${(x + w / 2).toFixed(1)}" y="${(y + h / 2).toFixed(1)}" text-anchor="middle" dominant-baseline="central" font-size="10.5" font-weight="600" fill="${p.ink}">${escapeSvgText(f.label)}</text>`);
+      }
+      cur = rowEndBit + 1;
+    }
+  });
+
+  return wrapSvg(totalW, totalH, theme, out.join('\n'));
+}
+
+/* ============================================================================
+ * 7. PUBLICATION-GRADE 2×2 QUADRANT MATRIX (Gartner / Linear style)
+ * ========================================================================== */
+
+export function renderQuadrantSvg(source: string, theme: DiagramTheme): string | null {
+  const lines = source.replace(/\r\n?/g, '\n').split('\n').map(l => l.trim()).filter(l => l && !l.startsWith('%%'));
+  if (!lines.length || !/^quadrantChart\b/i.test(lines[0])) return null;
+
+  let title = '';
+  let xLow = '', xHigh = '', yLow = '', yHigh = '';
+  const quads = ['', '', '', ''];
+  const points: Array<{ label: string; x: number; y: number }> = [];
+
+  for (let i = 1; i < lines.length; i++) {
+    const l = lines[i];
+    if (/^title\s+/i.test(l)) { title = l.replace(/^title\s+/i, '').trim(); continue; }
+    const xm = l.match(/^x-axis\s+(.+?)\s*-->\s*(.+)$/i);
+    if (xm) { xLow = xm[1].trim(); xHigh = xm[2].trim(); continue; }
+    const ym = l.match(/^y-axis\s+(.+?)\s*-->\s*(.+)$/i);
+    if (ym) { yLow = ym[1].trim(); yHigh = ym[2].trim(); continue; }
+    const qm = l.match(/^quadrant-([1-4])\s+(.+)$/i);
+    if (qm) { quads[Number(qm[1]) - 1] = qm[2].trim(); continue; }
+    const pm = l.match(/^([^:]+):\s*\[\s*([\d.]+)\s*,\s*([\d.]+)\s*\]/);
+    if (pm) {
+      const x = Number(pm[2]);
+      const y = Number(pm[3]);
+      if (Number.isFinite(x) && Number.isFinite(y)) {
+        points.push({ label: pm[1].trim(), x: Math.max(0.02, Math.min(0.98, x)), y: Math.max(0.02, Math.min(0.98, y)) });
+      }
+    }
+  }
+  if (points.length === 0) return null;
+
+  const p = DIAGRAM_PALETTES[theme];
+  const yAxisMaxW = Math.max(
+    yHigh ? measureTextWidth(`${yHigh} ↑`, 12, 600) : 0,
+    yLow ? measureTextWidth(`${yLow} ↓`, 12, 600) : 0,
+  );
+  const padLeft = Math.max(64, yAxisMaxW + 28);
+  const padRight = 40;
+  const padTop = title ? 72 : 36;
+  const padBottom = 56;
+  const sizeW = 600;
+  const sizeH = 480;
+  const halfW = sizeW / 2;
+  const halfH = sizeH / 2;
+  const totalW = padLeft + sizeW + padRight;
+  const totalH = padTop + sizeH + padBottom;
+  const out: string[] = [];
+
+  if (title) {
+    out.push(`<text x="${(padLeft + halfW).toFixed(1)}" y="38" text-anchor="middle" font-size="17" font-weight="700" fill="${p.ink}">${escapeSvgText(title)}</text>`);
+  }
+
+  // 4 soft quadrant panels clipped cleanly inside the rounded rx=12 frame
+  out.push(`<defs><clipPath id="quad-frame-clip"><rect x="${padLeft}" y="${padTop}" width="${sizeW}" height="${sizeH}" rx="12" /></clipPath></defs>`);
+  const qRects = [
+    { q: 2, x: padLeft, y: padTop, tint: p.surfaces[1], accent: p.series[1], align: 'start', tx: padLeft + 16, ty: padTop + 24 },
+    { q: 1, x: padLeft + halfW, y: padTop, tint: p.surfaces[0], accent: p.series[0], align: 'end', tx: padLeft + sizeW - 16, ty: padTop + 24 },
+    { q: 3, x: padLeft, y: padTop + halfH, tint: p.surfaces[4], accent: p.muted, align: 'start', tx: padLeft + 16, ty: padTop + sizeH - 18 },
+    { q: 4, x: padLeft + halfW, y: padTop + halfH, tint: p.surfaces[2], accent: p.series[2], align: 'end', tx: padLeft + sizeW - 16, ty: padTop + sizeH - 18 },
+  ];
+  out.push(`<g clip-path="url(#quad-frame-clip)">`);
+  for (const qr of qRects) {
+    out.push(`<rect x="${qr.x}" y="${qr.y}" width="${halfW}" height="${halfH}" fill="${qr.tint}" fill-opacity="${theme === 'dark' ? 0.42 : 0.65}" />`);
+    const qLabel = quads[qr.q - 1];
+    if (qLabel) {
+      out.push(`<text x="${qr.tx}" y="${qr.ty}" text-anchor="${qr.align}" font-size="12.5" font-weight="700" fill="${qr.accent}" fill-opacity="0.88">${escapeSvgText(qLabel)}</text>`);
+    }
+  }
+  out.push(`</g>`);
+
+  // Outer rounded border + crisp center crosshairs
+  out.push(`<rect x="${padLeft}" y="${padTop}" width="${sizeW}" height="${sizeH}" rx="12" fill="none" stroke="${p.border}" stroke-opacity="0.55" stroke-width="1.4" />`);
+  out.push(`<line x1="${padLeft + halfW}" y1="${padTop}" x2="${padLeft + halfW}" y2="${padTop + sizeH}" stroke="${p.border}" stroke-opacity="0.45" stroke-width="1.2" stroke-dasharray="5 4" />`);
+  out.push(`<line x1="${padLeft}" y1="${padTop + halfH}" x2="${padLeft + sizeW}" y2="${padTop + halfH}" stroke="${p.border}" stroke-opacity="0.45" stroke-width="1.2" stroke-dasharray="5 4" />`);
+
+  // Axis labels
+  if (xLow) out.push(`<text x="${padLeft + 12}" y="${padTop + sizeH + 26}" text-anchor="start" font-size="12" font-weight="600" fill="${p.muted}">← ${escapeSvgText(xLow)}</text>`);
+  if (xHigh) out.push(`<text x="${padLeft + sizeW - 12}" y="${padTop + sizeH + 26}" text-anchor="end" font-size="12" font-weight="600" fill="${p.muted}">${escapeSvgText(xHigh)} →</text>`);
+  if (yHigh) out.push(`<text x="${padLeft - 14}" y="${padTop + 26}" text-anchor="end" font-size="12" font-weight="600" fill="${p.muted}">${escapeSvgText(yHigh)} ↑</text>`);
+  if (yLow) out.push(`<text x="${padLeft - 14}" y="${padTop + sizeH - 18}" text-anchor="end" font-size="12" font-weight="600" fill="${p.muted}">${escapeSvgText(yLow)} ↓</text>`);
+
+  // Data points with soft halo + crisp pill label
+  for (const pt of points) {
+    const px = padLeft + pt.x * sizeW;
+    const py = padTop + (1 - pt.y) * sizeH;
+    const qColor = pt.y >= 0.5 ? (pt.x >= 0.5 ? p.series[0] : p.series[1]) : (pt.x >= 0.5 ? p.series[2] : p.series[3]);
+    out.push(`<circle cx="${px.toFixed(1)}" cy="${py.toFixed(1)}" r="10" fill="${qColor}" fill-opacity="0.16" />`);
+    out.push(`<circle cx="${px.toFixed(1)}" cy="${py.toFixed(1)}" r="5.2" fill="${qColor}" stroke="${p.card}" stroke-width="2" />`);
+    const lw = measureTextWidth(pt.label, 12.5, 600) + 14;
+    const labelY = pt.y > 0.88 ? py + 22 : py - 20;
+    const clampedX = Math.max(padLeft + lw / 2 + 8, Math.min(padLeft + sizeW - lw / 2 - 8, px));
+    out.push(`<rect x="${(clampedX - lw / 2).toFixed(1)}" y="${(labelY - 11).toFixed(1)}" width="${lw}" height="22" rx="6" fill="${p.card}" fill-opacity="0.92" stroke="${qColor}" stroke-opacity="0.35" stroke-width="1" />`);
+    out.push(`<text x="${clampedX.toFixed(1)}" y="${labelY.toFixed(1)}" text-anchor="middle" dominant-baseline="central" font-size="12.5" font-weight="600" fill="${p.ink}">${escapeSvgText(pt.label)}</text>`);
+  }
+
+  return wrapSvg(totalW, totalH, theme, out.join('\n'));
+}

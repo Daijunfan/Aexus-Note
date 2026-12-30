@@ -1,22 +1,25 @@
 import type { PadCodeDiagramType } from './padDiagramCatalog';
+import {
+  renderJourneySvg,
+  renderMindMapSvg,
+  renderPacketSvg,
+  renderPieSvg,
+  renderQuadrantSvg,
+  renderTimelineSvg,
+  renderXyChartSvg,
+} from './customDiagramRenderers';
+import {
+  DIAGRAM_FONT_FAMILY,
+  DIAGRAM_PALETTES,
+  DIAGRAM_THEME_OPTIONS,
+  diagramBackground,
+  normalizeDiagramTheme,
+  type DiagramTheme,
+} from './diagramThemes';
 import { isUseCaseDsl, renderUseCaseDiagramSvg } from './useCaseRenderer';
 
-export const DIAGRAM_THEME_OPTIONS = [
-  { id: 'paper', labelZh: '论文黑白', labelEn: 'Paper B&W', descZh: '纯灰阶，适合论文与黑白打印', descEn: 'Grayscale for papers and print', swatches: ['#FFFFFF', '#F3F4F6', '#111111'] },
-  { id: 'warm', labelZh: '暖纸原色', labelEn: 'Warm Paper', descZh: '象牙纸底与暖灰线条', descEn: 'Ivory paper and warm graphite', swatches: ['#FAF8F4', '#FFFDF9', '#786E5F'] },
-  { id: 'academic', labelZh: '顶刊蓝灰', labelEn: 'Academic IEEE', descZh: '钢蓝与青绿，适合工程图', descEn: 'Steel blue and teal for systems', swatches: ['#FFFFFF', '#EFF4FA', '#1E3A5F'] },
-  { id: 'nature', labelZh: '自然科研', labelEn: 'Nature Sage', descZh: '鼠尾草绿与赭石色', descEn: 'Botanical greens and ochre', swatches: ['#FFFFFF', '#F1F6F3', '#2D5A43'] },
-  { id: 'neutral', labelZh: '瑞士中性', labelEn: 'Neutral', descZh: '冷灰纸面与石墨线条', descEn: 'Cool gray and graphite', swatches: ['#FFFFFF', '#F5F5F7', '#27272A'] },
-  { id: 'dark', labelZh: '暗夜曜石', labelEn: 'Obsidian Dark', descZh: '曜石底色与金蓝高光', descEn: 'Gold and sky blue on obsidian', swatches: ['#16181D', '#22262F', '#E5A93B'] },
-] as const;
-
-export type DiagramTheme = typeof DIAGRAM_THEME_OPTIONS[number]['id'];
-
-export function normalizeDiagramTheme(raw?: string): DiagramTheme {
-  if (raw === 'default') return 'academic';
-  if (raw === 'forest') return 'nature';
-  return DIAGRAM_THEME_OPTIONS.find(option => option.id === raw)?.id ?? 'warm';
-}
+export { DIAGRAM_THEME_OPTIONS, diagramBackground, normalizeDiagramTheme };
+export type { DiagramTheme };
 
 /**
  * Strip accidental Markdown code fences (e.g. ```mermaid ... ```) copied from AI chats or docs,
@@ -39,7 +42,6 @@ export function detectDiagramType(raw: string): PadCodeDiagramType | null {
   if (isUseCaseDsl(cleaned)) return 'usecase';
   const lines = cleaned.split('\n');
   let i = 0;
-  // Skip optional YAML frontmatter (`--- ... ---`).
   if (lines[0]?.trim() === '---') {
     i = 1;
     while (i < lines.length && lines[i].trim() !== '---') i += 1;
@@ -85,33 +87,13 @@ export function detectDiagramType(raw: string): PadCodeDiagramType | null {
   return null;
 }
 
-const fontFamily = '-apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", Arial, "Microsoft YaHei", sans-serif';
+const fontFamily = DIAGRAM_FONT_FAMILY;
 let sequence = 0;
 let pending = Promise.resolve();
 
-function swatches(theme: DiagramTheme) {
-  return DIAGRAM_THEME_OPTIONS.find(option => option.id === theme)!.swatches;
-}
-
-export function diagramBackground(theme: DiagramTheme) {
-  return swatches(theme)[0];
-}
-
-// Separate light/dark label surfaces from higher-contrast series inks.
-const palettes = {
-  paper:    { ink: '#111111', line: '#111111', border: '#111111', surfaces: ['#ECECEC', '#EAEAEA', '#DFDFDF', '#F4F4F4', '#E4E4E4', '#F6F6F6'], series: ['#141414', '#727272', '#404040', '#A3A3A3'] },
-  warm:     { ink: '#1C1917', line: '#57534E', border: '#8C7A63', surfaces: ['#F3EDE2', '#E2E8DD', '#EBDFD5', '#DBE5E6', '#E6DFE7', '#DDD6C8'], series: ['#786E5F', '#526C5B', '#995A3D', '#3D6075'] },
-  academic: { ink: '#14263C', line: '#1E3A5F', border: '#1E3A5F', surfaces: ['#DBEAF6', '#D3EFE7', '#F9E8CB', '#E4E2F2', '#D9EDF5', '#F3DBE8'], series: ['#0072B2', '#0F766E', '#D55E00', '#805381'] },
-  nature:   { ink: '#172D24', line: '#284B3B', border: '#2D5A43', surfaces: ['#D9EADB', '#F5E6CC', '#DFE9E9', '#E7EBD5', '#F1DCDA', '#E2E0ED'], series: ['#2D5A43', '#B45309', '#366A74', '#745773'] },
-  neutral:  { ink: '#18181B', line: '#3F3F46', border: '#27272A', surfaces: ['#E4E4E7', '#D1D5DB', '#F4F4F5', '#BCC2CA', '#EAECEF', '#CBD1D6'], series: ['#27272A', '#71717A', '#475569', '#59636E'] },
-  dark:     { ink: '#F8FAFC', line: '#D3DCE9', border: '#E5A93B', surfaces: ['#364457', '#514129', '#244744', '#493D52', '#493938', '#394535'], series: ['#E5A93B', '#60A5FA', '#5AC5B1', '#DCA4C8'] },
-};
-
 function configuration(theme: DiagramTheme, code: string) {
-  const dark = theme === 'dark';
-  const { ink, border, line, series, surfaces } = palettes[theme];
-  const [background, fill] = swatches(theme);
-  const bars = { paper: '#A3A3A3', warm: '#C4AD8F', academic: '#84B6D9', nature: '#91B69F', neutral: '#A1A1AA', dark: '#416994' };
+  const p = DIAGRAM_PALETTES[theme];
+  const { dark, bg: background, card: fill, ink, border, line, series, surfaces, strokes } = p;
   const scales: Record<string, string> = {};
   const wedges = theme === 'paper' ? ['#F5F5F5', '#DCDCDC', '#BEBEBE', '#969696', '#636363', '#333333'] : surfaces;
   for (let i = 0; i < 12; i++) {
@@ -121,7 +103,7 @@ function configuration(theme: DiagramTheme, code: string) {
     scales['cScaleInv' + i] = series[i % series.length];
     scales['cScaleLabel' + i] = ink;
   }
-  const connector = dark && /^\s*(?:flowchart|graph)\s+/m.test(code) ? '#E4E9F0' : line;
+  const connector = dark && /^\s*(?:flowchart|graph)\s+/m.test(code) ? '#CBD5E1' : line;
   return {
     startOnLoad: false,
     suppressErrorRendering: true,
@@ -132,7 +114,7 @@ function configuration(theme: DiagramTheme, code: string) {
     look: 'classic' as const,
     htmlLabels: false,
     fontFamily,
-    fontSize: 14,
+    fontSize: 13.5,
     theme: 'base' as const,
     themeCSS: '.commit-label-bkg { opacity: 1; }',
     themeVariables: {
@@ -140,77 +122,77 @@ function configuration(theme: DiagramTheme, code: string) {
       darkMode: dark,
       background,
       fontFamily,
-      fontSize: '14px',
+      fontSize: '13.5px',
       textColor: ink,
       titleColor: ink,
       primaryColor: fill,
       primaryTextColor: ink,
-      primaryBorderColor: border,
+      primaryBorderColor: strokes[0],
       secondaryColor: surfaces[0],
       secondaryTextColor: ink,
-      tertiaryColor: background,
+      tertiaryColor: p.subtle,
       tertiaryTextColor: ink,
       lineColor: connector,
       defaultLinkColor: connector,
       edgeLabelBackground: background,
-      clusterBkg: background,
+      clusterBkg: p.subtle,
       clusterBorder: border,
       nodeTextColor: ink,
       labelTextColor: ink,
-      actorBkg: fill,
-      actorBorder: border,
+      actorBkg: surfaces[0],
+      actorBorder: strokes[0],
       actorTextColor: ink,
       actorLineColor: line,
       signalColor: line,
       signalTextColor: ink,
       sequenceNumberColor: background,
-      noteBkgColor: surfaces[0],
-      noteBorderColor: border,
+      noteBkgColor: surfaces[2],
+      noteBorderColor: strokes[2],
       noteTextColor: ink,
       sectionBkgColor: background,
-      sectionBkgColor2: background,
-      altSectionBkgColor: fill,
-      gridColor: border,
-      critBkgColor: surfaces[1],
-      critBorderColor: series[1],
-      taskBkgColor: fill,
-      taskBorderColor: border,
+      sectionBkgColor2: p.subtle,
+      altSectionBkgColor: p.subtle,
+      gridColor: p.grid,
+      critBkgColor: surfaces[2],
+      critBorderColor: series[2],
+      taskBkgColor: surfaces[0],
+      taskBorderColor: strokes[0],
       taskTextColor: ink,
       taskTextOutsideColor: ink,
       taskTextDarkColor: ink,
       taskTextLightColor: ink,
-      doneTaskBkgColor: surfaces[0],
-      doneTaskBorderColor: border,
-      activeTaskBkgColor: surfaces[2],
-      activeTaskBorderColor: series[2],
+      doneTaskBkgColor: surfaces[1],
+      doneTaskBorderColor: strokes[1],
+      activeTaskBkgColor: surfaces[3],
+      activeTaskBorderColor: strokes[3],
       pieTitleTextColor: ink,
       pieLegendTextColor: ink,
       pieSectionTextColor: ink,
-      pieStrokeColor: line,
-      pieOuterStrokeColor: line,
-      quadrantPointFill: border,
-      quadrant1Fill: fill,
-      quadrant2Fill: surfaces[0],
-      quadrant3Fill: fill,
-      quadrant4Fill: surfaces[1],
+      pieStrokeColor: background,
+      pieOuterStrokeColor: background,
+      quadrantPointFill: series[0],
+      quadrant1Fill: surfaces[0],
+      quadrant2Fill: surfaces[1],
+      quadrant3Fill: surfaces[4],
+      quadrant4Fill: surfaces[2],
       git0: series[0],
       git1: series[1],
       git2: series[2],
       git3: series[3],
-      gitBranchLabel0: background,
-      gitBranchLabel1: background,
-      gitBranchLabel2: background,
-      gitBranchLabel3: background,
+      gitBranchLabel0: '#FFFFFF',
+      gitBranchLabel1: '#FFFFFF',
+      gitBranchLabel2: '#FFFFFF',
+      gitBranchLabel3: '#FFFFFF',
       commitLabelColor: ink,
       commitLabelBackground: background,
       commitLabelFontSize: '12px',
       tagLabelColor: ink,
-      tagLabelBackground: fill,
-      tagLabelBorder: border,
-      tagLabelFontSize: '12px',
+      tagLabelBackground: surfaces[4],
+      tagLabelBorder: strokes[4],
+      tagLabelFontSize: '11.5px',
       xyChart: {
         backgroundColor: background,
-        plotColorPalette: [bars[theme], dark ? series[0] : line, ...series].join(','),
+        plotColorPalette: [series[0], series[2], ...series].join(','),
         xAxisLineColor: border,
         xAxisTickColor: border,
         yAxisLineColor: border,
@@ -222,28 +204,27 @@ function configuration(theme: DiagramTheme, code: string) {
         yAxisTitleColor: ink,
       },
     },
-    // Generous wrappingWidth (480px vs Mermaid's cramped 200px default) prevents mid-word
-    // chopping of paths/identifiers like `modules/patches/` or `client-web/src/plugins/loaders/bof.ts`.
     flowchart: {
       htmlLabels: false,
       useMaxWidth: false,
-      wrappingWidth: 480,
-      padding: 18,
-      nodeSpacing: 46,
-      rankSpacing: 56,
-      diagramPadding: 20,
+      curve: 'basis' as const,
+      wrappingWidth: 460,
+      padding: 15,
+      nodeSpacing: 44,
+      rankSpacing: 52,
+      diagramPadding: 18,
       subGraphTitleMargin: { top: 12, bottom: 16 },
     },
-    sankey: { useMaxWidth: false, width: 780, height: 420, nodePadding: 28, nodeWidth: 15, showValues: false },
-    quadrantChart: { useMaxWidth: false, chartWidth: 640, chartHeight: 540, pointTextPadding: 10, pointLabelFontSize: 13 },
-    sequence: { useMaxWidth: false, diagramMarginX: 24, actorMargin: 44, width: 150, height: 48, messageMargin: 24, boxMargin: 16 },
-    packet: { useMaxWidth: false, bitWidth: 22, paddingY: 16 },
+    sankey: { useMaxWidth: false, width: 820, height: 420, nodePadding: 28, nodeWidth: 16, showValues: false },
+    quadrantChart: { useMaxWidth: false, chartWidth: 640, chartHeight: 520, pointTextPadding: 10, pointLabelFontSize: 13 },
+    sequence: { useMaxWidth: false, diagramMarginX: 24, actorMargin: 48, width: 150, height: 46, messageMargin: 32, boxMargin: 16 },
+    packet: { useMaxWidth: false, bitWidth: 24, paddingY: 16 },
     journey: {
       useMaxWidth: false,
       textPlacement: 'tspan',
       taskFontFamily: fontFamily,
-      taskFontSize: 14,
-      actorColours: series,
+      taskFontSize: 13.5,
+      actorColours: [...series],
       width: 110,
       leftMargin: 96,
       taskMargin: 12,
@@ -254,26 +235,26 @@ function configuration(theme: DiagramTheme, code: string) {
       useMaxWidth: false,
       diagramMarginX: 24,
       diagramMarginY: 18,
-      c4ShapeMargin: 50,
+      c4ShapeMargin: 52,
       c4ShapePadding: 14,
-      width: 200,
-      height: 78,
+      width: 210,
+      height: 82,
       textPlacement: 'tspan',
       person_bg_color: surfaces[0],
-      person_border_color: border,
-      system_bg_color: fill,
-      system_border_color: border,
+      person_border_color: strokes[0],
+      system_bg_color: surfaces[1],
+      system_border_color: strokes[1],
       container_bg_color: fill,
-      container_border_color: border,
-      external_system_bg_color: surfaces[1],
-      external_system_border_color: border,
+      container_border_color: strokes[0],
+      external_system_bg_color: surfaces[3],
+      external_system_border_color: strokes[3],
     },
-    er: { useMaxWidth: false, nodeSpacing: 38, rankSpacing: 156 },
-    class: { useMaxWidth: false, nodeSpacing: 84, rankSpacing: 46 },
+    er: { useMaxWidth: false, nodeSpacing: 42, rankSpacing: 128 },
+    class: { useMaxWidth: false, nodeSpacing: 76, rankSpacing: 48 },
     state: { useMaxWidth: false },
-    gitGraph: { useMaxWidth: false },
+    gitGraph: { useMaxWidth: false, mainBranchName: 'main' },
     pie: { useMaxWidth: false },
-    gantt: { useMaxWidth: false, useWidth: 880, barHeight: 28, barGap: 11, fontSize: 13, leftPadding: 116, rightPadding: 116 },
+    gantt: { useMaxWidth: false, useWidth: 880, barHeight: 30, barGap: 12, fontSize: 13, leftPadding: 110, rightPadding: 110 },
   };
 }
 
@@ -285,7 +266,6 @@ const lettering = ['font-family', 'font-size', 'font-weight', 'font-style', 'tex
 const presentation = new Set([...paint, ...lettering, 'color', 'opacity', 'rx', 'ry', 'stop-color', 'stop-opacity']);
 const edgeSelector = '.flowchart-link,.relationshipLine,.edgePaths path,path.path,path.transition,path.edge,path.relation,path.arrow,.links path,line,polyline';
 
-// Never turn a computed absolute resource URL into an external dependency.
 function localPaint(value: string) {
   if (!/url\(/i.test(value)) return value;
   const ref = value.trim().match(/^url\(\s*(["']?)([^\s"')]+)\1\s*\)$/i)?.[2];
@@ -344,7 +324,7 @@ function bakePresentation(svg: SVGSVGElement, colors: Colors) {
   const shapes = 'path,rect,circle,ellipse,line,polygon,polyline,use';
   const text = 'text,tspan,textPath';
   const snapshots = Array.from(svg.querySelectorAll<SVGElement>(
-    shapes + ',' + text + ',g,marker,stop,svg'
+    shapes + ',' + text + ',g,marker,stop,svg',
   ), el => {
     const css = getComputedStyle(el);
     const attrs = new Map<string, string>();
@@ -358,7 +338,7 @@ function bakePresentation(svg: SVGSVGElement, colors: Colors) {
     }
     const size = attrs.get('font-size');
     if (size && /^\d*\.?\d+em$/.test(size)) {
-      attrs.set('font-size', parseFloat(size) * 14 + 'px');
+      attrs.set('font-size', parseFloat(size) * 13.5 + 'px');
     }
     if (css.display === 'none') attrs.set('display', 'none');
     if (el.localName === 'rect') {
@@ -380,7 +360,7 @@ function bakePresentation(svg: SVGSVGElement, colors: Colors) {
     for (const [key, value] of attrs) el.setAttribute(key, value);
     if (label) {
       for (const [key, fallback] of Object.entries({
-        fill: colors.textColor, 'font-family': fontFamily, 'font-size': '14px', 'font-weight': '400', 'text-anchor': 'start',
+        fill: colors.textColor, 'font-family': fontFamily, 'font-size': '13.5px', 'font-weight': '400', 'text-anchor': 'start',
       })) {
         if (!el.getAttribute(key)) el.setAttribute(key, el.parentElement?.closest('[' + key + ']')?.getAttribute(key) || fallback);
       }
@@ -403,7 +383,7 @@ function bakePresentation(svg: SVGSVGElement, colors: Colors) {
     } else if (el.matches(edgeSelector)) {
       el.setAttribute('fill', 'none');
       if (clear(el.getAttribute('stroke'))) el.setAttribute('stroke', colors.lineColor);
-      if (!el.hasAttribute('stroke-width')) el.setAttribute('stroke-width', '1.5');
+      if (!el.hasAttribute('stroke-width')) el.setAttribute('stroke-width', '1.6');
       if (!el.hasAttribute('stroke-dasharray')) el.setAttribute('stroke-dasharray', 'none');
     } else if (el.matches(shapes)) {
       for (const key of ['fill', 'stroke']) {
@@ -413,13 +393,13 @@ function bakePresentation(svg: SVGSVGElement, colors: Colors) {
   }
 }
 
-function addLabelBackdrops(svg: SVGSVGElement, background: string, type: 'sequence' | 'sankey' | 'c4') {
+function addLabelBackdrops(svg: SVGSVGElement, background: string, borderColor: string, type: 'sequence' | 'sankey' | 'c4') {
   const lifelines = type === 'sequence'
     ? Array.from(svg.querySelectorAll('line.actor-line'), line => Number(line.getAttribute('x1'))) : null;
   const labels = svg.querySelectorAll<SVGTextElement>(type === 'c4' ? 'text[dx]'
     : type === 'sankey' ? '.node-labels text' : 'text.loopText, text.sectionTitle, text.messageText');
-  const padX = type === 'c4' ? 3 : 4;
-  const padY = type === 'c4' ? 1 : 2;
+  const padX = type === 'c4' ? 4 : type === 'sankey' ? 7 : 5;
+  const padY = type === 'c4' ? 2 : 3;
   const measured = Array.from(labels, text => ({ text, box: text.getBBox() }));
   for (const { text, box } of measured) {
     if (!box.width || (lifelines && !lifelines.some(x => x >= box.x - padX && x <= box.x + box.width + padX))) continue;
@@ -429,24 +409,24 @@ function addLabelBackdrops(svg: SVGSVGElement, background: string, type: 'sequen
     plate.setAttribute('width', String(box.width + padX * 2));
     plate.setAttribute('height', String(box.height + padY * 2));
     plate.setAttribute('fill', background);
-    plate.setAttribute('stroke', 'none');
-    if (type === 'c4') {
-      plate.setAttribute('rx', '2');
-      plate.setAttribute('fill-opacity', '1');
+    plate.setAttribute('stroke', type === 'sankey' ? borderColor : 'none');
+    if (type === 'sankey') {
+      plate.setAttribute('rx', '5');
+      plate.setAttribute('fill-opacity', '0.94');
+      plate.setAttribute('stroke-opacity', '0.28');
+      plate.setAttribute('stroke-width', '1');
+    } else if (type === 'c4') {
+      plate.setAttribute('rx', '4');
+      plate.setAttribute('fill-opacity', '0.96');
       text.parentNode?.appendChild(text);
-    } else if (type === 'sankey') {
-      plate.setAttribute('rx', '3');
-      plate.setAttribute('fill-opacity', '0.90');
+    } else {
+      plate.setAttribute('rx', '4');
     }
     text.before(plate);
   }
 }
 
-/**
- * Guarantee every edge label in flowcharts / state diagrams has a clean, properly sized opaque
- * pill backdrop directly behind its `<text>` AND sits above `.edgePaths` so arrows never cut through text.
- */
-function coverEdgeLabels(svg: SVGSVGElement, background: string) {
+function coverEdgeLabels(svg: SVGSVGElement, background: string, borderColor: string) {
   const surfaces = Array.from(svg.querySelectorAll('.cluster > rect, .statediagram-cluster rect.inner'),
     el => ({ box: el.getBoundingClientRect(), fill: el.getAttribute('fill') }))
     .sort((a, b) => a.box.width * a.box.height - b.box.width * b.box.height);
@@ -470,9 +450,8 @@ function coverEdgeLabels(svg: SVGSVGElement, background: string) {
       return;
     }
     if (!box.width || !box.height) return;
-    const padX = 6;
+    const padX = 7;
     const padY = 3;
-    // Remove Mermaid's undersized or semi-transparent default backdrop rect so we draw one crisp pill.
     labelGroup.querySelectorAll('rect.background').forEach(r => r.remove());
     const plate = document.createElementNS(svg.namespaceURI, 'rect');
     plate.setAttribute('class', 'background');
@@ -480,45 +459,20 @@ function coverEdgeLabels(svg: SVGSVGElement, background: string) {
     plate.setAttribute('y', String(box.y - padY));
     plate.setAttribute('width', String(box.width + padX * 2));
     plate.setAttribute('height', String(box.height + padY * 2));
-    plate.setAttribute('rx', '4');
-    plate.setAttribute('ry', '4');
+    plate.setAttribute('rx', '6');
+    plate.setAttribute('ry', '6');
     plate.setAttribute('fill', fill);
     plate.setAttribute('fill-opacity', '1');
     plate.setAttribute('opacity', '1');
-    plate.setAttribute('stroke', 'none');
+    plate.setAttribute('stroke', borderColor);
+    plate.setAttribute('stroke-opacity', '0.2');
+    plate.setAttribute('stroke-width', '0.8');
     textEl.before(plate);
   });
 
   svg.querySelectorAll('.edgeLabels').forEach(group => {
     const edges = group.parentElement?.querySelector(':scope > .edgePaths');
     if (edges && edges.nextElementSibling !== group) edges.after(group);
-  });
-}
-
-function alignChartBaseline(svg: SVGSVGElement) {
-  const lastLabel = svg.querySelector('.left-axis .label text:last-child');
-  const tick = svg.querySelector('.left-axis .ticks path:last-child');
-  const horizontal = svg.querySelector<SVGPathElement>('.bottom-axis .axis-line path');
-  const vertical = svg.querySelector<SVGPathElement>('.left-axis .axisl-line path');
-  const bars = Array.from(svg.querySelectorAll('[class^="bar-plot-"] rect'));
-  if (lastLabel?.textContent !== '0' || !tick || !horizontal || !vertical || !bars.length) return;
-  const zero = Number(tick.getAttribute('d')?.match(/,([\d.-]+)/)?.[1]);
-  const xAxis = horizontal.getBBox(), yAxis = vertical.getBBox();
-  if (!Number.isFinite(zero) || zero >= xAxis.y) return;
-  const heights = bars.map(bar => zero - Number(bar.getAttribute('y')));
-  if (heights.some(height => height < 0)) return;
-  bars.forEach((bar, i) => {
-    bar.setAttribute('height', String(heights[i]));
-    bar.setAttribute('y', String(zero - heights[i]));
-  });
-  horizontal.setAttribute('d', `M ${yAxis.x},${zero} L ${xAxis.x + xAxis.width},${zero}`);
-  vertical.setAttribute('d', `M ${yAxis.x},${yAxis.y} L ${yAxis.x},${zero}`);
-  svg.querySelectorAll<SVGPathElement>('.bottom-axis .ticks path').forEach(path => {
-    const { x, height } = path.getBBox();
-    path.setAttribute('d', `M ${x},${zero} L ${x},${zero + height}`);
-  });
-  svg.querySelectorAll('.bottom-axis > :is(.label, .title)').forEach(group => {
-    group.setAttribute('transform', `translate(0, ${zero - xAxis.y})`);
   });
 }
 
@@ -559,124 +513,217 @@ function enforceMonochromePaper(svg: SVGSVGElement) {
     el.removeAttribute('paint-order');
     el.removeAttribute('stroke-linejoin');
   });
-  const wedges = svg.querySelectorAll('path.pieCircle');
-  svg.querySelectorAll('text.slice').forEach((text, i) => {
-    const fill = wedges[i]?.getAttribute('fill');
-    if (fill && parseInt(fill.slice(1, 3), 16) < 135) text.setAttribute('fill', '#FFFFFF');
-  });
 }
 
 function finishArtwork(svg: SVGSVGElement, type: string | null, theme: DiagramTheme) {
-  const { ink, line, border, surfaces, series } = palettes[theme];
-  const [background, fill] = swatches(theme);
+  const p = DIAGRAM_PALETTES[theme];
+  const { ink, line, border, surfaces, series, strokes, bg: background, card: fill, subtle, grid } = p;
   const set = (selector: string, attrs: Record<string, string>) => {
     svg.querySelectorAll(selector).forEach(el => {
       for (const [key, value] of Object.entries(attrs)) el.setAttribute(key, value);
     });
   };
-  const weight = { 'stroke-width': '1.25' };
-  if (theme === 'warm') {
-    set('.node :is(rect, polygon, path, circle, ellipse)[stroke-width="1px"], .cluster > rect', weight);
-  }
-  if (type === 'stateDiagram' || type === 'state' || type === 'flowchart' || type === 'flowchart-v2') {
-    set('.edgeLabel text, .edgeLabel tspan', { stroke: 'none' });
+  const weight = { 'stroke-width': '1.35' };
+
+  if (type === 'flowchart' || type === 'flowchart-v2') {
+    // Give clusters soft semantic tint & clean rounded corners
+    svg.querySelectorAll<SVGRectElement>('.cluster > rect').forEach((rect, i) => {
+      rect.setAttribute('rx', '12');
+      rect.setAttribute('ry', '12');
+      rect.setAttribute('fill', surfaces[i % surfaces.length]);
+      rect.setAttribute('fill-opacity', theme === 'dark' ? '0.28' : '0.45');
+      rect.setAttribute('stroke', strokes[i % strokes.length]);
+      rect.setAttribute('stroke-opacity', '0.5');
+      rect.setAttribute('stroke-width', '1.3');
+    });
+    set('.cluster-label text, .cluster-label tspan', { 'font-weight': '700', fill: ink });
+
+    // Round sharp rectangular nodes & differentiate decision diamonds cleanly
+    svg.querySelectorAll<SVGRectElement>('.node rect.basic').forEach(rect => {
+      if (!rect.getAttribute('rx') || rect.getAttribute('rx') === '0') {
+        rect.setAttribute('rx', '8');
+        rect.setAttribute('ry', '8');
+      }
+      rect.setAttribute('fill', fill);
+      rect.setAttribute('stroke', strokes[0]);
+      rect.setAttribute('stroke-width', '1.35');
+    });
+    svg.querySelectorAll<SVGPolygonElement>('.node polygon.label-container').forEach(poly => {
+      poly.setAttribute('fill', surfaces[2]);
+      poly.setAttribute('stroke', strokes[2]);
+      poly.setAttribute('stroke-width', '1.4');
+      poly.setAttribute('stroke-linejoin', 'round');
+    });
+    set('.node path.label-container', { fill: surfaces[1], stroke: strokes[1], 'stroke-width': '1.4' });
+    set('.flowchart-link', { stroke: line, 'stroke-width': '1.6', 'stroke-linecap': 'round' });
+    set('.edgeLabel text, .edgeLabel tspan', { stroke: 'none', 'font-size': '12.5px', 'font-weight': '600' });
+    coverEdgeLabels(svg, background, border);
+  } else if (type === 'stateDiagram' || type === 'state') {
+    set('.statediagram-state rect.basic', { rx: '10', ry: '10', fill, stroke: strokes[0], 'stroke-width': '1.4' });
+    set('.statediagram-cluster rect.outer', { rx: '12', ry: '12', fill: surfaces[0], 'fill-opacity': theme === 'dark' ? '0.32' : '0.45', stroke: strokes[0], 'stroke-opacity': '0.55', 'stroke-width': '1.35' });
     svg.querySelectorAll('.statediagram-cluster rect.inner').forEach(rect => {
+      rect.setAttribute('rx', '10');
+      rect.setAttribute('fill', background);
       rect.setAttribute('stroke', 'none');
-      rect.setAttribute('x', String(Number(rect.getAttribute('x')) + .5));
+      rect.setAttribute('x', String(Number(rect.getAttribute('x')) + 0.5));
       rect.setAttribute('width', String(Number(rect.getAttribute('width')) - 1));
     });
-    coverEdgeLabels(svg, background);
+    set('.transition', { stroke: line, 'stroke-width': '1.55' });
+    set('.edgeLabel text, .edgeLabel tspan', { stroke: 'none', 'font-size': '12px', 'font-weight': '600' });
+    coverEdgeLabels(svg, background, border);
+  } else if (type === 'sequence') {
+    set('rect.actor', { rx: '8', ry: '8', fill: surfaces[0], stroke: strokes[0], 'stroke-width': '1.4' });
+    set('line.actor-line', { stroke: border, 'stroke-opacity': '0.45', 'stroke-dasharray': '5 5', 'stroke-width': '1.2' });
+    set('rect.note', { rx: '8', ry: '8', fill: surfaces[2], stroke: strokes[2], 'stroke-width': '1.25' });
+    set('line.loopLine', { stroke: strokes[1], 'stroke-opacity': '0.6', 'stroke-width': '1.3' });
+    set('polygon.labelBox', { fill: surfaces[1], stroke: strokes[1], 'stroke-width': '1.2' });
+    set('text.labelText, text.labelText tspan', { fill: ink, 'font-weight': '700', 'font-size': '12px' });
+    set('text.actor, text.actor tspan', { 'font-weight': '600' });
+    if (theme === 'paper') set('marker[id$="sequencenumber"] circle', { fill: '#FFFFFF', stroke: '#111111' });
+  } else if (type === 'classDiagram' || type === 'class') {
+    svg.querySelectorAll<SVGGElement>('.node').forEach(node => {
+      const box = node.querySelector<SVGGraphicsElement>('.basic.label-container, rect.outer, path.outer');
+      const divider = node.querySelector<SVGPathElement>('.divider path');
+      if (box) {
+        if (box.localName === 'rect') {
+          box.setAttribute('rx', '9');
+          box.setAttribute('ry', '9');
+        }
+        box.setAttribute('fill', fill);
+        box.setAttribute('stroke', strokes[0]);
+        box.setAttribute('stroke-width', '1.35');
+      }
+      if (box && divider) {
+        try {
+          const bb = box.getBBox();
+          const db = divider.getBBox();
+          const headerH = db.y - bb.y;
+          if (Number.isFinite(headerH) && headerH > 12 && headerH < 100) {
+            const band = document.createElementNS(svg.namespaceURI, 'rect');
+            band.setAttribute('x', String(bb.x + 0.8));
+            band.setAttribute('y', String(bb.y + 0.8));
+            band.setAttribute('width', String(Math.max(10, bb.width - 1.6)));
+            band.setAttribute('height', String(headerH - 0.8));
+            band.setAttribute('fill', surfaces[0]);
+            band.setAttribute('stroke', 'none');
+            box.after(band);
+          }
+        } catch {
+          // Ignore unmeasurable nodes
+        }
+      }
+    });
+    set('.divider path', { stroke: grid, 'stroke-width': '1' });
+    set('.relation', { stroke: line, 'stroke-width': '1.5' });
+    set('.label-group text, .label-group tspan', { 'font-weight': '700' });
   } else if (type === 'er') {
     svg.querySelectorAll<SVGMarkerElement>('marker.er').forEach(marker => {
       const w = Number(marker.getAttribute('markerWidth')), h = Number(marker.getAttribute('markerHeight'));
       marker.setAttribute('markerUnits', 'userSpaceOnUse');
       marker.setAttribute('viewBox', `0 0 ${w} ${h}`);
-      marker.setAttribute('markerWidth', String(w * .72));
-      marker.setAttribute('markerHeight', String(h * .72));
+      marker.setAttribute('markerWidth', String(w * .74));
+      marker.setAttribute('markerHeight', String(h * .74));
       marker.setAttribute('stroke-width', '1.5');
     });
     set('.outer-path path[stroke="none"]', { fill: surfaces[0] });
-    set('.row-rect-odd path[stroke="none"]', { fill: background });
-    set('.row-rect-even path[stroke="none"]', { fill });
-    set('.outer-path path[fill="none"], .relationshipLine', { stroke: border, ...weight });
-    set('.row-rect-odd path[fill="none"], .row-rect-even path[fill="none"], .divider path[fill="none"]', { stroke: border, 'stroke-width': '0.85' });
+    set('.row-rect-odd path[stroke="none"]', { fill });
+    set('.row-rect-even path[stroke="none"]', { fill: subtle });
+    set('.outer-path path[fill="none"], .relationshipLine', { stroke: strokes[0], ...weight });
+    set('.row-rect-odd path[fill="none"], .row-rect-even path[fill="none"], .divider path[fill="none"]', { stroke: grid, 'stroke-width': '0.95' });
   } else if (type === 'architecture') {
-    set('svg rect[width="80"][height="80"]', { fill: theme === 'dark' ? '#315680' : border });
-    set('path.edge', { stroke: line, 'stroke-width': '2' });
+    // Replace muddy brown square icons with crisp rounded semantic badges & soft group frames
+    svg.querySelectorAll<SVGRectElement>('rect.node-bkg').forEach((rect, i) => {
+      rect.setAttribute('rx', '14');
+      rect.setAttribute('ry', '14');
+      rect.setAttribute('fill', surfaces[i % surfaces.length]);
+      rect.setAttribute('fill-opacity', theme === 'dark' ? '0.32' : '0.45');
+      rect.setAttribute('stroke', strokes[i % strokes.length]);
+      rect.setAttribute('stroke-opacity', '0.55');
+      rect.setAttribute('stroke-width', '1.4');
+      rect.setAttribute('stroke-dasharray', '6 4');
+    });
+    svg.querySelectorAll<SVGRectElement>('svg rect[width="80"][height="80"]').forEach((rect, i) => {
+      rect.setAttribute('rx', '14');
+      rect.setAttribute('ry', '14');
+      rect.setAttribute('fill', series[i % series.length]);
+    });
+    set('path.edge', { stroke: line, 'stroke-width': '1.9', 'stroke-linecap': 'round' });
     set('polygon.arrow', { fill: line });
-    set('.node-bkg', { stroke: border, ...weight });
   } else if (type === 'c4') {
     set('text[dx], text[dx] tspan', { fill: ink, stroke: 'none' });
-    addLabelBackdrops(svg, background, 'c4');
-    set('.c4-shape .label-container rect, .c4-shape .label-container circle', { stroke: border, ...weight });
+    addLabelBackdrops(svg, background, border, 'c4');
+    set('.c4-shape .label-container rect', { rx: '12', ry: '12', 'stroke-width': '1.5' });
+    set('.c4-shape .label-container circle', { 'stroke-width': '1.5' });
     set('.c4-shape text, .c4-shape tspan', { fill: ink, 'font-family': fontFamily, 'text-anchor': 'middle' });
     set('.c4-type text, .c4-type tspan, .c4-descr text, .c4-descr tspan', { 'font-size': '12px' });
     svg.querySelectorAll('.c4-shape > .label, .c4-shape > .label > g').forEach(group => {
       const transform = group.getAttribute('transform');
       if (transform) group.setAttribute('transform', transform.replace(/^translate\([^,]+,/, 'translate(0,'));
     });
-  } else if (type === 'timeline' && theme === 'paper') {
-    set('.timeline-node .node-bkg', { stroke: border, 'stroke-width': '1' });
-  } else if (type === 'mindmap') {
-    set('.section-root circle', { fill: surfaces[0], stroke: border, ...weight });
-    if (theme === 'paper') set('.mindmap-node path.node-bkg', { fill: '#F4F4F4', stroke: border, ...weight });
-    set('.mindmap-node text, .mindmap-node tspan', { fill: ink });
-    svg.querySelectorAll('path.edge').forEach(path => {
-      const section = Number(path.getAttribute('class')?.match(/section-edge-(\d+)/)?.[1] ?? 0);
-      path.setAttribute('stroke', series[section % series.length]);
-      path.setAttribute('stroke-width', path.classList.contains('edge-depth-1') ? '3' : '1.5');
+  } else if (type === 'requirement') {
+    svg.querySelectorAll<SVGRectElement>('.node rect.basic').forEach((rect, i) => {
+      rect.setAttribute('rx', '10');
+      rect.setAttribute('ry', '10');
+      rect.setAttribute('fill', i % 2 === 0 ? surfaces[0] : fill);
+      rect.setAttribute('stroke', strokes[i % 2 === 0 ? 0 : 1]);
+      rect.setAttribute('stroke-width', '1.35');
     });
-  } else if (type === 'journey') {
-    const actors = theme === 'warm' ? ['#3D5A73', '#9B5639', ...series.slice(2)] : series;
-    svg.querySelectorAll('circle[class*="actor-"]').forEach(dot => {
-      const actor = Number(dot.getAttribute('class')?.match(/actor-(\d+)/)?.[1] ?? 0);
-      dot.setAttribute('fill', actors[actor % actors.length]);
-      dot.setAttribute('stroke', line);
+    set('.relationshipLine', { stroke: line, 'stroke-width': '1.5' });
+  } else if (type === 'block') {
+    svg.querySelectorAll<SVGRectElement>('.node rect.basic').forEach((rect, i) => {
+      rect.setAttribute('rx', '9');
+      rect.setAttribute('ry', '9');
+      const tier = Math.floor(i / 3) % surfaces.length;
+      rect.setAttribute('fill', surfaces[tier]);
+      rect.setAttribute('stroke', strokes[tier]);
+      rect.setAttribute('stroke-width', '1.35');
     });
-    set('circle.face', { fill: '#FFFFFF', stroke: border });
-    set('.mouth', { fill: 'none', stroke: '#333333' });
-    set('rect.task, rect.journey-section', { stroke: border });
-  } else if (type === 'packet' || type === 'packet-beta') {
-    set('.packetBlock', { fill, stroke: border, ...weight });
-    set('text, tspan', { fill: ink });
-  } else if (type === 'pie') {
-    set('path.pieCircle', { opacity: '1', stroke: line, ...weight });
-    set('.legend rect', { stroke: line, 'stroke-width': '0.75' });
+    set('.flowchart-link', { stroke: line, 'stroke-width': '1.55' });
   } else if (type === 'sankey' || type === 'sankey-beta') {
     const byColor = new Map<string, string>();
-    svg.querySelectorAll('.nodes rect').forEach((rect, i) => {
+    svg.querySelectorAll<SVGRectElement>('.nodes rect').forEach((rect, i) => {
       const color = series[i % series.length];
       byColor.set(rect.getAttribute('fill')!, color);
       rect.setAttribute('fill', color);
+      rect.setAttribute('rx', '3');
+      rect.setAttribute('ry', '3');
     });
     svg.querySelectorAll('stop').forEach(stop => {
       const color = byColor.get(stop.getAttribute('stop-color')!);
       if (color) stop.setAttribute('stop-color', color);
     });
-    set('text, tspan', { fill: ink, stroke: 'none', 'font-weight': '600' });
-    set('.links, .links .link, .links path', { 'stroke-opacity': theme === 'dark' ? '0.84' : '0.62' });
+    set('text, tspan', { fill: ink, stroke: 'none', 'font-weight': '600', 'font-size': '13px' });
+    set('.links, .links .link, .links path', { 'stroke-opacity': theme === 'dark' ? '0.62' : '0.46' });
     const labels = svg.querySelector('.node-labels');
     if (labels) labels.parentNode?.appendChild(labels);
-    addLabelBackdrops(svg, background, 'sankey');
+    addLabelBackdrops(svg, fill, border, 'sankey');
   } else if (type === 'gantt') {
-    set('.tick line', { stroke: line, 'stroke-dasharray': '3 4', 'stroke-width': '0.7', 'stroke-opacity': '0.45' });
-    set('rect.task', weight);
-    if (theme === 'paper') set('rect.task', { stroke: border });
+    set('.tick line', { stroke: grid, 'stroke-dasharray': '3 4', 'stroke-width': '1' });
+    set('rect.task', { rx: '6', ry: '6', 'stroke-width': '1.35' });
+    set('text.titleText', { 'font-weight': '700', 'font-size': '17px' });
+    set('text.sectionTitle', { 'font-weight': '700', 'font-size': '13px' });
     svg.querySelectorAll<SVGRectElement>('rect.milestone').forEach(rect => {
       const { x, y, width, height } = rect.getBBox();
       const cx = x + width / 2, cy = y + height / 2;
       rect.removeAttribute('transform-origin');
       rect.setAttribute('transform', `rotate(45 ${cx} ${cy})`);
-      rect.setAttribute('fill', border);
+      rect.setAttribute('fill', series[2]);
+      rect.setAttribute('stroke', series[2]);
       const text = svg.querySelector('#' + CSS.escape(rect.id + '-text'));
       if (text) {
         const left = text.getAttribute('text-anchor') === 'end';
-        text.setAttribute('x', String(cx + (left ? -1 : 1) * (Math.hypot(width, height) / 2 + 9)));
+        text.setAttribute('x', String(cx + (left ? -1 : 1) * (Math.hypot(width, height) / 2 + 10)));
       }
     });
     if (theme !== 'paper') set('text[class*="taskTextOutside"]', { stroke: background, 'stroke-width': '3', 'paint-order': 'stroke' });
   } else if (type === 'gitGraph') {
+    set('.branchLabelBkg', { rx: '6', ry: '6' });
+    set('.tag-label-bkg', { rx: '5', ry: '5' });
     if (theme === 'paper') set('.branchLabelBkg', { fill: '#F4F4F4', stroke: '#111111' });
+    svg.querySelectorAll('circle.commit').forEach(c => {
+      c.setAttribute('stroke', fill);
+      c.setAttribute('stroke-width', '2.4');
+    });
     svg.querySelectorAll('g[transform*="rotate"] > .commit-label-bkg').forEach(rect => {
       const text = rect.nextElementSibling;
       if (!text?.matches('text.commit-label')) return;
@@ -686,10 +733,9 @@ function finishArtwork(svg: SVGSVGElement, type: string | null, theme: DiagramTh
       text.setAttribute('text-anchor', 'end');
       rect.parentElement?.setAttribute('transform', `rotate(-45 ${x} ${text.getAttribute('y')})`);
     });
-  } else if (type === 'sequence' && theme === 'paper') {
-    set('marker[id$="sequencenumber"] circle', { fill: '#FFFFFF', stroke: '#111111' });
   }
-  if (type === 'c4' || type === 'timeline') {
+
+  if (type === 'c4') {
     svg.querySelectorAll(':scope > g:empty').forEach(group => group.remove());
     const title = svg.querySelector<SVGTextElement>(':scope > text');
     if (title) {
@@ -698,17 +744,13 @@ function finishArtwork(svg: SVGSVGElement, type: string | null, theme: DiagramTh
       title.setAttribute('text-anchor', 'middle');
       title.setAttribute('x', String(box.x + box.width / 2));
       title.setAttribute('font-weight', '700');
-      if (type === 'c4') title.setAttribute('y', String(box.y - 26));
+      title.setAttribute('font-size', '16px');
+      title.setAttribute('y', String(box.y - 24));
       svg.append(title);
     }
   }
 }
 
-/**
- * Compute the exact union bounding box in SVG root user coordinates across EVERY visible
- * geometric element (nodes, subgraphs, paths, labels, markers). This guarantees the paper
- * background rect and serialized viewBox NEVER clip or truncate tall/wide diagrams.
- */
 function computeTrueSvgBounds(svg: SVGSVGElement, type: string | null) {
   let minX = Infinity;
   let minY = Infinity;
@@ -774,17 +816,16 @@ function computeTrueSvgBounds(svg: SVGSVGElement, type: string | null) {
     // Fallback handled below
   }
 
-  const vb = svg.viewBox.baseVal;
-  if (type !== 'c4' && vb.width > 0 && vb.height > 0) {
-    include(vb.x, vb.y, vb.x + vb.width, vb.y + vb.height);
-  }
-
   if (!Number.isFinite(minX) || !Number.isFinite(minY) || maxX <= minX || maxY <= minY) {
+    const vb = svg.viewBox.baseVal;
+    if (vb.width > 0 && vb.height > 0) {
+      return { left: vb.x, top: vb.y, width: vb.width, height: vb.height };
+    }
     return { left: 0, top: 0, width: 800, height: 600 };
   }
 
-  const padX = type === 'er' || type === 'requirement' ? 44 : 38;
-  const padY = 34;
+  const padX = type === 'er' || type === 'requirement' ? 38 : 30;
+  const padY = 26;
   const left = Math.floor(minX) - padX;
   const top = Math.floor(minY) - padY;
   const right = Math.ceil(maxX) + padX;
@@ -800,13 +841,7 @@ function normalize(markup: string, host: HTMLElement, colors: Colors, theme: Dia
   svg.removeAttribute('height');
   recoverPaint(svg);
   const type = svg.getAttribute('aria-roledescription');
-  if (type === 'journey') {
-    svg.querySelectorAll<SVGTextElement>('text.journey-section, text.task').forEach(text => { text.style.fill = colors.textColor; });
-  } else if (type === 'timeline') {
-    svg.querySelectorAll('.timeline-node text[dy="1em"] > tspan:first-child[dy="1em"]').forEach(span => {
-      span.parentElement?.removeAttribute('dy');
-    });
-  } else if (type === 'c4') {
+  if (type === 'c4') {
     svg.querySelectorAll<SVGTextElement>('text[fill="#444444"]').forEach(text => {
       text.style.fontFamily = fontFamily;
       text.style.fontSize = '12px';
@@ -821,14 +856,11 @@ function normalize(markup: string, host: HTMLElement, colors: Colors, theme: Dia
   bakePresentation(svg, colors);
   finishArtwork(svg, type, theme);
   if (theme === 'paper') enforceMonochromePaper(svg);
-  if (type === 'xychart') {
-    alignChartBaseline(svg);
-    svg.querySelectorAll('[class^="line-plot-"] path').forEach(path => path.setAttribute('stroke-width', '3'));
-  } else if (type === 'sequence') {
+  if (type === 'sequence') {
     svg.querySelectorAll('g.actor-man text.actor').forEach(text => {
       text.setAttribute('y', String(Number(text.getAttribute('y')) + 7));
     });
-    addLabelBackdrops(svg, colors.background, 'sequence');
+    addLabelBackdrops(svg, colors.background, colors.primaryBorderColor, 'sequence');
     svg.querySelectorAll('text.actor, text.actor tspan').forEach(el => {
       el.setAttribute('fill', colors.textColor);
       el.setAttribute('stroke', 'none');
@@ -854,7 +886,6 @@ function normalize(markup: string, host: HTMLElement, colors: Colors, theme: Dia
   svg.setAttribute('preserveAspectRatio', 'xMidYMid meet');
   svg.setAttribute('overflow', 'hidden');
 
-  // Crisp full-bleed background covering 100% of the exact union bounds.
   const background = document.createElementNS(svg.namespaceURI, 'rect');
   background.setAttribute('data-diagram-bg', 'true');
   background.setAttribute('x', String(left));
@@ -867,11 +898,6 @@ function normalize(markup: string, host: HTMLElement, colors: Colors, theme: Dia
   return new XMLSerializer().serializeToString(svg);
 }
 
-/**
- * For flowcharts with ultra-long file paths inside quoted node labels (exceeding Mermaid's
- * 480px wrapping threshold), insert clean `<br/>` breaks at `/` path separators so Mermaid
- * never chops English path segments mid-word (e.g., `reconcilia` / `tion`).
- */
 function wrapLongFlowchartPaths(code: string): string {
   const detected = detectDiagramType(code);
   if (detected !== 'flowchart') return code;
@@ -898,7 +924,6 @@ function wrapLongFlowchartPaths(code: string): string {
     if (current) out.push(current);
     return out.join('<br/>');
   };
-  // Only transform quoted node label strings (`"..."`), leaving syntax & subgraph headers intact.
   return code.replace(/"([^"\n]+)"/g, (full, inner: string) => {
     if (!inner.includes('/') || approxWidth(inner) <= 420) return full;
     const wrapped = inner
@@ -909,6 +934,23 @@ function wrapLongFlowchartPaths(code: string): string {
   });
 }
 
+function tryCustomRenderer(cleanedCode: string, theme: DiagramTheme, id: string): string | null {
+  if (isUseCaseDsl(cleanedCode)) {
+    return renderUseCaseDiagramSvg(cleanedCode, theme, id);
+  }
+  const detected = detectDiagramType(cleanedCode);
+  switch (detected) {
+    case 'mindmap': return renderMindMapSvg(cleanedCode, theme);
+    case 'journey': return renderJourneySvg(cleanedCode, theme);
+    case 'xychart': return renderXyChartSvg(cleanedCode, theme);
+    case 'pie': return renderPieSvg(cleanedCode, theme);
+    case 'timeline': return renderTimelineSvg(cleanedCode, theme);
+    case 'packet': return renderPacketSvg(cleanedCode, theme);
+    case 'quadrant': return renderQuadrantSvg(cleanedCode, theme);
+    default: return null;
+  }
+}
+
 // Mermaid's configuration and diagram databases are global. Serialize initialization,
 // rendering, and full root-space measurement cleanly across all mounted editors.
 export function renderDiagram(code: string, rawTheme: DiagramTheme | 'default' | 'forest', active: () => boolean) {
@@ -917,22 +959,24 @@ export function renderDiagram(code: string, rawTheme: DiagramTheme | 'default' |
   const renderSource = wrapLongFlowchartPaths(cleanedCode);
   const task = pending.then(async () => {
     if (!active() || !cleanedCode) return null;
-    const useCase = isUseCaseDsl(cleanedCode);
-    const mermaid = useCase ? null : (await import('mermaid')).default;
     await document.fonts.ready;
     if (!active()) return null;
+    const id = 'aexus-pad-mmd-' + ++sequence;
+
+    // 1. Try our bespoke publication-grade native SVG engines first (zero Mermaid bloat/glitches).
+    const customSvg = tryCustomRenderer(cleanedCode, theme, id);
+    if (customSvg) return active() ? customSvg : null;
+
+    // 2. Fall back to Mermaid with publication-grade palette & SVG polish.
+    const mermaid = (await import('mermaid')).default;
+    if (!active()) return null;
     const host = document.createElement('div');
-    // Use opacity:0 + spacious unconstrained offscreen canvas so WebKit measures true
-    // SVG geometry without clamping wide subgraphs or skipping visibility:hidden layout.
     host.style.cssText = 'position:fixed;left:-24000px;top:0;width:4096px;height:4096px;overflow:visible;opacity:0;pointer-events:none;z-index:-1';
     document.body.append(host);
-    const id = 'aexus-pad-mmd-' + ++sequence;
     try {
       const config = configuration(theme, renderSource);
-      mermaid?.initialize(config);
-      const svg = mermaid
-        ? (await mermaid.render(id, renderSource, host)).svg
-        : renderUseCaseDiagramSvg(cleanedCode, theme, id);
+      mermaid.initialize(config);
+      const { svg } = await mermaid.render(id, renderSource, host);
       return active() ? normalize(svg, host, config.themeVariables, theme) : null;
     } finally {
       host.remove();

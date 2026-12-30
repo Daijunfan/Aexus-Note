@@ -1,7 +1,15 @@
-import { normalizeDiagramTheme, type DiagramTheme } from './diagramRenderer';
+import {
+  DIAGRAM_FONT_FAMILY,
+  DIAGRAM_MONO_FAMILY,
+  DIAGRAM_PALETTES,
+  escapeSvgText,
+  measureTextWidth,
+  normalizeDiagramTheme,
+  type DiagramTheme,
+} from './diagramThemes';
 
 /**
- * Authentic UML Use Case Diagram SVG renderer.
+ * Authentic Publication-Grade UML Use Case Diagram SVG renderer.
  * Supports clean, readable syntax:
  *   usecaseDiagram
  *     system "System Name"
@@ -30,14 +38,6 @@ interface RelationSpec {
   dashed: boolean;
   arrow: boolean;
   label: string;
-}
-
-function escapeXml(value: string): string {
-  return value
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
 }
 
 export function isUseCaseDsl(source: string): boolean {
@@ -71,25 +71,25 @@ export function renderUseCaseDiagramSvg(source: string, theme: DiagramTheme | 'd
     const actorMatch = line.match(/^actor\s+([A-Za-z0-9_]+)\s+"([^"]+)"(?:\s+(left|right))?$/i)
       || line.match(/^actor\s+([A-Za-z0-9_]+)(?:\s+(left|right))?$/i);
     if (actorMatch) {
-      const id = actorMatch[1];
+      const actorId = actorMatch[1];
       const hasQuoted = line.includes('"');
-      const label = hasQuoted ? actorMatch[2] : id;
+      const label = hasQuoted ? actorMatch[2] : actorId;
       const sideRaw = (hasQuoted ? actorMatch[3] : actorMatch[2])?.toLowerCase();
       const side: 'left' | 'right' = sideRaw === 'right' ? 'right' : 'left';
-      if (seenActors.has(id) || seenCases.has(id)) throw new Error('Line ' + (index + 1) + ' · Duplicate ID ' + id);
-      seenActors.add(id);
-      actors.push({ id, label, side });
+      if (seenActors.has(actorId) || seenCases.has(actorId)) throw new Error('Line ' + (index + 1) + ' · Duplicate ID ' + actorId);
+      seenActors.add(actorId);
+      actors.push({ id: actorId, label, side });
       continue;
     }
 
     const ucMatch = line.match(/^usecase\s+([A-Za-z0-9_]+)\s+"([^"]+)"$/i)
       || line.match(/^usecase\s+([A-Za-z0-9_]+)\s+(.+)$/i);
     if (ucMatch) {
-      const id = ucMatch[1];
+      const ucId = ucMatch[1];
       const label = ucMatch[2].trim();
-      if (seenActors.has(id) || seenCases.has(id)) throw new Error('Line ' + (index + 1) + ' · Duplicate ID ' + id);
-      seenCases.add(id);
-      usecases.push({ id, label });
+      if (seenActors.has(ucId) || seenCases.has(ucId)) throw new Error('Line ' + (index + 1) + ' · Duplicate ID ' + ucId);
+      seenCases.add(ucId);
+      usecases.push({ id: ucId, label });
       continue;
     }
 
@@ -97,7 +97,8 @@ export function renderUseCaseDiagramSvg(source: string, theme: DiagramTheme | 'd
     if (relMatch) {
       const [, from, op, to, rawLabel] = relMatch;
       relations.push({
-        line: index + 1, from,
+        line: index + 1,
+        from,
         to,
         dashed: op.includes('.'),
         arrow: op.includes('>'),
@@ -112,76 +113,77 @@ export function renderUseCaseDiagramSvg(source: string, theme: DiagramTheme | 'd
     throw new Error('Add at least one actor or usecase (e.g. actor U1 "User" left / usecase UC1 "Login")');
   }
 
+  const resolved = normalizeDiagramTheme(theme);
+  const p = DIAGRAM_PALETTES[resolved];
   const leftActors = actors.filter(a => a.side === 'left');
   const rightActors = actors.filter(a => a.side === 'right');
 
-  const padX = 46;
-  const context = typeof document === 'undefined' ? null : document.createElement('canvas').getContext('2d');
-  if (context) context.font = '600 14px -apple-system, BlinkMacSystemFont, sans-serif';
-  const measure = (label: string) => Math.ceil(context?.measureText(label).width ?? label.length * 14);
-  const actorColW = Math.max(136, ...actors.map(a => measure(a.label) + 16));
+  const padX = 44;
+  const actorColW = Math.max(118, ...actors.map(a => measureTextWidth(a.label, 13, 600) + 20));
   const hasLeft = leftActors.length > 0;
   const hasRight = rightActors.length > 0;
-  const sysX = padX + (hasLeft ? actorColW + 44 : 0);
+  const sysX = padX + (hasLeft ? actorColW + 48 : 0);
 
-  // Measure widest usecase label to size ovals & system boundary cleanly
-  const ovalRx = Math.max(84, ...usecases.map(uc => measure(uc.label) / 2 + 24));
-  const ovalRy = 26;
+  const ovalRx = Math.max(88, ...usecases.map(uc => measureTextWidth(uc.label, 13, 600) / 2 + 26));
+  const ovalRy = 25;
   const hasInternalRel = relations.some(r => seenCases.has(r.from) && seenCases.has(r.to));
-  const sysW = Math.max(measure(systemTitle) + 44, ovalRx * 2 + (hasInternalRel ? 252 : 108));
+  const sysW = Math.max(measureTextWidth(systemTitle, 14.5, 700) + 64, ovalRx * 2 + (hasInternalRel ? 256 : 116));
   const sysXEnd = sysX + sysW;
-  const totalW = sysXEnd + (hasRight ? actorColW + 44 : 0) + padX;
+  const totalW = sysXEnd + (hasRight ? actorColW + 48 : 0) + padX;
 
-  const ucRowGap = 78;
-  const sysTop = 36;
-  const sysContentH = Math.max(200, usecases.length * ucRowGap + 64);
-  const actorBandH = Math.max(leftActors.length, rightActors.length) * 118 + 60;
+  const headerH = 44;
+  const ucRowGap = 74;
+  const sysTop = 32;
+  const sysContentH = Math.max(200, headerH + 34 + usecases.length * ucRowGap + 12);
+  const actorBandH = Math.max(leftActors.length, rightActors.length) * 116 + 72;
   const sysH = Math.max(sysContentH, actorBandH);
-  const totalH = sysTop + sysH + 36;
+  const totalH = sysTop + sysH + 32;
 
-  const [bg, sysFill, sysStroke, ink, muted, ucFill, ucStroke, lineColor, relColor] = {
-    paper:    ['#FFFFFF', '#FFFFFF', '#111111', '#111111', '#404040', '#F4F4F4', '#111111', '#111111', '#111111'],
-    warm:     ['#FAF8F4', '#FFFDF9', '#8C7A63', '#1C1917', '#57534E', '#F3EDE2', '#8C7A63', '#57534E', '#786047'],
-    academic: ['#FFFFFF', '#F8FAFC', '#1E3A5F', '#14263C', '#475569', '#EFF4FA', '#1E3A5F', '#1E3A5F', '#0F766E'],
-    nature:   ['#FFFFFF', '#FAFCFA', '#2D5A43', '#172D24', '#40604F', '#F1F6F3', '#2D5A43', '#284B3B', '#B45309'],
-    neutral:  ['#FFFFFF', '#FAFAFA', '#52525B', '#18181B', '#525252', '#F5F5F7', '#27272A', '#3F3F46', '#27272A'],
-    dark:     ['#16181D', '#22262F', '#748399', '#F8FAFC', '#CBD5E1', '#364457', '#E5A93B', '#D3DCE9', '#60A5FA'],
-  }[normalizeDiagramTheme(theme)];
+  const primaryAccent = p.series[0];
+  const relAccent = p.series[1] ?? p.series[0];
+  const ucFill = p.surfaces[0];
+  const ucStroke = p.strokes[0];
 
   const coords = new Map<string, { x: number; y: number; rx: number; ry: number; kind: 'actor' | 'usecase' }>();
 
   leftActors.forEach((actor, idx) => {
     const x = padX + actorColW / 2;
-    const y = sysTop + ((idx + 1) * sysH) / (leftActors.length + 1);
+    const y = sysTop + headerH + ((idx + 1) * (sysH - headerH)) / (leftActors.length + 1);
     coords.set(actor.id, { x, y, rx: 24, ry: 34, kind: 'actor' });
   });
   rightActors.forEach((actor, idx) => {
-    const x = sysXEnd + 44 + actorColW / 2;
-    const y = sysTop + ((idx + 1) * sysH) / (rightActors.length + 1);
+    const x = sysXEnd + 48 + actorColW / 2;
+    const y = sysTop + headerH + ((idx + 1) * (sysH - headerH)) / (rightActors.length + 1);
     coords.set(actor.id, { x, y, rx: 24, ry: 34, kind: 'actor' });
   });
   usecases.forEach((uc, idx) => {
-    const x = sysX + sysW / 2 - (hasInternalRel ? 18 : 0);
-    const y = sysTop + 70 + idx * ucRowGap;
+    const x = sysX + sysW / 2 - (hasInternalRel ? 22 : 0);
+    const y = sysTop + headerH + 46 + idx * ucRowGap;
     coords.set(uc.id, { x, y, rx: ovalRx, ry: ovalRy, kind: 'usecase' });
   });
 
   const parts: string[] = [];
-  parts.push(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${totalW} ${totalH}" width="${totalW}" height="${totalH}">`);
+  parts.push(`<svg xmlns="http://www.w3.org/2000/svg" data-diagram-theme="${resolved}" viewBox="0 0 ${totalW} ${totalH}" width="${totalW}" height="${totalH}" preserveAspectRatio="xMidYMid meet" font-family='${DIAGRAM_FONT_FAMILY}'>`);
   parts.push(`<defs>
-    <marker id="${id}-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-      <path d="M 1 1.5 L 9 5 L 1 8.5" fill="none" stroke="${relColor}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+    <marker id="${id}-arrow" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1.5 1.5 L 8.5 5 L 1.5 8.5" fill="none" stroke="${relAccent}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
     </marker>
-    <marker id="${id}-solid-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-      <path d="M 1 1.5 L 9 5 L 1 8.5" fill="none" stroke="${lineColor}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+    <marker id="${id}-solid-arrow" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1.5 1.5 L 8.5 5 L 1.5 8.5" fill="none" stroke="${p.line}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
     </marker>
+    <clipPath id="${id}-sys-clip">
+      <rect x="${sysX}" y="${sysTop}" width="${sysW}" height="${sysH}" rx="14" />
+    </clipPath>
   </defs>`);
-  parts.push(`<rect x="0" y="0" width="${totalW}" height="${totalH}" rx="12" fill="${bg}" stroke="none" />`);
+  parts.push(`<rect data-diagram-bg="true" x="0" y="0" width="${totalW}" height="${totalH}" fill="${p.bg}" stroke="none" />`);
 
-  // System Boundary box
-  parts.push(`<rect x="${sysX}" y="${sysTop}" width="${sysW}" height="${sysH}" rx="14" fill="${sysFill}" stroke="${sysStroke}" stroke-width="1.25" />`);
-  parts.push(`<text x="${sysX + sysW / 2}" y="${sysTop + 26}" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="14" font-weight="700" fill="${ink}">${escapeXml(systemTitle)}</text>`);
-  parts.push(`<line fill="none" x1="${sysX + 18}" y1="${sysTop + 38}" x2="${sysXEnd - 18}" y2="${sysTop + 38}" stroke="${sysStroke}" stroke-opacity="0.5" stroke-width="1" />`);
+  // System Boundary card with refined tinted header band
+  parts.push(`<rect x="${sysX}" y="${sysTop}" width="${sysW}" height="${sysH}" rx="14" fill="${p.card}" stroke="${p.border}" stroke-opacity="0.65" stroke-width="1.4" />`);
+  parts.push(`<g clip-path="url(#${id}-sys-clip)">
+    <rect x="${sysX}" y="${sysTop}" width="${sysW}" height="${headerH}" fill="${p.subtle}" />
+    <line x1="${sysX}" y1="${sysTop + headerH}" x2="${sysXEnd}" y2="${sysTop + headerH}" stroke="${p.grid}" stroke-width="1.1" />
+  </g>`);
+  parts.push(`<text x="${sysX + sysW / 2}" y="${sysTop + headerH / 2}" text-anchor="middle" dominant-baseline="central" font-size="14.5" font-weight="700" fill="${p.ink}">${escapeSvgText(systemTitle)}</text>`);
 
   // Relations
   let internalIdx = 0;
@@ -191,50 +193,45 @@ export function renderUseCaseDiagramSvg(source: string, theme: DiagramTheme | 'd
     if (!a || !b) throw new Error('Line ' + rel.line + ' · Unknown ID ' + (!a ? rel.from : rel.to));
 
     if (a.kind === 'usecase' && b.kind === 'usecase') {
-      // Smooth right-side arc between two Use Cases inside the boundary
-      const offset = 72 + (internalIdx % 3) * 22;
+      const offset = 74 + (internalIdx % 3) * 24;
       internalIdx += 1;
       const sx = a.x + a.rx;
       const sy = a.y;
       const ex = b.x + b.rx;
       const ey = b.y;
       const cx = Math.max(sx, ex) + offset;
-      const stroke = rel.dashed ? relColor : lineColor;
+      const stroke = rel.dashed ? relAccent : p.line;
       const dash = rel.dashed ? 'stroke-dasharray="5 4"' : '';
       const marker = rel.arrow ? (rel.dashed ? `marker-end="url(#${id}-arrow)"` : `marker-end="url(#${id}-solid-arrow)"`) : '';
-      parts.push(`<path d="M ${sx} ${sy} C ${cx} ${sy}, ${cx} ${ey}, ${ex} ${ey}" fill="none" stroke="${stroke}" stroke-width="1.5" ${dash} ${marker} />`);
+      parts.push(`<path d="M ${sx} ${sy} C ${cx} ${sy}, ${cx} ${ey}, ${ex} ${ey}" fill="none" stroke="${stroke}" stroke-width="1.55" ${dash} ${marker} />`);
       if (rel.label) {
         const lx = sx + 0.75 * offset;
         const ly = (sy + ey) / 2;
-        const pillW = Math.max(66, measure(rel.label) + 16);
-        parts.push(`<rect x="${lx - pillW / 2}" y="${ly - 10}" width="${pillW}" height="20" rx="10" fill="${sysFill}" stroke="${stroke}" stroke-opacity="0.35" stroke-width="1" />`);
-        parts.push(`<text x="${lx}" y="${ly + 4}" text-anchor="middle" font-family="ui-monospace, Menlo, monospace" font-size="10.5" font-weight="600" fill="${stroke}">${escapeXml(rel.label)}</text>`);
+        const pillW = Math.max(68, measureTextWidth(rel.label, 11, 600, true) + 18);
+        parts.push(`<rect x="${(lx - pillW / 2).toFixed(1)}" y="${(ly - 11).toFixed(1)}" width="${pillW}" height="22" rx="11" fill="${p.card}" stroke="${stroke}" stroke-opacity="0.45" stroke-width="1.1" />`);
+        parts.push(`<text x="${lx.toFixed(1)}" y="${ly.toFixed(1)}" text-anchor="middle" dominant-baseline="central" font-family='${DIAGRAM_MONO_FAMILY}' font-size="10.5" font-weight="600" fill="${stroke}">${escapeSvgText(rel.label)}</text>`);
       }
       continue;
     }
 
-    // Actor <-> Use Case straight connector touching boundary edges cleanly
     const dx = b.x - a.x;
     const dy = b.y - a.y;
     const dist = Math.hypot(dx, dy) || 1;
     const ux = dx / dist;
     const uy = dy / dist;
-    // Intersect the ray with the ellipse, including for diagonal arrows.
-    const radius = (p: typeof a) => dist / (Math.hypot(dx / p.rx, dy / p.ry) || 1);
-    const start = radius(a);
-    const end = radius(b);
-    const sx = a.x + ux * start;
-    const sy = a.y + uy * start;
-    const ex = b.x - ux * end;
-    const ey = b.y - uy * end;
-    const stroke = rel.dashed ? relColor : lineColor;
+    const radius = (pt: typeof a) => dist / (Math.hypot(dx / pt.rx, dy / pt.ry) || 1);
+    const sx = a.x + ux * radius(a);
+    const sy = a.y + uy * radius(a);
+    const ex = b.x - ux * radius(b);
+    const ey = b.y - uy * radius(b);
+    const stroke = rel.dashed ? relAccent : p.line;
     const dash = rel.dashed ? 'stroke-dasharray="5 4"' : '';
     const marker = rel.arrow ? (rel.dashed ? `marker-end="url(#${id}-arrow)"` : `marker-end="url(#${id}-solid-arrow)"`) : '';
-    parts.push(`<line fill="none" x1="${sx.toFixed(1)}" y1="${sy.toFixed(1)}" x2="${ex.toFixed(1)}" y2="${ey.toFixed(1)}" stroke="${stroke}" stroke-width="1.5" ${dash} ${marker} />`);
+    parts.push(`<line fill="none" x1="${sx.toFixed(1)}" y1="${sy.toFixed(1)}" x2="${ex.toFixed(1)}" y2="${ey.toFixed(1)}" stroke="${stroke}" stroke-opacity="0.8" stroke-width="1.45" ${dash} ${marker} />`);
     if (rel.label) {
       const mx = (sx + ex) / 2;
-      const my = (sy + ey) / 2 - 6;
-      parts.push(`<text x="${mx.toFixed(1)}" y="${my.toFixed(1)}" text-anchor="middle" font-family="-apple-system, sans-serif" font-size="11" fill="${muted}">${escapeXml(rel.label)}</text>`);
+      const my = (sy + ey) / 2 - 8;
+      parts.push(`<text x="${mx.toFixed(1)}" y="${my.toFixed(1)}" text-anchor="middle" font-size="11" fill="${p.muted}">${escapeSvgText(rel.label)}</text>`);
     }
   }
 
@@ -242,23 +239,25 @@ export function renderUseCaseDiagramSvg(source: string, theme: DiagramTheme | 'd
   for (const uc of usecases) {
     const pos = coords.get(uc.id);
     if (!pos) continue;
-    parts.push(`<ellipse cx="${pos.x}" cy="${pos.y}" rx="${pos.rx}" ry="${pos.ry}" fill="${ucFill}" stroke="${ucStroke}" stroke-width="1.25" />`);
-    parts.push(`<text x="${pos.x}" y="${pos.y + 4.5}" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="13" font-weight="600" fill="${ink}">${escapeXml(uc.label)}</text>`);
+    parts.push(`<ellipse cx="${pos.x}" cy="${pos.y}" rx="${pos.rx}" ry="${pos.ry}" fill="${ucFill}" stroke="${ucStroke}" stroke-width="1.4" />`);
+    parts.push(`<text x="${pos.x}" y="${pos.y}" text-anchor="middle" dominant-baseline="central" font-size="13" font-weight="600" fill="${p.ink}">${escapeSvgText(uc.label)}</text>`);
   }
 
-  // UML Stick-Figure Actors
+  // Refined UML Actor Figures with subtle avatar halo
   for (const actor of actors) {
     const pos = coords.get(actor.id);
     if (!pos) continue;
     const { x, y } = pos;
-    parts.push(`<g stroke="${ink}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" fill="none">
-      <circle cx="${x}" cy="${y - 22}" r="9.5" fill="${sysFill}" />
-      <line x1="${x}" y1="${y - 12.5}" x2="${x}" y2="${y + 8}" />
-      <line x1="${x - 14}" y1="${y - 4}" x2="${x + 14}" y2="${y - 4}" />
-      <line x1="${x}" y1="${y + 8}" x2="${x - 11}" y2="${y + 24}" />
-      <line x1="${x}" y1="${y + 8}" x2="${x + 11}" y2="${y + 24}" />
+    const actorAccent = actor.side === 'left' ? primaryAccent : relAccent;
+    parts.push(`<circle cx="${x}" cy="${y - 4}" r="28" fill="${actorAccent}" fill-opacity="${resolved === 'dark' ? '0.14' : '0.07'}" stroke="none" />`);
+    parts.push(`<g stroke="${p.ink}" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" fill="none">
+      <circle cx="${x}" cy="${y - 21}" r="8.5" fill="${p.card}" stroke="${actorAccent}" stroke-width="1.9" />
+      <line x1="${x}" y1="${y - 12}" x2="${x}" y2="${y + 7}" />
+      <line x1="${x - 13}" y1="${y - 4}" x2="${x + 13}" y2="${y - 4}" />
+      <line x1="${x}" y1="${y + 7}" x2="${x - 10}" y2="${y + 22}" />
+      <line x1="${x}" y1="${y + 7}" x2="${x + 10}" y2="${y + 22}" />
     </g>`);
-    parts.push(`<text x="${x}" y="${y + 41}" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5" font-weight="600" fill="${ink}">${escapeXml(actor.label)}</text>`);
+    parts.push(`<text x="${x}" y="${y + 39}" text-anchor="middle" font-size="12.5" font-weight="600" fill="${p.ink}">${escapeSvgText(actor.label)}</text>`);
   }
 
   parts.push('</svg>');

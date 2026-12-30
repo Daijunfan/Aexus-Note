@@ -1,10 +1,8 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import {
-  Activity, ArrowUpToLine, BarChart3, Blocks, Box, ChevronDown, Clock, Cpu,
-  Database, FolderInput, GitBranch, GitCommitHorizontal, Grid2X2, Layers3, ListChecks,
-  MoreHorizontal, Network, Pencil, PieChart, Plus, Route, Search, ShieldCheck,
-  Trash2, Users, WandSparkles, Workflow, X,
+  ArrowUpToLine, ChevronDown, FolderInput, Layers3, MoreHorizontal, Network, Pencil, Plus,
+  Search, Trash2, Users, WandSparkles, X,
 } from 'lucide-react';
 import { useResource } from '../common/useResource';
 import { formatForDisplay } from '../common/formulaDisplay';
@@ -13,7 +11,7 @@ import {
   PadFlowchartSymbol, SidebarMenu, SquareAndArrowDownSymbol,
 } from '../sidebar/ui';
 import {
-  getPadDiagramSpec, PAD_CODE_DIAGRAM_SPECS, PAD_DIAGRAM_CATEGORIES, starterPadDiagramCode,
+  getPadDiagramSpec, PAD_QUICK_CREATE_PRESETS, starterPadDiagramCode,
 } from './padDiagramCatalog';
 import type { PadCodeDiagramType } from './padDiagramCatalog';
 import type { MenuAnchor, SidebarMenuItem } from '../sidebar/ui';
@@ -556,28 +554,12 @@ export function PadLibrary({ selectedId, onSelect }: PadLibraryProps = {}) {
     };
   };
 
-  const diagramTypeIcon = (type: PadCodeDiagramType) => {
-    switch (type) {
-      case 'sequence': return <ListChecks size={14} />;
-      case 'architecture': return <Layers3 size={14} />;
-      case 'flowchart': return <Workflow size={14} />;
+  const presetIcon = (id: 'se' | 'data' | 'blank' | 'usecase') => {
+    switch (id) {
+      case 'se': return <Layers3 size={14} />;
+      case 'data': return <Network size={14} />;
       case 'usecase': return <Users size={14} />;
-      case 'class': return <Box size={14} />;
-      case 'er': return <Database size={14} />;
-      case 'state': return <Activity size={14} />;
-      case 'c4': return <Blocks size={14} />;
-      case 'requirement': return <ShieldCheck size={14} />;
-      case 'git': return <GitBranch size={14} />;
-      case 'gantt': return <BarChart3 size={14} />;
-      case 'timeline': return <Clock size={14} />;
-      case 'packet': return <Cpu size={14} />;
-      case 'block': return <Grid2X2 size={14} />;
-      case 'journey': return <Route size={14} />;
-      case 'quadrant': return <Grid2X2 size={14} />;
-      case 'xychart': return <BarChart3 size={14} />;
-      case 'sankey': return <GitCommitHorizontal size={14} />;
-      case 'pie': return <PieChart size={14} />;
-      default: return <Network size={14} />;
+      default: return <CodeDiagramSymbol size={14} strokeWidth={1.55} />;
     }
   };
 
@@ -593,43 +575,28 @@ export function PadLibrary({ selectedId, onSelect }: PadLibraryProps = {}) {
     })),
   ];
 
+  // Merged, idiot-proof flat creation menu (zero nested submenus):
+  // All 19 Mermaid syntaxes share ONE unified editor where changing code auto-switches the chart;
+  // only UML Use Case is separated because it uses a distinct standalone DSL.
   const buildDiagramSubmenu = (
     dest: { padFolderId: string | null; parentDiagramId: string | null },
     expandRowKey?: string,
   ): SidebarMenuItem[] => {
-    // Lead with an unmistakable direct Mermaid entry so users never have to hunt
-    // for where to paste raw Mermaid code, followed by the 3 categorized templates.
-    const items: SidebarMenuItem[] = [
-      {
-        label: t('粘贴 / 编写 Mermaid 代码', 'Paste / Write Mermaid Code'),
-        icon: <CodeDiagramSymbol size={14} strokeWidth={1.55} />,
+    const items: SidebarMenuItem[] = [];
+    for (const preset of PAD_QUICK_CREATE_PRESETS) {
+      if (preset.separated) items.push({ type: 'separator' });
+      items.push({
+        label: t(preset.labelZh, preset.labelEn),
+        icon: presetIcon(preset.id),
         onSelect: () => {
           if (expandRowKey) expandBranch(expandRowKey);
-          createCodeDiagram(dest, 'flowchart', {
-            blank: true,
-            customTitle: t('Mermaid 图表', 'Mermaid Diagram'),
+          createCodeDiagram(dest, preset.diagramType, {
+            blank: preset.blank,
+            customTitle: t(preset.titleZh, preset.titleEn),
           });
         },
-      },
-      { type: 'separator' },
-      ...PAD_DIAGRAM_CATEGORIES.map((cat) => {
-        const specs = PAD_CODE_DIAGRAM_SPECS.filter(s => s.category === cat.id);
-        const firstIcon = specs[0] ? diagramTypeIcon(specs[0].type) : <CodeDiagramSymbol size={14} strokeWidth={1.5} />;
-        return {
-          label: t(cat.labelZh, cat.labelEn),
-          icon: firstIcon,
-          submenuWidth: 224,
-          children: specs.map((spec) => ({
-            label: t(spec.labelZh, spec.labelEn),
-            icon: diagramTypeIcon(spec.type),
-            onSelect: () => {
-              if (expandRowKey) expandBranch(expandRowKey);
-              createCodeDiagram(dest, spec.type);
-            },
-          })),
-        };
-      }),
-    ];
+      });
+    }
     return items;
   };
 
@@ -881,7 +848,7 @@ export function PadLibrary({ selectedId, onSelect }: PadLibraryProps = {}) {
         onClick={() => { setFocusKey(null); tree.current?.focus(); }}
         onContextMenu={(event) => { event.preventDefault(); event.stopPropagation(); setMenu({ anchor: { left: event.clientX, top: event.clientY, bottom: event.clientY }, row: null, mode: 'rootArea' }); }} />
     </div>
-    {menu && <SidebarMenu anchor={menu.anchor} items={menuItems()} onClose={closeMenu} width={menu.mode === 'header' ? 276 : menu.mode === 'diagrams' ? 268 : menu.mode === 'rootArea' ? 196 : menu.mode === 'quickAdd' ? 216 : 244} />}
+    {menu && <SidebarMenu anchor={menu.anchor} items={menuItems()} onClose={closeMenu} width={menu.mode === 'header' ? 276 : menu.mode === 'diagrams' ? 304 : menu.mode === 'rootArea' ? 196 : menu.mode === 'quickAdd' ? 236 : 254} />}
     {deleting && <PadTextDialog title={deleting.folder ? t('删除文件夹？', 'Delete Folder?') : t('删除画板？', 'Delete Pad?')}
       description={deleting.folder ? t('子文件夹将被移除，其中的画板将移至上一级。', 'Nested folders will be removed and their pads moved up.') : t(`将永久删除「${deleting.title}」。此操作无法撤销。`, `“${deleting.title}” will be permanently deleted. This cannot be undone.`)}
       submitLabel={t('删除', 'Delete')} danger t={t} onClose={() => setDeleting(null)} onSubmit={async () => {

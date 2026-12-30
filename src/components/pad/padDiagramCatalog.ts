@@ -20,7 +20,7 @@ export type PadCodeDiagramType =
   | 'sankey'
   | 'pie';
 
-export type PadDiagramCategory = 'se' | 'eng' | 'biz';
+export type PadDiagramCategory = 'se' | 'data' | 'standalone';
 
 export interface PadCodeDiagramSpec {
   type: PadCodeDiagramType;
@@ -36,10 +36,68 @@ export interface PadCodeDiagramSpec {
   snippets: Array<{ labelZh: string; labelEn: string; code: string }>;
 }
 
-export const PAD_DIAGRAM_CATEGORIES: readonly { id: PadDiagramCategory; labelZh: string; labelEn: string }[] = [
-  { id: 'se', labelZh: '软件工程', labelEn: 'Software Engineering' },
-  { id: 'eng', labelZh: '工程规划与协议', labelEn: 'Planning & Protocols' },
-  { id: 'biz', labelZh: '产品与数据分析', labelEn: 'Product & Analytics' },
+export interface PadQuickCreatePreset {
+  id: 'se' | 'data' | 'blank' | 'usecase';
+  diagramType: PadCodeDiagramType;
+  blank?: boolean;
+  separated?: boolean;
+  labelZh: string;
+  labelEn: string;
+  titleZh: string;
+  titleEn: string;
+  hintZh: string;
+  hintEn: string;
+}
+
+export const PAD_QUICK_CREATE_PRESETS: readonly PadQuickCreatePreset[] = [
+  {
+    id: 'se',
+    diagramType: 'flowchart',
+    labelZh: '软件工程图（通用 Mermaid）',
+    labelEn: 'Software Engineering (Mermaid)',
+    titleZh: '软件工程图',
+    titleEn: 'Software Engineering Diagram',
+    hintZh: '流程 / 时序 / 架构 / 类图 / ER / 状态机 / C4 / Git，改代码自动切换',
+    hintEn: 'Flow, Sequence, Architecture, Class, ER, State, C4 & Git — edit code to switch',
+  },
+  {
+    id: 'data',
+    diagramType: 'mindmap',
+    labelZh: '导图与数据规划（通用 Mermaid）',
+    labelEn: 'Mind Map & Data Charts (Mermaid)',
+    titleZh: '导图与数据规划',
+    titleEn: 'Mind Map & Planning Diagram',
+    hintZh: '思维导图 / 甘特 / 时间轴 / 折线柱图 / 象限 / 桑基 / 协议 / 旅程',
+    hintEn: 'Mind Map, Gantt, Timeline, XY, Quadrant, Sankey, Pie, Packet & Journey',
+  },
+  {
+    id: 'blank',
+    diagramType: 'flowchart',
+    blank: true,
+    labelZh: '粘贴 / 空白代码图',
+    labelEn: 'Paste / Blank Code Diagram',
+    titleZh: '代码图表',
+    titleEn: 'Code Diagram',
+    hintZh: '直接粘贴任意 Mermaid 或用例图代码，自动识别渲染',
+    hintEn: 'Paste any Mermaid or Use Case code to auto-detect and render',
+  },
+  {
+    id: 'usecase',
+    diagramType: 'usecase',
+    separated: true,
+    labelZh: 'UML 用例图（独立语法）',
+    labelEn: 'UML Use Case (Standalone DSL)',
+    titleZh: 'UML 用例图',
+    titleEn: 'UML Use Case Diagram',
+    hintZh: '专用 UML 语法：参与者小人、系统边界与 «include» / «extend»',
+    hintEn: 'Dedicated UML syntax: actors, system boundary & include/extend ovals',
+  },
+];
+
+export const PAD_DIAGRAM_CATEGORIES: readonly { id: PadDiagramCategory; labelZh: string; labelEn: string; tagZh: string; tagEn: string }[] = [
+  { id: 'se', labelZh: '软件工程', labelEn: 'Software Engineering', tagZh: '通用 Mermaid · 改代码自动切换', tagEn: 'Unified Mermaid · Auto-Detect' },
+  { id: 'data', labelZh: '导图、规划与数据', labelEn: 'Mind Map, Planning & Data', tagZh: '通用 Mermaid · 改代码自动切换', tagEn: 'Unified Mermaid · Auto-Detect' },
+  { id: 'standalone', labelZh: '独立语法', labelEn: 'Standalone DSL', tagZh: '专用 UML 语法', tagEn: 'Dedicated UML Syntax' },
 ];
 
 export const PAD_CODE_DIAGRAM_SPECS: readonly PadCodeDiagramSpec[] = [
@@ -92,7 +150,7 @@ export const PAD_CODE_DIAGRAM_SPECS: readonly PadCodeDiagramSpec[] = [
   },
   {
     type: 'usecase',
-    category: 'se',
+    category: 'standalone',
     engine: 'usecase',
     labelZh: '用例图',
     labelEn: 'Use Case Diagram',
@@ -197,7 +255,7 @@ export const PAD_CODE_DIAGRAM_SPECS: readonly PadCodeDiagramSpec[] = [
   },
   {
     type: 'gantt',
-    category: 'eng',
+    category: 'data',
     engine: 'mermaid',
     labelZh: '甘特图',
     labelEn: 'Gantt Chart',
@@ -210,7 +268,7 @@ export const PAD_CODE_DIAGRAM_SPECS: readonly PadCodeDiagramSpec[] = [
   },
   {
     type: 'timeline',
-    category: 'eng',
+    category: 'data',
     engine: 'mermaid',
     labelZh: '时间轴',
     labelEn: 'Timeline',
@@ -223,7 +281,7 @@ export const PAD_CODE_DIAGRAM_SPECS: readonly PadCodeDiagramSpec[] = [
   },
   {
     type: 'packet',
-    category: 'eng',
+    category: 'data',
     engine: 'mermaid',
     labelZh: '协议数据包图',
     labelEn: 'Packet Diagram',
@@ -248,7 +306,7 @@ export const PAD_CODE_DIAGRAM_SPECS: readonly PadCodeDiagramSpec[] = [
     snippets: [],
   },
   {
-    type: 'mindmap', category: 'biz', engine: 'mermaid',
+    type: 'mindmap', category: 'data', engine: 'mermaid',
     labelZh: '思维导图', labelEn: 'Mind Map',
     defaultTitleZh: '产品思维导图', defaultTitleEn: 'Product Mind Map',
     descZh: '以中心主题组织分支', descEn: 'Organize topics around a central idea',
@@ -256,7 +314,7 @@ export const PAD_CODE_DIAGRAM_SPECS: readonly PadCodeDiagramSpec[] = [
   },
   {
     type: 'journey',
-    category: 'biz',
+    category: 'data',
     engine: 'mermaid',
     labelZh: '用户旅程图',
     labelEn: 'User Journey',
@@ -269,7 +327,7 @@ export const PAD_CODE_DIAGRAM_SPECS: readonly PadCodeDiagramSpec[] = [
   },
   {
     type: 'quadrant',
-    category: 'biz',
+    category: 'data',
     engine: 'mermaid',
     labelZh: '象限分析图',
     labelEn: 'Quadrant Chart',
@@ -282,7 +340,7 @@ export const PAD_CODE_DIAGRAM_SPECS: readonly PadCodeDiagramSpec[] = [
   },
   {
     type: 'xychart',
-    category: 'biz',
+    category: 'data',
     engine: 'mermaid',
     labelZh: '折线 / 柱状图',
     labelEn: 'XY Chart',
@@ -295,7 +353,7 @@ export const PAD_CODE_DIAGRAM_SPECS: readonly PadCodeDiagramSpec[] = [
   },
   {
     type: 'sankey',
-    category: 'biz',
+    category: 'data',
     engine: 'mermaid',
     labelZh: '桑基流向图',
     labelEn: 'Sankey Diagram',
@@ -308,7 +366,7 @@ export const PAD_CODE_DIAGRAM_SPECS: readonly PadCodeDiagramSpec[] = [
   },
   {
     type: 'pie',
-    category: 'biz',
+    category: 'data',
     engine: 'mermaid',
     labelZh: '饼图',
     labelEn: 'Pie Chart',
@@ -343,6 +401,20 @@ export function getPadDiagramSpec(type: string | null | undefined): PadCodeDiagr
     return SPEC_MAP.get(type as PadCodeDiagramType)!;
   }
   return PAD_CODE_DIAGRAM_SPECS[0];
+}
+
+let cachedStarterSet: Set<string> | null = null;
+export function isAnyStarterPadDiagramCode(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed) return true;
+  if (!cachedStarterSet) {
+    cachedStarterSet = new Set<string>();
+    for (const spec of PAD_CODE_DIAGRAM_SPECS) {
+      cachedStarterSet.add(starterPadDiagramCode(spec.type, true).trim());
+      cachedStarterSet.add(starterPadDiagramCode(spec.type, false).trim());
+    }
+  }
+  return cachedStarterSet.has(trimmed);
 }
 
 export function starterPadDiagramCode(type: PadCodeDiagramType, isChinese: boolean): string {
@@ -394,19 +466,23 @@ export function starterPadDiagramCode(type: PadCodeDiagramType, isChinese: boole
 
     case 'mindmap':
       return `mindmap
-  root((${t('发布评审', 'Launch review')}))
+  root((${t('发布评审', 'Launch Review')}))
     ${t('可靠性', 'Reliability')}
-      ${t('故障演练', 'Failover')}
-      ${t('恢复时间', 'Recovery time')}
-    ${t('增长', 'Adoption')}
-      ${t('首次体验', 'First session')}
-      ${t('次周留存', 'Retention')}
-    ${t('性能', 'Latency')}
-      ${t('首字延迟', 'First token')}
-      ${t('峰值负载', 'Peak load')}
-    ${t('成本', 'Unit cost')}
-      ${t('缓存命中', 'Cache hits')}
-      ${t('推理预算', 'GPU budget')}`;
+      ${t('故障演练', 'Failover drill')}
+      ${t('恢复时间目标', 'Recovery SLA')}
+      ${t('灰度回滚预案', 'Canary rollback')}
+    ${t('增长体验', 'Adoption')}
+      ${t('首次上手引导', 'First session')}
+      ${t('次周留存分析', 'Week-2 retention')}
+      ${t('核心路径转化', 'Activation funnel')}
+    ${t('系统性能', 'Latency')}
+      ${t('首字响应延迟', 'TTFT p95')}
+      ${t('峰值并发压测', 'Peak load test')}
+      ${t('端侧索引耗时', 'Local FTS5 speed')}
+    ${t('单位成本', 'Unit Cost')}
+      ${t('缓存命中率', 'Cache hit rate')}
+      ${t('推理算力预算', 'GPU token budget')}
+      ${t('存储压缩比', 'Storage overhead')}`;
 
     case 'flowchart':
       return `flowchart LR
