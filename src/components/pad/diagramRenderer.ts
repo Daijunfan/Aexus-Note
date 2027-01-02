@@ -977,14 +977,37 @@ function finishArtwork(svg: SVGSVGElement, type: string | null, theme: DiagramTh
         }
       } catch { /* ignore */ }
     });
-    // Upgrade ASCII <<...>> to typographic «...» across all text nodes
+    // Upgrade ALL ASCII << and >> (including multi-tspan stereotypes like <<Performance Requirement>>) to typographic «...»
     const walker = document.createTreeWalker(svg, NodeFilter.SHOW_TEXT);
     let textNode: Node | null;
     while ((textNode = walker.nextNode())) {
-      if (textNode.textContent && textNode.textContent.includes('<<')) {
-        textNode.textContent = textNode.textContent.replace(/<<([^>]+)>>/g, '«$1»');
+      if (textNode.textContent && (textNode.textContent.includes('<<') || textNode.textContent.includes('>>'))) {
+        textNode.textContent = textNode.textContent.replace(/<</g, '«').replace(/>>/g, '»');
       }
     }
+    // Center header stereotype & title groups cleanly inside every requirement/element card
+    svg.querySelectorAll<SVGGElement>('.node').forEach(node => {
+      const outer = node.querySelector<SVGGraphicsElement>('.outer-path, .basic.label-container');
+      const divider = node.querySelector<SVGPathElement>('.divider path');
+      if (!outer || !divider) return;
+      try {
+        const bb = outer.getBBox();
+        const db = divider.getBBox();
+        const cardCenterX = bb.x + bb.width / 2;
+        node.querySelectorAll<SVGGElement>(':scope > g.label').forEach(lg => {
+          const tr = lg.getAttribute('transform') ?? '';
+          const tm = tr.match(/translate\(\s*([-\d.]+)\s*[,\s]\s*([-\d.]+)\s*\)/);
+          if (!tm) return;
+          const gy = Number(tm[2]);
+          if (gy >= db.y - 2) return; // Body lines stay left-aligned
+          const lb = lg.getBBox();
+          if (lb.width > 0) {
+            const targetGx = cardCenterX - (lb.x + lb.width / 2);
+            lg.setAttribute('transform', `translate(${targetGx.toFixed(1)}, ${gy.toFixed(1)})`);
+          }
+        });
+      } catch { /* ignore */ }
+    });
     set('.divider path', { stroke: grid, 'stroke-width': '1' });
     set('.relationshipLine', { stroke: line, 'stroke-width': '1.5' });
     coverEdgeLabels(svg, background, border);
