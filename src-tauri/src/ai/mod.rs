@@ -18,8 +18,8 @@ use crate::{
         engines::{configure_engine, default_engine_id, list_engines, list_models, resolve_context_window},
         permissions::{
             delete_profile_with_replacement, evaluate_context_gate_with_store, load_profiles_strict,
-            resolve_profile_strict, save_profile, AiPermissionProfile, ResolvedPermissionPolicy,
-            FULL_ACCESS_PROFILE_ID,
+            resolve_profile_strict, save_profile_with_affected_sessions, AiPermissionProfile,
+            ResolvedPermissionPolicy, FULL_ACCESS_PROFILE_ID,
         },
         runner::{build_context_preview, spawn_ai_turn, AiContextPreview, RunTracker, SpawnTurnArgs},
         sessions::{
@@ -190,7 +190,10 @@ fn dispatch_sync(
         "ai.permissions.save" => {
             let profile: AiPermissionProfile = serde_json::from_value(payload)
                 .map_err(|e| format!("Invalid permission profile payload: {e}"))?;
-            let profiles = save_profile(root, profile)?;
+            let (profiles, affected_sessions) = save_profile_with_affected_sessions(root, profile)?;
+            for sid in affected_sessions {
+                tracker.cancel(&sid);
+            }
             serde_json::to_value(profiles).map_err(|e| e.to_string())
         }
         "ai.permissions.delete" => {
@@ -215,7 +218,49 @@ fn handle_context_preview(
     root: &PathBuf,
     payload: Value,
 ) -> Result<Value, String> {
-    let session = optional_str(&payload, "sessionId").and_then(|sid| get_session(root, &sid).ok());
+    let context: Option<AiContext> = payload
+        .get("context")
+        .filter(|v| !v.is_null())
+        .map(|v| serde_json::from_value::<AiContext>(v.clone()))
+        .transpose()
+        .map_err(|e| format!("Invalid AI context payload: {e}"))?;
+
+    // Fail closed if an explicit sessionId was supplied but cannot be loaded!
+    let session = match optional_str(&payload, "sessionId") {
+        Some(sid) => match get_session(root, &sid) {
+            Ok(s) => Some(s),
+            Err(err) => {
+                let fallback_engine = optional_str(&payload, "engineId")
+                    .unwrap_or_else(|| default_engine_id(root));
+                let fallback_model = optional_str(&payload, "model");
+                let ctx_win = resolve_context_window(&fallback_engine, fallback_model.as_deref());
+                let blocked_preview = AiContextPreview {
+                    allowed: false,
+                    blocked_reason: Some(format!(
+                        "Session '{sid}' could not be read; refusing to grant context access: {err}"
+                    )),
+                    page_title: context.as_ref().and_then(|c| c.item_title.clone()),
+                    page_kind: context
+                        .as_ref()
+                        .and_then(|c| c.item_kind.clone().or_else(|| c.section.clone())),
+                    page_content_preview: String::new(),
+                    page_chars: 0,
+                    page_tokens: 0,
+                    selection_preview: String::new(),
+                    selection_chars: 0,
+                    selection_tokens: 0,
+                    history_messages: 0,
+                    history_tokens: 0,
+                    total_estimated_tokens: 0,
+                    context_window: ctx_win,
+                    reported_usage: None,
+                };
+                return serde_json::to_value(blocked_preview).map_err(|e| e.to_string());
+            }
+        },
+        None => None,
+    };
+
     let engine_id = optional_str(&payload, "engineId")
         .or_else(|| session.as_ref().map(|s| s.engine_id.clone()))
         .unwrap_or_else(|| default_engine_id(root));
@@ -224,12 +269,6 @@ fn handle_context_preview(
     let perm_id = optional_str(&payload, "permissionProfileId")
         .or_else(|| session.as_ref().map(|s| s.permission_profile_id.clone()))
         .unwrap_or_else(|| FULL_ACCESS_PROFILE_ID.to_owned());
-    let context: Option<AiContext> = payload
-        .get("context")
-        .filter(|v| !v.is_null())
-        .map(|v| serde_json::from_value::<AiContext>(v.clone()))
-        .transpose()
-        .map_err(|e| format!("Invalid AI context payload: {e}"))?;
 
     // Fail closed if the permission profile is missing or permissions.json is corrupted!
     let profile = match resolve_profile_strict(root, &perm_id) {
@@ -284,6 +323,7 @@ fn handle_session_send(
     let override_perm = optional_str(&payload, "permissionProfileId");
     let override_model = optional_patch_str(&payload, "model");
     let override_effort = optional_patch_str(&payload, "effort");
+    let retry_of_message_id = optional_str(&payload, "retryOfMessageId");
     let context: Option<AiContext> = payload
         .get("context")
         .filter(|v| !v.is_null())
@@ -304,6 +344,11 @@ fn handle_session_send(
         None if engine_will_change => None,
         None => initial_session.model.clone(),
     };
+    let target_effort = match &override_effort {
+        Some(next) => next.clone(),
+        None if engine_will_change => None,
+        None => initial_session.effort.clone(),
+    };
 
     // Fail closed BEFORE cancelling or mutating if the engine or permission profile is invalid/corrupt!
     let engines_list = list_engines(root);
@@ -321,28 +366,35 @@ fn handle_session_send(
     let run_handle = tracker.begin_run(&session_id);
 
     let now = now_iso();
+    let assistant_id = Uuid::new_v4().to_string();
     let user_message = AiMessage {
         id: Uuid::new_v4().to_string(),
         role: "user".to_owned(),
         content: prompt.clone(),
         engine_id: Some(engine.id.clone()),
         model: target_model.clone(),
+        effort: target_effort.clone(),
         context: gate.sanitized_context.clone(),
         status: Some("done".to_owned()),
+        retry_of_message_id: retry_of_message_id.clone(),
+        retried_by_message_id: None,
         created_at: now.clone(),
     };
     let assistant_message = AiMessage {
-        id: Uuid::new_v4().to_string(),
+        id: assistant_id.clone(),
         role: "assistant".to_owned(),
         content: String::new(),
         engine_id: Some(engine.id.clone()),
         model: target_model,
+        effort: target_effort,
         context: None,
         status: Some("streaming".to_owned()),
+        retry_of_message_id: retry_of_message_id.clone(),
+        retried_by_message_id: None,
         created_at: now.clone(),
     };
 
-    let session = mutate_session(root, &session_id, |session| {
+    let session = match mutate_session(root, &session_id, |session| {
         let mut engine_changed = false;
         if let Some(ref eng) = override_engine {
             if eng != &session.engine_id {
@@ -355,6 +407,7 @@ fn handle_session_send(
             if perm != &session.permission_profile_id {
                 session.permission_profile_id = perm.clone();
                 session.external_session_id = None;
+                session.policy_generation = session.policy_generation.saturating_add(1);
                 if !session.messages.is_empty() {
                     session.transcript_start_index = Some(session.messages.len());
                 }
@@ -370,13 +423,25 @@ fn handle_session_send(
         } else if engine_changed {
             session.effort = None;
         }
+        if let Some(ref retry_target_id) = retry_of_message_id {
+            if let Some(prev) = session.messages.iter_mut().find(|m| m.id == *retry_target_id) {
+                prev.retried_by_message_id = Some(assistant_id.clone());
+            }
+        }
         if session.messages.is_empty() && is_default_title(&session.title) {
             session.title = derive_title_from_prompt(&prompt);
         }
         session.messages.push(user_message.clone());
         session.messages.push(assistant_message.clone());
         session.updated_at = now;
-    })?;
+    }) {
+        Ok(s) => s,
+        Err(err) => {
+            // Guarantee run_handle cleanup if session persistence fails after begin_run!
+            tracker.unregister_if_matches(&session_id, run_handle.run_id);
+            return Err(err);
+        }
+    };
 
     spawn_ai_turn(SpawnTurnArgs {
         app: app.clone(),
@@ -418,13 +483,17 @@ mod tests {
         },
         permissions::{
             delete_profile, evaluate_context_gate, expand_with_descendants, list_profiles,
-            PermissionMode,
+            save_profile, PermissionMode,
         },
         runner::{
             build_cli_command, build_cli_command_with_policy, build_full_prompt, estimate_tokens,
-            parse_stream_line, ParsedLineAction, StreamFormat, StreamParseState,
+            finalize_session_message, parse_stream_line, FinalizeOwnerCheck, ParsedLineAction,
+            StreamFormat, StreamParseState,
         },
-        sessions::{format_rolling_transcript, save_session, AiSessionUsage},
+        sessions::{
+            format_rolling_transcript, format_rolling_transcript_with_count, save_session,
+            AiSessionUsage,
+        },
     };
 
     fn make_executable(path: &std::path::Path, body: &str) {
@@ -553,8 +622,11 @@ mod tests {
             content: "Summarize my security notes".to_owned(),
             engine_id: Some("claude-code".to_owned()),
             model: Some("claude-sonnet-4-6".to_owned()),
+            effort: Some("medium".to_owned()),
             context: None,
             status: Some("done".to_owned()),
+            retry_of_message_id: None,
+            retried_by_message_id: None,
             created_at: now_iso(),
         });
         save_session(&root, &s1).expect("save s1");
@@ -1109,7 +1181,11 @@ echo "EXEC_OK:$*"
         assert!(pi_cmd.args.contains(&"--approve".to_owned()));
         assert!(pi_cmd.args.windows(2).any(|w| w == ["--model", "group-openai/gpt-6"]));
         assert!(pi_cmd.args.windows(2).any(|w| w == ["--thinking", "medium"]));
-        assert!(pi_cmd.args.windows(2).any(|w| w == ["--session-id", "aexus-sess-1"]));
+        let pi_sid_idx = pi_cmd.args.iter().position(|a| a == "--session-id").expect("pi --session-id");
+        let pi_sid = &pi_cmd.args[pi_sid_idx + 1];
+        assert_ne!(pi_sid, "aexus-sess-1", "pi must mint a fresh UUID instead of reusing fixed aexus_session_id");
+        assert!(Uuid::parse_str(pi_sid).is_ok());
+        assert_eq!(pi_cmd.predefined_external_session_id.as_deref(), Some(pi_sid.as_str()));
         assert_eq!(
             &pi_cmd.args[pi_cmd.args.len() - 3..],
             &["-p".to_owned(), "--".to_owned(), "hi".to_owned()]
@@ -1393,8 +1469,11 @@ echo "EXEC_OK:$*"
             content: "请帮我解释奇异值分解的几何意义".into(),
             engine_id: Some("antigravity".into()),
             model: Some("gemini-4-neon".into()),
+            effort: Some("high".into()),
             context: None,
             status: Some("done".into()),
+            retry_of_message_id: None,
+            retried_by_message_id: None,
             created_at: now_iso(),
         });
         sess.usage = Some(AiSessionUsage {
@@ -1870,8 +1949,8 @@ echo "EXEC_OK:$*"
         run_live("codex", None, Some("low"), true);
         run_live("kilocode", Some("deepseek-official/deepseek-flash"), None, true);
 
-        // Pi: verify CLI flags, JSON mode handshake, and model discovery; explicitly distinguish
-        // upstream HTTP 5xx service outage from any CLI/flag/auth failure.
+        // Pi: verify CLI flags, REAL parsed JSON session event (do NOT pre-seed external_session_id!),
+        // and run Pi's discovered thinking-capable default model.
         let pi_eng = engines.iter().find(|e| e.id == "pi").expect("pi engine");
         assert!(pi_eng.available, "expected pi to be detected");
         let pi_models = list_models(tmp.path(), "pi", true);
@@ -1886,7 +1965,7 @@ echo "EXEC_OK:$*"
             "Reply with exactly: OK",
             None,
             &Uuid::new_v4().to_string(),
-            Some("group-openai/gpt-5.6"),
+            Some(pi_models.default_model_id.as_str()),
             Some("low"),
         );
         let pi_out = Command::new(&pi_plan.program)
@@ -1895,7 +1974,7 @@ echo "EXEC_OK:$*"
             .output()
             .expect("run pi");
         let mut pi_state = StreamParseState {
-            external_session_id: pi_plan.predefined_external_session_id.clone(),
+            external_session_id: None, // MUST come from real parsed Pi JSON `session` event!
             context_window_hint: 400_000,
             ..Default::default()
         };
@@ -1903,14 +1982,18 @@ echo "EXEC_OK:$*"
             let _ = parse_stream_line(pi_plan.stream_format, line, &mut pi_state);
         }
         assert!(pi_out.status.success(), "pi CLI process exited non-zero");
-        assert!(pi_state.external_session_id.is_some(), "pi JSON session handshake missing");
+        assert!(
+            pi_state.external_session_id.is_some(),
+            "pi MUST emit a real JSON session event with id"
+        );
         let pi_has_ok = pi_state.accumulated.contains("OK");
         let pi_upstream_5xx = pi_state
             .last_error
             .as_deref()
             .is_some_and(|e| e.contains("503:") || e.contains("502:") || e.contains("500:"));
         println!(
-            "[LIVE] pi: cli_flags=OK upstream_status={} ext_id={:?} text={:?} last_err={:?}",
+            "[LIVE] pi: default_model={} cli_flags=OK upstream_status={} parsed_session_id={:?} text={:?} last_err={:?}",
+            pi_models.default_model_id,
             if pi_has_ok { "LIVE_OK" } else if pi_upstream_5xx { "UPSTREAM_5XX_OUTAGE" } else { "UNEXPECTED_ERR" },
             pi_state.external_session_id,
             pi_state.accumulated.trim(),
@@ -2101,8 +2184,11 @@ echo "EXEC_OK:$*"
             content: "Top secret full-access note body content".into(),
             engine_id: Some("antigravity".into()),
             model: Some("gemini-4-neon".into()),
+            effort: Some("medium".into()),
             context: None,
             status: Some("done".into()),
+            retry_of_message_id: None,
+            retried_by_message_id: None,
             created_at: now_iso(),
         });
         save_session(&root, &sess).unwrap();
@@ -2237,8 +2323,11 @@ echo "EXEC_OK:$*"
                 content: format!("Turn {i} message body"),
                 engine_id: Some("cline".into()),
                 model: None,
+                effort: None,
                 context: None,
                 status: Some("done".into()),
+                retry_of_message_id: None,
+                retried_by_message_id: None,
                 created_at: now_iso(),
             });
         }
@@ -2252,5 +2341,301 @@ echo "EXEC_OK:$*"
             None,
         );
         assert_eq!(preview.history_messages, 12, "stateless preview must match 12-turn transcript cap");
+    }
+
+    #[test]
+    fn astra_r2_all_p0_p1_regressions_codex_ro_turn2_selection_gate_inplace_save_pi_iso_transcript_utf8() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path().join("ai-data");
+        let db_path = tmp.path().join("workspace.sqlite");
+        let mut core_store = aexus_note_core::AexusStore::open(&db_path).expect("open temp store");
+
+        // --- 1. [P0 #1] Read-only Codex MUST stay `--sandbox read-only` on Turn 2+ even with external_session_id ---
+        let codex_eng = engines::AiEngineInfo {
+            id: "codex".into(),
+            name: "Codex".into(),
+            command: "codex".into(),
+            resolved_path: Some("/usr/local/bin/codex".into()),
+            available: true,
+            custom_command: None,
+            extra_args: None,
+            built_in: true,
+            description: String::new(),
+        };
+        let t1 = build_cli_command_with_policy(&codex_eng, "turn 1", None, "s1", None, None, true);
+        assert!(t1.args.windows(2).any(|w| w == ["--sandbox", "read-only"]));
+        assert!(!t1.args.contains(&"--dangerously-bypass-approvals-and-sandbox".to_owned()));
+
+        let t2 = build_cli_command_with_policy(&codex_eng, "turn 2", Some("thread-turn-1"), "s1", None, None, true);
+        assert!(t2.args.windows(2).any(|w| w == ["--sandbox", "read-only"]), "Turn 2 read-only codex MUST preserve --sandbox read-only");
+        assert!(!t2.args.contains(&"resume".to_owned()), "Turn 2 read-only codex must not invoke unsandboxed resume");
+        assert!(!t2.args.contains(&"--dangerously-bypass-approvals-and-sandbox".to_owned()));
+
+        // --- 2. [P0 #2] Selection-only with locked note OR missing source itemId MUST be blocked ---
+        core_store
+            .execute("security.setPassword", json!({ "password": "pw-123" }))
+            .expect("set password");
+        let locked_note = core_store
+            .execute("note.create", json!({ "title": "Secret", "markdown": "Top secret body" }))
+            .expect("create note");
+        let locked_id = locked_note["id"].as_str().unwrap().to_owned();
+        core_store
+            .execute("note.lock", json!({ "id": locked_id, "password": "pw-123" }))
+            .expect("lock note");
+        let _ = core_store.execute("note.close", json!({ "id": locked_id }));
+
+        let routing_store = Store::new(core_store);
+        let full_policy = ResolvedPermissionPolicy::from_profile(&AiPermissionProfile::full_access_default());
+
+        // Selection-only retry with locked source itemId (`attachPage=false, attachSelection=true`)
+        let sel_locked = AiContext {
+            section: Some("notes".into()),
+            item_id: Some(locked_id.clone()),
+            item_title: Some("Secret".into()),
+            item_kind: Some("note".into()),
+            selected_text: Some("Secret snippet".into()),
+            selected_summary: None,
+            attach_page: false,
+            attach_selection: true,
+        };
+        let gate_locked = evaluate_context_gate_with_store(&full_policy, &routing_store, Some(sel_locked));
+        assert!(gate_locked.blocked);
+        assert!(gate_locked.sanitized_context.as_ref().unwrap().selected_text.is_none());
+
+        // Selection-only retry with MISSING source itemId (`itemId=None, attachSelection=true`) -> FAIL CLOSED!
+        let sel_missing_id = AiContext {
+            section: Some("notes".into()),
+            item_id: None,
+            item_title: None,
+            item_kind: None,
+            selected_text: Some("Orphaned selection".into()),
+            selected_summary: None,
+            attach_page: false,
+            attach_selection: true,
+        };
+        let gate_unverified = evaluate_context_gate_with_store(&full_policy, &routing_store, Some(sel_missing_id));
+        assert!(gate_unverified.blocked, "selection without source itemId MUST fail closed");
+        assert!(gate_unverified.block_notice.as_deref().unwrap().contains("UNVERIFIED SELECTION"));
+        assert!(gate_unverified.sanitized_context.as_ref().unwrap().selected_text.is_none());
+
+        // --- 3. [P0 #3] In-place save_profile tightening isolates sessions + bumps policy_generation ---
+        let prof_v1 = AiPermissionProfile {
+            id: "team-policy".into(),
+            name: "Team Policy".into(),
+            mode: PermissionMode::Denylist,
+            allowed_ids: vec![],
+            denied_ids: vec![],
+            allow_cli_write: true,
+            is_default: None,
+        };
+        save_profile(&root, prof_v1.clone()).unwrap();
+
+        let mut sess = create_session(
+            &root,
+            Some("Team Chat".into()),
+            "pi".into(),
+            "team-policy".into(),
+            None,
+            Some("high".into()),
+        )
+        .unwrap();
+        sess.external_session_id = Some("pi-native-gen0".into());
+        sess.messages.push(AiMessage {
+            id: "m-old".into(),
+            role: "user".into(),
+            content: "Before tightening".into(),
+            engine_id: Some("pi".into()),
+            model: None,
+            effort: Some("high".into()),
+            context: None,
+            status: Some("done".into()),
+            retry_of_message_id: None,
+            retried_by_message_id: None,
+            created_at: now_iso(),
+        });
+        save_session(&root, &sess).unwrap();
+
+        // In-place edit tightening the SAME profile ID
+        let mut prof_v2 = prof_v1;
+        prof_v2.denied_ids.push(locked_id);
+        let (_, affected) = save_profile_with_affected_sessions(&root, prof_v2).unwrap();
+        assert_eq!(affected, vec![sess.id.clone()]);
+
+        let reloaded = get_session(&root, &sess.id).unwrap();
+        assert_eq!(reloaded.external_session_id, None, "in-place profile edit MUST clear external_session_id");
+        assert_eq!(reloaded.transcript_start_index, Some(1), "in-place profile edit MUST advance transcript_start_index");
+        assert_eq!(reloaded.policy_generation, 1, "in-place profile edit MUST bump policy_generation");
+
+        // Stale finalizer with policy_generation=0 MUST NOT restore external_session_id or usage!
+        let tracker = Arc::new(RunTracker::default());
+        let h_stale = tracker.begin_run(&sess.id);
+        let stale_check = FinalizeOwnerCheck {
+            tracker: tracker.clone(),
+            run_id: h_stale.run_id,
+            expected_engine_id: "pi".into(),
+            expected_permission_profile_id: "team-policy".into(),
+            expected_policy_generation: 0, // stale!
+        };
+        let wrote = finalize_session_message(
+            &root,
+            &sess.id,
+            "m-old",
+            "Before tightening",
+            "done",
+            Some("stale-ext-should-not-stick".into()),
+            Some(AiSessionUsage {
+                input_tokens: 999,
+                output_tokens: 1,
+                total_tokens: 1000,
+                context_window: 200_000,
+                ..Default::default()
+            }),
+            &stale_check,
+        );
+        assert!(!wrote, "stale policy_generation finalizer MUST NOT overwrite session metadata");
+        let after_stale = get_session(&root, &sess.id).unwrap();
+        assert_eq!(after_stale.external_session_id, None);
+        assert_eq!(after_stale.usage, None);
+
+        // --- 4. [P0 #4] Pi mints a brand-new UUID after permission change (never reuses fixed aexus_session_id) ---
+        let pi_eng = engines::AiEngineInfo {
+            id: "pi".into(),
+            name: "Pi".into(),
+            command: "pi".into(),
+            resolved_path: Some("/usr/local/bin/pi".into()),
+            available: true,
+            custom_command: None,
+            extra_args: None,
+            built_in: true,
+            description: String::new(),
+        };
+        let pi_turn_before = build_cli_command(&pi_eng, "turn 1", None, &sess.id, None, None);
+        let sid_before = pi_turn_before.predefined_external_session_id.clone().unwrap();
+        assert_ne!(sid_before, sess.id);
+
+        // Within same permission generation -> reuses sid_before
+        let pi_turn_same = build_cli_command(&pi_eng, "turn 2", Some(&sid_before), &sess.id, None, None);
+        assert_eq!(pi_turn_same.predefined_external_session_id.as_deref(), Some(sid_before.as_str()));
+
+        // After permission change clears external_session_id -> mints a DIFFERENT UUID
+        let pi_turn_after = build_cli_command(&pi_eng, "turn 3", None, &sess.id, None, None);
+        let sid_after = pi_turn_after.predefined_external_session_id.clone().unwrap();
+        assert_ne!(sid_after, sid_before, "Pi MUST use a distinct native --session-id after permission change");
+        assert_ne!(sid_after, sess.id);
+
+        // --- 5. [P1 #5] Preview with unreadable explicit sessionId MUST fail closed ---
+        let bad_preview = handle_context_preview(
+            &routing_store,
+            &root,
+            json!({
+                "sessionId": "does-not-exist-sess",
+                "context": {
+                    "section": "notes",
+                    "itemId": "note-1",
+                    "selectedText": "should not leak",
+                    "attachPage": true,
+                    "attachSelection": true
+                }
+            }),
+        )
+        .unwrap();
+        assert_eq!(bad_preview["allowed"], json!(false));
+        assert!(bad_preview["blockedReason"].as_str().unwrap().contains("does-not-exist-sess"));
+        assert_eq!(bad_preview["selectionPreview"], json!(""));
+
+        // --- 6. [P1 #10] 14,000-char transcript cap: UTF-8 CJK char count + newest-first retention + exact cap ---
+        let cjk_body: String = std::iter::repeat('汉').take(5_000).collect(); // 5,000 chars, 15,000 UTF-8 bytes!
+        let cjk_msgs = vec![
+            AiMessage {
+                id: "c1".into(),
+                role: "user".into(),
+                content: cjk_body,
+                engine_id: None,
+                model: None,
+                effort: None,
+                context: None,
+                status: Some("done".into()),
+                retry_of_message_id: None,
+                retried_by_message_id: None,
+                created_at: now_iso(),
+            },
+            AiMessage {
+                id: "c2".into(),
+                role: "assistant".into(),
+                content: "NEWEST_SHORT_REPLY".into(),
+                engine_id: None,
+                model: None,
+                effort: None,
+                context: None,
+                status: Some("done".into()),
+                retry_of_message_id: None,
+                retried_by_message_id: None,
+                created_at: now_iso(),
+            },
+        ];
+        let (cjk_tx, cjk_cnt) = format_rolling_transcript_with_count(&cjk_msgs, 12, 14_000);
+        let cjk_tx = cjk_tx.expect("cjk transcript");
+        assert_eq!(cjk_cnt, 2, "5,000 CJK chars + short newest MUST BOTH fit within 14,000 Unicode chars");
+        assert!(cjk_tx.contains("NEWEST_SHORT_REPLY"));
+        assert!(cjk_tx.chars().count() <= 14_000);
+
+        // Oversized oldest + short newest -> MUST keep newest (never drop newest!)
+        let huge_old: String = std::iter::repeat('A').take(18_000).collect();
+        let newest_msgs = vec![
+            AiMessage {
+                id: "a1".into(),
+                role: "user".into(),
+                content: huge_old,
+                engine_id: None,
+                model: None,
+                effort: None,
+                context: None,
+                status: Some("done".into()),
+                retry_of_message_id: None,
+                retried_by_message_id: None,
+                created_at: now_iso(),
+            },
+            AiMessage {
+                id: "a2".into(),
+                role: "assistant".into(),
+                content: "CRITICAL_NEWEST_MSG".into(),
+                engine_id: None,
+                model: None,
+                effort: None,
+                context: None,
+                status: Some("done".into()),
+                retry_of_message_id: None,
+                retried_by_message_id: None,
+                created_at: now_iso(),
+            },
+        ];
+        let (capped_tx, _) = format_rolling_transcript_with_count(&newest_msgs, 12, 14_000);
+        let capped_tx = capped_tx.expect("capped transcript");
+        assert!(capped_tx.contains("CRITICAL_NEWEST_MSG"), "newest turn MUST be retained");
+        assert!(capped_tx.chars().count() <= 14_000, "strictly <= 14,000 Unicode chars (got {})", capped_tx.chars().count());
+
+        // Single 18,000-char message -> strictly <= 14,000 chars
+        let (single_tx, single_cnt) = format_rolling_transcript_with_count(&newest_msgs[..1], 12, 14_000);
+        let single_tx = single_tx.expect("single truncated transcript");
+        assert_eq!(single_cnt, 1);
+        assert!(single_tx.chars().count() <= 14_000);
+
+        // --- 7. [P1 #12] Persist effort + retry link fields in camelCase ---
+        let retry_msg = AiMessage {
+            id: "r2".into(),
+            role: "assistant".into(),
+            content: "Retried answer".into(),
+            engine_id: Some("codex".into()),
+            model: Some("gpt-6.3-astra".into()),
+            effort: Some("high".into()),
+            context: None,
+            status: Some("done".into()),
+            retry_of_message_id: Some("r1".into()),
+            retried_by_message_id: None,
+            created_at: now_iso(),
+        };
+        let serialized = serde_json::to_value(&retry_msg).unwrap();
+        assert_eq!(serialized["effort"], json!("high"));
+        assert_eq!(serialized["retryOfMessageId"], json!("r1"));
     }
 }

@@ -14,6 +14,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter};
+use uuid::Uuid;
 
 use crate::{
     ai::{
@@ -209,17 +210,41 @@ impl RunTracker {
     }
 }
 
-fn kill_child(child_arc: &Arc<Mutex<Option<Child>>>) {
-    if let Ok(mut guard) = child_arc.lock() {
-        if let Some(child) = guard.as_mut() {
-            let _ = child.kill();
-            let _ = child.wait();
+/// RAII drop guard guaranteeing `unregister_if_matches` runs on EVERY exit, error, or panic path.
+pub struct RunLease {
+    tracker: Arc<RunTracker>,
+    session_id: String,
+    run_id: u64,
+}
+
+impl RunLease {
+    pub fn new(tracker: Arc<RunTracker>, session_id: String, run_id: u64) -> Self {
+        Self {
+            tracker,
+            session_id,
+            run_id,
         }
     }
 }
 
+impl Drop for RunLease {
+    fn drop(&mut self) {
+        self.tracker.unregister_if_matches(&self.session_id, self.run_id);
+    }
+}
+
+/// Take the `Child` out of `child_arc`, RELEASE the mutex immediately, and THEN kill & reap it
+/// so no caller ever blocks waiting on `child.wait()` while holding a mutex.
+fn kill_child(child_arc: &Arc<Mutex<Option<Child>>>) {
+    let taken = child_arc.lock().ok().and_then(|mut guard| guard.take());
+    if let Some(mut child) = taken {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
+
 /// Wait for child exit WITHOUT holding the `child_arc` mutex across blocking I/O,
-/// so `cancel()` can always acquire the mutex and kill the subprocess immediately.
+/// so `cancel()` can always acquire the mutex and take/kill the subprocess immediately.
 fn wait_child_interruptibly(
     child_arc: &Arc<Mutex<Option<Child>>>,
     cancelled: &Arc<AtomicBool>,
@@ -227,6 +252,7 @@ fn wait_child_interruptibly(
     loop {
         if cancelled.load(Ordering::SeqCst) {
             kill_child(child_arc);
+            return None;
         }
         let poll = {
             let Ok(mut guard) = child_arc.lock() else {
@@ -238,7 +264,13 @@ fn wait_child_interruptibly(
             child.try_wait()
         };
         match poll {
-            Ok(Some(status)) => return Some(status),
+            Ok(Some(status)) => {
+                // Reaped cleanly; clear slot without holding lock during blocking I/O.
+                if let Ok(mut guard) = child_arc.lock() {
+                    let _ = guard.take();
+                }
+                return Some(status);
+            }
             Ok(None) => thread::sleep(Duration::from_millis(15)),
             Err(_) => return None,
         }
@@ -392,45 +424,56 @@ pub fn build_cli_command_with_policy(
     match engine.id.as_str() {
         "codex" => {
             let mut args = vec!["exec".to_owned()];
-            if let Some(ext_id) = external_session_id.filter(|s| !s.trim().is_empty()) {
-                // `codex exec resume [OPTIONS] [SESSION_ID] [PROMPT]`
-                args.push("resume".to_owned());
-                args.push("--dangerously-bypass-approvals-and-sandbox".to_owned());
-                args.push("--skip-git-repo-check".to_owned());
-                args.push("--json".to_owned());
-                if let Some(m) = model_opt {
-                    args.push("-m".to_owned());
-                    args.push(m.to_owned());
-                }
-                if let Some(ref eff) = effort_opt {
-                    args.push("-c".to_owned());
-                    args.push(format!("model_reasoning_effort=\"{eff}\""));
-                }
-                args.extend(extra);
-                args.push(ext_id.to_owned());
-                args.push("-".to_owned());
-            } else {
-                if read_only_cli {
-                    args.push("--sandbox".to_owned());
-                    args.push("read-only".to_owned());
-                } else {
+            // CRITICAL: `codex exec resume` does not accept `--sandbox read-only`.
+            // When `read_only_cli` is true, ALWAYS run a fresh `codex exec --sandbox read-only`
+            // (with compliant rolling transcript) on EVERY turn — never drop sandbox on Turn 2+!
+            if !read_only_cli {
+                if let Some(ext_id) = external_session_id.filter(|s| !s.trim().is_empty()) {
+                    // `codex exec resume [OPTIONS] [SESSION_ID] [PROMPT]`
+                    args.push("resume".to_owned());
                     args.push("--dangerously-bypass-approvals-and-sandbox".to_owned());
+                    args.push("--skip-git-repo-check".to_owned());
+                    args.push("--json".to_owned());
+                    if let Some(m) = model_opt {
+                        args.push("-m".to_owned());
+                        args.push(m.to_owned());
+                    }
+                    if let Some(ref eff) = effort_opt {
+                        args.push("-c".to_owned());
+                        args.push(format!("model_reasoning_effort=\"{eff}\""));
+                    }
+                    args.extend(extra);
+                    args.push(ext_id.to_owned());
+                    args.push("-".to_owned());
+                    return CliCommandPlan {
+                        program,
+                        args,
+                        stdin_prompt: Some(prompt.to_owned()),
+                        stream_format: StreamFormat::CodexJsonl,
+                        predefined_external_session_id: None,
+                    };
                 }
-                args.push("--skip-git-repo-check".to_owned());
-                args.push("--color".to_owned());
-                args.push("never".to_owned());
-                args.push("--json".to_owned());
-                if let Some(m) = model_opt {
-                    args.push("-m".to_owned());
-                    args.push(m.to_owned());
-                }
-                if let Some(ref eff) = effort_opt {
-                    args.push("-c".to_owned());
-                    args.push(format!("model_reasoning_effort=\"{eff}\""));
-                }
-                args.extend(extra);
-                args.push("-".to_owned());
             }
+            if read_only_cli {
+                args.push("--sandbox".to_owned());
+                args.push("read-only".to_owned());
+            } else {
+                args.push("--dangerously-bypass-approvals-and-sandbox".to_owned());
+            }
+            args.push("--skip-git-repo-check".to_owned());
+            args.push("--color".to_owned());
+            args.push("never".to_owned());
+            args.push("--json".to_owned());
+            if let Some(m) = model_opt {
+                args.push("-m".to_owned());
+                args.push(m.to_owned());
+            }
+            if let Some(ref eff) = effort_opt {
+                args.push("-c".to_owned());
+                args.push(format!("model_reasoning_effort=\"{eff}\""));
+            }
+            args.extend(extra);
+            args.push("-".to_owned());
             CliCommandPlan {
                 program,
                 args,
@@ -507,10 +550,14 @@ pub fn build_cli_command_with_policy(
             }
         }
         "pi" => {
+            // CRITICAL: NEVER fall back to fixed `aexus_session_id`! When `external_session_id`
+            // is absent (first run OR cleared after a permission boundary change), mint a fresh UUID
+            // so Pi CANNOT resume a pre-tightening native session on disk.
+            let _ = aexus_session_id;
             let sid = external_session_id
                 .filter(|s| !s.trim().is_empty())
-                .unwrap_or(aexus_session_id)
-                .to_owned();
+                .map(str::to_owned)
+                .unwrap_or_else(|| Uuid::new_v4().to_string());
             let mut args = vec![
                 "--mode".to_owned(),
                 "json".to_owned(),
@@ -1638,6 +1685,9 @@ pub fn build_context_preview(
 ) -> AiContextPreview {
     let gate = evaluate_context_gate_with_store(policy, store, context.clone());
 
+    let read_only_cli =
+        policy.mode == PermissionMode::Readonly || !policy.allow_cli_write;
+
     let (history_messages, history_tokens) = if let Some(sess) = session {
         let eligible = sess.eligible_history_messages(0);
         let has_native_resume = sess
@@ -1645,6 +1695,7 @@ pub fn build_context_preview(
             .as_deref()
             .is_some_and(|s| !s.trim().is_empty())
             && sess.engine_id == engine_id
+            && !(engine_id == "codex" && read_only_cli)
             && matches!(
                 engine_id,
                 "codex" | "claude-code" | "antigravity" | "pi" | "kilocode"
@@ -1948,9 +1999,18 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
         let cancelled = run_handle.cancelled.clone();
         let child_arc = run_handle.child.clone();
 
+        // RAII guard ensures `unregister_if_matches` executes on EVERY return or panic path.
+        let _run_lease = RunLease::new(args.tracker.clone(), session_id.clone(), run_id);
+
+        let finalize_ctx = FinalizeOwnerCheck {
+            tracker: args.tracker.clone(),
+            run_id,
+            expected_engine_id: args.session_snapshot.engine_id.clone(),
+            expected_permission_profile_id: args.session_snapshot.permission_profile_id.clone(),
+            expected_policy_generation: args.session_snapshot.policy_generation,
+        };
+
         if cancelled.load(Ordering::SeqCst) {
-            args.tracker.unregister_if_matches(&session_id, run_id);
-            let is_owner = args.tracker.is_active_run(&session_id, run_id);
             finalize_session_message(
                 &args.data_root,
                 &session_id,
@@ -1959,7 +2019,7 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
                 "cancelled",
                 None,
                 None,
-                is_owner,
+                &finalize_ctx,
             );
             emit_stream(
                 &args.app,
@@ -1994,8 +2054,6 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
                 "AI engine '{}' ({}) was not found on this machine. Open Engine Settings to configure its binary path.",
                 args.engine.name, args.engine.command
             );
-            let is_owner = args.tracker.is_active_run(&session_id, run_id);
-            args.tracker.unregister_if_matches(&session_id, run_id);
             finalize_session_message(
                 &args.data_root,
                 &session_id,
@@ -2004,7 +2062,7 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
                 "error",
                 None,
                 None,
-                is_owner,
+                &finalize_ctx,
             );
             emit_stream(
                 &args.app,
@@ -2049,8 +2107,6 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
         let guard = match CliGuardSession::create(&args.policy, real_aexus, db_path, att_path) {
             Ok(g) => g,
             Err(err) => {
-                let is_owner = args.tracker.is_active_run(&session_id, run_id);
-                args.tracker.unregister_if_matches(&session_id, run_id);
                 finalize_session_message(
                     &args.data_root,
                     &session_id,
@@ -2059,7 +2115,7 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
                     "error",
                     None,
                     None,
-                    is_owner,
+                    &finalize_ctx,
                 );
                 emit_stream(
                     &args.app,
@@ -2077,11 +2133,15 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
             }
         };
 
+        let read_only_cli =
+            args.policy.mode == PermissionMode::Readonly || !args.policy.allow_cli_write;
+
         let has_native_resume = args
             .session_snapshot
             .external_session_id
             .as_deref()
             .is_some_and(|s| !s.trim().is_empty())
+            && !(args.engine.id == "codex" && read_only_cli)
             && matches!(
                 args.engine.id.as_str(),
                 "codex" | "claude-code" | "antigravity" | "pi" | "kilocode"
@@ -2108,9 +2168,6 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
             args.session_snapshot.model.as_deref(),
         );
 
-        let read_only_cli =
-            args.policy.mode == PermissionMode::Readonly || !args.policy.allow_cli_write;
-
         let plan = build_cli_command_with_policy(
             &args.engine,
             &full_prompt,
@@ -2123,8 +2180,6 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
 
         if cancelled.load(Ordering::SeqCst) {
             drop(guard);
-            let is_owner = args.tracker.is_active_run(&session_id, run_id);
-            args.tracker.unregister_if_matches(&session_id, run_id);
             finalize_session_message(
                 &args.data_root,
                 &session_id,
@@ -2133,7 +2188,7 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
                 "cancelled",
                 None,
                 None,
-                is_owner,
+                &finalize_ctx,
             );
             emit_stream(
                 &args.app,
@@ -2174,8 +2229,6 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
             Ok(c) => c,
             Err(e) => {
                 let err = format!("Failed to launch '{}' ({}): {e}", args.engine.name, plan.program);
-                let is_owner = args.tracker.is_active_run(&session_id, run_id);
-                args.tracker.unregister_if_matches(&session_id, run_id);
                 finalize_session_message(
                     &args.data_root,
                     &session_id,
@@ -2184,7 +2237,7 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
                     "error",
                     None,
                     None,
-                    is_owner,
+                    &finalize_ctx,
                 );
                 emit_stream(
                     &args.app,
@@ -2210,7 +2263,6 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
         if !args.tracker.attach_child(&run_handle, child) {
             drop(stdin_pipe);
             drop(guard);
-            args.tracker.unregister_if_matches(&session_id, run_id);
             finalize_session_message(
                 &args.data_root,
                 &session_id,
@@ -2219,7 +2271,7 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
                 "cancelled",
                 None,
                 None,
-                false,
+                &finalize_ctx,
             );
             emit_stream(
                 &args.app,
@@ -2313,11 +2365,6 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
         let exit_status = wait_child_interruptibly(&child_arc, &cancelled);
         let stderr_text = stderr_handle.join().unwrap_or_default();
 
-        // Check run ownership BEFORE unregistering so superseded runs never overwrite
-        // a replacement run's external_session_id or usage!
-        let still_owner = args.tracker.is_active_run(&session_id, run_id);
-        args.tracker.unregister_if_matches(&session_id, run_id);
-
         // Keep guard alive until child has completely exited, then drop cleanly
         drop(guard);
 
@@ -2368,7 +2415,7 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
                 final_content
             };
             let usage = build_final_usage(&content);
-            finalize_session_message(
+            let wrote_meta = finalize_session_message(
                 &args.data_root,
                 &session_id,
                 &message_id,
@@ -2376,7 +2423,7 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
                 "cancelled",
                 parse_state.external_session_id.clone(),
                 Some(usage.clone()),
-                still_owner,
+                &finalize_ctx,
             );
             emit_stream(
                 &args.app,
@@ -2386,8 +2433,8 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
                     kind: "done".to_owned(),
                     text: Some(content),
                     error: None,
-                    external_session_id: if still_owner { parse_state.external_session_id } else { None },
-                    usage: if still_owner { Some(usage) } else { None },
+                    external_session_id: if wrote_meta { parse_state.external_session_id } else { None },
+                    usage: if wrote_meta { Some(usage) } else { None },
                 },
             );
             return;
@@ -2425,7 +2472,7 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
                 None
             };
 
-            finalize_session_message(
+            let wrote_meta = finalize_session_message(
                 &args.data_root,
                 &session_id,
                 &message_id,
@@ -2433,7 +2480,7 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
                 "error",
                 parse_state.external_session_id.clone(),
                 usage.clone(),
-                still_owner,
+                &finalize_ctx,
             );
             emit_stream(
                 &args.app,
@@ -2443,8 +2490,8 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
                     kind: "error".to_owned(),
                     text: None,
                     error: Some(err_msg),
-                    external_session_id: if still_owner { parse_state.external_session_id } else { None },
-                    usage: if still_owner { usage } else { None },
+                    external_session_id: if wrote_meta { parse_state.external_session_id } else { None },
+                    usage: if wrote_meta { usage } else { None },
                 },
             );
             return;
@@ -2463,7 +2510,7 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
 
         let final_usage = build_final_usage(&persisted_text);
 
-        finalize_session_message(
+        let wrote_meta = finalize_session_message(
             &args.data_root,
             &session_id,
             &message_id,
@@ -2471,7 +2518,7 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
             "done",
             parse_state.external_session_id.clone(),
             Some(final_usage.clone()),
-            still_owner,
+            &finalize_ctx,
         );
         emit_stream(
             &args.app,
@@ -2481,14 +2528,26 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
                 kind: "done".to_owned(),
                 text: Some(persisted_text),
                 error: None,
-                external_session_id: if still_owner { parse_state.external_session_id } else { None },
-                usage: if still_owner { Some(final_usage) } else { None },
+                external_session_id: if wrote_meta { parse_state.external_session_id } else { None },
+                usage: if wrote_meta { Some(final_usage) } else { None },
             },
         );
     });
 }
 
-fn finalize_session_message(
+pub(crate) struct FinalizeOwnerCheck {
+    pub tracker: Arc<RunTracker>,
+    pub run_id: u64,
+    pub expected_engine_id: String,
+    pub expected_permission_profile_id: String,
+    pub expected_policy_generation: u64,
+}
+
+/// Atomically persist final assistant message content & status inside `mutate_session`,
+/// checking `(run_id, engine_id, permission_profile_id, policy_generation)` WHILE holding the
+/// session I/O lock (eliminating the check-then-write TOCTOU window!).
+/// Returns `true` iff this run still owned the session and updated session-level metadata.
+pub(crate) fn finalize_session_message(
     root: &PathBuf,
     session_id: &str,
     message_id: &str,
@@ -2496,16 +2555,23 @@ fn finalize_session_message(
     status: &str,
     external_session_id: Option<String>,
     usage: Option<AiSessionUsage>,
-    allow_session_metadata_write: bool,
-) {
+    owner_check: &FinalizeOwnerCheck,
+) -> bool {
+    let mut wrote_metadata = false;
     let _ = mutate_session(root, session_id, |session| {
-        if allow_session_metadata_write {
+        let same_owner = owner_check.tracker.is_active_run(session_id, owner_check.run_id)
+            && session.engine_id == owner_check.expected_engine_id
+            && session.permission_profile_id == owner_check.expected_permission_profile_id
+            && session.policy_generation == owner_check.expected_policy_generation;
+
+        if same_owner {
             if let Some(ext) = external_session_id.filter(|s| !s.trim().is_empty()) {
                 session.external_session_id = Some(ext);
             }
             if let Some(u) = usage {
                 session.usage = Some(u);
             }
+            wrote_metadata = true;
         }
         if let Some(msg) = session.messages.iter_mut().find(|m| m.id == message_id) {
             msg.content = content.to_owned();
@@ -2517,11 +2583,15 @@ fn finalize_session_message(
                 content: content.to_owned(),
                 engine_id: Some(session.engine_id.clone()),
                 model: session.model.clone(),
+                effort: session.effort.clone(),
                 context: None,
                 status: Some(status.to_owned()),
+                retry_of_message_id: None,
+                retried_by_message_id: None,
                 created_at: now_iso(),
             });
         }
         session.updated_at = now_iso();
     });
+    wrote_metadata
 }

@@ -184,7 +184,29 @@ pub fn resolve_profile_strict(root: &Path, id: &str) -> Result<AiPermissionProfi
     })
 }
 
-pub fn save_profile(root: &Path, mut profile: AiPermissionProfile) -> Result<Vec<AiPermissionProfile>, String> {
+fn effective_rules_changed(old: &AiPermissionProfile, next: &AiPermissionProfile) -> bool {
+    if old.mode != next.mode || old.effective_allow_cli_write() != next.effective_allow_cli_write() {
+        return true;
+    }
+    let norm_set = |ids: &[String]| -> HashSet<String> {
+        ids.iter().map(|s| normalize_entity_id(s)).collect()
+    };
+    norm_set(&old.allowed_ids) != norm_set(&next.allowed_ids)
+        || norm_set(&old.denied_ids) != norm_set(&next.denied_ids)
+}
+
+#[cfg(test)]
+pub fn save_profile(root: &Path, profile: AiPermissionProfile) -> Result<Vec<AiPermissionProfile>, String> {
+    save_profile_with_affected_sessions(root, profile).map(|(profiles, _)| profiles)
+}
+
+/// Persist a permission profile and, when an existing profile's effective rules change,
+/// isolate all sessions referencing that profile (clearing external_session_id, advancing
+/// transcript_start_index, and bumping policy_generation). Returns `(profiles, affected_session_ids)`.
+pub fn save_profile_with_affected_sessions(
+    root: &Path,
+    mut profile: AiPermissionProfile,
+) -> Result<(Vec<AiPermissionProfile>, Vec<String>), String> {
     if profile.id.trim().is_empty() {
         profile.id = format!("perm-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
     } else {
@@ -210,15 +232,23 @@ pub fn save_profile(root: &Path, mut profile: AiPermissionProfile) -> Result<Vec
         }
     }
 
+    let profile_id = profile.id.clone();
     let mut profiles = load_profiles_strict(root)?;
+    let mut rules_changed = false;
     if let Some(existing) = profiles.iter_mut().find(|p| p.id == profile.id) {
+        rules_changed = effective_rules_changed(existing, &profile);
         *existing = profile;
     } else {
         profiles.push(profile);
     }
 
     persist_profiles(root, &profiles)?;
-    Ok(profiles)
+    let affected = if rules_changed {
+        crate::ai::sessions::isolate_sessions_for_profile(root, &profile_id)?
+    } else {
+        Vec::new()
+    };
+    Ok((profiles, affected))
 }
 
 #[cfg(test)]
@@ -260,8 +290,9 @@ pub fn delete_profile_with_replacement(
         if !profiles.iter().any(|p| p.id == repl) {
             return Err(format!("Replacement permission profile '{repl}' not found."));
         }
+        // Propagate every session reassignment failure so deletion aborts before removing the profile!
         for sid in referencing {
-            let _ = crate::ai::sessions::update_session(
+            crate::ai::sessions::update_session(
                 root,
                 &sid,
                 None,
@@ -269,7 +300,12 @@ pub fn delete_profile_with_replacement(
                 Some(repl.to_owned()),
                 None,
                 None,
-            );
+            )
+            .map_err(|e| {
+                format!(
+                    "Failed to reassign session '{sid}' to replacement profile '{repl}'; aborting profile deletion: {e}"
+                )
+            })?;
         }
     }
 
@@ -475,16 +511,28 @@ pub fn is_item_locked(store: &Store, item_id: &str) -> bool {
 }
 
 /// Layer-1 Permission + Lock State Enforcement: Context Gate with live Store check.
-/// Blocks locked notes/pages BEFORE accepting either page content OR previously captured selection text.
+/// Blocks locked notes/pages AND unverifiable selection-only attachments (missing source `itemId`)
+/// BEFORE accepting either page content OR previously captured selection text.
 pub fn evaluate_context_gate_with_store(
     policy: &ResolvedPermissionPolicy,
     store: &Store,
     context: Option<AiContext>,
 ) -> ContextGateOutcome {
     if let Some(mut ctx) = context.clone() {
-        if let Some(ref item_id) = ctx.item_id {
-            if !item_id.trim().is_empty() && is_item_locked(store, item_id) {
-                let locked_id = item_id.clone();
+        let has_selection_text = ctx.attach_selection
+            && ctx
+                .selected_text
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty());
+        let item_id_clean = ctx
+            .item_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        if let Some(item_id) = item_id_clean {
+            if is_item_locked(store, item_id) {
+                let locked_id = item_id.to_owned();
                 ctx.selected_text = None;
                 ctx.selected_summary = None;
                 ctx.attach_page = false;
@@ -498,6 +546,19 @@ pub fn evaluate_context_gate_with_store(
                     block_notice: Some(notice),
                 };
             }
+        } else if has_selection_text {
+            // Selection without a verifiable source itemId cannot be validated against
+            // lock state or allowlist/denylist policies — fail closed and strip selection.
+            ctx.selected_text = None;
+            ctx.selected_summary = None;
+            ctx.attach_selection = false;
+            ctx.attach_page = false;
+            let notice = "[UNVERIFIED SELECTION NOTICE] Attached text selection was withheld because its source itemId is missing and cannot be verified against note lock state or the active permission profile.".to_owned();
+            return ContextGateOutcome {
+                sanitized_context: Some(ctx),
+                blocked: true,
+                block_notice: Some(notice),
+            };
         }
     }
     evaluate_context_gate(policy, context)
