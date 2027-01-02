@@ -3238,5 +3238,27 @@ echo "EXEC_OK:$*"
         assert_eq!(b33_n, 2);
         let b33_str = b33_tx.as_deref().unwrap();
         assert!(b33_str.starts_with("User: ") && b33_str.contains('…'));
+
+        // --- 4. [P2 Round 7] Code-point-sliced emoji selection & summary deserialize cleanly into AiContext ---
+        let emoji_summary = format!("{}😀…", "x".repeat(41));
+        let emoji_selected = format!("{}😀", "x".repeat(3999));
+        let ctx_json = serde_json::json!({
+            "section": "notes",
+            "itemId": "note-emoji-1",
+            "itemTitle": "probe",
+            "itemKind": "note",
+            "selectedText": emoji_selected,
+            "selectedSummary": emoji_summary,
+            "attachPage": true,
+            "attachSelection": true,
+            "folderId": null
+        });
+        let parsed_ctx: AiContext = serde_json::from_value(ctx_json).expect("valid UTF-8 emoji AiContext");
+        assert_eq!(parsed_ctx.selected_text.as_deref().unwrap().chars().count(), 4000);
+        assert_eq!(parsed_ctx.selected_summary.as_deref().unwrap().chars().count(), 43);
+        // 16,000-codepoint snapshot cap + `\n...[truncated]...` -> 16,018 chars, 4,216 tokens
+        let capped_page = format!("{}\n...[truncated]...", "x".repeat(16_000));
+        assert_eq!(capped_page.chars().count(), 16_018);
+        assert_eq!(estimate_tokens(&capped_page), 4216);
     }
 }

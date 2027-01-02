@@ -11,7 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import { useLanguage } from '../common/useLanguage';
-import { formatContextPercent, formatContextWindow, formatTokenCount } from './aiApi';
+import { countCodePoints, formatContextPercent, formatContextWindow, formatTokenCount } from './aiApi';
 import { sectionDisplayName } from './aiContext';
 import type {
   AiContextPreview,
@@ -165,7 +165,7 @@ export function AiContextPopover({
     ? `${sectionLabel} · ${rawPageTitle}`
     : sectionLabel;
   const selectionText = preview?.selectionPreview || liveContext.selectedText;
-  const selectionChars = preview?.selectionChars ?? Array.from(liveContext.selectedText).length;
+  const selectionChars = preview?.selectionChars ?? countCodePoints(liveContext.selectedText);
 
   return (
     <div
@@ -408,7 +408,7 @@ export function AiContextPopover({
             </div>
           ) : !attachSelection ? (
             <div className="ax-ai-ctx-empty-note">
-              {t(`已捕获 ${liveContext.selectedText.length} 字选区（当前已暂停附带）。`, `Captured ${liveContext.selectedText.length} chars (currently excluded).`)}
+              {t(`已捕获 ${countCodePoints(liveContext.selectedText)} 字选区（当前已暂停附带）。`, `Captured ${countCodePoints(liveContext.selectedText)} chars (currently excluded).`)}
             </div>
           ) : (
             <>

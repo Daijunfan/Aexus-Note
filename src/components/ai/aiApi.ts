@@ -2,7 +2,13 @@ import { isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { request } from '../../api/request';
 import { WorkspaceRequestError } from '../../api/errors';
-import { evaluatePagePermission } from './aiContext';
+import {
+  countCodePoints,
+  evaluatePagePermission,
+  sliceCodePoints,
+  trimUnicodeWhitespace,
+} from './aiContext';
+export { countCodePoints, sliceCodePoints, trimUnicodeWhitespace };
 import type {
   AiContextPreview,
   AiEngineConfigurePayload,
@@ -37,25 +43,10 @@ export function parseAiTimestampMs(value: AiTimestamp | null | undefined): numbe
   return Number.NaN;
 }
 
-// Exact Unicode `White_Space` property set (25 code points) matching Rust `char::is_whitespace`
-// (includes U+0085 NEL, excludes U+FEFF BOM) for 1:1 trim & token parity with `runner.rs::estimate_tokens`.
-const UNICODE_WS_TRIM_RE = /^[\t-\r \x85\xA0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]+|[\t-\r \x85\xA0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]+$/g;
-
-export function trimUnicodeWhitespace(text: string): string {
-  return text.replace(UNICODE_WS_TRIM_RE, '');
-}
-
-export function countCodePoints(text: string): number {
-  let count = 0;
-  for (const _ch of text) count += 1;
-  return count;
-}
-
 function truncatePreviewCodePoints(text: string, maxChars: number): string {
   const trimmed = trimUnicodeWhitespace(text);
-  const chars = Array.from(trimmed);
-  if (chars.length <= maxChars) return trimmed;
-  return `${chars.slice(0, maxChars).join('')}\n...[truncated]...`;
+  if (countCodePoints(trimmed) <= maxChars) return trimmed;
+  return `${sliceCodePoints(trimmed, maxChars)}\n...[truncated]...`;
 }
 
 function isCjkCodePoint(code: number): boolean {
@@ -772,12 +763,14 @@ export const aiApi = {
       }
 
       const includePage = allowed && Boolean(ctx?.itemId) && Boolean(ctx?.attachPage);
-      // Compute full Unicode code-point counts & token budgets BEFORE display preview truncation
-      // (matching Rust `runner.rs::build_context_preview`: full content budget, 6000/3000 preview cap).
-      const fullPageContent = includePage ? extractLiveDomPagePreview(ctx) : '';
-      const pageChars = fullPageContent ? countCodePoints(fullPageContent) : 0;
-      const pageTokens = pageChars > 0 ? estimateTextTokens(fullPageContent) : 0;
-      const pageContentPreview = fullPageContent ? truncatePreviewCodePoints(fullPageContent, 6_000) : '';
+      // Match Rust `runner.rs::fetch_page_snapshot_with_meta` (16,000 code-point send cap + `\n...[truncated]...`)
+      // BEFORE computing chars/tokens, then separately cap display preview to 6,000 / 3,000 code points.
+      const MAX_PAGE_SNAPSHOT_CHARS = 16_000;
+      const rawPageContent = includePage ? extractLiveDomPagePreview(ctx) : '';
+      const cappedPageSnapshot = rawPageContent ? truncatePreviewCodePoints(rawPageContent, MAX_PAGE_SNAPSHOT_CHARS) : '';
+      const pageChars = cappedPageSnapshot ? countCodePoints(cappedPageSnapshot) : 0;
+      const pageTokens = pageChars > 0 ? estimateTextTokens(cappedPageSnapshot) : 0;
+      const pageContentPreview = cappedPageSnapshot ? truncatePreviewCodePoints(cappedPageSnapshot, 6_000) : '';
 
       // Selection requires a verifiable, permitted source itemId (fail closed on missing itemId).
       const trimmedSelection = trimUnicodeWhitespace(ctx?.selectedText ?? '');

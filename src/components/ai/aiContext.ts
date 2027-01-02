@@ -12,6 +12,27 @@ import type {
 
 const MAX_CAPTURED_SELECTION = 4000;
 
+// Exact Unicode `White_Space` property set (25 code points) matching Rust `char::is_whitespace`
+// (includes U+0085 NEL, excludes U+FEFF BOM) for 1:1 trim & token parity with `runner.rs::estimate_tokens`.
+const UNICODE_WS_TRIM_RE = /^[\t-\r \x85\xA0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]+|[\t-\r \x85\xA0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]+$/g;
+const UNICODE_WS_COLLAPSE_RE = /[\t-\r \x85\xA0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]+/g;
+
+export function trimUnicodeWhitespace(text: string): string {
+  return text.replace(UNICODE_WS_TRIM_RE, '');
+}
+
+export function countCodePoints(text: string): number {
+  let count = 0;
+  for (const _ch of text) count += 1;
+  return count;
+}
+
+export function sliceCodePoints(text: string, maxChars: number): string {
+  const chars = Array.from(text);
+  if (chars.length <= maxChars) return text;
+  return chars.slice(0, maxChars).join('');
+}
+
 export function sectionToItemKind(section: WorkspaceSection): AiItemKind {
   switch (section) {
     case 'notes':
@@ -156,10 +177,11 @@ function isInsideWorkspaceMain(node: Node | EventTarget | null): boolean {
 }
 
 function summarizeSelection(text: string): string {
-  const compact = text.replace(/\s+/g, ' ').trim();
+  const compact = trimUnicodeWhitespace(text.replace(UNICODE_WS_COLLAPSE_RE, ' '));
   if (!compact) return '';
-  if (compact.length <= 42) return compact;
-  return `${compact.slice(0, 42)}…`;
+  const chars = Array.from(compact);
+  if (chars.length <= 42) return compact;
+  return `${chars.slice(0, 42).join('')}…`;
 }
 
 function readDomSelectionFromWorkspace(): { text: string; fromWorkspace: boolean } {
@@ -174,8 +196,8 @@ function readDomSelectionFromWorkspace(): { text: string; fromWorkspace: boolean
     const start = activeEl.selectionStart ?? 0;
     const end = activeEl.selectionEnd ?? 0;
     if (end > start) {
-      const slice = activeEl.value.slice(start, end).trim();
-      return { text: slice.slice(0, MAX_CAPTURED_SELECTION), fromWorkspace: true };
+      const slice = trimUnicodeWhitespace(activeEl.value.slice(start, end));
+      return { text: sliceCodePoints(slice, MAX_CAPTURED_SELECTION), fromWorkspace: true };
     }
     return { text: '', fromWorkspace: true };
   }
@@ -196,8 +218,8 @@ function readDomSelectionFromWorkspace(): { text: string; fromWorkspace: boolean
   if (!inWorkspace) {
     return { text: '', fromWorkspace: false };
   }
-  const raw = selection.isCollapsed ? '' : selection.toString().trim();
-  return { text: raw.slice(0, MAX_CAPTURED_SELECTION), fromWorkspace: true };
+  const raw = selection.isCollapsed ? '' : trimUnicodeWhitespace(selection.toString());
+  return { text: sliceCodePoints(raw, MAX_CAPTURED_SELECTION), fromWorkspace: true };
 }
 
 function resolveDomFallbackTitle(section: WorkspaceSection): string {

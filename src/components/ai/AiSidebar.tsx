@@ -36,6 +36,7 @@ import { shortcutLabel } from '../../api/platform';
 import {
   aiApi,
   BUILT_IN_ENGINES_SEED,
+  countCodePoints,
   DEFAULT_PERMISSION_PROFILE,
   DEFAULT_PERMISSION_PROFILE_ID,
   extractEmbeddedEffort,
@@ -1049,8 +1050,11 @@ export function AiSidebar({
       }
 
       const targetEngineId = retryOpts?.engineId || session.engineId;
-      const targetModel = retryOpts?.model ?? (activeModelId || undefined);
       const targetCatalog = modelCatalogs[targetEngineId] ?? getFallbackModelsForEngine(targetEngineId);
+      const isCrossEngineRetry = Boolean(retryOpts?.engineId && retryOpts.engineId !== activeEngine.id);
+      const targetModel = retryOpts?.model !== undefined
+        ? (retryOpts.model || undefined)
+        : (isCrossEngineRetry ? (targetCatalog.defaultModelId || undefined) : (activeModelId || undefined));
       const targetSupportsEffort = Boolean(
         targetCatalog.supportsEffort
         && targetCatalog.effortLevels.length > 0
@@ -1059,7 +1063,7 @@ export function AiSidebar({
       const targetEffort = targetSupportsEffort
         ? (retryOpts?.effort !== undefined
           ? (retryOpts.effort || undefined)
-          : (retryOpts?.engineId && retryOpts.engineId !== activeEngine.id
+          : (isCrossEngineRetry
             ? resolveDefaultEffort(targetCatalog, targetModel)
             : (activeEffort || undefined)))
         : undefined;
@@ -1258,10 +1262,20 @@ export function AiSidebar({
       const candidate = activeSession.messages[i];
       if (candidate.role === 'user' && candidate.content.trim()) {
         // Do NOT mark is-retried optimistically before preflight & backend acceptance!
+        // For legacy failed messages lacking model/effort, NEVER fall back to another engine's active model!
+        const retryEngineId = failedMsg.engineId || candidate.engineId || activeSession.engineId;
+        const retryCrossEngine = retryEngineId !== activeSession.engineId;
+        const retryCatalog = modelCatalogs[retryEngineId] ?? getFallbackModelsForEngine(retryEngineId);
+        const retryModel = failedMsg.model
+          || candidate.model
+          || (retryCrossEngine ? (retryCatalog.defaultModelId || undefined) : (activeModelId || undefined));
+        const retryEffort = failedMsg.effort
+          ?? candidate.effort
+          ?? (retryCrossEngine ? resolveDefaultEffort(retryCatalog, retryModel) : undefined);
         void handleSend(candidate.content, {
-          engineId: failedMsg.engineId || candidate.engineId || activeSession.engineId,
-          model: failedMsg.model || candidate.model || activeModelId || undefined,
-          effort: failedMsg.effort ?? candidate.effort ?? undefined,
+          engineId: retryEngineId,
+          model: retryModel,
+          effort: retryEffort,
           context: candidate.context ?? null,
           supersededErrorId: failedMsg.id,
         });
@@ -1966,8 +1980,8 @@ export function AiSidebar({
                     <TextSelect size={11.5} />
                     <span className="ax-ai-ctx-chip-label">
                       {t(
-                        `已选 ${liveContext.selectedText.length} 字: "${liveContext.selectedSummary}"`,
-                        `Selected ${liveContext.selectedText.length} chars: "${liveContext.selectedSummary}"`,
+                        `已选 ${countCodePoints(liveContext.selectedText)} 字: "${liveContext.selectedSummary}"`,
+                        `Selected ${countCodePoints(liveContext.selectedText)} chars: "${liveContext.selectedSummary}"`,
                       )}
                     </span>
                   </button>
