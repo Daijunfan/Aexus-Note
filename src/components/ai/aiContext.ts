@@ -54,10 +54,54 @@ export function sectionDisplayName(section: string, english: boolean): string {
   }
 }
 
+const ENTITY_PREFIX_RE = /^(?:notes|note|notion|page|pages|folder|folders|pad|diagram|canvas|map|maps|topology|mindmap):/i;
+
+export function normalizeEntityId(id: string): string {
+  const trimmed = id.trim();
+  const stripped = trimmed.replace(ENTITY_PREFIX_RE, '');
+  return stripped.toLowerCase();
+}
+
+function collectAncestorIds(
+  itemId: string,
+  folderId: string | null | undefined,
+  entities: readonly WorkspaceEntityItem[],
+): Set<string> {
+  const byNormId = new Map<string, WorkspaceEntityItem>();
+  for (const entity of entities) {
+    byNormId.set(normalizeEntityId(entity.id), entity);
+  }
+
+  const lineage = new Set<string>();
+  const queue: string[] = [];
+  const enqueue = (raw: string | null | undefined) => {
+    if (!raw) return;
+    const norm = normalizeEntityId(raw);
+    if (!norm || lineage.has(norm)) return;
+    lineage.add(norm);
+    queue.push(norm);
+  };
+
+  enqueue(itemId);
+  enqueue(folderId);
+
+  while (queue.length > 0) {
+    const current = queue.shift()!;
+    const entity = byNormId.get(current);
+    if (!entity) continue;
+    if (entity.parentId) enqueue(entity.parentId);
+    if (entity.parentIds) {
+      for (const pid of entity.parentIds) enqueue(pid);
+    }
+  }
+  return lineage;
+}
+
 export function evaluatePagePermission(
   profile: AiPermissionProfile | null | undefined,
   itemId: string | null,
   folderId?: string | null,
+  entities: readonly WorkspaceEntityItem[] = [],
 ): PagePermissionVerdict {
   if (!profile || profile.mode === 'full') {
     return { allowed: true, readOnly: false, reason: 'full' };
@@ -68,12 +112,18 @@ export function evaluatePagePermission(
   if (!itemId) {
     return { allowed: true, readOnly: !profile.allowCliWrite, reason: null };
   }
-  const normalizedItem = itemId.toLowerCase();
-  const normalizedFolder = folderId ? folderId.toLowerCase() : null;
+
+  const lineage = collectAncestorIds(itemId, folderId, entities);
 
   if (profile.mode === 'allowlist') {
-    const allowedSet = new Set(profile.allowedIds.map(id => id.toLowerCase()));
-    const isAllowed = allowedSet.has(normalizedItem) || (normalizedFolder !== null && allowedSet.has(normalizedFolder));
+    const allowedSet = new Set(profile.allowedIds.map(normalizeEntityId).filter(Boolean));
+    let isAllowed = false;
+    for (const id of lineage) {
+      if (allowedSet.has(id)) {
+        isAllowed = true;
+        break;
+      }
+    }
     if (!isAllowed) {
       return { allowed: false, readOnly: !profile.allowCliWrite, reason: 'not-in-allowlist' };
     }
@@ -81,10 +131,11 @@ export function evaluatePagePermission(
   }
 
   if (profile.mode === 'denylist') {
-    const deniedSet = new Set(profile.deniedIds.map(id => id.toLowerCase()));
-    const isDenied = deniedSet.has(normalizedItem) || (normalizedFolder !== null && deniedSet.has(normalizedFolder));
-    if (isDenied) {
-      return { allowed: false, readOnly: !profile.allowCliWrite, reason: 'in-denylist' };
+    const deniedSet = new Set(profile.deniedIds.map(normalizeEntityId).filter(Boolean));
+    for (const id of lineage) {
+      if (deniedSet.has(id)) {
+        return { allowed: false, readOnly: !profile.allowCliWrite, reason: 'in-denylist' };
+      }
     }
     return { allowed: true, readOnly: !profile.allowCliWrite, reason: null };
   }

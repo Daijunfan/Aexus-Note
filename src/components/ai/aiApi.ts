@@ -12,8 +12,26 @@ import type {
   AiSessionDetail,
   AiSessionSummary,
   AiStreamEvent,
+  AiTimestamp,
   WorkspaceEntityItem,
 } from './aiTypes';
+
+export function parseAiTimestampMs(value: AiTimestamp | null | undefined): number {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    // Handle Unix seconds (< 1e12) vs milliseconds cleanly.
+    return value > 0 && value < 1e12 ? value * 1000 : value;
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed) return Number.NaN;
+    if (/^\d+(\.\d+)?$/.test(trimmed)) {
+      const numeric = Number(trimmed);
+      if (Number.isFinite(numeric)) return numeric > 0 && numeric < 1e12 ? numeric * 1000 : numeric;
+    }
+    return Date.parse(trimmed);
+  }
+  return Number.NaN;
+}
 
 const MOCK_STORAGE_KEY = 'aexus:ai-browser-mock:v1';
 const STREAM_EVENT_NAME = 'aexus:ai-stream';
@@ -294,7 +312,7 @@ export const aiApi = {
     return callAiRpc('ai.sessions.list', {}, () => {
       const state = loadMockState();
       return [...state.sessions]
-        .sort((a, b) => b.updatedAt - a.updatedAt)
+        .sort((a, b) => (parseAiTimestampMs(b.updatedAt) || 0) - (parseAiTimestampMs(a.updatedAt) || 0))
         .map(toSessionSummary);
     });
   },
@@ -572,6 +590,19 @@ const FALLBACK_ENTITIES: WorkspaceEntityItem[] = [
   { id: 'map-topo-01', title: 'Research Knowledge Topology', kind: 'map', subtitle: 'Map' },
 ];
 
+function collectParentIds(...values: unknown[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const val of values) {
+    const clean = str(val).trim();
+    if (clean && !seen.has(clean)) {
+      seen.add(clean);
+      out.push(clean);
+    }
+  }
+  return out;
+}
+
 export async function fetchWorkspaceEntities(): Promise<WorkspaceEntityItem[]> {
   const results = await Promise.allSettled([
     request<unknown>('folder.list', {}),
@@ -579,6 +610,7 @@ export async function fetchWorkspaceEntities(): Promise<WorkspaceEntityItem[]> {
     request<unknown>('pages.list', { includeTemplates: false, summaryOnly: true }),
     request<unknown>('canvas.list', {}),
     request<unknown>('topology.list', {}),
+    request<unknown>('topology.folder.list', {}),
   ]);
 
   const entities: WorkspaceEntityItem[] = [];
@@ -593,7 +625,16 @@ export async function fetchWorkspaceEntities(): Promise<WorkspaceEntityItem[]> {
     for (const raw of extractArray(results[0].value, ['folders', 'items'])) {
       const id = str(raw.id);
       const title = str(raw.name) || str(raw.title) || 'Untitled Folder';
-      push({ id, title, kind: 'folder', parentId: str(raw.parentId) || null, updatedAt: num(raw.updatedAt) });
+      const parentIds = collectParentIds(raw.parentId);
+      push({ id, title, kind: 'folder', parentId: parentIds[0] ?? null, parentIds, updatedAt: num(raw.updatedAt) });
+    }
+  }
+  if (results[5].status === 'fulfilled') {
+    for (const raw of extractArray(results[5].value, ['folders', 'items'])) {
+      const id = str(raw.id);
+      const title = str(raw.name) || str(raw.title) || 'Map Folder';
+      const parentIds = collectParentIds(raw.parentId);
+      push({ id, title, kind: 'folder', parentId: parentIds[0] ?? null, parentIds, updatedAt: num(raw.updatedAt) });
     }
   }
   if (results[1].status === 'fulfilled') {
@@ -601,11 +642,13 @@ export async function fetchWorkspaceEntities(): Promise<WorkspaceEntityItem[]> {
       if (raw.isDeleted === true) continue;
       const id = str(raw.id);
       const title = str(raw.title) || '无标题笔记';
+      const parentIds = collectParentIds(raw.parentNoteId, raw.parentPageId, raw.folderId);
       push({
         id,
         title,
         kind: 'note',
-        parentId: str(raw.folderId) || null,
+        parentId: parentIds[0] ?? null,
+        parentIds,
         subtitle: str(raw.snippet) || undefined,
         updatedAt: num(raw.updatedAt),
       });
@@ -616,25 +659,28 @@ export async function fetchWorkspaceEntities(): Promise<WorkspaceEntityItem[]> {
       if (raw.isDeleted === true) continue;
       const id = str(raw.id);
       const title = str(raw.title) || 'Untitled Page';
-      push({ id, title, kind: 'page', parentId: str(raw.folderId) || str(raw.parentId) || null, updatedAt: num(raw.updatedAt) });
+      const parentIds = collectParentIds(raw.parentId, raw.parentPageId, raw.folderId);
+      push({ id, title, kind: 'page', parentId: parentIds[0] ?? null, parentIds, updatedAt: num(raw.updatedAt) });
     }
   }
   if (results[3].status === 'fulfilled') {
     for (const raw of extractArray(results[3].value, ['canvases', 'diagrams', 'items'])) {
       const id = str(raw.id);
       const title = str(raw.title) || str(raw.name) || 'Untitled Pad';
-      push({ id, title, kind: 'pad', parentId: str(raw.folderId) || null, updatedAt: num(raw.updatedAt) });
+      const parentIds = collectParentIds(raw.parentDiagramId, raw.padFolderId, raw.folderId);
+      push({ id, title, kind: 'pad', parentId: parentIds[0] ?? null, parentIds, updatedAt: num(raw.updatedAt) });
     }
   }
   if (results[4].status === 'fulfilled') {
     for (const raw of extractArray(results[4].value, ['maps', 'topologies', 'items'])) {
       const id = str(raw.id);
       const title = str(raw.title) || str(raw.name) || 'Untitled Map';
-      push({ id, title, kind: 'map', parentId: str(raw.folderId) || null, updatedAt: num(raw.updatedAt) });
+      const parentIds = collectParentIds(raw.parentMapId, raw.folderId);
+      push({ id, title, kind: 'map', parentId: parentIds[0] ?? null, parentIds, updatedAt: num(raw.updatedAt) });
     }
   }
 
-  const allFailed = results.every(r => r.status === 'rejected');
+  const allFailed = results.slice(0, 5).every(r => r.status === 'rejected');
   if (allFailed && !isTauri()) {
     return FALLBACK_ENTITIES;
   }
