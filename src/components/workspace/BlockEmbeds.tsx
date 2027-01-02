@@ -255,7 +255,7 @@ export function SimpleTable({ block, update, context, readOnly }: BlockEmbedProp
   const cellColors = useMemo(() => tableJsonObject(block.metadata.tableCellColorsJSON), [block.metadata.tableCellColorsJSON]);
   const cellSpans = useMemo(() => tableJsonObject(block.metadata.tableCellSpansJSON), [block.metadata.tableCellSpansJSON]);
   const hasHeaderRow = block.metadata.tableHasHeaderRow !== '0';
-  const typingGroupRef = useRef<symbol | null>(null);
+  const typingGroupRef = useRef<{ key: string; token: symbol } | null>(null);
   return (
     <RichTableEditor
       variant="page"
@@ -269,12 +269,15 @@ export function SimpleTable({ block, update, context, readOnly }: BlockEmbedProp
       readOnly={!!readOnly}
       beforeFlush={context.beforeFlush}
       onOpenNote={context.onOpenNote}
-      onChange={(next, streaming) => {
+      onChange={(next, streaming, cellKey) => {
         if (readOnly) return;
         let group: symbol;
         if (streaming) {
-          typingGroupRef.current ??= Symbol();
-          group = typingGroupRef.current;
+          const groupKey = cellKey ?? "table";
+          if (!typingGroupRef.current || typingGroupRef.current.key !== groupKey) {
+            typingGroupRef.current = { key: groupKey, token: Symbol() };
+          }
+          group = typingGroupRef.current.token;
         } else {
           typingGroupRef.current = null;
           group = Symbol();
@@ -417,7 +420,7 @@ function SyncedContent({ source, block, update, context, children, unwrap, readO
   const saver = (next: BlockPage) => workspaceApi.savePage(next);
   const { draft, change, flush, cancelTimer, setSuppressUnmountFlush, discard, reset, reconcileRetried, status } = useDurableDraft(source.page, saver, context.onError, undefined, source.state, 'page', runBeforeFlush, reconcilePageDraft);
   const root = useRef<HTMLDivElement>(null);
-  const { tree, onKeyDownCapture, clearHistory } = useBlockHistory(draft, change, root, !!readOnly, source.journal);
+  const { tree, onKeyDownCapture, clearHistory } = useBlockHistory(draft, change, root, !!readOnly, source.journal, syncedBeforeFlushRef.current);
   const owner = useRef(workspaceGeneration());
   const clearHistoryRef = useRef(clearHistory); clearHistoryRef.current = clearHistory;
   const resetRef = useRef(reset); resetRef.current = reset;

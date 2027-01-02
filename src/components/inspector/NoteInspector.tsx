@@ -5,6 +5,7 @@ import { formatForDisplay } from '../common/formulaDisplay';
 import type { LucideIcon } from 'lucide-react';
 import { request } from '../../api';
 import { useWorkspaceStore, withWorkspaceWriteBarrier } from '../../store';
+import type { MapBindingRef } from '../../types/cross-links';
 import { loadFolders, loadPadBindings, relatedNotes, loadStudios } from './data';
 import { inspectDocument } from './document';
 import { HistorySection } from './HistorySection';
@@ -21,6 +22,7 @@ interface NavigationOptions { eventName?: string; detail?: unknown; subId?: stri
 const NO_FOLDERS: FolderInfo[] = [];
 const NO_STUDIOS: StudioLink[] = [];
 const NO_BINDINGS: PadBinding[] = [];
+const NO_MAP_BINDINGS: MapBindingRef[] = [];
 const NOTE_KINDS = new Set(['note', 'notes']);
 const PAGE_KINDS = new Set(['blockPage', 'page', 'notion', 'workspaceDatabase', 'database', 'workspaceItem', 'item']);
 const PAD_KINDS = new Set(['drawioDiagram', 'drawio', 'canvas']);
@@ -60,6 +62,7 @@ export function NoteInspector({ noteId, note: noteValue, document: liveDocument,
   const rawTitle = formatForDisplay(title);
   const displayTitle = !rawTitle || rawTitle === 'New Note' ? t('无标题笔记', 'New Note') : rawTitle;
   const bindings = useInspectorResource(key, readable, NO_BINDINGS, () => loadPadBindings(noteId), noteId);
+  const mapBindings = useInspectorResource(key, readable, NO_MAP_BINDINGS, () => request<MapBindingRef[]>('topology.bindingsByNote', { noteId }).catch(() => NO_MAP_BINDINGS), noteId);
   const folder = folders.value.find((item) => item.id === string(note.folderId));
   const color = folderColor(string(note.folderId), folder?.colorHex);
   const tags = useMemo(() => [...new Set(tagsFor(noteValue))], [noteValue]);
@@ -94,8 +97,29 @@ export function NoteInspector({ noteId, note: noteValue, document: liveDocument,
     else void navigate(id, 'note').catch(report);
   };
   const openMap = () => {
-    void navigate(useWorkspaceStore.getState().selectedBySection.map, 'map', {
-      eventName: 'aexus:focus-map-note', detail: { noteId },
+    const first = mapBindings.value[0];
+    if (first) {
+      void navigate(first.mapId, 'map', {
+        subId: first.nodeId,
+        eventName: 'aexus:focus-map-node', detail: { mapId: first.mapId, nodeId: first.nodeId },
+      }).then(() => {
+        const live = useWorkspaceStore.getState();
+        if (live.section === 'map' && live.selectedId === first.mapId) {
+          live.setPendingMapFocus({ mapId: first.mapId, noteId, nodeId: first.nodeId });
+        }
+      }).catch(report);
+      return;
+    }
+    // Unbound note: never drop the user onto an unrelated old map — open Map empty/guide state with pending intent.
+    void withWorkspaceWriteBarrier(() => {
+      onClose?.();
+      useWorkspaceStore.getState().navigateTo('map', null);
+    }).then(() => {
+      const live = useWorkspaceStore.getState();
+      if (live.section === 'map' && live.selectedId === null) {
+        live.setPendingMapFocus({ mapId: null, noteId, nodeId: null });
+      }
+      onNotice?.(t('该笔记尚未加入任何图谱，可在 Map 视图新建或添加为节点', 'Not in any Map yet — create a Map or add this note as a node'));
     }).catch(report);
   };
   const openPad = (binding: PadBinding) => {
@@ -240,7 +264,7 @@ export function NoteInspector({ noteId, note: noteValue, document: liveDocument,
           relations={relations} onOpenNote={openNote} label={t('局部图谱', 'Local Graph')} />
           : <p className="ax-inspector-graph-empty">{t('暂无直接关联节点', 'No directly linked notes')}</p>}
         <button className="ax-inspector-full-button" type="button" onClick={openMap}>
-          <GraphCluster filled />{t('在 Map 中打开', 'Open in Map')}
+          <GraphCluster filled />{mapBindings.value.length > 0 ? t('在 Map 中打开', 'Open in Map') : t('前往 Map 加入图谱', 'Add to Map')}
         </button>
       </InspectorSection>
       <InspectorSection title={t('版本历史', 'History')} icon={History}>

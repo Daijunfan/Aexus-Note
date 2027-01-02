@@ -90,8 +90,41 @@ fn export(verb: &str, rest: &[String], globals: &GlobalArgs, session: &mut Sessi
         if matches!(format.as_str(), "code" | "dsl" | "text") {
             let code = loaded.entity["codeSource"].as_str().unwrap_or("").to_owned();
             input::write_text(options.value("out"), &code, Some(session.db_path()))?;
-            return Ok(Output::raw(loaded.entity, code));
+            if verb == "get" {
+                return Ok(Output::raw(loaded.entity, code));
+            }
+            return Ok(Output::raw(json!({ "id": loaded.entity["id"], "format": format, "content": code }), code));
         }
+        if format == "svg" {
+            let svg = loaded.entity["svgPreview"]
+                .as_str()
+                .filter(|preview| !preview.trim().is_empty())
+                .ok_or_else(|| {
+                    CliError::runtime(
+                        "Code diagram has no rendered SVG preview stored yet. Open it in Aexus-Note to render SVG, or export with --format code or --format json.",
+                    )
+                })?
+                .to_owned();
+            input::write_text(options.value("out"), &svg, Some(session.db_path()))?;
+            if verb == "get" {
+                return Ok(Output::raw(loaded.entity, svg));
+            }
+            return Ok(Output::raw(json!({ "id": loaded.entity["id"], "format": format, "content": svg }), svg));
+        }
+        if matches!(format.as_str(), "md" | "markdown") {
+            let title = loaded.entity["title"].as_str().unwrap_or("Untitled Diagram");
+            let lang = loaded.entity["diagramType"].as_str().unwrap_or("text");
+            let code = loaded.entity["codeSource"].as_str().unwrap_or("");
+            let md = format!("# {title}\n\n```{lang}\n{code}\n```\n");
+            input::write_text(options.value("out"), &md, Some(session.db_path()))?;
+            if verb == "get" {
+                return Ok(Output::raw(loaded.entity, md));
+            }
+            return Ok(Output::raw(json!({ "id": loaded.entity["id"], "format": format, "content": md }), md));
+        }
+        return Err(CliError::usage(format!(
+            "Unsupported export format '{format}' for code diagram. Expected: code, dsl, json, svg, md."
+        )));
     }
     let text = if format == "json" && loaded.kind == "mindmap" {
         serde_json::to_string_pretty(&presentation::mindmap(&loaded.entity)).map_err(|error| CliError::runtime(error.to_string()))?

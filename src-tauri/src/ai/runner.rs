@@ -25,10 +25,10 @@ use crate::{
             ResolvedPermissionPolicy,
         },
         sessions::{
-            format_rolling_transcript, format_rolling_transcript_with_count,
+            acquire_session_run_lock, format_rolling_transcript, format_rolling_transcript_with_count,
             mutate_session, now_iso, remove_active_run_marker, write_active_run_marker,
             AiContext, AiMessage, AiSessionDetail, AiSessionUsage, AiToolCallEntry,
-            ROLLING_TRANSCRIPT_MAX_CHARS, ROLLING_TRANSCRIPT_MAX_TURNS,
+            SessionRunLock, ROLLING_TRANSCRIPT_MAX_CHARS, ROLLING_TRANSCRIPT_MAX_TURNS,
         },
     },
     events,
@@ -42,7 +42,7 @@ pub const AI_STREAM_EVENT: &str = "aexus:ai-stream";
 pub struct AiStreamEvent {
     pub session_id: String,
     pub message_id: String,
-    pub kind: String, // "delta" | "thinking" | "tool" | "status" | "done" | "error"
+    pub kind: String, // "delta" | "thinking" | "tool" | "status" | "done" | "cancelled" | "error"
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -277,23 +277,26 @@ impl RunTracker {
     }
 }
 
-/// RAII drop guard guaranteeing `unregister_if_matches` and cross-process `.active` marker cleanup
-/// run on EVERY exit, error, or panic path.
+/// RAII drop guard guaranteeing `unregister_if_matches`, kernel OS `flock` release,
+/// and cross-process marker cleanup run on EVERY exit, error, or panic path.
 pub struct RunLease {
     tracker: Arc<RunTracker>,
     data_root: PathBuf,
     session_id: String,
     run_id: u64,
+    _session_lock: Option<SessionRunLock>,
 }
 
 impl RunLease {
     pub fn new(tracker: Arc<RunTracker>, data_root: PathBuf, session_id: String, run_id: u64) -> Self {
+        let session_lock = acquire_session_run_lock(&data_root, &session_id).ok();
         write_active_run_marker(&data_root, &session_id, run_id);
         Self {
             tracker,
             data_root,
             session_id,
             run_id,
+            _session_lock: session_lock,
         }
     }
 }
@@ -351,16 +354,16 @@ fn wait_child_interruptibly(
             let Some(child) = guard.as_mut() else {
                 return None;
             };
-            child.try_wait()
+            let res = child.try_wait();
+            if matches!(res, Ok(Some(_))) {
+                // Take the reaped Child out under the SAME lock to eliminate any
+                // double-lock race where another thread could signal a reaped PID.
+                let _ = guard.take();
+            }
+            res
         };
         match poll {
-            Ok(Some(status)) => {
-                // Reaped cleanly; clear slot without holding lock during blocking I/O.
-                if let Ok(mut guard) = child_arc.lock() {
-                    let _ = guard.take();
-                }
-                return Some(status);
-            }
+            Ok(Some(status)) => return Some(status),
             Ok(None) => thread::sleep(Duration::from_millis(15)),
             Err(_) => return None,
         }
@@ -612,11 +615,21 @@ pub fn build_cli_command_with_policy(
             // Also normalize `(model, effort)` so suffixed models & orchestrator never conflict with `--effort`.
             let (agy_model, agy_effort) =
                 resolve_agy_model_and_effort(model_opt, effort_opt.as_deref());
-            let mut args = vec![
-                "--dangerously-skip-permissions".to_owned(),
-                "--output-format".to_owned(),
-                "stream-json".to_owned(),
-            ];
+            let mut args = if read_only_cli {
+                vec![
+                    "--mode".to_owned(),
+                    "plan".to_owned(),
+                    "--sandbox".to_owned(),
+                    "--output-format".to_owned(),
+                    "stream-json".to_owned(),
+                ]
+            } else {
+                vec![
+                    "--dangerously-skip-permissions".to_owned(),
+                    "--output-format".to_owned(),
+                    "stream-json".to_owned(),
+                ]
+            };
             if let Some(m) = agy_model {
                 args.push("--model".to_owned());
                 args.push(m);
@@ -699,6 +712,7 @@ pub fn build_cli_command_with_policy(
                 args.push(ext_id.to_owned());
             }
             args.extend(extra);
+            args.push("--".to_owned());
             args.push(prompt.to_owned());
             CliCommandPlan {
                 program,
@@ -715,6 +729,7 @@ pub fn build_cli_command_with_policy(
                 args.push(m.to_owned());
             }
             args.extend(extra);
+            args.push("--".to_owned());
             args.push(prompt.to_owned());
             CliCommandPlan {
                 program,
@@ -735,6 +750,7 @@ pub fn build_cli_command_with_policy(
                 args.push(eff.clone());
             }
             args.extend(extra);
+            args.push("--".to_owned());
             args.push(prompt.to_owned());
             CliCommandPlan {
                 program,
@@ -746,7 +762,7 @@ pub fn build_cli_command_with_policy(
         }
         _ => {
             // Custom engine: substitute `{prompt}`, `{model}`, `{effort}` placeholders if present in extraArgs,
-            // otherwise pass prompt as the final argument.
+            // otherwise pass `--` + prompt as the final argument to prevent leading `-` flag injection.
             let mut args = Vec::new();
             let mut substituted = false;
             for item in extra {
@@ -766,6 +782,7 @@ pub fn build_cli_command_with_policy(
                 }
             }
             if !substituted {
+                args.push("--".to_owned());
                 args.push(prompt.to_owned());
             }
             CliCommandPlan {
@@ -886,7 +903,54 @@ pub enum ParsedLineAction {
     },
     Status(String),
     Error(String),
+    Batch(Vec<ParsedLineAction>),
     None,
+}
+
+const MAX_STDOUT_LINE_BYTES: usize = 2 * 1024 * 1024;
+const MAX_STDERR_BYTES: usize = 512 * 1024;
+
+/// Read a single newline-delimited line from a byte stream using `read_until(b'\n')` + `from_utf8_lossy`
+/// so arbitrary non-UTF-8 bytes NEVER abort the stream. Caps retained memory per line at `max_bytes`
+/// while draining any overflow up to the next `\n` (or EOF).
+pub(crate) fn read_line_lossy_bounded<R: BufRead>(
+    reader: &mut R,
+    buf: &mut Vec<u8>,
+    max_bytes: usize,
+) -> std::io::Result<Option<String>> {
+    buf.clear();
+    let mut total_read = 0usize;
+    loop {
+        let available = match reader.fill_buf() {
+            Ok(slice) => slice,
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(err),
+        };
+        if available.is_empty() {
+            if total_read == 0 {
+                return Ok(None);
+            }
+            break;
+        }
+        let (consume, found_newline) = match available.iter().position(|&b| b == b'\n') {
+            Some(idx) => (idx + 1, true),
+            None => (available.len(), false),
+        };
+        if buf.len() < max_bytes {
+            let remaining = max_bytes - buf.len();
+            let take = consume.min(remaining);
+            buf.extend_from_slice(&available[..take]);
+        }
+        reader.consume(consume);
+        total_read += consume;
+        if found_newline {
+            break;
+        }
+    }
+    while buf.last().is_some_and(|&b| b == b'\n' || b == b'\r') {
+        buf.pop();
+    }
+    Ok(Some(String::from_utf8_lossy(buf).into_owned()))
 }
 
 fn json_u64(val: &Value, keys: &[&str]) -> u64 {
@@ -929,10 +993,22 @@ fn parse_usage_object(
         ],
     );
     let reported_total = json_u64(obj, &["total_tokens", "totalTokens", "total"]);
+    // OpenAI/Codex reports `cached_input_tokens` as a SUBSET of `input_tokens`,
+    // whereas Anthropic/Claude reports `cache_read_input_tokens` & `cache_creation_input_tokens`
+    // as ADDITIVE to `input_tokens`. Only add cache tokens for additive schemas.
+    let has_openai_subset_cache = obj.get("cached_input_tokens").is_some();
+    let computed_total = if has_openai_subset_cache {
+        input_tokens.saturating_add(output_tokens)
+    } else {
+        input_tokens
+            .saturating_add(output_tokens)
+            .saturating_add(cache_read_tokens)
+            .saturating_add(cache_write_tokens)
+    };
     let total_tokens = if reported_total > 0 {
         reported_total
     } else {
-        input_tokens.saturating_add(output_tokens)
+        computed_total
     };
     if input_tokens == 0
         && output_tokens == 0
@@ -977,8 +1053,9 @@ pub fn parse_stream_line(
     }
 
     let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
-        // Fallback: non-JSON stdout line is surfaced as text delta.
-        state.emitted_any_delta = true;
+        // Fallback: non-JSON stdout noise line is surfaced as text delta,
+        // but MUST NOT set `emitted_any_delta = true` so subsequent structured
+        // `assistant` / `result` payloads are never suppressed by startup warnings.
         state.accumulated.push_str(line);
         state.accumulated.push('\n');
         return ParsedLineAction::Delta(format!("{line}\n"));
@@ -1002,17 +1079,46 @@ pub fn parse_stream_line(
                             .and_then(Value::as_str)
                             .unwrap_or("codex-cmd")
                             .to_owned();
-                        if itype == "command_execution" {
-                            let cmd = item
-                                .get("command")
-                                .and_then(Value::as_str)
-                                .map(|s| s.chars().take(120).collect::<String>());
-                            state.record_tool_start(&item_id, "Shell", cmd.clone());
+                        if matches!(
+                            itype,
+                            "command_execution" | "file_change" | "mcp_tool_call" | "web_search"
+                        ) {
+                            let (tool_name, summary) = match itype {
+                                "command_execution" => (
+                                    "Shell",
+                                    item.get("command")
+                                        .and_then(Value::as_str)
+                                        .map(|s| s.chars().take(120).collect::<String>()),
+                                ),
+                                "file_change" => (
+                                    "FileChange",
+                                    item.get("path")
+                                        .or_else(|| item.get("file_path"))
+                                        .and_then(Value::as_str)
+                                        .map(|s| s.chars().take(120).collect::<String>()),
+                                ),
+                                "mcp_tool_call" => (
+                                    item.get("tool")
+                                        .or_else(|| item.get("name"))
+                                        .and_then(Value::as_str)
+                                        .unwrap_or("MCP"),
+                                    item.get("server")
+                                        .and_then(Value::as_str)
+                                        .map(|s| s.chars().take(120).collect::<String>()),
+                                ),
+                                _ => (
+                                    "WebSearch",
+                                    item.get("query")
+                                        .and_then(Value::as_str)
+                                        .map(|s| s.chars().take(120).collect::<String>()),
+                                ),
+                            };
+                            state.record_tool_start(&item_id, tool_name, summary.clone());
                             state.need_paragraph_break = true;
                             return ParsedLineAction::ToolStart {
                                 id: item_id,
-                                name: "Shell".to_owned(),
-                                input: cmd,
+                                name: tool_name.to_owned(),
+                                input: summary,
                             };
                         }
                     }
@@ -1036,26 +1142,61 @@ pub fn parse_stream_line(
                                 state.thinking.push_str(&chunk);
                                 return ParsedLineAction::Thinking(chunk);
                             }
-                        } else if itype == "command_execution" {
-                            let cmd = item
-                                .get("command")
-                                .and_then(Value::as_str)
-                                .map(|s| s.chars().take(120).collect::<String>());
+                        } else if matches!(
+                            itype,
+                            "command_execution" | "file_change" | "mcp_tool_call" | "web_search"
+                        ) {
+                            let (tool_name, summary) = match itype {
+                                "command_execution" => (
+                                    "Shell",
+                                    item.get("command")
+                                        .and_then(Value::as_str)
+                                        .map(|s| s.chars().take(120).collect::<String>()),
+                                ),
+                                "file_change" => (
+                                    "FileChange",
+                                    item.get("path")
+                                        .or_else(|| item.get("file_path"))
+                                        .and_then(Value::as_str)
+                                        .map(|s| s.chars().take(120).collect::<String>()),
+                                ),
+                                "mcp_tool_call" => (
+                                    item.get("tool")
+                                        .or_else(|| item.get("name"))
+                                        .and_then(Value::as_str)
+                                        .unwrap_or("MCP"),
+                                    item.get("server")
+                                        .and_then(Value::as_str)
+                                        .map(|s| s.chars().take(120).collect::<String>()),
+                                ),
+                                _ => (
+                                    "WebSearch",
+                                    item.get("query")
+                                        .and_then(Value::as_str)
+                                        .map(|s| s.chars().take(120).collect::<String>()),
+                                ),
+                            };
                             let failed = item
                                 .get("exit_code")
                                 .and_then(Value::as_i64)
-                                .is_some_and(|c| c != 0);
+                                .is_some_and(|c| c != 0)
+                                || item
+                                    .get("status")
+                                    .and_then(Value::as_str)
+                                    .is_some_and(|s| matches!(s, "failed" | "error"));
                             let status = if failed { "error" } else { "done" }.to_owned();
-                            state.record_tool_update(&item_id, Some("Shell"), cmd.clone(), &status);
+                            state.record_tool_update(&item_id, Some(tool_name), summary.clone(), &status);
                             return ParsedLineAction::ToolUpdate {
                                 id: item_id,
-                                name: Some("Shell".to_owned()),
-                                input: cmd,
+                                name: Some(tool_name.to_owned()),
+                                input: summary,
                                 status,
                             };
                         } else if itype == "agent_message" || itype == "message" {
                             if let Some(text) = item.get("text").and_then(Value::as_str) {
                                 if !text.is_empty() {
+                                    // Clear any transient reconnect error once Codex recovers and produces assistant output.
+                                    state.last_error = None;
                                     let chunk = if state.accumulated.is_empty() {
                                         text.to_owned()
                                     } else {
@@ -1072,6 +1213,8 @@ pub fn parse_stream_line(
                     ParsedLineAction::None
                 }
                 "turn.completed" => {
+                    // Turn completed cleanly — clear any stale transient error from earlier retries.
+                    state.last_error = None;
                     if let Some(usage_val) = val.get("usage") {
                         if let Some(u) = parse_usage_object(usage_val, state.context_window_hint, None) {
                             state.usage = Some(u);
@@ -1234,7 +1377,8 @@ pub fn parse_stream_line(
                     ParsedLineAction::None
                 }
                 "user" => {
-                    // Claude Code emits `type: "user"` carrying `tool_result` blocks when a tool finishes!
+                    // Claude Code emits `type: "user"` carrying one or more `tool_result` blocks when tools finish.
+                    let mut updates = Vec::new();
                     if let Some(blocks) = val.pointer("/message/content").and_then(Value::as_array) {
                         for b in blocks {
                             if b.get("type").and_then(Value::as_str) == Some("tool_result") {
@@ -1242,17 +1386,21 @@ pub fn parse_stream_line(
                                     let is_err = b.get("is_error").and_then(Value::as_bool).unwrap_or(false);
                                     let status = if is_err { "error" } else { "done" }.to_owned();
                                     state.record_tool_update(tid, None, None, &status);
-                                    return ParsedLineAction::ToolUpdate {
+                                    updates.push(ParsedLineAction::ToolUpdate {
                                         id: tid.to_owned(),
                                         name: None,
                                         input: None,
                                         status,
-                                    };
+                                    });
                                 }
                             }
                         }
                     }
-                    ParsedLineAction::None
+                    match updates.len() {
+                        0 => ParsedLineAction::None,
+                        1 => updates.into_iter().next().unwrap(),
+                        _ => ParsedLineAction::Batch(updates),
+                    }
                 }
                 "assistant" => {
                     if let Some(u_obj) = val.pointer("/message/usage") {
@@ -1280,22 +1428,30 @@ pub fn parse_stream_line(
                     ParsedLineAction::None
                 }
                 "result" => {
-                    // Extract exact contextWindow & usage from modelUsage if present, otherwise top-level usage.
+                    // Extract exact contextWindow & usage from modelUsage (selecting the primary model
+                    // entry with the largest token footprint rather than lexicographically first).
                     let mut parsed_from_model_usage = false;
                     if let Some(mu_map) = val.get("modelUsage").and_then(Value::as_object) {
-                        if let Some((_, first_entry)) = mu_map.iter().next() {
-                            let ctx_win = first_entry
-                                .get("contextWindow")
-                                .and_then(Value::as_u64)
-                                .filter(|&w| w > 0);
-                            if let Some(u) = parse_usage_object(
-                                first_entry,
-                                state.context_window_hint,
-                                ctx_win,
-                            ) {
-                                state.usage = Some(u);
-                                parsed_from_model_usage = true;
-                            }
+                        let best = mu_map
+                            .iter()
+                            .filter_map(|(model_key, entry)| {
+                                let ctx_win = entry
+                                    .get("contextWindow")
+                                    .and_then(Value::as_u64)
+                                    .filter(|&w| w > 0);
+                                parse_usage_object(entry, state.context_window_hint, ctx_win).map(
+                                    |mut u| {
+                                        if u.model.is_none() && !model_key.trim().is_empty() {
+                                            u.model = Some(model_key.clone());
+                                        }
+                                        u
+                                    },
+                                )
+                            })
+                            .max_by_key(|u| u.total_tokens);
+                        if let Some(u) = best {
+                            state.usage = Some(u);
+                            parsed_from_model_usage = true;
                         }
                     }
                     if !parsed_from_model_usage {
@@ -1307,11 +1463,28 @@ pub fn parse_stream_line(
                     }
 
                     let is_err = val.get("is_error").and_then(Value::as_bool).unwrap_or(false);
+                    if is_err {
+                        let err_msg = val
+                            .get("result")
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.trim().is_empty())
+                            .map(str::to_owned)
+                            .or_else(|| {
+                                val.get("errors").and_then(Value::as_array).and_then(|arr| {
+                                    let joined: Vec<&str> = arr
+                                        .iter()
+                                        .filter_map(|e| {
+                                            e.as_str().or_else(|| e.get("message").and_then(Value::as_str))
+                                        })
+                                        .collect();
+                                    (!joined.is_empty()).then(|| joined.join("; "))
+                                })
+                            })
+                            .unwrap_or_else(|| "Claude Code execution failed".to_owned());
+                        state.last_error = Some(err_msg.clone());
+                        return ParsedLineAction::Error(err_msg);
+                    }
                     if let Some(res_text) = val.get("result").and_then(Value::as_str) {
-                        if is_err {
-                            state.last_error = Some(res_text.to_owned());
-                            return ParsedLineAction::Error(res_text.to_owned());
-                        }
                         if !state.emitted_any_delta && !res_text.is_empty() {
                             state.emitted_any_delta = true;
                             state.accumulated.push_str(res_text);
@@ -1350,7 +1523,10 @@ pub fn parse_stream_line(
                         }
                         if let Some(err) = su
                             .get("error")
-                            .and_then(Value::as_str)
+                            .and_then(|e| {
+                                e.as_str()
+                                    .or_else(|| e.get("message").and_then(Value::as_str))
+                            })
                             .filter(|s| !s.trim().is_empty())
                         {
                             state.last_error = Some(err.to_owned());
@@ -1388,17 +1564,29 @@ pub fn parse_stream_line(
                                     .and_then(Value::as_str)
                                     .map(str::to_owned)
                                     .unwrap_or_else(|| format!("agy-{}", state.tool_calls.len() + 1));
-                                let done = su
+                                let status_str = su
                                     .get("status")
                                     .and_then(Value::as_str)
-                                    .is_some_and(|s| matches!(s, "done" | "completed" | "success"));
-                                if done {
+                                    .unwrap_or("")
+                                    .to_ascii_lowercase();
+                                if matches!(status_str.as_str(), "done" | "completed" | "success") {
                                     state.record_tool_update(&tid, Some(tool), None, "done");
                                     return ParsedLineAction::ToolUpdate {
                                         id: tid,
                                         name: Some(tool.to_owned()),
                                         input: None,
                                         status: "done".to_owned(),
+                                    };
+                                }
+                                if matches!(status_str.as_str(), "error" | "failed" | "cancelled" | "canceled")
+                                    || su.get("is_error").and_then(Value::as_bool) == Some(true)
+                                {
+                                    state.record_tool_update(&tid, Some(tool), None, "error");
+                                    return ParsedLineAction::ToolUpdate {
+                                        id: tid,
+                                        name: Some(tool.to_owned()),
+                                        input: None,
+                                        status: "error".to_owned(),
                                     };
                                 }
                                 state.record_tool_start(&tid, tool, None);
@@ -1562,11 +1750,52 @@ pub fn parse_stream_line(
                     ParsedLineAction::None
                 }
                 "tool_execution_start" => {
+                    let tid = val
+                        .get("toolCallId")
+                        .or_else(|| val.get("id"))
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| format!("pi-tool-{}", state.tool_calls.len() + 1));
                     let name = val
                         .get("toolName")
+                        .or_else(|| val.get("name"))
                         .and_then(Value::as_str)
-                        .unwrap_or("tool");
-                    ParsedLineAction::Status(format!("Using tool: {name}"))
+                        .unwrap_or("tool")
+                        .to_owned();
+                    let input = val
+                        .get("args")
+                        .or_else(|| val.get("input"))
+                        .and_then(|v| serde_json::to_string(v).ok())
+                        .and_then(|s| summarize_tool_input_json(&s));
+                    state.record_tool_start(&tid, &name, input.clone());
+                    ParsedLineAction::ToolStart {
+                        id: tid,
+                        name,
+                        input,
+                    }
+                }
+                "tool_execution_end" => {
+                    let tid = val
+                        .get("toolCallId")
+                        .or_else(|| val.get("id"))
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                        .or_else(|| state.tool_calls.last().map(|t| t.id.clone()))
+                        .unwrap_or_else(|| "pi-tool".to_owned());
+                    let name = val
+                        .get("toolName")
+                        .or_else(|| val.get("name"))
+                        .and_then(Value::as_str)
+                        .map(str::to_owned);
+                    let is_err = val.get("isError").and_then(Value::as_bool).unwrap_or(false);
+                    let status = if is_err { "error" } else { "done" }.to_owned();
+                    state.record_tool_update(&tid, name.as_deref(), None, &status);
+                    ParsedLineAction::ToolUpdate {
+                        id: tid,
+                        name,
+                        input: None,
+                        status,
+                    }
                 }
                 "auto_retry_start" => {
                     let attempt = val.get("attempt").and_then(Value::as_u64).unwrap_or(1);
@@ -1628,12 +1857,57 @@ pub fn parse_stream_line(
                     ParsedLineAction::None
                 }
                 "tool_use" | "tool" => {
+                    let tid = val
+                        .pointer("/part/callID")
+                        .or_else(|| val.pointer("/part/callId"))
+                        .or_else(|| val.pointer("/part/id"))
+                        .or_else(|| val.get("id"))
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| format!("kilo-tool-{}", state.tool_calls.len() + 1));
                     let tool = val
                         .pointer("/part/tool")
                         .or_else(|| val.pointer("/part/name"))
+                        .or_else(|| val.get("tool"))
                         .and_then(Value::as_str)
-                        .unwrap_or("tool");
-                    ParsedLineAction::Status(format!("Using tool: {tool}"))
+                        .unwrap_or("tool")
+                        .to_owned();
+                    let input = val
+                        .pointer("/part/state/input")
+                        .or_else(|| val.pointer("/part/input"))
+                        .and_then(|v| serde_json::to_string(v).ok())
+                        .and_then(|s| summarize_tool_input_json(&s));
+                    let status_str = val
+                        .pointer("/part/state/status")
+                        .or_else(|| val.pointer("/part/status"))
+                        .or_else(|| val.get("status"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_ascii_lowercase();
+                    if matches!(status_str.as_str(), "completed" | "done" | "success") {
+                        state.record_tool_update(&tid, Some(&tool), input.clone(), "done");
+                        ParsedLineAction::ToolUpdate {
+                            id: tid,
+                            name: Some(tool),
+                            input,
+                            status: "done".to_owned(),
+                        }
+                    } else if matches!(status_str.as_str(), "error" | "failed" | "cancelled") {
+                        state.record_tool_update(&tid, Some(&tool), input.clone(), "error");
+                        ParsedLineAction::ToolUpdate {
+                            id: tid,
+                            name: Some(tool),
+                            input,
+                            status: "error".to_owned(),
+                        }
+                    } else {
+                        state.record_tool_start(&tid, &tool, input.clone());
+                        ParsedLineAction::ToolStart {
+                            id: tid,
+                            name: tool,
+                            input,
+                        }
+                    }
                 }
                 "step_finish" => {
                     if let Some(tokens) = val.pointer("/part/tokens") {
@@ -2166,7 +2440,7 @@ pub fn build_context_preview(
         return AiContextPreview {
             allowed: false,
             blocked_reason: gate.block_notice,
-            page_title: raw_title,
+            page_title: None,
             page_kind: raw_kind,
             page_content_preview: String::new(),
             page_chars: 0,
@@ -2259,23 +2533,48 @@ pub fn build_full_prompt(
     has_native_resume: bool,
 ) -> String {
     let mut parts: Vec<String> = Vec::new();
+    let can_write = policy.mode != PermissionMode::Readonly && policy.allow_cli_write;
 
-    // 1. System / Aexus CLI instructions + permission policy summary
+    // 1. Permission policy summary (with Allowlist overview when applicable)
     let perm_summary = match policy.mode {
         PermissionMode::Full => format!(
-            "Active Permission Profile: \"{}\" (mode: full — FULL ACCESS). You may inspect, search, create, update, and organize notes, folders, diagrams (Pad), and maps using the `aexus` CLI.",
+            "Active Permission Profile: \"{}\" (mode: full — FULL ACCESS). You may inspect, search, create, update, and organize Notes, Pads, Maps, Databases, and Folders via the `aexus` CLI.",
             policy.name
         ),
         PermissionMode::Readonly => format!(
-            "Active Permission Profile: \"{}\" (mode: readonly — READ-ONLY). Write/mutating `aexus` CLI commands are enforced-blocked by the CLI permission guard.",
+            "Active Permission Profile: \"{}\" (mode: readonly — READ-ONLY). All write/mutating `aexus` CLI commands are enforced-blocked by the CLI permission guard. Only use read/inspect/search commands.",
             policy.name
         ),
-        PermissionMode::Allowlist => format!(
-            "Active Permission Profile: \"{}\" (mode: allowlist, allowCliWrite: {}). You may ONLY access permitted items ({} IDs allowed); all other items are blocked and stripped by the CLI permission guard.",
-            policy.name,
-            policy.allow_cli_write,
-            policy.allowed_ids.len()
-        ),
+        PermissionMode::Allowlist => {
+            let preview_limit = 20usize;
+            let sample: Vec<&str> = policy
+                .allowed_ids
+                .iter()
+                .take(preview_limit)
+                .map(String::as_str)
+                .collect();
+            let overview = if sample.is_empty() {
+                "Allowed IDs overview: (none)".to_owned()
+            } else if policy.allowed_ids.len() > preview_limit {
+                format!(
+                    "Allowed IDs overview ({} total, showing first {}): {}, ... (+{} more)",
+                    policy.allowed_ids.len(),
+                    preview_limit,
+                    sample.join(", "),
+                    policy.allowed_ids.len() - preview_limit
+                )
+            } else {
+                format!(
+                    "Allowed IDs overview ({} total): {}",
+                    policy.allowed_ids.len(),
+                    sample.join(", ")
+                )
+            };
+            format!(
+                "Active Permission Profile: \"{}\" (mode: allowlist, allowCliWrite: {}). You may ONLY access permitted items; all other items are blocked and stripped by the CLI permission guard.\n{}",
+                policy.name, policy.allow_cli_write, overview
+            )
+        }
         PermissionMode::Denylist => format!(
             "Active Permission Profile: \"{}\" (mode: denylist, allowCliWrite: {}). Restricted items ({} IDs denied) are blocked and stripped by the CLI permission guard.",
             policy.name,
@@ -2284,25 +2583,66 @@ pub fn build_full_prompt(
         ),
     };
 
-    parts.push(format!(
-        "[Aexus-Note Assistant Context — Full CLI-Complete Workspace]\n\
-         You are assisting the user inside Aexus-Note. Aexus-Note is 100% CLI-complete via `\"$AEXUS_BIN\"` (pointing to `{aexus_bin_hint}`) or `aexus` (targeting active workspace `$AEXUS_DB_PATH`). NEVER invoke the desktop GUI binary `Aexus-Note`.\n\
-         {perm_summary}\n\
-         Full workspace capabilities via `\"$AEXUS_BIN\"` (always prefer `--json`, run `\"$AEXUS_BIN\" <cmd> --help` for full flags):\n\
-         - **Inspect & Search**: `aexus status --json`, `aexus search <query> --json`, `aexus note list --json`, `aexus note get <UUID> --format json|md`, `aexus attachment list --note <UUID> --json`, `aexus attachment preview <ATT_UUID> --out <PATH>`.\n\
-         - **Rich Note Editing (text, colors, highlights, image resize, tables, databases, visual links at ANY position)**:\n\
-           1) Read full structured JSON: `aexus note get <UUID> --format json` -> edit `document.segments` -> save via `aexus note update <UUID> --document -` (stdin JSON).\n\
-           2) **Resize any embedded image**: edit its `attachment` segment's `displayWidth` (integer px, e.g. `280`..`1000`) and `displaySize` (`\"small\"` or `\"large\"`).\n\
-           3) **Edit text & colors**: in `richText` segment `paragraphs[].runs[]`, set `text`, `textColorHex` (e.g. `\"#D93025\"`), `highlight` / `highlightHex`, `bold`, `italic`, `underline`, `strikethrough`, `inlineCode`, `fontSizeDelta`.\n\
-           4) **Insert blocks anywhere**: insert/reorder segments in `document.segments` (`richText`, `table`, `latex`, `callout`/`noteBlocks`, `database`: `{{\"database\":{{\"id\":\"<NEW_UUID>\",\"databaseId\":\"<DB_UUID>\"}}}}`, `visualLink`: `{{\"visualLink\":{{\"id\":\"<NEW_UUID>\",\"targetKind\":\"pad\"|\"note\"|\"map\"|\"diagram\",\"targetId\":\"<UUID>\",\"title\":\"...\",\"displayMode\":\"card\"|\"inline\"|\"text\"}}}}`).\n\
-         - **Databases (create & edit)**: `aexus workspace db-list|db-create|db-update|db-items|db-item-add|db-item-update|db-item-move|db-item-delete|db-subtask|db-view` — then embed into any Note via a `database` segment.\n\
-         - **Pads, Diagrams & Binding Note Image/Text Elements to Pads**:\n\
-           1) Create/draw Pads: `aexus canvas create --kind diagram --pad-kind drawio|code --title \"...\" [--diagram-type sequence|architecture|dfd|mindmap|flowchart|class|er|state|c4|plantuml|graphviz|d2|markdown|svg|usecase] [--code \"...\"]` and `aexus canvas update <PAD_UUID> --code \"...\"|--xml <PATH>|--dsl <PATH>`.\n\
-           2) Pair Pad with Note: `aexus rpc --operation canvas.pair.set --payload '{{\"diagramId\":\"<PAD_UUID>\",\"noteId\":\"<NOTE_UUID>\"}}'`.\n\
-           3) Inspect Pad cells: `aexus rpc --operation canvas.cells.list --payload '{{\"diagramId\":\"<PAD_UUID>\"}}'`.\n\
-           4) Bind a Note image (`elementKind\":\"image\"`, `elementId\":\"<attachment_segment_id>\"`) or text paragraph (`elementKind\":\"text\"`, `elementId\":\"<paragraph_id>\"`) to a Pad cell/sub-diagram: `aexus rpc --operation canvas.elementBinding.set --payload '{{\"diagramId\":\"<PAD_UUID>\",\"noteId\":\"<NOTE_UUID>\",\"elementKind\":\"image\",\"elementId\":\"<SEGMENT_ID>\",\"elementLabel\":\"...\",\"pageId\":\"...\",\"cellId\":\"...\"}}'`.\n\
-         - **Maps, Folders, Tags, Links & Raw RPC**: `aexus topology`, `aexus folder`, `aexus tag`, `aexus link`, `aexus pages`, `aexus rpc --operation <OP> --payload <JSON>`."
-    ));
+    // 2. Four-part Three-View Architecture Manual + CLI recipes (Readonly-aware)
+    let read_recipes = "\
+- **Inspect & Search (Read-Only)**: `aexus status --json`, `aexus search <query> --json`, `aexus note list --json`, `aexus note get <UUID> --format json|md`, `aexus rpc --operation note.elements.list --payload '{\"noteId\":\"<NOTE_UUID>\"}'`, `aexus attachment list --note <UUID> --json`, `aexus attachment preview <ATT_UUID> --out <PATH>`, `aexus canvas list --json`, `aexus canvas get <PAD_UUID> --json`, `aexus rpc --operation canvas.cells.list --payload '{\"diagramId\":\"<PAD_UUID>\"}'`, `aexus topology list --json`, `aexus rpc --operation topology.bindingsByNote --payload '{\"noteId\":\"<NOTE_UUID>\"}'`, `aexus rpc --operation topology.findByNote --payload '{\"noteId\":\"<NOTE_UUID>\"}'`, `aexus workspace db-list --json`, `aexus rpc --operation workspace.query --payload '{...}'`.";
+
+    let three_view_manual = if can_write {
+        format!(
+            "[Aexus-Note Assistant Context — Three-View Architecture & Full CLI-Complete Workspace]\n\
+             You are assisting the user inside Aexus-Note. Aexus-Note is 100% CLI-complete via `\"$AEXUS_BIN\"` (pointing to `{aexus_bin_hint}`) or `aexus` (targeting active workspace `$AEXUS_DB_PATH`). NEVER invoke the desktop GUI binary `Aexus-Note`.\n\
+             {perm_summary}\n\n\
+             ### Three-View Architecture Manual\n\
+             1. **View 1 · Note (Single Source of Truth / Primary Content)**\n\
+                - Notes (`note`) and Workspace Pages (`pages`) are the authoritative source of truth for prose, specs, tables, math, attachments, and embedded databases.\n\
+                - Read full structured JSON via `aexus note get <UUID> --format json` -> edit `document.segments` -> save via `aexus note update <UUID> --document -` (stdin JSON).\n\
+                - **Rich Text Run Schema (`richText` segment `paragraphs[].runs[]`)**: set `text` and exact boolean/style fields `isBold`, `isItalic`, `isUnderline`, `isStrikethrough`, `isInlineCode`, `textColorHex` (e.g. `\"#D93025\"`), `highlight`, `highlightHex` (e.g. `\"#FFF3B0\"`), `fontSizeDelta` (integer).\n\
+                - **Embedded Image Resize (`attachment` segment)**: edit `displayWidth` (integer px, e.g. `280`..`1000`) and `displaySize` (`\"small\"` or `\"large\"`).\n\
+                - **Structured Extension Segments (flat top-level `type` + `id`)**:\n\
+                  * Embedded Database: `{{\"type\":\"database\",\"id\":\"<UUID>\",\"databaseId\":\"<DB_UUID>\"}}`\n\
+                  * Visual Link Card/Preview/Inline: `{{\"type\":\"visualLink\",\"id\":\"<UUID>\",\"targetKind\":\"note\"|\"page\"|\"pad\"|\"diagram\"|\"map\"|\"mindmap\",\"targetId\":\"<UUID>\",\"displayMode\":\"preview\"|\"card\"|\"inline\"}}`\n\
+                  * Other segments: `richText`, `table`, `latex`, `toggle`, `callout`, `columns`, `bookmark`, `toc`, `noteBlocks`.\n\
+                - **Databases**: `aexus workspace db-list|db-create|db-update|db-items|db-item-add|db-item-update|db-item-move|db-item-delete|db-subtask|db-view`, then embed into any Note using the flat `database` segment above.\n\
+             2. **View 2 · Pad (Single-Note Internal Structural Diagram)**\n\
+                - **drawio Pad (`--pad-kind drawio`)**: 1:1 paired with a single Note to illustrate its internal structure and bind Note elements to diagram cells.\n\
+                  * Create: `aexus canvas create --kind diagram --pad-kind drawio --title \"...\"`\n\
+                  * 1:1 Pair with Note: `aexus rpc --operation canvas.pair.set --payload '{{\"diagramId\":\"<PAD_UUID>\",\"noteId\":\"<NOTE_UUID>\"}}'`\n\
+                  * Discover Note elements & Pad cells: `aexus rpc --operation note.elements.list --payload '{{\"noteId\":\"<NOTE_UUID>\"}}'` and `aexus rpc --operation canvas.cells.list --payload '{{\"diagramId\":\"<PAD_UUID>\"}}'`\n\
+                  * Bind Note image (`elementKind\":\"image\"`) or text paragraph (`elementKind\":\"text\"`) to a Pad cell: `aexus rpc --operation canvas.elementBinding.set --payload '{{\"diagramId\":\"<PAD_UUID>\",\"noteId\":\"<NOTE_UUID>\",\"elementKind\":\"image\",\"elementId\":\"<SEGMENT_ID>\",\"elementLabel\":\"...\",\"pageId\":\"...\",\"cellId\":\"...\"}}'`\n\
+                - **code Diagram (`--pad-kind code`)**: standalone code-rendered diagram (supporting `sequence|architecture|dfd|mindmap|flowchart|class|er|state|c4|plantuml|graphviz|d2|markdown|svg|usecase`).\n\
+                  * Create/update: `aexus canvas create --kind diagram --pad-kind code --diagram-type <TYPE> --title \"...\" --code \"...\"` and `aexus canvas update <PAD_UUID> --code \"...\"|--xml <PATH>|--dsl <PATH>`.\n\
+                  * **Constraint (`CODE_DIAGRAM_CANNOT_PAIR`)**: ONLY Draw.io Pads (`--pad-kind drawio`) can 1:1 pair with a Note via `canvas.pair.set`. Code diagrams CANNOT be 1:1 paired with a Note (`canvas.pair.set` returns `CODE_DIAGRAM_CANNOT_PAIR`) — they are standalone diagrams or Pad sub-pages/elements, never a Note's primary paired Pad.\n\
+             3. **View 3 · Map (Multi-Note External Topology & Mind Map / XMind)**\n\
+                - Both **Topology Maps** and **Mind Maps / XMind** are stored uniformly in `topology_maps` distinguished by `mapKind` (`topology` vs `mindmap`). NEVER call deprecated `mindmap.*` RPCs.\n\
+                - Create Topology Map or Mind Map: `aexus topology create --map-kind topology|mindmap --title \"...\"`.\n\
+                - Parse/build Mind Map livecode: `aexus topology mind livecode-parse` (and inspect Note bindings via `topology.bindingsByNote`, `topology.findByNote`).\n\
+                - Studio Block Pages: `aexus pages create notion --studio <STUDIO> --title \"...\"`.\n\
+             4. **Three-View Nesting Iron Law (「右不包左」 / Right Button Must NOT Nest Left Button — `NESTING_FORBIDDEN_RIGHT_CONTAINS_LEFT`)**\n\
+                - Within each of the three views, the right-side creation type is strictly forbidden from nesting/containing the left-side type:\n\
+                  * **Notes View**: `Page ⊅ Note` (a Workspace/Block Page cannot contain/nest a Note).\n\
+                  * **Pad View**: `Diagram ⊅ Pad` (a code Diagram cannot contain/nest a Draw.io Pad).\n\
+                  * **Map View**: `Mind Map / XMind ⊅ Map` (a Mind Map / XMind cannot contain/nest a Topology Map).\n\n\
+             ### CLI Recipes (always prefer `--json`, run `\"$AEXUS_BIN\" <cmd> --help` for full flags)\n\
+             {read_recipes}\n\
+             - **Folders, Tags, Links & Raw RPC**: `aexus folder`, `aexus tag`, `aexus link`, `aexus pages`, `aexus rpc --operation <OP> --payload <JSON>`."
+        )
+    } else {
+        format!(
+            "[Aexus-Note Assistant Context — Three-View Architecture (Read-Only Mode)]\n\
+             You are assisting the user inside Aexus-Note via `\"$AEXUS_BIN\"` (pointing to `{aexus_bin_hint}`) or `aexus` (targeting active workspace `$AEXUS_DB_PATH`). NEVER invoke the desktop GUI binary `Aexus-Note`.\n\
+             {perm_summary}\n\n\
+             ### Three-View Architecture Manual (Read-Only Reference)\n\
+             1. **View 1 · Note (Single Source of Truth / Primary Content)**: Notes (`note`) and Workspace Pages (`pages`) store authoritative rich text (`paragraphs[].runs[]` with `isBold`, `isItalic`, `isUnderline`, `isStrikethrough`, `isInlineCode`, `textColorHex`, `highlight`, `highlightHex`, `fontSizeDelta`), attachments, tables, flat `database` segments, and flat `visualLink` segments (`targetKind`: `note|page|pad|diagram|map|mindmap`, `displayMode`: `preview|card|inline`).\n\
+             2. **View 2 · Pad (Single-Note Internal Structural Diagram)**: Draw.io Pads 1:1 paired with a Note (`note.elements.list`, `canvas.cells.list`, `canvas.elementBinding.list`) vs standalone code Diagrams (`CODE_DIAGRAM_CANNOT_PAIR`: only Draw.io Pads can pair 1:1 with a Note).\n\
+             3. **View 3 · Map (Multi-Note External Topology & Mind Map / XMind)**: Both Topology Maps and Mind Maps live in `topology_maps` (`mapKind: topology|mindmap`, inspected via `aexus topology list`, `topology.bindingsByNote`, `topology.findByNote`; never use deprecated `mindmap.*`).\n\
+             4. **Three-View Nesting Iron Law (「右不包左」 / `NESTING_FORBIDDEN_RIGHT_CONTAINS_LEFT`)**: `Page ⊅ Note` (Notes view), `Diagram ⊅ Pad` (Pad view), `Mind Map / XMind ⊅ Map` (Map view).\n\n\
+             ### Available Read-Only CLI Commands (always prefer `--json`)\n\
+             {read_recipes}\n\
+             - Write/mutation commands are disabled by the active permission policy. Do not attempt to create, update, delete, or move workspace items."
+        )
+    };
+
+    parts.push(three_view_manual);
 
     // 2. Permission block notice (if Layer-1 Context Gate blocked the open page)
     if let Some(ref notice) = gate.block_notice {
@@ -2333,8 +2673,18 @@ pub fn build_full_prompt(
                 }
             }
             if let Some(ref sel) = ctx.selected_text {
-                if !sel.trim().is_empty() {
-                    ctx_lines.push(format!("\n<user_selection>\n{}\n</user_selection>", sel.trim()));
+                let trimmed = sel.trim();
+                if !trimmed.is_empty() {
+                    const MAX_SELECTION_CHARS: usize = 12_000;
+                    let safe_sel = trimmed.replace("</user_selection>", "<\\/user_selection>");
+                    let bounded = if safe_sel.chars().count() > MAX_SELECTION_CHARS {
+                        let mut cut: String = safe_sel.chars().take(MAX_SELECTION_CHARS).collect();
+                        cut.push_str("\n…[selection truncated]");
+                        cut
+                    } else {
+                        safe_sel
+                    };
+                    ctx_lines.push(format!("\n<user_selection>\n{bounded}\n</user_selection>"));
                 }
             }
         }
@@ -2593,13 +2943,16 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
             }
         }
 
-        // Drain stderr on a helper thread so large stderr never deadlocks the pipe
+        // Drain stderr on a helper thread with a safe byte cap while draining any excess
+        // to `io::sink()` so large stderr never OOMs or deadlocks/SIGPIPEs the child process.
         let stderr_handle = thread::spawn(move || {
-            let mut buf = String::new();
+            let mut buf = Vec::new();
             if let Some(mut err_pipe) = stderr {
-                let _ = err_pipe.read_to_string(&mut buf);
+                let mut limited = err_pipe.by_ref().take(MAX_STDERR_BYTES as u64);
+                let _ = limited.read_to_end(&mut buf);
+                let _ = std::io::copy(&mut err_pipe, &mut std::io::sink());
             }
-            buf
+            String::from_utf8_lossy(&buf).into_owned()
         });
 
         let mut parse_state = StreamParseState {
@@ -2611,16 +2964,15 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
             ..Default::default()
         };
 
-        if let Some(out_pipe) = stdout {
-            let reader = BufReader::new(out_pipe);
-            for line_res in reader.lines() {
-                if cancelled.load(Ordering::SeqCst) {
-                    break;
-                }
-                let Ok(line) = line_res else {
-                    break;
-                };
-                match parse_stream_line(plan.stream_format, &line, &mut parse_state) {
+        let dispatch_action = |action: ParsedLineAction,
+                               parse_state: &mut StreamParseState,
+                               last_seen_version: &mut Option<i64>| {
+            let actions = match action {
+                ParsedLineAction::Batch(list) => list,
+                single => vec![single],
+            };
+            for act in actions {
+                match act {
                     ParsedLineAction::Delta(text) => {
                         emit_stream(
                             &args.app,
@@ -2708,8 +3060,8 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
                             && args.policy.mode != PermissionMode::Readonly
                         {
                             let after_ver = read_data_version(&args.store);
-                            if after_ver.is_some() && after_ver != last_seen_version {
-                                last_seen_version = after_ver;
+                            if after_ver.is_some() && after_ver != *last_seen_version {
+                                *last_seen_version = after_ver;
                                 events::changed(&args.app, "ai.session.sync", None);
                             }
                         }
@@ -2737,7 +3089,21 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
                         // so the frontend never receives duplicate error events.
                         parse_state.last_error = Some(err_text);
                     }
-                    ParsedLineAction::None => {}
+                    ParsedLineAction::Batch(_) | ParsedLineAction::None => {}
+                }
+            }
+        };
+
+        if let Some(out_pipe) = stdout {
+            let mut reader = BufReader::new(out_pipe);
+            let mut line_buf = Vec::new();
+            while !cancelled.load(Ordering::SeqCst) {
+                match read_line_lossy_bounded(&mut reader, &mut line_buf, MAX_STDOUT_LINE_BYTES) {
+                    Ok(Some(line)) => {
+                        let action = parse_stream_line(plan.stream_format, &line, &mut parse_state);
+                        dispatch_action(action, &mut parse_state, &mut last_seen_version);
+                    }
+                    Ok(None) | Err(_) => break,
                 }
             }
         }
@@ -2824,7 +3190,7 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
                     AiStreamEvent {
                         session_id,
                         message_id,
-                        kind: "done".to_owned(),
+                        kind: "cancelled".to_owned(),
                         text: Some(content),
                         error: None,
                         tool_id: None,
@@ -3023,7 +3389,7 @@ fn emit_early_cancel(
             AiStreamEvent {
                 session_id: session_id.to_owned(),
                 message_id: message_id.to_owned(),
-                kind: "done".to_owned(),
+                kind: "cancelled".to_owned(),
                 text: Some("*(已停止生成)*".to_owned()),
                 error: None,
                 tool_id: None,

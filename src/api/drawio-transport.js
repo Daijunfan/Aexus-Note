@@ -2,8 +2,18 @@
 (function () {
   'use strict';
 
-  var expectedOrigin = new URLSearchParams(window.location.search).get('parentOrigin');
-  var parentOrigin = expectedOrigin && expectedOrigin !== 'null' ? expectedOrigin : '*';
+  function parseValidParentOrigin(raw) {
+    if (!raw || raw === 'null' || raw === '*') return null;
+    try {
+      var parsed = new URL(raw);
+      if (!/^(?:https?|tauri|app|aexus|capacitor):$/i.test(parsed.protocol)) return null;
+      return parsed.origin && parsed.origin !== 'null' ? parsed.origin : null;
+    } catch (_) {
+      return null;
+    }
+  }
+  var expectedOrigin = parseValidParentOrigin(new URLSearchParams(window.location.search).get('parentOrigin'));
+  var parentOrigin = expectedOrigin;
   var generation = 0;
   var touched = true;
   function markTouched() {
@@ -31,6 +41,7 @@
   ]);
 
   function send(message) {
+    if (!parentOrigin) return;
     window.parent.postMessage(message, parentOrigin);
   }
 
@@ -175,10 +186,10 @@
     var message = event.data;
     if (!message || message.channel !== 'aexus-drawio-command' ||
         typeof message.requestId !== 'string' || typeof message.method !== 'string') return;
-    if (expectedOrigin && expectedOrigin !== 'null' && event.origin !== expectedOrigin) return;
-    if (event.origin && event.origin !== 'null') parentOrigin = event.origin;
+    if (!expectedOrigin || event.origin !== expectedOrigin) return;
+    parentOrigin = expectedOrigin;
     var bridge = window.AexusDrawioBridge;
-    var originAtCall = parentOrigin;
+    var originAtCall = expectedOrigin;
     function result(value, error) {
       window.parent.postMessage({
         channel: 'aexus-drawio-result',

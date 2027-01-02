@@ -989,3 +989,8 @@
 .pad-syntax-guide-popover[data-dark='true'] .pad-syntax-load-btn:hover {
   background: rgba(96, 165, 250, 0.24);
 }
+
+.pad-code-canvas-pane .is-stale-preview {
+  opacity: 0.48;
+  transition: opacity 0.16s ease;
+}

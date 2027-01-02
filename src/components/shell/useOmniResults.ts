@@ -8,9 +8,9 @@ import { isEnglishDocument } from '../common/useLanguage';
 export type OmniCategory = 'all' | 'notes' | 'workspace' | 'canvas' | 'pad' | 'map' | 'attachments' | 'commands';
 export type OmniResult = { id: string; title: string } & (
   | { kind: 'note'; isLocked: boolean; snippet: string }
-  | { kind: 'page'; icon: string }
-  | { kind: 'canvas' }
-  | { kind: 'topology'; nodeCount: number; edgeCount: number; mapKind?: string }
+  | { kind: 'page'; icon: string; snippet: string }
+  | { kind: 'canvas'; snippet: string; padKind?: string; diagramType?: string }
+  | { kind: 'topology'; nodeCount: number; edgeCount: number; mapKind?: string; snippet: string }
   | { kind: 'attachment'; noteId: string; segmentId?: string; attachmentKind: string; snippet: string }
 );
 
@@ -20,17 +20,21 @@ function invalidResponse(): never {
 }
 
 function hit(value: unknown): OmniResult {
-  const { id, title, kind, snippet, isLocked, nodeCount, edgeCount, mapKind, noteId, segmentId, icon, attachmentKind } = record(value);
+  const { id, title, kind, snippet, isLocked, nodeCount, edgeCount, mapKind, padKind, diagramType, noteId, segmentId, icon, attachmentKind } = record(value);
   if (typeof id !== 'string' || !id || typeof title !== 'string' || typeof snippet !== 'string') return invalidResponse();
   switch (kind) {
     case 'note':
       if (typeof isLocked !== 'boolean') return invalidResponse();
       return { kind, id, title, isLocked, snippet: isLocked ? '' : snippet };
-    case 'page': return { kind, id, title, icon: text(icon) };
-    case 'canvas': return { kind, id, title };
+    case 'page': return { kind, id, title, icon: text(icon), snippet: snippet.trim() };
+    case 'canvas': return {
+      kind, id, title, snippet: snippet.trim(),
+      padKind: typeof padKind === 'string' ? padKind : undefined,
+      diagramType: typeof diagramType === 'string' ? diagramType : undefined,
+    };
     case 'topology':
       if (typeof nodeCount !== 'number' || typeof edgeCount !== 'number') return invalidResponse();
-      return { kind, id, title, nodeCount, edgeCount, mapKind: typeof mapKind === 'string' ? mapKind : undefined };
+      return { kind, id, title, nodeCount, edgeCount, mapKind: typeof mapKind === 'string' ? mapKind : undefined, snippet: snippet.trim() };
     case 'attachment':
       if (typeof noteId !== 'string' || !noteId) return invalidResponse();
       return { kind, id, title, noteId, segmentId: text(segmentId).trim() || undefined, attachmentKind: text(attachmentKind), snippet: snippet.trim() };

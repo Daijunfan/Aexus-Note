@@ -25,6 +25,7 @@ mod topology;
 mod topology_copy;
 
 pub(crate) use privacy::{redact_note, remove_note_references, restore_unlocked_note_titles};
+pub(crate) use links::delete_entity as delete_entity_links;
 pub(crate) use note_projection::edit_explicit_connection;
 pub(crate) use note_outline::compile as compile_note;
 

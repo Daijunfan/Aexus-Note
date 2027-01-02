@@ -79,12 +79,12 @@ export async function flushWorkspaceChanges(): Promise<void> {
  */
 export function withWorkspaceWriteBarrier<T>(action: () => T | Promise<T>): Promise<T> {
   if (activeTransitions === 0) {
-    activeTransitions = 1;
+    activeTransitions += 1;
     let flushed: void | Promise<void>;
     try {
       flushed = runFlushPhases(sortedRegistrations());
     } catch (error) {
-      activeTransitions = 0;
+      activeTransitions = Math.max(0, activeTransitions - 1);
       return Promise.reject(error);
     }
     if (!isPromiseLike(flushed)) {
@@ -92,16 +92,16 @@ export function withWorkspaceWriteBarrier<T>(action: () => T | Promise<T>): Prom
       try {
         outcome = action();
       } catch (error) {
-        activeTransitions = 0;
+        activeTransitions = Math.max(0, activeTransitions - 1);
         return Promise.reject(error);
       }
       if (!isPromiseLike(outcome)) {
-        activeTransitions = 0;
+        activeTransitions = Math.max(0, activeTransitions - 1);
         return Promise.resolve(outcome);
       }
       const releaseInert = acquireWorkspaceTransitionInert();
       const result = Promise.resolve(outcome).finally(() => {
-        activeTransitions -= 1;
+        activeTransitions = Math.max(0, activeTransitions - 1);
         releaseInert();
       });
       transitionQueue = result.then(() => undefined, () => undefined);
@@ -113,7 +113,7 @@ export function withWorkspaceWriteBarrier<T>(action: () => T | Promise<T>): Prom
         await flushed;
         return await action();
       } finally {
-        activeTransitions -= 1;
+        activeTransitions = Math.max(0, activeTransitions - 1);
         releaseInert();
       }
     })();
@@ -135,7 +135,7 @@ function enqueueTransition<T>(action: () => Promise<T>): Promise<T> {
     try {
       return await action();
     } finally {
-      activeTransitions -= 1;
+      activeTransitions = Math.max(0, activeTransitions - 1);
       releaseInert();
     }
   });

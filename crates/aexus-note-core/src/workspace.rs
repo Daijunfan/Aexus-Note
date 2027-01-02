@@ -55,8 +55,18 @@ pub(crate) fn execute(conn: &Connection, operation: &str, payload: &Value) -> Re
         "workspace.database.delete" => {
             let id = required(payload, "id")?;
             store::database(conn, id)?;
+            let item_ids: Vec<String> = {
+                let mut stmt = conn.prepare("SELECT id FROM workspace_items WHERE database_id=?1")?;
+                let rows = stmt.query_map([id], |row| row.get::<_, String>(0))?;
+                rows.collect::<rusqlite::Result<Vec<_>>>()?
+            };
+            for item_id in &item_ids {
+                crate::studios::delete_entity_links(conn, "workspaceItem", item_id)?;
+            }
+            crate::studios::delete_entity_links(conn, "workspaceDatabase", id)?;
             conn.execute("DELETE FROM workspace_databases WHERE id=?1", [id])?;
             conn.execute("DELETE FROM metadata WHERE key=?1", [format!("workspace.db_v2_config.{id}")])?;
+            mutations::purge_reverse_relations(conn, Some(id), &item_ids)?;
             Ok(json!({"deleted":true,"id":id}))
         }
         "workspace.item.list" => {

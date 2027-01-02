@@ -20,7 +20,7 @@ interface Props {
   onShortcuts: () => void; onInspector: () => void;
   closing: boolean; onExit: AnimationEventHandler;
 }
-interface Command { id: string; title: string; subtitle: string; run: () => void; symbol: string; kind: string; }
+interface Command { id: string; title: string; subtitle: string; aliases: string[]; run: () => void; symbol: string; kind: string; }
 
 // Dialog is portaled to body. Position relative to the actual content area,
 // including layouts where the window toolbar wraps onto a second line.
@@ -81,16 +81,16 @@ export function GlobalSearch({ onClose, onOpen, onNew, onShortcuts, onInspector,
   const scope = commandMode ? 'commands' : category;
   const { key, rows, waiting, stale, error, reload, mode, isCurrent } = useOmniResults(query.trim(), category, commandMode, folderId);
   const commands: Command[] = [
-    { id: 'new-note', kind: 'note', symbol: 'square.and.pencil', title: t('新建笔记', 'New Note'), subtitle: shortcutLabel('N'), run: () => onNew('notes') },
-    { id: 'new-page', kind: 'page', symbol: 'doc.richtext', title: t('新建 Markdown + Math 页面', 'New Markdown + Math Page'), subtitle: shortcutLabel('N', { alt: true }), run: () => onNew('pages') },
-    { id: 'new-pad', kind: 'canvas', symbol: 'rectangle.3.group', title: t('新建 Pad 节点流图', 'New Pad Diagram'), subtitle: 'Pad', run: () => onNew('pad') },
-    { id: 'new-map', kind: 'topology', symbol: 'point.3.connected.trianglepath.dotted', title: t('新建 Map 拓扑图谱', 'New Topology Map'), subtitle: 'Map', run: () => onNew('map') },
-    { id: 'shortcuts', kind: 'action', symbol: 'keyboard', title: t('打开快捷键速查表', 'Open Shortcut Cheat Sheet'), subtitle: shortcutLabel('/'), run: onShortcuts },
-    { id: 'inspector', kind: 'action', symbol: 'sidebar.right', title: t('切换右侧检查器', 'Toggle Inspector'), subtitle: shortcutLabel('I', { alt: true }), run: onInspector },
+    { id: 'new-note', kind: 'note', symbol: 'square.and.pencil', title: t('新建笔记', 'New Note'), subtitle: shortcutLabel('N'), aliases: ['new note', 'create note', '新建笔记', '笔记'], run: () => onNew('notes') },
+    { id: 'new-page', kind: 'page', symbol: 'doc.richtext', title: t('新建 Markdown + Math 页面', 'New Markdown + Math Page'), subtitle: shortcutLabel('N', { alt: true }), aliases: ['new page', 'markdown', 'math', '新建页面', '页面'], run: () => onNew('pages') },
+    { id: 'new-pad', kind: 'canvas', symbol: 'rectangle.3.group', title: t('新建 Pad 节点流图', 'New Pad Diagram'), subtitle: 'Pad', aliases: ['new pad', 'diagram', 'drawio', '新建画板', '节点流图', '画板'], run: () => onNew('pad') },
+    { id: 'new-map', kind: 'topology', symbol: 'point.3.connected.trianglepath.dotted', title: t('新建 Map 拓扑图谱', 'New Topology Map'), subtitle: 'Map', aliases: ['new map', 'topology', 'mindmap', '新建图谱', '拓扑图谱', '脑图'], run: () => onNew('map') },
+    { id: 'shortcuts', kind: 'action', symbol: 'keyboard', title: t('打开快捷键速查表', 'Open Shortcut Cheat Sheet'), subtitle: shortcutLabel('/'), aliases: ['shortcuts', 'keyboard', 'hotkeys', '快捷键'], run: onShortcuts },
+    { id: 'inspector', kind: 'action', symbol: 'sidebar.right', title: t('切换右侧检查器', 'Toggle Inspector'), subtitle: shortcutLabel('I', { alt: true }), aliases: ['inspector', 'split', 'outline', '检查器', '大纲', '分屏'], run: onInspector },
   ];
   const term = query.trim().replace(/^>\s*/, '').toLocaleLowerCase();
   const hits: (Command | OmniResult)[] = commandMode
-    ? commands.filter((cmd) => [cmd.title, cmd.subtitle].some((value) => value.toLocaleLowerCase().includes(term))) : rows;
+    ? commands.filter((cmd) => !term || [cmd.title, cmd.subtitle, ...cmd.aliases].some((value) => value.toLocaleLowerCase().includes(term))) : rows;
   const count = hits.length;
   useEffect(() => setSelected((n) => Math.max(0, Math.min(count - 1, n))), [count]);
   useEffect(() => {
@@ -115,8 +115,8 @@ export function GlobalSearch({ onClose, onOpen, onNew, onShortcuts, onInspector,
     if (document.activeElement === input.current) activate(pending.index);
   });
   const categories: [OmniCategory, string][] = [
-    ['all', t('全部', 'All')], ['notes', 'Notes'], ['workspace', t('页面', 'Pages')],
-    ['canvas', t('Pad 与 Map', 'Pad & Map')], ['pad', 'Pad'], ['map', 'Map'],
+    ['all', t('全部', 'All')], ['notes', t('Notes 笔记', 'Notes')], ['workspace', t('Pages 页面', 'Pages')],
+    ['canvas', t('Pad 与 Map', 'Pad & Map')], ['pad', t('Pad 画板', 'Pad')], ['map', t('Map 图谱', 'Map')],
     ['attachments', t('附件', 'Attachments')], ['commands', t('命令', 'Commands')],
   ];
   const badges: Record<OmniResult['kind'], string> = {
@@ -130,6 +130,9 @@ export function GlobalSearch({ onClose, onOpen, onNew, onShortcuts, onInspector,
       const studioKind = getStudioPageKind({ icon: item.icon });
       if (studioKind) return studioShortBadge[studioKind] ?? 'Page';
     }
+    if (item.kind === 'canvas' && item.padKind === 'code') {
+      return t('代码图表', 'Code');
+    }
     if (item.kind === 'topology' && item.mapKind === 'mindmap') {
       return t('脑图', 'MindMap');
     }
@@ -139,6 +142,7 @@ export function GlobalSearch({ onClose, onOpen, onNew, onShortcuts, onInspector,
     switch (item.kind) {
       case 'note': return item.isLocked ? t('已加密', 'Locked') : item.snippet;
       case 'page': {
+        if (item.snippet) return item.snippet;
         const studioKind = getStudioPageKind({ icon: item.icon });
         if (studioKind) {
           const spec = getStudioPageSpec(studioKind);
@@ -146,14 +150,24 @@ export function GlobalSearch({ onClose, onOpen, onNew, onShortcuts, onInspector,
         }
         return badges.page;
       }
-      case 'canvas': return t('Pad 节点流图', 'Pad Diagram');
-      case 'topology':
+      case 'canvas': {
+        if (item.snippet) return item.snippet;
+        if (item.padKind === 'code') {
+          return item.diagramType
+            ? t(`代码图表 · ${item.diagramType}`, `Code Diagram · ${item.diagramType}`)
+            : t('代码图表', 'Code Diagram');
+        }
+        return t('Pad 节点流图', 'Pad Diagram');
+      }
+      case 'topology': {
+        if (item.snippet) return item.snippet;
         if (item.mapKind === 'mindmap') {
           return item.nodeCount + t(' 节点 · ', item.nodeCount === 1 ? ' topic · ' : ' topics · ')
             + item.edgeCount + t(' 笔记', item.edgeCount === 1 ? ' note' : ' notes');
         }
         return item.nodeCount + t(' 节点 · ', item.nodeCount === 1 ? ' node · ' : ' nodes · ')
           + item.edgeCount + t(' 连线', item.edgeCount === 1 ? ' edge' : ' edges');
+      }
       case 'attachment': return item.snippet;
     }
   };

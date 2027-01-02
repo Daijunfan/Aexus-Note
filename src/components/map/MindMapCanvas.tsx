@@ -20,15 +20,23 @@ export interface MindMapCanvasHandle {
   commitEdit: () => void;
 }
 
+export interface MindAnnotationSelection {
+  kind: 'summary' | 'boundary' | 'relationship';
+  id: string;
+}
+
 export interface MindMapCanvasProps {
   sheet: MindSheet;
   layout: MindSheetLayout | null;
   selectedTopicId: string | null;
+  selectedAnnotation?: MindAnnotationSelection | null;
   editingTopicId: string | null;
   editingInitialText?: string | null;
   noteTitlesByTopicId: ReadonlyMap<string, { label: string; isDetached: boolean; isRedacted?: boolean }>;
   linkingFromId: string | null;
   onSelectTopic: (topicId: string | null) => void;
+  onSelectAnnotation?: (annotation: MindAnnotationSelection | null) => void;
+  onDeleteAnnotation?: (annotation: MindAnnotationSelection) => void;
   onStartEdit: (topicId: string, initialChar?: string) => void;
   onCommitEdit: (topicId: string, title: string) => void;
   onCancelEdit: () => void;
@@ -47,7 +55,7 @@ export interface MindMapCanvasProps {
 }
 
 interface Camera { x: number; y: number; zoom: number }
-interface DropCue { targetId: string; placement: 'child' | 'before' | 'after'; node: MindLayoutNode }
+interface DropCue { targetId: string; placement: 'child' | 'before' | 'after'; node: MindLayoutNode; vertical: boolean }
 
 const MIN_ZOOM = 0.06;
 const MAX_ZOOM = 3.0;
@@ -71,15 +79,56 @@ function pillBadgeRect(node: MindLayoutNode) {
   };
 }
 
-function collapsePillRect(node: MindLayoutNode) {
+const VERTICAL_SKELETONS = new Set([
+  'organization',
+  'organizationUp',
+  'treeTableVertical',
+  'matrix',
+  'timelineHorizontal',
+  'timelineHorizontalUp',
+  'timelineHorizontalDown',
+]);
+
+const UPWARD_VERTICAL_SKELETONS = new Set([
+  'organizationUp',
+  'timelineHorizontalUp',
+]);
+
+function resolvedNodeSkeleton(node: MindLayoutNode, sheetSkeleton?: string | null): string {
+  return (node as unknown as { resolvedSkeleton?: string; skeleton?: string }).resolvedSkeleton
+    ?? (node as unknown as { skeleton?: string }).skeleton
+    ?? sheetSkeleton
+    ?? '';
+}
+
+function isVerticalSkeleton(node: MindLayoutNode, sheetSkeleton?: string | null): boolean {
+  return VERTICAL_SKELETONS.has(resolvedNodeSkeleton(node, sheetSkeleton));
+}
+
+function collapsePillRect(node: MindLayoutNode, sheetSkeleton?: string | null) {
   const r = 10;
+  const sk = resolvedNodeSkeleton(node, sheetSkeleton);
+  if (VERTICAL_SKELETONS.has(sk)) {
+    const up = UPWARD_VERTICAL_SKELETONS.has(sk);
+    const cx = node.x + node.width / 2;
+    const cy = up ? node.y - r - 4 : node.y + node.height + r + 4;
+    return { cx, cy, r, x: cx - r, y: cy - r, width: r * 2, height: r * 2 };
+  }
   const cx = node.side < 0 ? node.x - r - 3 : node.x + node.width + r + 3;
   const cy = node.y + node.height / 2;
   return { cx, cy, r, x: cx - r, y: cy - r, width: r * 2, height: r * 2 };
 }
 
-function quickAddRect(node: MindLayoutNode) {
+function quickAddRect(node: MindLayoutNode, sheetSkeleton?: string | null) {
   const r = 9.5;
+  const sk = resolvedNodeSkeleton(node, sheetSkeleton);
+  if (VERTICAL_SKELETONS.has(sk)) {
+    const up = UPWARD_VERTICAL_SKELETONS.has(sk);
+    const offset = node.childCount > 0 ? 34 : 14;
+    const cx = node.x + node.width / 2;
+    const cy = up ? node.y - offset : node.y + node.height + offset;
+    return { cx, cy, r, x: cx - r, y: cy - r, width: r * 2, height: r * 2 };
+  }
   const offset = node.childCount > 0 ? 36 : 15;
   const cx = node.side < 0 ? node.x - offset : node.x + node.width + offset;
   const cy = node.y + node.height / 2;
@@ -430,8 +479,8 @@ function drawEdge(ctx: CanvasRenderingContext2D, edge: MindLayoutEdge) {
 }
 
 export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>(function MindMapCanvas({
-  sheet, layout, selectedTopicId, editingTopicId, editingInitialText, noteTitlesByTopicId, linkingFromId,
-  onSelectTopic, onStartEdit, onCommitEdit, onCancelEdit,
+  sheet, layout, selectedTopicId, selectedAnnotation, editingTopicId, editingInitialText, noteTitlesByTopicId, linkingFromId,
+  onSelectTopic, onSelectAnnotation, onDeleteAnnotation, onStartEdit, onCommitEdit, onCancelEdit,
   onAddChild, onAddSibling, onDeleteTopic, onToggleCollapse, onReparent,
   onOpenNoteForTopic, onContextMenuTopic, onCompleteLink, onCancelLink, onUndo, onRedo, onZoomChange,
 }, ref) {
@@ -825,20 +874,21 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
 
       // 1. Boundaries
       for (const b of layout.boundaries ?? []) {
+        const isSel = selectedAnnotation?.kind === 'boundary' && selectedAnnotation.id === b.id;
         ctx.save();
         drawRoundedRect(ctx, b.x, b.y, b.width, b.height, 12);
         ctx.fillStyle = b.fillColor || 'rgba(229,169,0,0.08)';
         ctx.fill();
-        ctx.strokeStyle = b.borderColor || '#D99B00';
-        ctx.lineWidth = b.borderWidth || 1.5;
-        if (b.lineStyle === 'dashed') ctx.setLineDash([6, 4]);
+        ctx.strokeStyle = isSel ? '#007AFF' : (b.borderColor || '#D99B00');
+        ctx.lineWidth = isSel ? 2.6 : (b.borderWidth || 1.5);
+        if (b.lineStyle === 'dashed' && !isSel) ctx.setLineDash([6, 4]);
         ctx.stroke();
         if (b.title) {
           ctx.setLineDash([]);
           ctx.font = '600 11px -apple-system, BlinkMacSystemFont, sans-serif';
           const tw = ctx.measureText(b.title).width + 14;
           drawRoundedRect(ctx, b.x + 10, b.y - 11, tw, 20, 6);
-          ctx.fillStyle = b.borderColor || '#D99B00';
+          ctx.fillStyle = isSel ? '#007AFF' : (b.borderColor || '#D99B00');
           ctx.fill();
           ctx.fillStyle = '#FFFFFF';
           ctx.textBaseline = 'middle';
@@ -867,9 +917,10 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
 
       // 3. Summaries (supports both right-side and left-side braces)
       for (const sum of layout.summaries ?? []) {
+        const isSel = selectedAnnotation?.kind === 'summary' && selectedAnnotation.id === sum.id;
         ctx.save();
-        ctx.strokeStyle = sum.lineColor || '#B47B00';
-        ctx.lineWidth = 2;
+        ctx.strokeStyle = isSel ? '#007AFF' : (sum.lineColor || '#B47B00');
+        ctx.lineWidth = isSel ? 3 : 2;
         const dir = sum.labelX < sum.braceX ? -1 : 1;
         const midY = (sum.braceY1 + sum.braceY2) / 2;
         const halfH = Math.max(10, (sum.braceY2 - sum.braceY1) / 2);
@@ -884,21 +935,32 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
         ctx.quadraticCurveTo(sum.braceX, sum.braceY2, sum.braceX - dir * 6, sum.braceY2);
         ctx.stroke();
         if (sum.title) {
+          const sumTitle = formatForDisplay(sum.title);
           ctx.font = '600 12px -apple-system, BlinkMacSystemFont, sans-serif';
-          ctx.fillStyle = sum.lineColor || '#855B00';
+          if (isSel) {
+            const tw = ctx.measureText(sumTitle).width + 14;
+            drawRoundedRect(ctx, sum.labelX - tw / 2, sum.labelY - 11, tw, 22, 8);
+            ctx.fillStyle = 'rgba(0,122,255,0.12)';
+            ctx.fill();
+            ctx.strokeStyle = '#007AFF';
+            ctx.lineWidth = 1.4;
+            ctx.stroke();
+          }
+          ctx.fillStyle = isSel ? '#007AFF' : (sum.lineColor || '#855B00');
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
-          ctx.fillText(formatForDisplay(sum.title), sum.labelX, sum.labelY);
+          ctx.fillText(sumTitle, sum.labelX, sum.labelY);
         }
         ctx.restore();
       }
 
       // 4. Relationships
       for (const rel of layout.relationships ?? []) {
+        const isSel = selectedAnnotation?.kind === 'relationship' && selectedAnnotation.id === rel.id;
         ctx.save();
-        ctx.strokeStyle = rel.lineColor || '#B47B00';
-        ctx.lineWidth = rel.lineWidth || 1.75;
-        if (rel.lineStyle !== 'solid') ctx.setLineDash([5, 4]);
+        ctx.strokeStyle = isSel ? '#007AFF' : (rel.lineColor || '#B47B00');
+        ctx.lineWidth = isSel ? 2.8 : (rel.lineWidth || 1.75);
+        if (rel.lineStyle !== 'solid' && !isSel) ctx.setLineDash([5, 4]);
         ctx.beginPath();
         ctx.moveTo(rel.p0.x, rel.p0.y);
         ctx.bezierCurveTo(rel.c1.x, rel.c1.y, rel.c2.x, rel.c2.y, rel.p3.x, rel.p3.y);
@@ -906,7 +968,7 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
         // End arrow
         const ang = Math.atan2(rel.p3.y - rel.c2.y, rel.p3.x - rel.c2.x);
         ctx.setLineDash([]);
-        ctx.fillStyle = rel.lineColor || '#B47B00';
+        ctx.fillStyle = isSel ? '#007AFF' : (rel.lineColor || '#B47B00');
         ctx.beginPath();
         ctx.moveTo(rel.p3.x, rel.p3.y);
         ctx.lineTo(rel.p3.x - 9 * Math.cos(ang - 0.42), rel.p3.y - 9 * Math.sin(ang - 0.42));
@@ -1060,7 +1122,7 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
 
         // Quick-add "+" orb on hover/selected
         if ((isHovered || isSelected) && !activeDrag?.active && !editingTopicId) {
-          const qa = quickAddRect({ ...node, x, y });
+          const qa = quickAddRect({ ...node, x, y }, sheet.skeletonKey ?? sheet.skeleton);
           ctx.shadowColor = 'rgba(0,0,0,0.12)';
           ctx.shadowBlur = 4;
           ctx.beginPath();
@@ -1095,6 +1157,18 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
             ctx.strokeStyle = '#E5A900';
             ctx.lineWidth = 2.2;
             ctx.stroke();
+          } else if (activeDrag.dropCue.vertical) {
+            const lx = activeDrag.dropCue.placement === 'before' ? dn.x - 5 : dn.x + dn.width + 5;
+            ctx.strokeStyle = '#E5A900';
+            ctx.lineWidth = 3;
+            ctx.beginPath();
+            ctx.moveTo(lx, dn.y);
+            ctx.lineTo(lx, dn.y + dn.height);
+            ctx.stroke();
+            ctx.fillStyle = '#E5A900';
+            ctx.beginPath();
+            ctx.arc(lx, dn.y, 4, 0, Math.PI * 2);
+            ctx.fill();
           } else {
             const ly = activeDrag.dropCue.placement === 'before' ? dn.y - 5 : dn.y + dn.height + 5;
             ctx.strokeStyle = '#E5A900';
@@ -1153,26 +1227,68 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
         liveRafRef.current = 0;
       }
     };
-  }, [layout, camera, viewport, selectedTopicId, hoveredId, editingTopicId, linkedTitles, linkingFromId, nodesById, pulseTopicId]);
+  }, [layout, camera, viewport, selectedTopicId, selectedAnnotation, hoveredId, editingTopicId, linkedTitles, linkingFromId, nodesById, pulseTopicId, sheet.skeletonKey, sheet.skeleton]);
 
   const hitTest = useCallback((worldPt: Point) => {
     if (!layout) return null;
+    const sheetSk = sheet.skeletonKey ?? sheet.skeleton;
     for (let i = layout.nodes.length - 1; i >= 0; i -= 1) {
       const node = layout.nodes[i];
       if (!linkingFromId && node.childCount > 0 && (node.collapsed || node.id === hoveredId || node.id === selectedTopicId)
-        && hitRect(worldPt.x, worldPt.y, collapsePillRect(node), 3)) {
+        && hitRect(worldPt.x, worldPt.y, collapsePillRect(node, sheetSk), 3)) {
         return { kind: 'collapse' as const, node };
       }
       if (!linkingFromId && !editingTopicId && (node.id === hoveredId || node.id === selectedTopicId)
-        && hitRect(worldPt.x, worldPt.y, quickAddRect(node), 3)) {
+        && hitRect(worldPt.x, worldPt.y, quickAddRect(node, sheetSk), 3)) {
         return { kind: 'quickAdd' as const, node };
       }
       if (hitRect(worldPt.x, worldPt.y, node, 2)) {
         return { kind: 'node' as const, node };
       }
     }
+    if (!linkingFromId) {
+      // 1. Summary hit test (label pill or brace)
+      for (const sum of layout.summaries ?? []) {
+        const halfLabelW = Math.max(32, (sum.title ? sum.title.length * 7 : 24) + 12);
+        const onLabel = Math.abs(worldPt.x - sum.labelX) <= halfLabelW && Math.abs(worldPt.y - sum.labelY) <= 15;
+        const onBrace = Math.abs(worldPt.x - sum.braceX) <= 12 && worldPt.y >= sum.braceY1 - 6 && worldPt.y <= sum.braceY2 + 6;
+        if (onLabel || onBrace) return { kind: 'annotation' as const, annotation: { kind: 'summary' as const, id: sum.id } };
+      }
+      // 2. Relationship hit test (midpoint label or sampled Bezier curve)
+      for (const rel of layout.relationships ?? []) {
+        const mx = 0.125 * rel.p0.x + 0.375 * rel.c1.x + 0.375 * rel.c2.x + 0.125 * rel.p3.x;
+        const my = 0.125 * rel.p0.y + 0.375 * rel.c1.y + 0.375 * rel.c2.y + 0.125 * rel.p3.y;
+        if (rel.title && Math.abs(worldPt.x - mx) <= Math.max(30, rel.title.length * 6 + 10) && Math.abs(worldPt.y - my) <= 14) {
+          return { kind: 'annotation' as const, annotation: { kind: 'relationship' as const, id: rel.id } };
+        }
+        let prev = rel.p0;
+        for (let step = 1; step <= 16; step += 1) {
+          const t = step / 16;
+          const u = 1 - t;
+          const cur = {
+            x: u * u * u * rel.p0.x + 3 * u * u * t * rel.c1.x + 3 * u * t * t * rel.c2.x + t * t * t * rel.p3.x,
+            y: u * u * u * rel.p0.y + 3 * u * u * t * rel.c1.y + 3 * u * t * t * rel.c2.y + t * t * t * rel.p3.y,
+          };
+          const dx = cur.x - prev.x, dy = cur.y - prev.y, l2 = dx * dx + dy * dy;
+          const proj = l2 > 0.001 ? Math.max(0, Math.min(1, ((worldPt.x - prev.x) * dx + (worldPt.y - prev.y) * dy) / l2)) : 0;
+          const dist = Math.hypot(worldPt.x - (prev.x + proj * dx), worldPt.y - (prev.y + proj * dy));
+          if (dist <= 9) return { kind: 'annotation' as const, annotation: { kind: 'relationship' as const, id: rel.id } };
+          prev = cur;
+        }
+      }
+      // 3. Boundary hit test (title pill or border edges)
+      for (const b of layout.boundaries ?? []) {
+        if (b.title && worldPt.x >= b.x + 8 && worldPt.x <= b.x + Math.max(60, b.title.length * 8 + 26) && worldPt.y >= b.y - 13 && worldPt.y <= b.y + 11) {
+          return { kind: 'annotation' as const, annotation: { kind: 'boundary' as const, id: b.id } };
+        }
+        const inOuter = worldPt.x >= b.x - 8 && worldPt.x <= b.x + b.width + 8 && worldPt.y >= b.y - 8 && worldPt.y <= b.y + b.height + 8;
+        const nearEdge = Math.abs(worldPt.x - b.x) <= 9 || Math.abs(worldPt.x - (b.x + b.width)) <= 9
+          || Math.abs(worldPt.y - b.y) <= 9 || Math.abs(worldPt.y - (b.y + b.height)) <= 9;
+        if (inOuter && nearEdge) return { kind: 'annotation' as const, annotation: { kind: 'boundary' as const, id: b.id } };
+      }
+    }
     return null;
-  }, [layout, editingTopicId, linkingFromId, hoveredId, selectedTopicId, noteTitlesByTopicId]);
+  }, [layout, editingTopicId, linkingFromId, hoveredId, selectedTopicId, noteTitlesByTopicId, sheet.skeletonKey, sheet.skeleton]);
 
   const dragDescendantsCacheRef = useRef<{ source: MindTopic; ids: Set<string> } | null>(null);
   const getDragExcludedIds = useCallback((sourceId: string): Set<string> => {
@@ -1189,18 +1305,22 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
   const computeDropCue = useCallback((sourceId: string, worldPt: Point): DropCue | null => {
     if (!layout) return null;
     const excluded = getDragExcludedIds(sourceId);
+    const sheetSk = sheet.skeletonKey ?? sheet.skeleton;
     for (let i = layout.nodes.length - 1; i >= 0; i -= 1) {
       const node = layout.nodes[i];
       if (excluded.has(node.id)) continue;
       if (hitRect(worldPt.x, worldPt.y, node, 12)) {
-        if (node.id === sheet.root.id) return { targetId: node.id, placement: 'child', node };
-        const ratio = (worldPt.y - node.y) / Math.max(1, node.height);
+        const vertical = isVerticalSkeleton(node, sheetSk);
+        if (node.id === sheet.root.id) return { targetId: node.id, placement: 'child', node, vertical };
+        const ratio = vertical
+          ? (worldPt.x - node.x) / Math.max(1, node.width)
+          : (worldPt.y - node.y) / Math.max(1, node.height);
         const placement = ratio < 0.25 ? 'before' : ratio > 0.75 ? 'after' : 'child';
-        return { targetId: node.id, placement, node };
+        return { targetId: node.id, placement, node, vertical };
       }
     }
     return null;
-  }, [layout, sheet.root, getDragExcludedIds]);
+  }, [layout, sheet.root, sheet.skeletonKey, sheet.skeleton, getDragExcludedIds]);
 
   const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return;
@@ -1221,6 +1341,7 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
     }
     if (hit?.kind === 'node') {
       event.stopPropagation();
+      onSelectAnnotation?.(null);
       if (linkingFromId && linkingFromId !== hit.node.id && onCompleteLink) {
         onCompleteLink(linkingFromId, hit.node.id);
         return;
@@ -1238,8 +1359,15 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
       }
       return;
     }
+    if (hit?.kind === 'annotation') {
+      event.stopPropagation();
+      onSelectTopic(null);
+      onSelectAnnotation?.(hit.annotation);
+      return;
+    }
     // Background pan
     onSelectTopic(null);
+    onSelectAnnotation?.(null);
     event.currentTarget.setPointerCapture(event.pointerId);
     panState.current = { start: { x: event.clientX, y: event.clientY }, origin: { ...cameraRef.current } };
   };
@@ -1271,7 +1399,7 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
       return;
     }
     const hit = hitTest(worldPt);
-    const nextHover = hit?.node.id ?? null;
+    const nextHover = hit && hit.kind !== 'annotation' ? hit.node.id : null;
     if (nextHover !== hoveredId) setHoveredId(nextHover);
   };
 
@@ -1374,6 +1502,9 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
     if (event.key === 'Tab' && selectedTopicId) { event.preventDefault(); event.stopPropagation(); onAddChild(selectedTopicId); return; }
     if (event.key === 'Enter' && selectedTopicId) { event.preventDefault(); event.stopPropagation(); onAddSibling(selectedTopicId, event.shiftKey); return; }
     if ((event.key === 'F2' || event.key === ' ') && selectedTopicId) { event.preventDefault(); event.stopPropagation(); onStartEdit(selectedTopicId); return; }
+    if ((event.key === 'Backspace' || event.key === 'Delete') && selectedAnnotation) {
+      event.preventDefault(); event.stopPropagation(); onDeleteAnnotation?.(selectedAnnotation); return;
+    }
     if ((event.key === 'Backspace' || event.key === 'Delete') && selectedTopicId && selectedTopicId !== sheet.root.id) {
       event.preventDefault(); event.stopPropagation(); onDeleteTopic(selectedTopicId); return;
     }
@@ -1384,7 +1515,7 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
       event.preventDefault();
       event.stopPropagation();
       if (linkingFromId) onCancelLink?.();
-      else onSelectTopic(null);
+      else { onSelectTopic(null); onSelectAnnotation?.(null); }
       return;
     }
     if (!mod && !event.altKey && event.key.length === 1 && selectedTopicId) {
@@ -1403,7 +1534,32 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
   } : undefined;
 
   const pulsing = pulseTopicId && nodesById.get(pulseTopicId);
+  // Keep selected node visible when navigating via keyboard or adding new nodes
+  useEffect(() => {
+    if (!selectedTopicId || !layout || viewport.width <= 0 || viewport.height <= 0) return;
+    const node = nodesById.get(selectedTopicId);
+    if (!node) return;
+    const sx = node.x * camera.zoom + camera.x;
+    const sy = node.y * camera.zoom + camera.y;
+    const sw = node.width * camera.zoom;
+    const sh = node.height * camera.zoom;
+    const margin = 48;
+    const outOfView = sx < margin || sy < margin || sx + sw > viewport.width - margin || sy + sh > viewport.height - margin;
+    if (outOfView) {
+      setCamera(prev => ({
+        ...prev,
+        x: viewport.width / 2 - (node.x + node.width / 2) * prev.zoom,
+        y: viewport.height / 2 - (node.y + node.height / 2) * prev.zoom,
+      }));
+    }
+  }, [selectedTopicId, layout]);
+
   return <div ref={hostRef} className={'mind-canvas-host' + (linkingFromId ? ' is-linking' : '')} tabIndex={0}
+    onCompositionStart={() => {
+      if (selectedTopicId && !editingTopicId && !linkingFromId) {
+        onStartEdit(selectedTopicId, '');
+      }
+    }}
     onPointerDown={handlePointerDown}
     onPointerMove={handlePointerMove}
     onPointerUp={handlePointerUp}
@@ -1426,8 +1582,21 @@ export const MindMapCanvas = forwardRef<MindMapCanvasHandle, MindMapCanvasProps>
       </button>)}
 
     {editingTopicId && editingNode && editorStyle && (
-      <textarea ref={editorRef} className="mind-inline-editor" style={editorStyle} value={editDraft}
-        onChange={e => setEditDraft(e.target.value)}
+      <textarea ref={el => {
+        editorRef.current = el;
+        if (el) {
+          el.style.height = 'auto';
+          const minH = typeof editorStyle.height === 'number' ? editorStyle.height : 32;
+          el.style.height = `${Math.min(260, Math.max(minH, el.scrollHeight))}px`;
+        }
+      }} className="mind-inline-editor" style={{ ...editorStyle, overflowY: 'auto' }} value={editDraft}
+        onChange={e => {
+          setEditDraft(e.target.value);
+          const el = e.currentTarget;
+          el.style.height = 'auto';
+          const minH = typeof editorStyle.height === 'number' ? editorStyle.height : 32;
+          el.style.height = `${Math.min(260, Math.max(minH, el.scrollHeight))}px`;
+        }}
         onBlur={() => {
           if (editEndedRef.current) return;
           editEndedRef.current = true;

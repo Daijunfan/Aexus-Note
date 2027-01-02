@@ -17,16 +17,52 @@ const ORIGIN: &str = if cfg!(target_os = "windows") {
 };
 const POLICY: &str = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; connect-src 'none'; worker-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors tauri://localhost http://tauri.localhost https://tauri.localhost http://localhost:1420 http://127.0.0.1:1420";
 
-// WebView2 may run initialization scripts in subframes. Disable both IPC transports
-// before page code runs, including the native fallback after a failed fetch.
+// WebView2 / WKWebView may run initialization scripts in subframes. Disable native IPC
+// transports in both `aexus-preview:` and `aexus-drawio:` subframes, and block `aexus-drawio`
+// bridge access from untrusted `aexus-preview:` documents.
 pub(crate) const GUARD: &str = r#";
-if (location.protocol === 'aexus-preview:' || location.hostname === 'aexus-preview.localhost') {
-  const deny = () => { throw new Error('Preview has no native bridge'); };
-  Object.defineProperty(window, 'fetch', { value: deny, writable: false, configurable: false });
+(function () {
+  const isPreview = location.protocol === 'aexus-preview:' || location.hostname === 'aexus-preview.localhost';
+  const isDrawio = location.protocol === 'aexus-drawio:' || location.hostname === 'aexus-drawio.localhost';
+  if (!isPreview && !isDrawio) return;
+  const deny = () => { throw new Error('Subframe has no native bridge'); };
   if (window.chrome?.webview) {
-    Object.defineProperty(window.chrome.webview, 'postMessage', { value: deny, writable: false, configurable: false });
+    try { Object.defineProperty(window.chrome.webview, 'postMessage', { value: deny, writable: false, configurable: false }); } catch (_) {}
   }
-}
+  for (const key of ['__TAURI_INTERNALS__', '__TAURI__', '__TAURI_IPC__']) {
+    if (key in window) {
+      try { Object.defineProperty(window, key, { value: undefined, writable: false, configurable: false }); } catch (_) {}
+    }
+  }
+  if (isPreview) {
+    try { Object.defineProperty(window, 'fetch', { value: deny, writable: false, configurable: false }); } catch (_) {}
+    try { Object.defineProperty(window, '__AEXUS_CROSS_NATIVE__', { value: undefined, writable: false, configurable: false }); } catch (_) {}
+    if (window.webkit?.messageHandlers) {
+      try { Object.defineProperty(window.webkit, 'messageHandlers', { value: Object.freeze({}), writable: false, configurable: false }); } catch (_) {}
+    }
+    return;
+  }
+  // In aexus-drawio subframes, allow same-origin diagram asset fetches while denying Tauri IPC transport.
+  if (typeof window.fetch === 'function') {
+    const nativeFetch = window.fetch.bind(window);
+    const guardedFetch = (input, init) => {
+      try {
+        const raw = typeof input === 'string' ? input : (input && typeof input.url === 'string' ? input.url : '');
+        if (raw) {
+          const parsed = new URL(raw, location.href);
+          if (parsed.protocol === 'ipc:' || parsed.hostname === 'ipc.localhost' || parsed.protocol === 'tauri:' || parsed.hostname === 'tauri.localhost') {
+            return Promise.reject(new Error('Drawio subframe cannot access native IPC'));
+          }
+        }
+      } catch (_) {}
+      return nativeFetch(input, init);
+    };
+    try { Object.defineProperty(window, 'fetch', { value: guardedFetch, writable: false, configurable: false }); } catch (_) {}
+  }
+  if (window.webkit?.messageHandlers?.ipc) {
+    try { Object.defineProperty(window.webkit.messageHandlers, 'ipc', { value: { postMessage: deny }, writable: false, configurable: false }); } catch (_) {}
+  }
+})();
 "#;
 
 struct Job {

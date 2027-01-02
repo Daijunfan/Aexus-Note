@@ -65,6 +65,13 @@ export async function dispatchPadEvent(controller: PadController, event: DrawioE
         controller.openCanvasLink(stringValue(payload.aexusLinkTarget));
       }
       return;
+    case 'openElementBinding':
+      if (controller.options.isActive && state.visualReady && !state.loading && !state.privacyPending) {
+        const cellId = stringValue(payload.cellId);
+        const pageId = stringValue(payload.pageId) || state.pageId;
+        if (cellId) controller.options.onOpenElementBinding?.(cellId, pageId);
+      }
+      return;
     case 'selectionChanged': {
       const selection: PadSelection = {
         arrange: Array.isArray(payload.arrange) ? payload.arrange : [],

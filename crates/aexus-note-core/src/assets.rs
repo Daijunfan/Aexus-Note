@@ -223,9 +223,10 @@ pub(crate) fn execute(conn: &Connection, operation: &str, payload: &Value, unloc
             let record = raw_get(conn,id)?;
             let note_id = util::required_str(&record,"noteId")?;
             authorize(conn,note_id,unlocked,true)?;
-            asset_files::defer_delete(asset_files::resolved(conn,util::required_str(&record,"relativePath")?)?)?;
+            let relative = util::required_str(&record,"relativePath")?;
             if detached_assets::owner_exists(conn,note_id)? { detached_assets::delete_record(conn,id)?; }
             else { conn.execute("DELETE FROM attachments WHERE id=?1",[id])?; }
+            crate::asset_references::defer_if_unreferenced(conn, relative)?;
             refresh_owner(conn,note_id)?;
             Ok(json!({"deleted":true,"id":id}))
         }

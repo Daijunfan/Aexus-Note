@@ -10,6 +10,15 @@ import type { NodeFlowOrigin, WorkspaceHistory, WorkspaceNavigationContext, Work
 
 export type WorkspaceFocusContext = 'none' | 'tree' | 'sidebar' | 'editor' | 'canvas' | 'search' | 'dialog';
 
+export interface PendingMapFocus {
+  seq: number;
+  mapId?: string | null;
+  noteId?: string | null;
+  nodeId?: string | null;
+}
+
+let nextMapFocusSeq = 0;
+
 export interface WorkspaceState extends WorkspaceLayoutPreferences, WorkspaceHistory {
   section: WorkspaceSection;
   selectedId: string | null;
@@ -20,6 +29,8 @@ export interface WorkspaceState extends WorkspaceLayoutPreferences, WorkspaceHis
   isComposing: boolean;
   isGlobalSearchOpen: boolean;
   aiSidebarOpen: boolean;
+  aiActiveEngineId: string;
+  pendingMapFocus: PendingMapFocus | null;
   liveNoteTitles: Readonly<Record<string, string>>;
 
   /** Compatibility setters are synchronous; save owners must flush before calling. */
@@ -48,10 +59,15 @@ export interface WorkspaceState extends WorkspaceLayoutPreferences, WorkspaceHis
   toggleInspector: () => void;
   setAiSidebarOpen: (open: boolean) => void;
   toggleAiSidebar: () => void;
+  setAiActiveEngineId: (engineId: string) => void;
+  setPendingMapFocus: (focus: Omit<PendingMapFocus, 'seq'> | null) => void;
+  clearPendingMapFocus: () => void;
   setFocusMode: (enabled: boolean) => void;
 }
 
 const AI_SIDEBAR_OPEN_KEY = 'aexus:ai-sidebar-open';
+const AI_ACTIVE_ENGINE_ID_KEY = 'aexus:ai-active-engine-id';
+const DEFAULT_AI_ACTIVE_ENGINE_ID = 'claude-code';
 function readInitialAiSidebarOpen(): boolean {
   try {
     return typeof window !== 'undefined' && window.localStorage.getItem(AI_SIDEBAR_OPEN_KEY) === '1';
@@ -62,6 +78,24 @@ function readInitialAiSidebarOpen(): boolean {
 function persistAiSidebarOpen(open: boolean): void {
   try {
     if (typeof window !== 'undefined') window.localStorage.setItem(AI_SIDEBAR_OPEN_KEY, open ? '1' : '0');
+  } catch {
+    // Ignore storage quota / private mode failures.
+  }
+}
+function readInitialAiActiveEngineId(): string {
+  try {
+    if (typeof window !== 'undefined') {
+      const stored = window.localStorage.getItem(AI_ACTIVE_ENGINE_ID_KEY)?.trim();
+      if (stored) return stored;
+    }
+  } catch {
+    // Ignore storage quota / private mode failures.
+  }
+  return DEFAULT_AI_ACTIVE_ENGINE_ID;
+}
+function persistAiActiveEngineId(engineId: string): void {
+  try {
+    if (typeof window !== 'undefined') window.localStorage.setItem(AI_ACTIVE_ENGINE_ID_KEY, engineId);
   } catch {
     // Ignore storage quota / private mode failures.
   }
@@ -158,6 +192,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set) => ({
   ...DEFAULT_WORKSPACE_LAYOUT,
   ...initialNavigation(),
   aiSidebarOpen: readInitialAiSidebarOpen(),
+  aiActiveEngineId: readInitialAiActiveEngineId(),
+  pendingMapFocus: null,
   revision: 0,
   liveNoteTitles: {},
 
@@ -267,6 +303,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set) => ({
   },
   resetSession: () => set((state) => ({
     ...initialNavigation(),
+    pendingMapFocus: null,
     liveNoteTitles: {},
     revision: state.revision + 1,
   })),
@@ -292,6 +329,16 @@ export const useWorkspaceStore = create<WorkspaceState>((set) => ({
     persistAiSidebarOpen(next);
     return { aiSidebarOpen: next };
   }),
+  setAiActiveEngineId: (engineId) => set((state) => {
+    const next = engineId.trim();
+    if (!next || state.aiActiveEngineId === next) return state;
+    persistAiActiveEngineId(next);
+    return { aiActiveEngineId: next };
+  }),
+  setPendingMapFocus: (pendingMapFocus) => set({
+    pendingMapFocus: pendingMapFocus ? { ...pendingMapFocus, seq: ++nextMapFocusSeq } : null,
+  }),
+  clearPendingMapFocus: () => set((state) => state.pendingMapFocus === null ? state : { pendingMapFocus: null }),
   setFocusMode: (focusMode) => set((state) => {
     if (state.focusMode === focusMode) return state;
     if (focusMode) {

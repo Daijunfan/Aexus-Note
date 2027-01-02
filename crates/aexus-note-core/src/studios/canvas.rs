@@ -140,6 +140,11 @@ pub(super) fn save_for(conn:&Connection,p:&Value,creating:bool,client:Client)->R
     let xml_changed = util::optional_str(p, "xml").or_else(|| p["xmlContent"].as_str())
         .is_some_and(|xml| Some(xml) != value["xmlContent"].as_str());
     let was_code = value["padKind"] == "code";
+    let previous_xml = if !creating && !was_code {
+        value["xmlContent"].as_str().map(str::to_owned)
+    } else {
+        None
+    };
     let previous_pad_folder = value["padFolderId"].as_str().map(str::to_owned);
     for key in ["folderId","padFolderId","parentDiagramId","padKind","diagramType","codeSource","title","xmlContent","svgPreview","icon","accentHex","isPinned",
         "autoBindNewNodes","syncEdgesToNoteLinks","sortOrder"]{
@@ -221,9 +226,42 @@ pub(super) fn save_for(conn:&Connection,p:&Value,creating:bool,client:Client)->R
     if !creating && (p.get("padFolderId").is_some() || p.get("parentDiagramId").is_some()) {
         propagate_pad_folder(conn, &id, value["padFolderId"].as_str())?;
     }
+    if !creating && skip_xml_pipeline {
+        conn.execute("DELETE FROM drawio_node_bindings WHERE diagram_id=?1", [&id])?;
+        conn.execute("DELETE FROM pad_element_bindings WHERE diagram_id=?1", [&id])?;
+    }
     if reindex { super::canvas_bindings::replace(conn,&id,bindings)?; }
     if !creating && xml_changed && !skip_xml_pipeline {
+        // Soft-delete disappeared cell bindings and revive cells restored via Cmd+Z.
         super::pad_element_bindings::prune(conn, &id, &inspection["shapes"])?;
+    }
+    if !creating && !was_code && (xml_changed || skip_xml_pipeline) {
+        let mut previous_ids = std::collections::HashSet::new();
+        if let Some(prev_xml) = previous_xml.as_deref() {
+            if let Ok(prev_inspected) = super::canvas_bindings::inspect(prev_xml) {
+                for binding in prev_inspected["bindings"].as_array().into_iter().flatten() {
+                    if let Some(note_id) = binding["noteId"].as_str() {
+                        previous_ids.insert(note_id.to_ascii_uppercase());
+                    }
+                }
+            }
+        }
+        let mut live_ids = std::collections::HashSet::new();
+        if !skip_xml_pipeline {
+            for binding in bindings.as_array().into_iter().flatten() {
+                if let Some(note_id) = binding["noteId"].as_str() {
+                    live_ids.insert(note_id.to_ascii_uppercase());
+                }
+            }
+        }
+        super::detached::prune_canvas_notes(
+            conn,
+            &id,
+            previous_ids,
+            &live_ids,
+            skip_xml_pipeline,
+            p.get("retainDetachedIds"),
+        )?;
     }
     get(conn,&id)
 }
@@ -293,11 +331,11 @@ fn reorder(conn:&Connection,p:&Value)->Result<Value>{
     }
     for(index,id)in ordered.iter().enumerate(){
         let target_order=util::checked_count(index)?;
-        let(prev_order,prev_updated)=by_id[*id];
+        let(prev_order,_)=by_id[*id];
         if prev_order!=target_order{
-            let updated_at=util::next_timestamp(prev_updated)?;
-            conn.execute("UPDATE drawio_diagrams SET sort_order=?1,updated_at=?2 WHERE id=?3",
-                params![target_order,updated_at,id])?;
+            // Reordering sort_order does not alter canvas content; preserve updated_at to avoid CAS conflicts.
+            conn.execute("UPDATE drawio_diagrams SET sort_order=?1 WHERE id=?2",
+                params![target_order,id])?;
         }
     }
     list(conn,&json!({}))

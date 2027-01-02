@@ -18,11 +18,41 @@ interface DraftRow {
 }
 
 function parseExtraArgs(raw: string): string[] {
-  return raw
-    .trim()
-    .split(/\s+/)
-    .map(part => part.trim())
-    .filter(Boolean);
+  const result: string[] = [];
+  let current = '';
+  let quote: '"' | "'" | null = null;
+  let escaping = false;
+  for (const ch of raw.trim()) {
+    if (escaping) {
+      current += ch;
+      escaping = false;
+      continue;
+    }
+    if (ch === '\\' && quote !== "'") {
+      escaping = true;
+      continue;
+    }
+    if (quote) {
+      if (ch === quote) quote = null;
+      else current += ch;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      if (current) {
+        result.push(current);
+        current = '';
+      }
+      continue;
+    }
+    current += ch;
+  }
+  if (escaping) current += '\\';
+  if (current) result.push(current);
+  return result;
 }
 
 export function AiEngineConfigModal({ engines, onConfigure, onRefresh, onClose }: Props) {

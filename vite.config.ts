@@ -36,6 +36,8 @@ export default defineConfig({
             if (/^(api|store|styles|components\/common)\//.test(source)) return 'app-foundation';
             // Shared by shell, Notes and Pages. Keep these models independent of either editor.
             if (/^components\/workspace\/(domain|blockTreeModel|studioPageCatalog)\.ts$/.test(source)) return 'page-model';
+            if (source === 'utils/studioRender.ts') return 'studio-render';
+            if (source.startsWith('components/ai/')) return 'ai';
             if (source.startsWith('components/editor/')) return 'note-editor';
             if (source.startsWith('components/workspace/')) return 'pages';
             if (source.startsWith('components/pad/')) return 'pad';

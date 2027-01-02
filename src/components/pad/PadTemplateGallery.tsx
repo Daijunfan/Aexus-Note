@@ -53,7 +53,7 @@ export function PadTemplateGallery({ t, onClose, onSelect }: PadTemplateGalleryP
   useLayoutEffect(() => {
     alive.current = true;
     const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    panel.current?.querySelector<HTMLInputElement>('input')?.focus({ preventScroll: true });
+    (panel.current?.querySelector<HTMLButtonElement>('.pad-template-card') ?? panel.current?.querySelector<HTMLInputElement>('input'))?.focus({ preventScroll: true });
     const replaced = () => { alive.current = false; closeRef.current(); };
     window.addEventListener('aexus:store-replaced', replaced);
     const disposeTrap = installModalKeyTrap({

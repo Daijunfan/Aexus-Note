@@ -178,8 +178,8 @@ export function AiContextPopover({
         <div className="ax-ai-ctx-pop-title">
           <ContextRing percent={ringPct} size={15} />
           <strong>{t('上下文检视器', 'Context Inspector')}</strong>
-          <span className={`ax-ai-ctx-source-tag${usage && !usage.estimated ? ' is-reported' : ''}`}>
-            {usage && !usage.estimated ? t('CLI 实测', 'Reported') : t('实时估算', 'Estimated')}
+          <span className="ax-ai-ctx-source-tag">
+            {t('实时估算', 'Estimated')}
           </span>
         </div>
         <div className="ax-ai-ctx-pop-head-actions">
@@ -265,10 +265,13 @@ export function AiContextPopover({
           {usage && usage.totalTokens > 0 && (
             <div className="ax-ai-ctx-reported-box">
               <div className="ax-ai-ctx-reported-head">
-                <span>
+                <span className="ax-ai-ctx-reported-label">
                   {usage.estimated
                     ? t('上轮估算用量', 'Last Turn Estimated')
                     : t('上轮 CLI 实测总量', 'Last Turn CLI Reported')}
+                  {!usage.estimated && (
+                    <span className="ax-ai-ctx-source-tag is-reported">{t('实测', 'Reported')}</span>
+                  )}
                 </span>
                 <strong>{lastTurnReadout}</strong>
               </div>

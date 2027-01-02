@@ -4,7 +4,8 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::task::{Poll, Waker};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -19,23 +20,83 @@ const GITHUB_LATEST_API_URL: &str =
 const DEFAULT_RELEASE_PAGE: &str = "https://github.com/Daijunfan/Aexus-Note/releases/latest";
 const EXPECTED_MACOS_BUNDLE_ID: &str = "com.aexus.notes";
 const UPDATE_PROGRESS_EVENT: &str = "aexus://update-progress";
+const MAX_UPDATE_DOWNLOAD_BYTES: u64 = 512 * 1024 * 1024;
+const ALLOWED_GITHUB_REPO_PATH: &str = "/daijunfan/aexus-note";
+
+#[derive(Default)]
+struct CancelToken {
+    cancelled: AtomicBool,
+    wakers: Mutex<Vec<Waker>>,
+}
+
+impl CancelToken {
+    fn reset(&self) {
+        self.cancelled.store(false, AtomicOrdering::Release);
+        if let Ok(mut wakers) = self.wakers.lock() {
+            wakers.clear();
+        }
+    }
+
+    fn cancel(&self) {
+        self.cancelled.store(true, AtomicOrdering::Release);
+        if let Ok(mut wakers) = self.wakers.lock() {
+            for waker in wakers.drain(..) {
+                waker.wake();
+            }
+        }
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.cancelled.load(AtomicOrdering::Acquire)
+    }
+
+    fn register(&self, waker: &Waker) {
+        if let Ok(mut wakers) = self.wakers.lock() {
+            if !wakers.iter().any(|existing| existing.will_wake(waker)) {
+                wakers.push(waker.clone());
+            }
+        }
+    }
+}
+
+async fn await_or_cancel<T, F>(cancel: &Arc<CancelToken>, fut: F) -> Result<T, String>
+where
+    F: std::future::Future<Output = T>,
+{
+    let mut fut = std::pin::pin!(fut);
+    std::future::poll_fn(|cx| {
+        if cancel.is_cancelled() {
+            return Poll::Ready(Err("UPDATE_CANCELLED".to_owned()));
+        }
+        cancel.register(cx.waker());
+        if cancel.is_cancelled() {
+            return Poll::Ready(Err("UPDATE_CANCELLED".to_owned()));
+        }
+        match fut.as_mut().poll(cx) {
+            Poll::Ready(value) => Poll::Ready(Ok(value)),
+            Poll::Pending => Poll::Pending,
+        }
+    })
+    .await
+}
 
 pub(crate) struct UpdaterState {
     in_progress: AtomicBool,
-    cancel_flag: Arc<AtomicBool>,
+    cancel_token: Arc<CancelToken>,
 }
 
 impl Default for UpdaterState {
     fn default() -> Self {
         Self {
             in_progress: AtomicBool::new(false),
-            cancel_flag: Arc::new(AtomicBool::new(false)),
+            cancel_token: Arc::new(CancelToken::default()),
         }
     }
 }
 
 struct ActiveUpdateGuard<'a> {
     state: &'a UpdaterState,
+    release_on_drop: bool,
 }
 
 impl<'a> ActiveUpdateGuard<'a> {
@@ -47,15 +108,24 @@ impl<'a> ActiveUpdateGuard<'a> {
         {
             return Err("An update is already in progress.".to_owned());
         }
-        state.cancel_flag.store(false, AtomicOrdering::Release);
-        Ok(Self { state })
+        state.cancel_token.reset();
+        Ok(Self {
+            state,
+            release_on_drop: true,
+        })
+    }
+
+    fn keep_until_exit(&mut self) {
+        self.release_on_drop = false;
     }
 }
 
 impl Drop for ActiveUpdateGuard<'_> {
     fn drop(&mut self) {
-        self.state.cancel_flag.store(false, AtomicOrdering::Release);
-        self.state.in_progress.store(false, AtomicOrdering::Release);
+        if self.release_on_drop {
+            self.state.cancel_token.reset();
+            self.state.in_progress.store(false, AtomicOrdering::Release);
+        }
     }
 }
 
@@ -201,12 +271,23 @@ fn validate_url(raw: &str, allow_local: bool) -> Result<reqwest::Url, String> {
     if url.scheme() != "https" {
         return Err("Update downloads must use HTTPS.".to_owned());
     }
-    let trusted = host == "github.com"
-        || host == "api.github.com"
-        || host.ends_with(".githubusercontent.com")
-        || host.ends_with(".github.com");
-    if !trusted {
-        return Err(format!("Untrusted update host: {host}"));
+    let path_lower = url.path().to_ascii_lowercase();
+    let allowed = match host.as_str() {
+        "github.com" => {
+            path_lower == format!("{ALLOWED_GITHUB_REPO_PATH}/releases")
+                || path_lower.starts_with(&format!("{ALLOWED_GITHUB_REPO_PATH}/releases/"))
+        }
+        "api.github.com" => {
+            path_lower == format!("/repos{ALLOWED_GITHUB_REPO_PATH}/releases")
+                || path_lower.starts_with(&format!("/repos{ALLOWED_GITHUB_REPO_PATH}/releases/"))
+        }
+        "objects.githubusercontent.com"
+        | "release-assets.githubusercontent.com"
+        | "github-releases.githubusercontent.com" => true,
+        _ => false,
+    };
+    if !allowed {
+        return Err(format!("Untrusted update URL: {host}{}", url.path()));
     }
     Ok(url)
 }
@@ -226,17 +307,50 @@ fn parse_sha256_hex(raw: &str) -> Option<String> {
     }
 }
 
+fn parse_strict_numeric_segment(segment: &str) -> Option<u64> {
+    if segment.is_empty() || !segment.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    segment.parse::<u64>().ok()
+}
+
+fn is_valid_semver_ident(segment: &str) -> bool {
+    !segment.is_empty()
+        && segment
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+}
+
 fn parse_semver(version: &str) -> Option<(u64, u64, u64, String)> {
     let stripped = version.trim().trim_start_matches(['v', 'V']);
-    let without_build = stripped.split('+').next().unwrap_or(stripped);
+    if stripped.is_empty() {
+        return None;
+    }
+    let (without_build, build) = match stripped.split_once('+') {
+        Some((before, meta)) => (before, Some(meta)),
+        None => (stripped, None),
+    };
+    if let Some(meta) = build {
+        if meta.is_empty() || !meta.split('.').all(is_valid_semver_ident) {
+            return None;
+        }
+    }
     let (core, pre) = match without_build.split_once('-') {
-        Some((c, p)) => (c, p.to_owned()),
+        Some((c, p)) => {
+            if p.is_empty() || !p.split('.').all(is_valid_semver_ident) {
+                return None;
+            }
+            (c, p.to_owned())
+        }
         None => (without_build, String::new()),
     };
     let mut parts = core.split('.');
-    let major = parts.next()?.parse::<u64>().ok()?;
-    let minor = parts.next().unwrap_or("0").parse::<u64>().ok()?;
-    let patch = parts.next().unwrap_or("0").parse::<u64>().ok()?;
+    let major = parse_strict_numeric_segment(parts.next()?)?;
+    let minor = parse_strict_numeric_segment(parts.next()?)?;
+    let patch = parse_strict_numeric_segment(parts.next()?)?;
+    if parts.next().is_some() {
+        return None;
+    }
     Some((major, minor, patch, pre))
 }
 
@@ -249,11 +363,14 @@ fn compare_prerelease(a: &str, b: &str) -> Ordering {
             (None, Some(_)) => return Ordering::Less,
             (Some(_), None) => return Ordering::Greater,
             (Some(sa), Some(sb)) => {
-                let ord = match (sa.parse::<u64>(), sb.parse::<u64>()) {
-                    (Ok(na), Ok(nb)) => na.cmp(&nb),
-                    (Ok(_), Err(_)) => Ordering::Less,
-                    (Err(_), Ok(_)) => Ordering::Greater,
-                    (Err(_), Err(_)) => sa.cmp(sb),
+                let ord = match (
+                    parse_strict_numeric_segment(sa),
+                    parse_strict_numeric_segment(sb),
+                ) {
+                    (Some(na), Some(nb)) => na.cmp(&nb),
+                    (Some(_), None) => Ordering::Less,
+                    (None, Some(_)) => Ordering::Greater,
+                    (None, None) => sa.cmp(sb),
                 };
                 if ord != Ordering::Equal {
                     return ord;
@@ -275,10 +392,9 @@ fn compare_versions(a: &str, b: &str) -> Ordering {
                 }
             })
         }
-        _ => a
-            .trim()
-            .trim_start_matches(['v', 'V'])
-            .cmp(b.trim().trim_start_matches(['v', 'V'])),
+        (Some(_), None) => Ordering::Greater,
+        (None, Some(_)) => Ordering::Less,
+        (None, None) => Ordering::Equal,
     }
 }
 
@@ -432,11 +548,26 @@ async fn fetch_release_metadata() -> Result<UpdateCheckResult, String> {
 
     let mut result = match manifest_response {
         Ok(response) if response.status().is_success() => {
-            let manifest: UpdateManifest = response
-                .json()
-                .await
-                .map_err(|error| format!("Invalid release manifest format: {error}"))?;
-            build_result_from_manifest(manifest, &platform, allow_local)?
+            let parsed = match response.json::<UpdateManifest>().await {
+                Ok(manifest) => build_result_from_manifest(manifest, &platform, allow_local),
+                Err(error) => Err(format!("Invalid release manifest format: {error}")),
+            };
+            match parsed {
+                Ok(result) => result,
+                Err(error) => {
+                    if !allow_local {
+                        fetch_from_github_api(&client, &platform).await.map_err(
+                            |fallback_error| {
+                                format!(
+                                    "{error}; GitHub Releases API fallback also failed: {fallback_error}"
+                                )
+                            },
+                        )?
+                    } else {
+                        return Err(error);
+                    }
+                }
+            }
         }
         Ok(response) if response.status().as_u16() == 404 && !allow_local => {
             fetch_from_github_api(&client, &platform).await?
@@ -631,17 +762,20 @@ async fn download_and_verify(
     expected_sha256: &str,
     expected_size: Option<u64>,
     destination: &Path,
-    cancel_flag: &AtomicBool,
+    cancel_token: &Arc<CancelToken>,
     allow_local: bool,
 ) -> Result<(), String> {
     let valid_url = validate_url(url, allow_local)?;
     let client = build_http_client(30, allow_local)?;
-    let mut response = client
-        .get(valid_url)
-        .send()
-        .await
-        .map_err(|error| format!("Download failed: {error}"))?;
-    if cancel_flag.load(AtomicOrdering::Acquire) {
+    let mut response = match await_or_cancel(cancel_token, client.get(valid_url).send()).await {
+        Ok(Ok(resp)) => resp,
+        Ok(Err(error)) => return Err(format!("Download failed: {error}")),
+        Err(cancelled) => {
+            emit_progress(app, "cancelled", 0, None, None);
+            return Err(cancelled);
+        }
+    };
+    if cancel_token.is_cancelled() {
         emit_progress(app, "cancelled", 0, None, None);
         return Err("UPDATE_CANCELLED".to_owned());
     }
@@ -652,7 +786,30 @@ async fn download_and_verify(
         ));
     }
 
-    let total_bytes = response.content_length().or(expected_size);
+    if let Some(expected) = expected_size {
+        if expected == 0 || expected > MAX_UPDATE_DOWNLOAD_BYTES {
+            return Err(format!(
+                "Update installer size ({expected} bytes) is outside the permitted 512 MiB safety limit."
+            ));
+        }
+    }
+    let content_length = response.content_length();
+    if let Some(length) = content_length {
+        if length > MAX_UPDATE_DOWNLOAD_BYTES {
+            return Err(
+                "Update installer exceeds the 512 MiB maximum download size limit.".to_owned(),
+            );
+        }
+        if let Some(expected) = expected_size {
+            if length != expected {
+                return Err(format!(
+                    "Update download size mismatch (expected {expected} bytes, server reported {length} bytes)."
+                ));
+            }
+        }
+    }
+
+    let total_bytes = expected_size.or(content_length);
     let mut file = File::create(destination)
         .map_err(|error| format!("Could not create update download file: {error}"))?;
     let mut hasher = Sha256::new();
@@ -660,21 +817,52 @@ async fn download_and_verify(
     let mut last_emit = Instant::now();
     emit_progress(app, "downloading", 0, total_bytes, None);
 
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|error| format!("Download interrupted: {error}"))?
-    {
-        if cancel_flag.load(AtomicOrdering::Acquire) {
+    loop {
+        let maybe_chunk = match await_or_cancel(cancel_token, response.chunk()).await {
+            Ok(Ok(chunk)) => chunk,
+            Ok(Err(error)) => {
+                drop(file);
+                let _ = fs::remove_file(destination);
+                return Err(format!("Download interrupted: {error}"));
+            }
+            Err(cancelled) => {
+                drop(file);
+                let _ = fs::remove_file(destination);
+                emit_progress(app, "cancelled", downloaded, total_bytes, None);
+                return Err(cancelled);
+            }
+        };
+        let Some(chunk) = maybe_chunk else {
+            break;
+        };
+        if cancel_token.is_cancelled() {
             drop(file);
             let _ = fs::remove_file(destination);
             emit_progress(app, "cancelled", downloaded, total_bytes, None);
             return Err("UPDATE_CANCELLED".to_owned());
         }
+        let next_downloaded = downloaded.saturating_add(chunk.len() as u64);
+        if next_downloaded > MAX_UPDATE_DOWNLOAD_BYTES {
+            drop(file);
+            let _ = fs::remove_file(destination);
+            return Err(
+                "Downloaded installer exceeded the 512 MiB maximum size limit and was discarded."
+                    .to_owned(),
+            );
+        }
+        if let Some(expected) = expected_size {
+            if next_downloaded > expected {
+                drop(file);
+                let _ = fs::remove_file(destination);
+                return Err(format!(
+                    "Downloaded installer exceeded expected size ({expected} bytes) and was discarded."
+                ));
+            }
+        }
         file.write_all(&chunk)
             .map_err(|error| format!("Could not write downloaded update: {error}"))?;
         hasher.update(&chunk);
-        downloaded = downloaded.saturating_add(chunk.len() as u64);
+        downloaded = next_downloaded;
         if last_emit.elapsed() >= Duration::from_millis(100) {
             emit_progress(app, "downloading", downloaded, total_bytes, None);
             last_emit = Instant::now();
@@ -684,10 +872,18 @@ async fn download_and_verify(
     file.flush()
         .map_err(|error| format!("Could not flush downloaded update: {error}"))?;
     drop(file);
-    if cancel_flag.load(AtomicOrdering::Acquire) {
+    if cancel_token.is_cancelled() {
         let _ = fs::remove_file(destination);
         emit_progress(app, "cancelled", downloaded, total_bytes, None);
         return Err("UPDATE_CANCELLED".to_owned());
+    }
+    if let Some(expected) = expected_size {
+        if downloaded != expected {
+            let _ = fs::remove_file(destination);
+            return Err(format!(
+                "Downloaded installer size mismatch (expected {expected} bytes, received {downloaded} bytes) and was discarded."
+            ));
+        }
     }
     emit_progress(app, "verifying", downloaded, total_bytes.or(Some(downloaded)), None);
 
@@ -860,10 +1056,20 @@ TARGET="$2"
 STAGED="$3"
 WORKDIR="$4"
 RELAUNCH="$5"
+LOG_DIR="${HOME:-/tmp}/Library/Logs"
+if [ -d "$LOG_DIR" ] && [ -w "$LOG_DIR" ]; then
+  LOG_FILE="$LOG_DIR/Aexus-Note-updater.log"
+else
+  LOG_FILE="/tmp/aexus-note-updater.log"
+fi
+
+log_err() {
+  printf '[%s] [updater] %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo now)" "$1" >> "$LOG_FILE" 2>/dev/null || true
+}
 
 if [ -n "$OLD_PID" ] && [ "$OLD_PID" != "0" ]; then
   i=0
-  while [ "$i" -lt 150 ]; do
+  while [ "$i" -lt 600 ]; do
     if ! kill -0 "$OLD_PID" 2>/dev/null; then
       break
     fi
@@ -871,6 +1077,7 @@ if [ -n "$OLD_PID" ] && [ "$OLD_PID" != "0" ]; then
     i=$((i + 1))
   done
   if kill -0 "$OLD_PID" 2>/dev/null; then
+    log_err "Timed out after 60s waiting for PID $OLD_PID to exit; aborting update swap for $TARGET"
     rm -rf "$STAGED" "$WORKDIR" || true
     exit 1
   fi
@@ -879,17 +1086,21 @@ fi
 BACKUP="${TARGET}.old.$$"
 rm -rf "$BACKUP" || true
 if [ -e "$TARGET" ]; then
-  if ! mv "$TARGET" "$BACKUP"; then
+  if ! mv "$TARGET" "$BACKUP" 2>>"$LOG_FILE"; then
+    log_err "Failed to move existing bundle $TARGET to backup $BACKUP"
     rm -rf "$STAGED" "$WORKDIR" || true
     exit 1
   fi
 fi
 
-if mv "$STAGED" "$TARGET"; then
+if mv "$STAGED" "$TARGET" 2>>"$LOG_FILE"; then
   rm -rf "$BACKUP" || true
 else
+  log_err "Failed to move staged bundle $STAGED into $TARGET; attempting rollback"
   if [ -e "$BACKUP" ]; then
-    mv "$BACKUP" "$TARGET" || true
+    if ! mv "$BACKUP" "$TARGET" 2>>"$LOG_FILE"; then
+      log_err "CRITICAL: rollback from $BACKUP to $TARGET failed"
+    fi
   fi
   rm -rf "$STAGED" "$WORKDIR" || true
   exit 1
@@ -904,7 +1115,7 @@ touch "$TARGET" 2>/dev/null || true
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$TARGET" >/dev/null 2>&1 || true
 
 if [ "$RELAUNCH" = "1" ]; then
-  /usr/bin/open -n -a "$TARGET" >/dev/null 2>&1 || /usr/bin/open "$TARGET" >/dev/null 2>&1 || true
+  /usr/bin/open -n -a "$TARGET" >/dev/null 2>&1 || /usr/bin/open "$TARGET" >/dev/null 2>&1 || log_err "Failed to relaunch $TARGET"
 fi
 
 rm -rf "$WORKDIR"
@@ -1049,7 +1260,7 @@ pub(crate) async fn updater_check() -> Result<UpdateCheckResult, String> {
 
 #[tauri::command]
 pub(crate) fn updater_cancel(state: State<'_, UpdaterState>) -> Result<(), String> {
-    state.cancel_flag.store(true, AtomicOrdering::Release);
+    state.cancel_token.cancel();
     Ok(())
 }
 
@@ -1099,13 +1310,25 @@ pub(crate) async fn updater_install(
     state: State<'_, UpdaterState>,
     force: Option<bool>,
 ) -> Result<UpdateInstallResult, String> {
-    let _guard = ActiveUpdateGuard::acquire(&state)?;
-    let cancel_flag = state.cancel_flag.clone();
+    let mut guard = ActiveUpdateGuard::acquire(&state)?;
+    let cancel_token = state.cancel_token.clone();
     let allow_local = manifest_override_url().is_some();
 
     emit_progress(&app, "checking", 0, None, None);
-    let check = fetch_release_metadata().await?;
-    if cancel_flag.load(AtomicOrdering::Acquire) {
+    let check = match await_or_cancel(&cancel_token, fetch_release_metadata()).await {
+        Ok(Ok(result)) => result,
+        Ok(Err(error)) => return Err(error),
+        Err(_) => {
+            emit_progress(&app, "cancelled", 0, None, None);
+            return Ok(UpdateInstallResult {
+                status: "cancelled".to_owned(),
+                version: CURRENT_VERSION.to_owned(),
+                backup_path: None,
+                target_path: None,
+            });
+        }
+    };
+    if cancel_token.is_cancelled() {
         emit_progress(&app, "cancelled", 0, None, None);
         return Ok(UpdateInstallResult {
             status: "cancelled".to_owned(),
@@ -1186,7 +1409,7 @@ pub(crate) async fn updater_install(
         &expected_sha256,
         check.size_bytes,
         &installer_path,
-        &cancel_flag,
+        &cancel_token,
         allow_local,
     )
     .await
@@ -1203,7 +1426,7 @@ pub(crate) async fn updater_install(
         return Err(error);
     }
 
-    if cancel_flag.load(AtomicOrdering::Acquire) {
+    if cancel_token.is_cancelled() {
         emit_progress(&app, "cancelled", 0, None, None);
         return Ok(UpdateInstallResult {
             status: "cancelled".to_owned(),
@@ -1251,7 +1474,7 @@ pub(crate) async fn updater_install(
         }
     }
 
-    if cancel_flag.load(AtomicOrdering::Acquire) {
+    if cancel_token.is_cancelled() {
         emit_progress(&app, "cancelled", 0, None, None);
         return Ok(UpdateInstallResult {
             status: "cancelled".to_owned(),
@@ -1284,7 +1507,6 @@ pub(crate) async fn updater_install(
             return Err(error);
         }
     };
-    let _ = permit.finish();
 
     emit_progress(&app, "installing", 100, Some(100), None);
     let no_exit = {
@@ -1314,6 +1536,7 @@ pub(crate) async fn updater_install(
         if let Err(error) =
             spawn_macos_swap_helper(&target_app, &staged_app, &work_dir, wait_pid, relaunch)
         {
+            drop(permit);
             emit_progress(&app, "error", 0, None, Some(error.clone()));
             return Err(error);
         }
@@ -1329,6 +1552,7 @@ pub(crate) async fn updater_install(
             wait_pid,
             relaunch,
         ) {
+            drop(permit);
             emit_progress(&app, "error", 0, None, Some(error.clone()));
             return Err(error);
         }
@@ -1338,11 +1562,17 @@ pub(crate) async fn updater_install(
 
     emit_progress(&app, "restarting", 100, Some(100), None);
     if !no_exit {
+        // Keep both ActiveUpdateGuard and the workspace write barrier latched until exit(0)
+        // so neither a second update nor post-backup editor writes can race during shutdown.
+        guard.keep_until_exit();
         let exit_handle = app.clone();
         drop(tauri::async_runtime::spawn_blocking(move || {
+            let _write_barrier_permit = permit;
             std::thread::sleep(Duration::from_millis(250));
             exit_handle.exit(0);
         }));
+    } else {
+        let _ = permit.finish();
     }
 
     Ok(UpdateInstallResult {
@@ -1362,9 +1592,17 @@ mod tests {
         assert_eq!(compare_versions("2.0.5", "2.0.4"), Ordering::Greater);
         assert_eq!(compare_versions("v2.0.5", "2.0.5"), Ordering::Equal);
         assert_eq!(compare_versions("2.1.0", "2.0.99"), Ordering::Greater);
+        assert_eq!(compare_versions("2.10.0", "2.2.0"), Ordering::Greater);
         assert_eq!(compare_versions("2.0.4", "2.0.5"), Ordering::Less);
         assert_eq!(compare_versions("2.0.5", "2.0.5-beta.1"), Ordering::Greater);
         assert_eq!(compare_versions("2.0.5-beta.1", "2.0.5"), Ordering::Less);
+        assert_eq!(compare_versions("2.0.5-beta.10", "2.0.5-beta.2"), Ordering::Greater);
+        assert_eq!(compare_versions("2.0.5+build.1", "2.0.5+build.2"), Ordering::Equal);
+        // Invalid/non-strict SemVer strings must never compare greater than valid SemVer.
+        assert_eq!(compare_versions("2.0.5.1", "2.0.5"), Ordering::Less);
+        assert_eq!(compare_versions("2.0.+5", "2.0.4"), Ordering::Less);
+        assert_eq!(compare_versions("2.0.5-", "2.0.5"), Ordering::Less);
+        assert_eq!(compare_versions("nightly", "2.0.5"), Ordering::Less);
     }
 
     #[test]
@@ -1389,13 +1627,50 @@ mod tests {
             false
         ).is_ok());
         assert!(validate_url(
+            "https://github.com/Daijunfan/Aexus-Note/releases/latest",
+            false
+        ).is_ok());
+        assert!(validate_url(
+            "https://api.github.com/repos/Daijunfan/Aexus-Note/releases/latest",
+            false
+        ).is_ok());
+        assert!(validate_url(
             "https://objects.githubusercontent.com/github-production-release-asset/foo",
             false
         ).is_ok());
-        assert!(validate_url("http://github.com/Daijunfan/Aexus-Note", false).is_err());
+        assert!(validate_url(
+            "https://github.com/OtherUser/EvilRepo/releases/download/v1.0.0/payload.dmg",
+            false
+        ).is_err());
+        assert!(validate_url(
+            "https://api.github.com/repos/OtherUser/EvilRepo/releases/latest",
+            false
+        ).is_err());
+        assert!(validate_url(
+            "https://raw.githubusercontent.com/OtherUser/EvilRepo/main/latest.json",
+            false
+        ).is_err());
+        assert!(validate_url("http://github.com/Daijunfan/Aexus-Note/releases/latest", false).is_err());
         assert!(validate_url("https://evil.example.com/payload.dmg", false).is_err());
         assert!(validate_url("http://127.0.0.1:8080/latest.json", false).is_err());
         assert!(validate_url("http://127.0.0.1:8080/latest.json", true).is_ok());
+    }
+
+    #[test]
+    fn cancel_token_aborts_pending_future_immediately() {
+        let token = Arc::new(CancelToken::default());
+        let trigger = token.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(20));
+            trigger.cancel();
+        });
+        let started = Instant::now();
+        let res = tauri::async_runtime::block_on(await_or_cancel(
+            &token,
+            std::future::pending::<()>(),
+        ));
+        assert_eq!(res, Err("UPDATE_CANCELLED".to_owned()));
+        assert!(started.elapsed() < Duration::from_secs(2));
     }
 
     #[test]

@@ -311,10 +311,13 @@ export function SettingsPanel({ standalone = false, authentication, value, error
           </Section>
           <Section title={t('解锁', 'Unlock')} disabled={master.configured !== true}>
             {master.configured !== true || (authentication.status?.supported === false && !authentication.error)
-              ? <Row title={biometricLabel}>
-                  <span title={biometricHint}><input type="checkbox" role="switch" aria-label={biometricLabel} aria-description={biometricHint}
-                    checked={value.useBiometricsForLockedNotes} disabled readOnly /></span>
-                </Row>
+              ? <>
+                  <Row title={biometricLabel}>
+                    <span title={biometricHint}><input type="checkbox" role="switch" aria-label={biometricLabel} aria-description={biometricHint}
+                      checked={master.configured === true ? value.useBiometricsForLockedNotes : false} disabled readOnly /></span>
+                  </Row>
+                  <div className="ax-setting-row"><span className="ax-muted">{biometricHint}</span></div>
+                </>
               : <NativeAuthControl status={authentication.status} loading={authentication.loading} error={authentication.error}
                   onReload={authentication.reload} onBeforeMutation={onBeforeMutation} />}
             <Row title={t('闲置后自动锁定', 'Auto-Lock When Idle')}>

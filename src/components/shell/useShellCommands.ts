@@ -102,6 +102,15 @@ export function useShellCommands(handlers: Record<string, ShellCommand>, onError
           return;
         }
       }
+      // Global Ctrl+1..6 (Mac) or Ctrl+Alt+1..6 (Win/Linux) switches primary views (Notes/Pad/Map/Attachments/Tags/Trash).
+      const pillarSwitch = isMac()
+        ? event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey
+        : event.ctrlKey && event.altKey && !event.metaKey && !event.shiftKey;
+      if (pillarSwitch && ['1', '2', '3', '5'].includes(key) && !document.querySelector('[aria-modal="true"]')) {
+        event.preventDefault();
+        run(({ '1': 'view.notes', '2': 'view.pad', '3': 'view.map', '5': 'view.tags' } as Record<string, string>)[key]);
+        return;
+      }
       if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && (key === 'n' || event.code === 'KeyN')
         && !isTextInput(event.target) && !document.querySelector('[aria-modal="true"]')) {
         event.preventDefault(); run('file.newPage'); return;
@@ -121,8 +130,8 @@ export function useShellCommands(handlers: Record<string, ShellCommand>, onError
       }
       const textTarget = isTextInput(event.target);
       const auxiliary = isMac() ? event.ctrlKey && !event.metaKey && !event.altKey : event.ctrlKey && event.altKey;
-      if (auxiliary && ['1', '3', '4', '6'].includes(key)) {
-        event.preventDefault(); run(({ '1': 'view.notes', '3': 'view.tags', '4': 'view.sidebarAttachments', '6': 'view.trash' } as Record<string, string>)[key]); return;
+      if (auxiliary && ['1', '2', '3', '4', '5', '6'].includes(key)) {
+        event.preventDefault(); run(({ '1': 'view.notes', '2': 'view.pad', '3': 'view.map', '4': 'view.sidebarAttachments', '5': 'view.tags', '6': 'view.trash' } as Record<string, string>)[key]); return;
       }
       if (!primaryKey(event)) return;
       if (['backspace', 'delete'].includes(key) && !event.altKey && !event.shiftKey && !(event.metaKey && event.ctrlKey)) {

@@ -54,18 +54,29 @@ export function fitViewport(nodes: readonly MapNode[], viewport: Viewport): View
     pan: { x: viewport.width / 2 - (minX + maxX) / 2 * zoom, y: viewport.height / 2 - (minY + maxY) / 2 * zoom },
   };
 }
-export function edgeGeometry(startCenter: Point, endCenter: Point, zoom: number, clipEnd = true): Bezier {
-  const halfWidth = NODE_WIDTH * zoom / 2 + 3;
-  const halfHeight = NODE_MIN_HEIGHT * zoom / 2 + 5;
+export interface NodeSize { width: number; height: number }
+
+export function edgeGeometry(
+  startCenter: Point,
+  endCenter: Point,
+  zoom: number,
+  clipEnd = true,
+  startSize?: NodeSize,
+  endSize?: NodeSize,
+): Bezier {
+  const startHalfW = (startSize?.width ?? NODE_WIDTH) * zoom / 2 + 3;
+  const startHalfH = (startSize?.height ?? NODE_MIN_HEIGHT) * zoom / 2 + 5;
+  const endHalfW = (endSize?.width ?? NODE_WIDTH) * zoom / 2 + 3;
+  const endHalfH = (endSize?.height ?? NODE_MIN_HEIGHT) * zoom / 2 + 5;
   const dx = endCenter.x - startCenter.x, dy = endCenter.y - startCenter.y;
-  const boundary = (center: Point, vx: number, vy: number): Point => {
+  const boundary = (center: Point, vx: number, vy: number, hw: number, hh: number): Point => {
     if (Math.abs(vx) <= .5 && Math.abs(vy) <= .5) return center;
-    const scale = Math.min(Math.abs(vx) > 0.001 ? halfWidth / Math.abs(vx) : Infinity,
-      Math.abs(vy) > 0.001 ? halfHeight / Math.abs(vy) : Infinity);
+    const scale = Math.min(Math.abs(vx) > 0.001 ? hw / Math.abs(vx) : Infinity,
+      Math.abs(vy) > 0.001 ? hh / Math.abs(vy) : Infinity);
     return { x: center.x + vx * scale, y: center.y + vy * scale };
   };
-  const start = boundary(startCenter, dx, dy);
-  const end = clipEnd ? boundary(endCenter, -dx, -dy) : endCenter;
+  const start = boundary(startCenter, dx, dy, startHalfW, startHalfH);
+  const end = clipEnd ? boundary(endCenter, -dx, -dy, endHalfW, endHalfH) : endCenter;
   const length = clamp(Math.hypot(end.x - start.x, end.y - start.y) * 0.28, 24 * zoom, 90 * zoom);
   if (Math.abs(end.x - start.x) >= Math.abs(end.y - start.y)) {
     const sign = end.x >= start.x ? 1 : -1;
@@ -101,12 +112,25 @@ function segmentDistance(point: Point, start: Point, end: Point): number {
   const t = clamp(((point.x - start.x) * dx + (point.y - start.y) * dy) / squared, 0, 1);
   return Math.hypot(point.x - (start.x + t * dx), point.y - (start.y + t * dy));
 }
-export function hitTestEdge(point: Point, edges: readonly MapEdge[], nodes: ReadonlyMap<string, MapNode>, viewport: Viewport): MapEdge | null {
+export function hitTestEdge(
+  point: Point,
+  edges: readonly MapEdge[],
+  nodes: ReadonlyMap<string, MapNode>,
+  viewport: Viewport,
+  nodeSizes?: ReadonlyMap<string, NodeSize>,
+): MapEdge | null {
   let best: MapEdge | null = null, distance = 13;
   for (const edge of edges) {
     const source = nodes.get(edge.sourceNodeId), target = nodes.get(edge.targetNodeId);
     if (!source || !target) continue;
-    const curve = edgeGeometry(worldToScreen(source, viewport), worldToScreen(target, viewport), viewport.zoom);
+    const curve = edgeGeometry(
+      worldToScreen(source, viewport),
+      worldToScreen(target, viewport),
+      viewport.zoom,
+      true,
+      nodeSizes?.get(source.id),
+      nodeSizes?.get(target.id),
+    );
     let previous = curve.start;
     for (let step = 1; step <= 16; step += 1) {
       const current = bezierPoint(curve, step / 16);
@@ -117,8 +141,18 @@ export function hitTestEdge(point: Point, edges: readonly MapEdge[], nodes: Read
   }
   return best;
 }
-export function hitTestNode(point: Point, nodes: readonly MapNode[], excludingId: string): MapNode | null {
-  return nodes.find(node => node.id !== excludingId
-    && Math.abs(point.x - node.x) <= NODE_WIDTH / 2 + 18
-    && Math.abs(point.y - node.y) <= NODE_MIN_HEIGHT / 2 + 24) ?? null;
+export function hitTestNode(
+  point: Point,
+  nodes: readonly MapNode[],
+  excludingId: string,
+  nodeSizes?: ReadonlyMap<string, NodeSize>,
+): MapNode | null {
+  return nodes.find(node => {
+    if (node.id === excludingId) return false;
+    const sz = nodeSizes?.get(node.id);
+    const w = sz?.width ?? NODE_WIDTH;
+    const h = sz?.height ?? NODE_MIN_HEIGHT;
+    return Math.abs(point.x - node.x) <= w / 2 + 18
+      && Math.abs(point.y - node.y) <= h / 2 + 24;
+  }) ?? null;
 }

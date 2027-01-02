@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
 import { UniversalColorSwatchButton } from '../common/UniversalColorPicker';
 import type { DatabaseConfig, FormulaSpec, PropertySchema, PropertyType, RowTemplate, WorkspaceDatabase } from './domain';
@@ -18,32 +18,84 @@ export function SchemaDialog({ database, config, initialTab, onClose, onDatabase
   const [tab, setTab] = useState(initialTab);
   const [draft, setDraft] = useState(() => structuredClone(database));
   const [advanced, setAdvanced] = useState(() => structuredClone(config));
+  const initialSnapshotRef = useRef<string | null>(null);
+  if (initialSnapshotRef.current === null) {
+    initialSnapshotRef.current = JSON.stringify({ draft, advanced });
+  }
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [databases, setDatabases] = useState<WorkspaceDatabase[]>([database]);
   const [busy, setBusy] = useState(false);
+  const [inlineError, setInlineError] = useState('');
   const [preview, setPreview] = useState<Record<string, string>>({});
-  useEffect(() => { let cancelled = false; void workspaceApi.databases().then(values => { if (!cancelled) setDatabases(values); }).catch(onError); return () => { cancelled = true; }; }, []);
+  const isDirty = JSON.stringify({ draft, advanced }) !== initialSnapshotRef.current;
+  const requestClose = () => {
+    if (busy) return;
+    if (isDirty) { setConfirmDiscard(true); return; }
+    onClose();
+  };
+  useEffect(() => { let cancelled = false; void workspaceApi.databases().then(values => { if (!cancelled) setDatabases(values); }).catch(error => { if (!cancelled) { setInlineError(error instanceof Error ? error.message : String(error)); onError(error); } }); return () => { cancelled = true; }; }, []);
+  const validateSchema = (): string | null => {
+    if (draft.properties.some(prop => !prop.name.trim())) {
+      setTab('properties');
+      return t('所有属性名称不能为空。', 'Property names cannot be empty.');
+    }
+    if (advanced.formulas.some(formula => !formula.name.trim() || !formula.expression.trim())) {
+      setTab('formulas');
+      return t('公式名称与表达式不能为空。', 'Formula name and expression cannot be empty.');
+    }
+    if (advanced.relations.some(rel => !rel.name.trim())) {
+      setTab('relations');
+      return t('关联名称不能为空。', 'Relation names cannot be empty.');
+    }
+    if (advanced.rollups.some(rollup => !rollup.name.trim())) {
+      setTab('rollups');
+      return t('汇总名称不能为空。', 'Rollup names cannot be empty.');
+    }
+    if (advanced.templates.some(tpl => !tpl.name.trim())) {
+      setTab('templates');
+      return t('行模板名称不能为空。', 'Row template names cannot be empty.');
+    }
+    return null;
+  };
   const save = async () => {
+    const validationError = validateSchema();
+    if (validationError) {
+      setInlineError(validationError);
+      return;
+    }
+    setInlineError('');
     setBusy(true);
-    try { await onDatabase({ ...draft, advancedConfig: advanced }); onClose(); } catch (error) { onError(error); } finally { setBusy(false); }
+    try { await onDatabase({ ...draft, advancedConfig: advanced }); onClose(); }
+    catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      setInlineError(msg);
+      onError(error);
+    } finally { setBusy(false); }
   };
   const patchProperty = (value: PropertySchema) => setDraft(current => ({ ...current, properties: current.properties.map(item => item.id === value.id ? value : item) }));
   const previewFormula = async (formula: FormulaSpec) => {
+    setInlineError('');
     try {
       const item = (await workspaceApi.items(database.id))[0];
       if (!item) { setPreview(current => ({ ...current, [formula.id]: t('添加一条记录以预览计算结果。', 'Add a record to preview the result.') })); return; }
       const value = await workspaceApi.formula(formula.expression, item);
       setPreview(current => ({ ...current, [formula.id]: typeof value === 'string' ? value : JSON.stringify(value) }));
-    } catch (error) { onError(error); }
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      setPreview(current => ({ ...current, [formula.id]: msg }));
+      setInlineError(msg);
+    }
   };
   const tabs: { value: SchemaTab; label: string }[] = [
     { value: 'properties', label: t('属性', 'Properties') }, { value: 'formulas', label: t('公式', 'Formulas') },
     { value: 'relations', label: t('关联', 'Relations') }, { value: 'rollups', label: t('汇总', 'Rollups') },
     { value: 'templates', label: t('行模板', 'Templates') },
   ];
-  return <Modal title={t('数据库结构与自动化', 'Database Properties & Automation')} onClose={onClose} className="ax-schema-dialog"
-    footer={<><button className="ax-secondary-button" onClick={onClose}>{t('取消', 'Cancel')}</button>
+  return <Modal title={t('数据库结构与自动化', 'Database Properties & Automation')} onClose={requestClose} className="ax-schema-dialog"
+    footer={<><button className="ax-secondary-button" onClick={requestClose}>{t('取消', 'Cancel')}</button>
       <button className="ax-primary-button" disabled={busy} onClick={() => void save()}>{busy ? t('保存中…', 'Saving…') : t('保存', 'Save')}</button></>}>
     <div className="ax-segmented">{tabs.map(value => <button key={value.value} className={tab === value.value ? 'is-active' : ''} onClick={() => setTab(value.value)}>{value.label}</button>)}</div>
+    {inlineError && <div className="ax-workspace-error" role="alert">{inlineError}</div>}
     {tab === 'properties' && <div className="ax-schema-stack">{draft.properties.map(property => <section key={property.id} className="ax-schema-card">
       <div className="ax-control-line"><input value={property.name} aria-label={t('属性名称', 'Property name')} onChange={event => patchProperty({ ...property, name: event.target.value })} />
         <Select value={property.type} options={([
@@ -118,6 +170,11 @@ export function SchemaDialog({ database, config, initialTab, onClose, onDatabase
         id: newId(), name: t('新模板', 'New Template'), icon: 'doc.badge.plus', colorHex: '#007AFF', defaultTitle: '',
         defaultNotes: '', defaultPriority: 0, defaultIsFlagged: false, defaultTags: [], defaultSubtasks: [], defaultPropertyValuesByKey: {},
       }] }))}><Plus size={14} />{t('添加行模板', 'Add Row Template')}</button></div>}
+    {confirmDiscard && <Modal title={t('放弃未保存的修改？', 'Discard unsaved changes?')} onClose={() => setConfirmDiscard(false)} footer={<>
+      <button data-autofocus className="ax-secondary-button" onClick={() => setConfirmDiscard(false)}>{t('继续编辑', 'Keep Editing')}</button>
+      <button className="ax-danger-button" onClick={() => { setConfirmDiscard(false); onClose(); }}>{t('放弃修改', 'Discard')}</button></>}>
+      <p>{t('关闭窗口将丢失尚未保存的数据库属性与自动化配置。', 'Closing will discard unsaved database properties and automation changes.')}</p>
+    </Modal>}
   </Modal>;
 }
 function TemplateEditor({ template, database, isDefault, onDefault, onChange, onDelete }: {

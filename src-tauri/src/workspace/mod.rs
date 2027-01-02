@@ -68,6 +68,7 @@ fn activate(app: &AppHandle, source: picker::Source) -> Result<Value, String> {
     // Delivery also takes the Store mutex. Cancel old jobs while it is held,
     // only after the replacement is certain to commit.
     app.state::<SpeechState>().cancel_all();
+    app.state::<crate::ai::AiState>().cancel_all();
     let (mut next, summary) = pending.commit();
     next.set_host_managed_session_expiry(true);
     *current = next;

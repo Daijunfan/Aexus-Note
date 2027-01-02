@@ -30,5 +30,6 @@ CREATE TABLE IF NOT EXISTS pad_element_bindings (
     element_label TEXT NOT NULL DEFAULT '',
     created_at REAL NOT NULL,
     updated_at REAL NOT NULL,
+    deleted_at REAL,
     UNIQUE(diagram_id, page_id, cell_id)
 );

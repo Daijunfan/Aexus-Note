@@ -115,6 +115,8 @@
 .ax-restored-notice > span { flex: 1; }
 .ax-trash-workspace .ax-restored-notice :is(button, svg) { color: var(--notes-accent-ink); }
 .ax-trash-workspace .ax-restored-notice button { white-space: nowrap; flex: none; }
+.ax-trash-workspace .ax-restored-dismiss { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; border-radius: 5px; opacity: .7; }
+.ax-trash-workspace .ax-restored-dismiss:hover { opacity: 1; background: var(--notes-hover); }
 @media (prefers-reduced-motion: reduce) {
   .ax-trash-workspace :is(.ax-trash-empty, .ax-trash-restore):active:not(:disabled) { transform: none; }
 }

@@ -89,7 +89,8 @@ fn kind(raw:&str)->Result<String>{
         "note"|"notes"=>"note","page"|"blockpage"|"block_page"|"workspace"|"mission"=>"blockPage",
         "database"|"workspacedatabase"|"workspace_database"=>"workspaceDatabase","item"|"workspaceitem"|"workspace_item"=>"workspaceItem",
         "mindmap"|"mind_map"|"xmind"=>"mindMap","mindmapnode"|"mind_map_node"|"topic"=>"mindMapNode",
-        "drawio"|"drawiodiagram"|"drawio_diagram"|"diagram"=>"drawioDiagram",
+        "topology"|"topologymap"|"topology_map"|"map"=>"topologyMap",
+        "drawio"|"drawiodiagram"|"drawio_diagram"|"diagram"|"canvas"|"pad"=>"drawioDiagram",
         _=>return Err(CliError::usage(format!("Unknown entity kind '{raw}'."))),
     };Ok(canonical.to_owned())
 }

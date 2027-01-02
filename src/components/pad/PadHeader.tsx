@@ -97,9 +97,9 @@ export function PadHeader({ controller, state, t, shortcut, noteVisible, heatmap
     </div>}
     {state.saving && <span className="pad-saving" role="status">{t('保存中…', 'Saving…')}</span>}
     <div className="pad-header-spacer"/>
-    <button type="button" className="pad-header-action" disabled={disabled || !diagram || walkthrough} onClick={onPlace}
+    <button type="button" className="pad-header-action" disabled={disabled || !diagram || diagram.padKind === 'code' || walkthrough} onClick={onPlace}
       title={t('插入子图节点', 'Place Sub-Page Mini-Node')}><Workflow size={14}/>{t('子图节点', 'Sub-Diagram')}</button>
-    <button type="button" className={`pad-icon-button ${noteVisible ? 'is-active' : ''}`} disabled={!diagram || unavailable} title={t('笔记分屏', 'Split Note Pane')} aria-label={t('笔记分屏', 'Split Note Pane')} aria-pressed={noteVisible} onClick={onNote}><PanelRight size={14} strokeWidth={1.75}/></button>
+    <button type="button" className={`pad-icon-button ${noteVisible ? 'is-active' : ''}`} disabled={!diagram || unavailable || diagram.padKind === 'code'} title={t('笔记分屏', 'Split Note Pane')} aria-label={t('笔记分屏', 'Split Note Pane')} aria-pressed={noteVisible} onClick={onNote}><PanelRight size={14} strokeWidth={1.75}/></button>
     <PadMenu title={t('更多画板操作', 'More Pad Actions')} label={<EllipsisSymbol size={14.5}/>}>{(close) => <>
       <PadMenuItem icon={<Plus size={14}/>} onClick={() => { close(); onCreate(); }}>{t('新建画板', 'New Pad')}</PadMenuItem>
       <PadMenuItem icon={<Upload size={14}/>} onClick={() => { close(); onImport(); }}>{t('导入画板…', 'Import Pad…')}</PadMenuItem>

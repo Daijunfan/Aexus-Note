@@ -42,9 +42,32 @@ export function SketchBlock({ data, readOnly, onChange }: { data: JsonRecord; re
   const patternId = "sketch-paper-" + useId().replace(/[^a-z0-9]/gi, "");
   const height = Math.max(120, Math.min(1400, number(data.canvasHeight, 240)));
   const strokes = array(data.strokes);
+  let maxStrokeX = 0;
+  for (const stroke of strokes) {
+    for (const pt of array(record(stroke).points)) {
+      const px = number(record(pt).x);
+      if (px > maxStrokeX) maxStrokeX = px;
+    }
+  }
+  const storedWidth = number(data.canvasWidth, 0);
+  const viewWidth = Math.max(320, storedWidth || 680, Math.ceil(maxStrokeX + 24));
   const point = (event: PointerEvent<SVGSVGElement>) => {
-    const rect = event.currentTarget.getBoundingClientRect();
-    return { x: event.clientX - rect.left, y: event.clientY - rect.top, pressure: event.pressure || 0.5 };
+    const svg = event.currentTarget;
+    const ctm = svg.getScreenCTM();
+    if (ctm) {
+      const pt = svg.createSVGPoint();
+      pt.x = event.clientX;
+      pt.y = event.clientY;
+      const local = pt.matrixTransform(ctm.inverse());
+      return { x: local.x, y: local.y, pressure: event.pressure || 0.5 };
+    }
+    const rect = svg.getBoundingClientRect();
+    const scale = rect.width > 0 && rect.height > 0 ? Math.max(viewWidth / rect.width, height / rect.height) : 1;
+    return {
+      x: (event.clientX - rect.left) * scale,
+      y: (event.clientY - rect.top) * scale,
+      pressure: event.pressure || 0.5,
+    };
   };
   const erase = (event: PointerEvent<SVGSVGElement>) => {
     const p = point(event), selected = new Set(erasedRef.current ?? []), eraserRadius = Math.max(10, width * 2.2);
@@ -55,7 +78,11 @@ export function SketchBlock({ data, readOnly, onChange }: { data: JsonRecord; re
   };
   const finish = () => {
     if (strokeRef.current) {
-      latest.current.onChange({ ...latest.current.data, strokes: [...array(latest.current.data.strokes), strokeRef.current] });
+      latest.current.onChange({
+        ...latest.current.data,
+        canvasWidth: number(latest.current.data.canvasWidth, 0) || viewWidth,
+        strokes: [...array(latest.current.data.strokes), strokeRef.current],
+      });
     } else if (erasedRef.current?.size) {
       const removed = erasedRef.current;
       latest.current.onChange({ ...latest.current.data, strokes: array(latest.current.data.strokes).filter((_stroke, index) => !removed.has(index)) });
@@ -73,7 +100,9 @@ export function SketchBlock({ data, readOnly, onChange }: { data: JsonRecord; re
       <button type="button" title={t("撤销最后一笔", "Undo Last Stroke")} aria-label={t("撤销最后一笔", "Undo Last Stroke")} disabled={!strokes.length}
         onClick={() => onChange({ ...data, strokes: strokes.slice(0, -1) })}><Undo2 size={15} /></button>
     </div>}
-    <svg className="ax-editor-sketch-canvas" width="100%" height={height} aria-label={t("手绘画布", "Sketch Canvas")}
+    <svg className="ax-editor-sketch-canvas" width="100%" viewBox={`0 0 ${viewWidth} ${height}`} preserveAspectRatio="xMinYMin meet"
+      style={{ aspectRatio: `${viewWidth} / ${height}`, height: "auto", maxHeight: height, display: "block" }}
+      aria-label={t("手绘画布", "Sketch Canvas")}
       onPointerDown={event => {
         if (readOnly || event.button !== 0) return;
         event.preventDefault(); event.currentTarget.setPointerCapture(event.pointerId);
@@ -99,7 +128,7 @@ export function SketchBlock({ data, readOnly, onChange }: { data: JsonRecord; re
               : data.paperStyle === "lined" ? <path d="M0 23.5H24" fill="none" stroke="currentColor" strokeWidth="0.5" /> : null}
         </pattern>
       </defs>
-      <rect width="100%" height="100%" fill={"url(#" + patternId + ")"} className="ax-editor-sketch-paper" />
+      <rect width={viewWidth} height={height} fill={"url(#" + patternId + ")"} className="ax-editor-sketch-paper" />
       {[...strokes.filter((_stroke, index) => !erased?.has(index)), ...(draft ? [draft] : [])].map((stroke, index) => {
         const value = record(stroke);
         const rawStroke = safeColor(value.colorHex) ?? "#1C1C1E";

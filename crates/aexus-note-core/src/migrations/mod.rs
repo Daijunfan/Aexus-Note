@@ -99,6 +99,10 @@ const ADDED_COLUMNS: &[AddedColumn] = &[
         table: "topology_maps", name: "mindmap_json",
         declaration: "TEXT", since: 0,
     },
+    AddedColumn {
+        table: "pad_element_bindings", name: "deleted_at",
+        declaration: "REAL", since: 0,
+    },
 ];
 
 pub(super) fn check_compatible(connection: &Connection) -> Result<()> {

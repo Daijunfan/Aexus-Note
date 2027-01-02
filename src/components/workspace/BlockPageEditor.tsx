@@ -3,7 +3,7 @@ import type { CSSProperties } from 'react';
 import { convertFileSrc, invoke } from '@tauri-apps/api/core';
 import { save } from '@tauri-apps/plugin-dialog';
 import { writeTextFile } from '@tauri-apps/plugin-fs';
-import { AlignCenter, AlignLeft, Copy, FilePlus2, FileText, ImagePlus, List, Lock, LockOpen, MoreHorizontal, Pin, Plus, RefreshCw, Smile, Sparkles, Star, Table2, Trash2, Type, X } from 'lucide-react';
+import { AlignCenter, AlignLeft, Copy, FilePlus2, FileText, ImagePlus, LayoutTemplate, List, Lock, LockOpen, MoreHorizontal, Pin, Plus, RefreshCw, Smile, Star, Table2, Trash2, Type, X } from 'lucide-react';
 import { flushWorkspaceChanges, registerWorkspaceFlush } from '../../store';
 import { writeClipboardText } from '../common/clipboard';
 import { downloadBlob } from '../common/files';
@@ -91,7 +91,7 @@ export function BlockPageEditor({ page, pages, databases, navigation, onOpenPage
   const articleRef = useRef<HTMLElement>(null);
   const readOnly = draft.properties.isLocked === '1';
   latestTitleRef.current = { readOnly, title: draft.title, change };
-  const { tree, onKeyDownCapture, clearHistory } = useBlockHistory(draft, change, articleRef, readOnly);
+  const { tree, onKeyDownCapture, clearHistory } = useBlockHistory(draft, change, articleRef, readOnly, undefined, beforeFlushRef.current);
   const clearHistoryRef = useRef(clearHistory); clearHistoryRef.current = clearHistory;
   const lastServerUpdatedAtRef = useRef(page.updatedAt);
   useEffect(() => {
@@ -368,7 +368,7 @@ export function BlockPageEditor({ page, pages, databases, navigation, onOpenPage
         {linkedNoteId && onOpenNote && <MenuRow icon={FileText} onClick={() => { void flush().then(() => onOpenNote(linkedNoteId)).catch(onError); close(); }}>{t('打开关联笔记', 'Open Linked Note')}</MenuRow>}
         <MenuRow icon={RefreshCw} disabled={readOnly} onClick={() => { if (!readOnly) void flush().then(onConvert).catch(onError); close(); }}>{linkedNoteId
           ? t('重新同步内容至关联笔记', 'Re-sync Content to Linked Note') : t('转为传统笔记', 'Convert to Note')}</MenuRow>
-        <MenuRow icon={Sparkles} disabled={readOnly} onClick={() => { onApplyTemplate(); close(); }}>{t('从模板库套用…', 'Apply Template…')}</MenuRow>
+        <MenuRow icon={LayoutTemplate} disabled={readOnly} onClick={() => { onApplyTemplate(); close(); }}>{t('从模板库套用…', 'Apply Template…')}</MenuRow>
         <div className="ax-menu-divider" />
         <MenuRow icon={FileText} onClick={() => { void exportMarkdown().catch(onError); close(); }}>{t('导出 Markdown', 'Export Markdown')}</MenuRow>
         <MenuRow icon={Copy} onClick={() => { void copyMarkdown().catch(onError); close(); }}>{t('复制 Markdown 到剪贴板', 'Copy Markdown to Clipboard')}</MenuRow>

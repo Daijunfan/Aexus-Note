@@ -245,12 +245,14 @@ function resolveDomFallbackTitle(section: WorkspaceSection): string {
 }
 
 export interface LiveContextOptions {
+  open?: boolean;
   activeNoteTitle?: string | null;
   activeNoteFolderId?: string | null;
   entities: WorkspaceEntityItem[];
 }
 
 export function useLiveWorkspaceContext({
+  open = true,
   activeNoteTitle,
   activeNoteFolderId,
   entities,
@@ -259,7 +261,6 @@ export function useLiveWorkspaceContext({
     section: s.section,
     selectedId: s.selectedId,
     selectedBySection: s.selectedBySection,
-    liveNoteTitles: s.liveNoteTitles,
   })));
 
   const effectiveSection: WorkspaceSection = workspace.section === 'settings' || workspace.section === 'templates'
@@ -267,9 +268,9 @@ export function useLiveWorkspaceContext({
     : workspace.section;
   const itemId = workspace.selectedId ?? workspace.selectedBySection[effectiveSection] ?? null;
   const itemKind = sectionToItemKind(effectiveSection);
+  const liveTitle = useWorkspaceStore(s => (open && itemId && itemKind === 'note' ? s.liveNoteTitles[itemId] : undefined));
 
   const entityMatch = itemId ? entities.find(e => e.id === itemId) : undefined;
-  const liveTitle = itemId && itemKind === 'note' ? workspace.liveNoteTitles[itemId] : undefined;
   const resolvedTitle = (
     (itemKind === 'note' ? liveTitle || activeNoteTitle || entityMatch?.title : entityMatch?.title)
     || resolveDomFallbackTitle(effectiveSection)
@@ -291,6 +292,7 @@ export function useLiveWorkspaceContext({
   }, [itemId]);
 
   useEffect(() => {
+    if (!open) return;
     let timer: number | null = null;
     const capture = () => {
       const result = readDomSelectionFromWorkspace();
@@ -314,7 +316,7 @@ export function useLiveWorkspaceContext({
       document.removeEventListener('mouseup', scheduleCapture);
       document.removeEventListener('keyup', scheduleCapture);
     };
-  }, []);
+  }, [open]);
 
   const clearSelection = useCallback(() => {
     setSelectedText('');

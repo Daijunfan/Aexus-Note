@@ -1,6 +1,6 @@
 .ax-workspace {
-  --page-canvas:var(--page-background,#fff);--page-elevated:var(--page-elevated-background,#f7f6f3);--page-code:#f7f6f3;
-  --page-ink:var(--page-text,#37352f);--page-muted:rgba(55,53,47,.6);--page-placeholder:rgba(55,53,47,.32);
+  --page-canvas:#fff;--page-elevated:#f7f6f3;--page-code:#f7f6f3;
+  --page-ink:#37352f;--page-muted:rgba(55,53,47,.6);--page-placeholder:rgba(55,53,47,.32);
   --page-hover:rgba(55,53,47,.06);--page-border:rgba(55,53,47,.09);--page-blue:#2383e2;
   --tone-gray:#f1f1ef;--tone-brown:#f4eeee;--tone-orange:#fbecdd;--tone-yellow:#fbf3db;--tone-green:#edf3ec;
   --tone-blue:#e7f3f8;--tone-purple:#f4f0f7;--tone-pink:#f9eef3;--tone-red:#fdebec;

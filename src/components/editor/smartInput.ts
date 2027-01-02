@@ -203,7 +203,9 @@ export function matchSmartTrigger(view: EditorView): SmartTrigger | null {
   // Math and unknown atoms still interrupt a leading slash command.
   const before = $from.parent.textBetween(0, $from.parentOffset, "", leaf =>
     leaf.type.name === "aexusOpaqueInline" && leaf.attrs.empty === true ? " " : "\uFFFC");
-  const slash = before.match(/(?:^|[\s\u3000-\u9fff\uff00-\uffef])\/([^\s/]*)$/)
+  // Only trigger slash menu at line start or after whitespace / punctuation,
+  // never after CJK ideographs (e.g. "是/否").
+  const slash = before.match(/(?:^|[\s\u3000-\u303f\uff00-\uff20\uff3b-\uff40\uff5b-\uffef(\[{,;:!?])\/([^\s/]*)$/)
     ?? before.match(/(?:^|\s)[^:\s/]+\/(link|page|note|pad|diagram|map|xmind|database|db)$/i);
   if (slash) return { kind: "slash", query: slash[1], from: from - slash[1].length - 1, to: from };
   const wiki = before.match(/\[\[((?:(?!\]\])[^\n])*)$/);

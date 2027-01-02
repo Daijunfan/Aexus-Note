@@ -53,6 +53,21 @@ pub fn load_stored(raw: &str, session: &mut Session) -> Result<Loaded> {
         let document = session.request("canvas.mindmap.decode", json!({ "mindmap": entity }))?;
         return Ok(Loaded { entity, document, xml: None, kind });
     }
+    if entity["padKind"].as_str() == Some("code") {
+        let document = json!({
+            "version": 1,
+            "kind": "diagram",
+            "title": entity["title"],
+            "padKind": "code",
+            "diagramType": entity["diagramType"],
+            "codeSource": entity["codeSource"],
+            "nodes": [],
+            "groups": [],
+            "edges": [],
+            "pages": [],
+        });
+        return Ok(Loaded { entity, document, xml: None, kind });
+    }
     let xml = entity["xmlContent"].as_str()
         .ok_or_else(|| CliError::runtime("Stored diagram has no XML content."))?.to_owned();
     let mut document = session.request("canvas.xml.decode", json!({ "xml": xml, "noteBindings": entity["bindings"] }))?;

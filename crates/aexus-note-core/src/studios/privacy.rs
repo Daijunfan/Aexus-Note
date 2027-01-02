@@ -18,7 +18,7 @@ pub(super) fn note_visibility_with_session(
         .optional()?;
     Ok(match state {
         Some((true, false, _)) => {
-            if let Some(title) = sessions.and_then(|s| crypto::unlocked_note_title(s, id)) {
+            if let Some(title) = sessions.and_then(|s| crypto::unlocked_note_title(conn, s, id)) {
                 NoteVisibility::Readable(title)
             } else {
                 NoteVisibility::Redacted("Locked Note")
@@ -73,7 +73,7 @@ fn apply_note_visibility(
 fn redact_fields(node:&mut Value,label:&str)->bool{
     let mut changed=false;
     if node["title"].as_str()!=Some(label){node["title"]=json!(label);changed=true;}
-    for key in ["noteText","quoteText","calloutText","equationLatex","snippet","plainText","noteBody","noteTitle","projectedSpec","notes"]{
+    for key in ["label","subtitle","description","noteText","quoteText","calloutText","equationLatex","snippet","plainText","noteBody","noteTitle","projectedSpec","notes"]{
         if let Some(val)=node.get_mut(key){
             if val.as_str()!=Some(""){*val=json!("");changed=true;}
         }
@@ -420,7 +420,7 @@ pub(crate) fn restore_unlocked_note_titles(conn: &Connection, id: &str, title: &
 pub(crate) fn redact_note(conn:&Connection,id:&str)->Result<()>{
     // A cached paragraph excerpt must not survive encryption as plaintext.
     conn.execute("UPDATE pad_element_bindings SET element_label='',updated_at=max(updated_at+0.000001,?2)
-        WHERE upper(note_id)=upper(?1) AND EXISTS(SELECT 1 FROM notes WHERE id=?1 AND is_locked=1)",
+        WHERE upper(note_id)=upper(?1) AND EXISTS(SELECT 1 FROM notes WHERE upper(id)=upper(?1) AND is_locked=1)",
         params![id,util::now()])?;
     redact_diagrams(conn,id,false)?;
     redact_maps(conn,id,false)

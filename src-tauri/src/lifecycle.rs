@@ -98,6 +98,8 @@ fn run_work(app: &AppHandle, work: Work) {
     match work {
         Work::Exit(id) => {
             if update(app, |state| state.prepare_exit(id)).unwrap_or(false) {
+                app.state::<crate::speech::SpeechState>().cancel_all();
+                app.state::<crate::ai::AiState>().cancel_all();
                 app.exit(0);
             }
         }
@@ -113,6 +115,7 @@ fn run_work(app: &AppHandle, work: Work) {
                 };
                 let success = if action == Some(Action::Lock) {
                     handle.state::<crate::speech::SpeechState>().cancel_all();
+                    handle.state::<crate::ai::AiState>().cancel_all();
                     let result = handle.try_state::<crate::routing::Store>()
                         .ok_or_else(|| "The workspace store is unavailable.".to_owned())
                         .and_then(|store| store.execute_core("note.close", json!({})));
@@ -313,6 +316,9 @@ pub(crate) fn on_run_event(app: &AppHandle, event: RunEvent) {
                 Ok(decision) => {
                     if decision.prevent {
                         api.prevent_exit();
+                    } else {
+                        app.state::<crate::speech::SpeechState>().cancel_all();
+                        app.state::<crate::ai::AiState>().cancel_all();
                     }
                     apply_effects(app, decision.effects);
                 }

@@ -21,7 +21,7 @@ import * as sidebarApi from './sidebarApi';
 import { SidebarRows } from './SidebarRows';
 import { useInlineRename } from './useInlineRename';
 import { useSidebarProjection } from './useSidebarProjection';
-import { anchorAt, DisclosureChevronSymbol, EllipsisSymbol, FolderBadgePlusSymbol, FolderSymbol, isMacPlatform, primaryKey, primaryModifier, RowIcon, SidebarMenu, useSidebarLabels } from './ui';
+import { anchorAt, DisclosureChevronSymbol, EllipsisSymbol, FolderBadgePlusSymbol, FolderSymbol, isMacPlatform, primaryKey, primaryModifier, RowIcon, SidebarConfirmDialog, SidebarMenu, useSidebarLabels } from './ui';
 import type { MenuAnchor, SidebarMenuItem } from './ui';
 
 interface OpenMenu { anchor: MenuAnchor; row: TreeRow | null; quickAdd?: boolean; noteList?: boolean; rootArea?: boolean; newPageMenu?: boolean }
@@ -56,6 +56,7 @@ export function TreeSidebar({ library: data, onLibraryChange: setData, section, 
   const branches = useMemo(() => indexTree(data), [data]);
   const [focused, setFocused] = useState<string | null>(null);
   const [menu, setMenu] = useState<OpenMenu | null>(null);
+  const [confirmDeleteFolder, setConfirmDeleteFolder] = useState<TreeRow | null>(null);
   const searchInput = useRef<HTMLInputElement>(null);
   const treeRef = useRef<HTMLDivElement>(null);
   const panelRef = useRef<HTMLElement>(null);
@@ -63,7 +64,7 @@ export function TreeSidebar({ library: data, onLibraryChange: setData, section, 
   const suppressReveal = useRef<string | null>(null);
   const revealedSelection = useRef<string | null>(null);
   const cancelDragRef = useRef<() => void>(() => undefined);
-  const { checkDoubleClick, resetDoubleClick } = useFastDoubleClick(190);
+  const { checkDoubleClick, resetDoubleClick } = useFastDoubleClick(320);
   const closeMenu = useCallback(() => setMenu(null), []);
   const treeQuery = showTreeSearch ? query : '';
   const rows = useMemo(() => branches.project(expanded, treeQuery), [branches, expanded, treeQuery]);
@@ -75,14 +76,14 @@ export function TreeSidebar({ library: data, onLibraryChange: setData, section, 
     const affected = (row: { id: string; isLocked: boolean }) =>
       ids ? ids.has(row.id.toLowerCase()) : row.isLocked || detail?.operation === 'note.lock';
     renameSession.discardIfRevoked(row => row.kind === 'notes' && affected(row));
-    setMenu(null); setError(null); setLoading(true);
+    setMenu(null); setConfirmDeleteFolder(null); setError(null); setLoading(true);
     cancelDragRef.current();
     setData(previous => ({
       ...previous,
       entries: previous.entries.map(item => item.kind === 'notes' && affected(item)
-        ? { ...item, isLocked: true, title: '' } : item),
+        ? { ...item, isLocked: true } : item),
       notes: previous.notes.map(note => affected(note)
-        ? { ...note, isLocked: true, title: '', snippet: '', tags: [] } : note),
+        ? { ...note, isLocked: true, snippet: '', tags: [] } : note),
     }));
   });
   const report = (value: unknown) => { if (!isCurrent()) return; const message = sidebarApi.errorMessage(value); setError(message); onError?.(message); };
@@ -157,8 +158,14 @@ export function TreeSidebar({ library: data, onLibraryChange: setData, section, 
       onCreationDestinationChange?.({ folderId: folder.id, parent: null });
       path.add(key);
     } else if (selected) {
-      const dest = branches.noteDestination(selected.parent ? { parent: selected.parent } : { folderId: selected.folderId });
-      onCreationDestinationChange?.('parent' in dest ? dest : { folderId: dest.folderId ?? data.defaultFolderId ?? undefined, parent: null });
+      if (selected.kind === 'notion') {
+        onCreationDestinationChange?.(selected.parent
+          ? { parent: selected.parent, folderId: selected.folderId ?? data.defaultFolderId ?? undefined }
+          : { folderId: selected.folderId ?? data.defaultFolderId ?? undefined, parent: null });
+      } else {
+        const dest = branches.noteDestination(selected.parent ? { parent: selected.parent } : { folderId: selected.folderId });
+        onCreationDestinationChange?.('parent' in dest ? dest : { folderId: dest.folderId ?? data.defaultFolderId ?? undefined, parent: null });
+      }
       if (suppressReveal.current !== key && branches.hasChildren(key)) path.add(key);
     }
     // The Swift disclosure engine consumes this guard once, outside state
@@ -261,7 +268,10 @@ export function TreeSidebar({ library: data, onLibraryChange: setData, section, 
         ? await request<{ id: string }>('note.create', { folderId: 'folderId' in destination ? destination.folderId : data.defaultFolderId, isQuickNote: true, document })
         : await sidebarApi.createPage('notes', destination, '', document);
       if (!isCurrent()) return;
-      if (noteScope === 'locked') setNoteScope('all');
+      if (noteScope === 'locked' || scope === 'locked') {
+        setNoteScope('all');
+        if (scope === 'locked') setScope('all');
+      }
       requestNewNoteFocus(ref.id);
       onSelect(ref.id, 'notes');
     });
@@ -307,7 +317,8 @@ export function TreeSidebar({ library: data, onLibraryChange: setData, section, 
       const storeState = useWorkspaceStore.getState();
       if (!isTreeVisible() || storeState.section !== originSection || storeState.selectedId !== originSelectedId) return;
       setFocused(row.key);
-      const destination = branches.noteDestination(destinationFor(row));
+      const rawDest = destinationFor(row);
+      const destination = row.kind === 'notion' ? rawDest : branches.noteDestination(rawDest);
       onCreationDestinationChange?.('parent' in destination ? { parent: destination.parent } : { folderId: destination.folderId ?? undefined, parent: null });
       const toggled = row.hasChildren && toggleChildren;
       if (toggled) toggle(row.key);
@@ -318,7 +329,7 @@ export function TreeSidebar({ library: data, onLibraryChange: setData, section, 
       useWorkspaceStore.getState().setFocusContext('tree');
     });
   };
-  const deleteRow = (row: TreeRow) => {
+  const deleteRow = (row: TreeRow): Promise<void> => {
     const originSection = section;
     const originSelectedId = selectedId;
     const matchesOrigin = (expectedSelectedId: string | null) => {
@@ -352,7 +363,7 @@ export function TreeSidebar({ library: data, onLibraryChange: setData, section, 
     };
     if (scope !== 'tree') {
       const noteIndex = visibleNotes.findIndex(note => note.id === row.id);
-      void run(async () => {
+      return run(async () => {
         await sidebarApi.deleteItem(row);
         if (!isCurrent()) return;
         window.dispatchEvent(new CustomEvent('aexus:note-evict-cache', { detail: { id: row.id, permanent: false } }));
@@ -368,10 +379,9 @@ export function TreeSidebar({ library: data, onLibraryChange: setData, section, 
         emitDeletedToast();
         retainTreeFocus(nextSelectedId, nextNote?.id);
       }, { alreadyLoaded: true });
-      return;
     }
     const index = rows.findIndex(item => item.key === row.key);
-    void run(async () => {
+    return run(async () => {
       await sidebarApi.deleteItem(row);
       if (!isCurrent()) return;
       if (row.kind === 'notes') window.dispatchEvent(new CustomEvent('aexus:note-evict-cache', { detail: { id: row.id, permanent: false } }));
@@ -394,8 +404,23 @@ export function TreeSidebar({ library: data, onLibraryChange: setData, section, 
       retainTreeFocus(nextSelectedId);
     }, { alreadyLoaded: true });
   };
-  const commitRename = () => {
-    if (!renaming || renameSession.saving || renameSession.failed) return;
+  const requestDeleteRow = (row: TreeRow) => {
+    if (row.kind === 'folder' && (row.hasChildren || branches.hasChildren(row.key))) {
+      setConfirmDeleteFolder(row);
+      return;
+    }
+    void deleteRow(row);
+  };
+  const commitRename = (fromBlur = false) => {
+    if (!renaming || renameSession.saving) return;
+    if (renameSession.failed) {
+      if (fromBlur) {
+        setRenaming(null);
+      } else {
+        void renameSession.retry().then(saved => { if (saved) treeRef.current?.focus({ preventScroll: true }); });
+      }
+      return;
+    }
     void renameSession.commit().then(saved => { if (saved) treeRef.current?.focus({ preventScroll: true }); });
   };
   const keyboard = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -411,7 +436,7 @@ export function TreeSidebar({ library: data, onLibraryChange: setData, section, 
     if (isDeleteShortcut(event, isMacPlatform())) {
       event.preventDefault(); event.stopPropagation();
       const targetRow = row ?? rows.find(item => item.kind === (section === 'pages' ? 'notion' : 'notes') && item.id === selectedId);
-      if (targetRow && !busyRef.current) deleteRow(targetRow);
+      if (targetRow && !busyRef.current) requestDeleteRow(targetRow);
       return;
     }
     if (!['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'Enter', 'F2'].includes(event.key)) return;
@@ -421,7 +446,7 @@ export function TreeSidebar({ library: data, onLibraryChange: setData, section, 
       setFocused(rows[next]?.key ?? null);
     } else if (event.key === 'Home' || event.key === 'End') setFocused(rows[event.key === 'Home' ? 0 : rows.length - 1]?.key ?? null);
     else if (row && event.key === 'Enter') selectRow(row);
-    else if (row && !row.isLocked && event.key === 'F2') setRenaming({ row, value: row.title });
+    else if (row && !row.isLocked && event.key === 'F2') setRenaming({ row, value: initialRenameValue(row) });
     else if (row && event.key === 'ArrowRight' && row.hasChildren) {
       if (expanded.has(row.key)) setFocused(rows[index + 1]?.key ?? row.key); else toggle(row.key);
     } else if (row && event.key === 'ArrowLeft') {
@@ -448,16 +473,24 @@ export function TreeSidebar({ library: data, onLibraryChange: setData, section, 
       }
     }
   }, [data.notes, liveNoteTitles]);
-  const formatRowTitle = useCallback((row: TreeRow) => {
-    const effective = row.kind === 'notes' && !row.isLocked && Object.prototype.hasOwnProperty.call(liveNoteTitles, row.id)
+  const initialRenameValue = useCallback((row: TreeRow) => (
+    row.kind === 'notes' && !row.isLocked && Object.prototype.hasOwnProperty.call(liveNoteTitles, row.id)
       ? liveNoteTitles[row.id]
-      : row.title;
+      : row.title
+  ), [liveNoteTitles]);
+  const formatRowTitle = useCallback((row: TreeRow) => {
+    const effective = initialRenameValue(row);
     const rawTitle = formatForDisplay(effective);
     if (row.kind === 'notes' && (!rawTitle || rawTitle === 'New Note')) return l('无标题笔记', 'New Note');
     return rawTitle || (row.kind === 'folder' ? l('未命名文件夹', 'Untitled Folder') : l('无标题页面', 'Untitled Page'));
-  }, [l, liveNoteTitles]);
+  }, [initialRenameValue, l]);
+  const isTreeFiltered = treeQuery.trim().length > 0;
+  const canDropInTree = useCallback((source: TreeRow, target: TreeRow | null, placement: DropPlacement = 'inside') => {
+    if (isTreeFiltered && placement !== 'inside') return false;
+    return branches.canDrop(source, target, placement);
+  }, [branches, isTreeFiltered]);
   const commitDrop = (source: TreeRow, row: TreeRow | null, placement: DropPlacement) => {
-    if (!branches.canDrop(source, row, placement)) return;
+    if (!canDropInTree(source, row, placement)) return;
     void run(async () => {
       if (row && placement !== 'inside' && source.kind === 'folder' && row.kind === 'folder') {
         await sidebarApi.reorderFolder(data, source, row, placement);
@@ -472,15 +505,18 @@ export function TreeSidebar({ library: data, onLibraryChange: setData, section, 
   const drag = usePointerTreeDrag<DragTreeRow>({
     treeRef,
     rows: dragRows,
-    canDrop: branches.canDrop,
+    canDrop: canDropInTree,
     expanded,
     onExpand: expandBranch,
     onDrop: (source, target, placement) => commitDrop(source, target, placement),
     getLabel: formatRowTitle,
     formatHint: active => {
       if (active.rootDrop) return l('移至顶层', 'Move to Top');
-      if (!active.target) return '';
-      if (!active.placement) return l('无法移至此处', 'Cannot move here');
+      if (!active.target || active.target.key === active.source.key) return '';
+      if (!active.placement) {
+        if (active.source.kind === 'folder' && active.target.kind !== 'folder') return '';
+        return l('无法移至此处', 'Cannot move here');
+      }
       if (active.placement === 'before') return l('移到上方', 'Move Before');
       if (active.placement === 'after') return l('移到下方', 'Move After');
       return active.target.kind === 'folder' ? l('放入文件夹', 'Into Folder') : l('嵌套为子项', 'Nest Inside');
@@ -558,7 +594,7 @@ export function TreeSidebar({ library: data, onLibraryChange: setData, section, 
         ? [...additions, { type: 'separator' }, { label: l('新建子文件夹', 'New Subfolder'), icon: <FolderBadgePlusSymbol size={15} />, onSelect: () => newFolder(row.id) }]
         : additions;
     }
-    const items: SidebarMenuItem[] = [{ label: l('重命名', 'Rename'), icon: <Pencil size={15} />, disabled: row.isLocked, onSelect: () => afterRename(() => setRenaming({ row, value: row.title })) }];
+    const items: SidebarMenuItem[] = [{ label: l('重命名', 'Rename'), icon: <Pencil size={15} />, disabled: row.isLocked, onSelect: () => afterRename(() => setRenaming({ row, value: initialRenameValue(row) })) }];
     if (row.kind === 'folder') {
       items.push({ label: l('打开文件夹主页', 'Open Folder Home'), icon: <FolderSymbol className="ax-sidebar-menu-folder" />, onSelect: () => { expandBranch(row.key); onSelect(row.id, 'folder'); } });
       const folderMoveTargets: SidebarMenuItem[] = [];
@@ -617,11 +653,22 @@ export function TreeSidebar({ library: data, onLibraryChange: setData, section, 
         },
       );
     }
-    items.push({ type: 'separator' }, { label: row.kind === 'folder' ? l('删除文件夹', 'Delete Folder') : l('移到最近删除', 'Move to Recently Deleted'), icon: <Trash2 size={15} />, destructive: true, onSelect: () => deleteRow(row) });
+    items.push({ type: 'separator' }, { label: row.kind === 'folder' ? l('删除文件夹', 'Delete Folder') : l('移到最近删除', 'Move to Recently Deleted'), icon: <Trash2 size={15} />, destructive: true, onSelect: () => requestDeleteRow(row) });
     return items;
   };
   const scopeNotes = useMemo(() => data.notes.filter(note => !note.isDeleted && (noteScope !== 'quick' || note.isQuickNote) && (noteScope !== 'locked' || note.isLocked)), [data.notes, noteScope]);
-  const visibleNotes = useMemo(() => noteSearchIds ? scopeNotes.filter(note => noteSearchIds.has(note.id)) : scopeNotes, [noteSearchIds, scopeNotes]);
+  const visibleNotes = useMemo(() => {
+    if (scope === 'locked') {
+      const needle = query.trim().toLocaleLowerCase();
+      if (!needle) return scopeNotes;
+      return scopeNotes.filter(note => {
+        const raw = note.title ?? '';
+        const formatted = formatForDisplay(raw);
+        return raw.toLocaleLowerCase().includes(needle) || formatted.toLocaleLowerCase().includes(needle);
+      });
+    }
+    return noteSearchIds ? scopeNotes.filter(note => noteSearchIds.has(note.id)) : scopeNotes;
+  }, [noteSearchIds, query, scope, scopeNotes]);
   const destination = noteScope === 'quick' ? l('快速笔记', 'Quick Notes') : noteScope === 'locked' ? l('已锁定', 'Locked') : l('全部笔记', 'All Notes');
   useEffect(() => { if (section === 'notes') onNoteDestinationChange(destination); }, [destination, onNoteDestinationChange, section]);
   useEffect(() => {
@@ -638,7 +685,7 @@ export function TreeSidebar({ library: data, onLibraryChange: setData, section, 
       ? (rows.find(item => item.key === focused) ?? rows.find(item => item.kind === (section === 'pages' ? 'notion' : 'notes') && item.id === selectedId))
       : data.entries.find(item => item.kind === 'notes' && item.id === selectedId);
     if (!row) return false;
-    deleteRow('key' in row ? row : { ...row, key: itemKey(row.kind, row.id), depth: 0, parentKey: null, hasChildren: false });
+    requestDeleteRow('key' in row ? row : { ...row, key: itemKey(row.kind, row.id), depth: 0, parentKey: null, hasChildren: false });
     return true;
   };
   useEffect(() => registerWorkspaceCommand('file.newPage', () => {
@@ -659,6 +706,12 @@ export function TreeSidebar({ library: data, onLibraryChange: setData, section, 
         <button type="button" className="ax-sidebar-icon-button" title={l('目录选项', 'Library Options')} aria-label={l('目录选项', 'Library Options')} aria-haspopup="menu" onClick={event => { const el = event.currentTarget; setMenu(prev => prev?.anchor.trigger === el ? null : { anchor: anchorAt(el), row: null }); }}><EllipsisSymbol className="ax-hdr-ellipsis" /></button></>
         : <button type="button" className="ax-sidebar-icon-button" aria-label={l('新建笔记', 'New Note')} disabled={busy} onClick={() => createNote()}><FilePlus2 size={16} strokeWidth={1.65} /></button>}
     </div></header>
+    {scope === 'tree' && drag.showRootDropZone && (
+      <div className={'ax-tree-root-dropzone' + (drag.rootDropTopActive ? ' is-active' : '')} data-tree-root-drop="true">
+        <ArrowUpToLine size={12} aria-hidden="true" />
+        <span>{l('拖放至此移出到顶层', 'Drop here to move to top level')}</span>
+      </div>
+    )}
     {scope === 'tree' ? <div className="ax-sidebar-create-row"><button type="button" disabled={busy} title={l('新建笔记', 'New Note') + '  ' + primaryKey() + 'N'} onClick={() => createNote()}><Plus className="ax-create-plus" strokeWidth={2.4} /><span>{l('新建笔记', 'New Note')}</span></button><button type="button" disabled={busy} aria-haspopup="menu" title={l('新建页面与渲染视图', 'New Page & Live Render')} onClick={event => { const el = event.currentTarget; setMenu(prev => prev?.anchor.trigger === el ? null : { anchor: anchorAt(el), row: null, newPageMenu: true }); }}><Plus className="ax-create-plus" strokeWidth={2.4} /><span>{l('新建页面', 'New Page')}</span><ChevronDown size={11} strokeWidth={2.2} style={{ opacity: 0.55, marginLeft: -2 }} /></button></div>
       : <div className="ax-sidebar-scope"><span>{scope === 'all' ? l('全部笔记', 'All Notes') : scope === 'quick' ? l('快速笔记', 'Quick Notes') : l('已加密', 'Locked Notes')}</span><button type="button" onClick={() => setScopeAndClear('tree')}><ArrowLeft size={11} />{l('返回目录', 'Tree')}</button></div>}
     <div className="ax-sidebar-hairline" />
@@ -671,13 +724,7 @@ export function TreeSidebar({ library: data, onLibraryChange: setData, section, 
         event.preventDefault(); event.stopPropagation();
         setMenu({ anchor: { left: event.clientX, top: event.clientY, bottom: event.clientY }, row: null, rootArea: true });
       }}>
-      {drag.showRootDropZone && (
-        <div className={'ax-tree-root-dropzone' + (drag.rootDropTopActive ? ' is-active' : '')} data-tree-root-drop="true">
-          <ArrowUpToLine size={12} aria-hidden="true" />
-          <span>{l('拖放至此移出到顶层', 'Drop here to move to top level')}</span>
-        </div>
-      )}
-      <SidebarRows rows={dragRows} active={focused} editing={renaming?.row.key}>{row => {
+      <SidebarRows rows={dragRows} active={focused} editing={renaming?.row.key} draggingKey={drag.draggingKey}>{row => {
         const selected = renaming ? renaming.row.key === row.key : focused?.startsWith('folder:') ? focused === row.key : row.kind === (section === 'pages' ? 'notion' : 'notes') && row.id === selectedId;
         const target = drag.dropTarget?.key === row.key ? drag.dropTarget.placement : null;
         const title = formatRowTitle(row);
@@ -688,18 +735,18 @@ export function TreeSidebar({ library: data, onLibraryChange: setData, section, 
           onContextMenu={event => { event.preventDefault(); setFocused(row.key); setMenu({ anchor: { left: event.clientX, top: event.clientY, bottom: event.clientY }, row }); }}>
           <span className="ax-tree-indent" />
           {row.hasChildren ? <button type="button" className="ax-tree-chevron" aria-label={(expanded.has(row.key) ? l('折叠 ', 'Collapse ') : l('展开 ', 'Expand ')) + title} onClick={() => { resetDoubleClick(); afterRename(() => { toggle(row.key); treeRef.current?.focus({ preventScroll: true }); }); }}><DisclosureChevronSymbol expanded={expanded.has(row.key)} /></button> : <span className="ax-tree-chevron-placeholder" />}
-          {renaming?.row.key === row.key ? <div className="ax-tree-rename"><RowIcon row={row} /><input autoFocus aria-label={l('名称', 'Name')} disabled={renameSession.saving} value={renaming.value} onFocus={event => event.currentTarget.select()} onChange={event => setRenaming({ row, value: event.currentTarget.value })} onBlur={commitRename}
-            onKeyDown={event => { event.stopPropagation(); if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return; if (event.key === 'Enter') { event.preventDefault(); commitRename(); } else if (event.key === 'Escape' && !renameSession.saving) { event.preventDefault(); setRenaming(null); treeRef.current?.focus(); } }} /></div>
+          {renaming?.row.key === row.key ? <div className="ax-tree-rename"><RowIcon row={row} /><input autoFocus aria-label={l('名称', 'Name')} disabled={renameSession.saving} value={renaming.value} onFocus={event => event.currentTarget.select()} onChange={event => setRenaming({ row, value: event.currentTarget.value })} onBlur={() => commitRename(true)}
+            onKeyDown={event => { event.stopPropagation(); if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return; if (event.key === 'Enter') { event.preventDefault(); commitRename(false); } else if (event.key === 'Escape' && !renameSession.saving) { event.preventDefault(); setRenaming(null); treeRef.current?.focus(); } }} /></div>
             : <button type="button" className="ax-tree-label" onClick={event => {
               if (drag.consumeSuppressedClick()) return;
               if (checkDoubleClick(row.key, event)) {
                 event.stopPropagation();
-                if (row.hasChildren) toggle(row.key);
-                if (!row.isLocked && !busy) setRenaming({ row, value: row.title });
+                if (row.kind === 'folder' && row.hasChildren) toggle(row.key);
+                if (!row.isLocked && !busy) setRenaming({ row, value: initialRenameValue(row) });
                 return;
               }
-              selectRow(row);
-            }} title={row.hasChildren ? title + l('（点击展开/折叠）', ' (Click to expand/collapse)') : title}><RowIcon row={row} /><span>{title}</span></button>}
+              selectRow(row, row.kind === 'folder');
+            }} title={title}><RowIcon row={row} /><span>{title}</span></button>}
           {row.kind === 'notes' && mapButton(row.id)}
           {!renaming && <span className="ax-tree-actions"><button type="button" aria-label={l('更多操作：', 'More actions: ') + title} onClick={event => { const el = event.currentTarget; setMenu(prev => prev?.anchor.trigger === el ? null : { anchor: anchorAt(el, true), row }); }}><MoreHorizontal size={12} /></button><button type="button" aria-label={(row.kind === 'folder' ? l('添加到文件夹：', 'Add to folder: ') : l('添加子页面：', 'Add subpage: ')) + title} onClick={event => { const el = event.currentTarget; setMenu(prev => prev?.anchor.trigger === el ? null : { anchor: anchorAt(el, true), row, quickAdd: true }); }}><Plus size={12} /></button></span>}
         </div>;
@@ -732,6 +779,19 @@ export function TreeSidebar({ library: data, onLibraryChange: setData, section, 
       <span className="ax-sidebar-note-title">{note.isPinned && <Pin size={10} />}{note.isLocked && <LockKeyhole size={11} />}{(() => { const eff = !note.isLocked && Object.prototype.hasOwnProperty.call(liveNoteTitles, note.id) ? liveNoteTitles[note.id] : note.title; const f = formatForDisplay(eff); return !f || f === 'New Note' ? l('无标题笔记', 'New Note') : f; })()}</span>{!loading && !note.isLocked && note.snippet && <span className="ax-sidebar-note-snippet">{formatForDisplay(note.snippet)}</span>}
     </button>{mapButton(note.id)}</div>}</SidebarRows>{!loading && visibleNotes.length === 0 && !error && <div className="ax-sidebar-empty"><FileText size={24} /><span>{l('没有笔记', 'No Notes')}</span></div>}</div>}
     {menu && <SidebarMenu anchor={menu.anchor} items={menuItems()} onClose={closeMenu} width={menu.newPageMenu ? 226 : menu.rootArea ? 196 : menu.quickAdd ? 216 : 244} />}
+    {confirmDeleteFolder && (() => {
+      const folderTitle = formatRowTitle(confirmDeleteFolder);
+      const descendantCount = branches.ordered.filter(item => branches.ancestorsOf(item.key).has(confirmDeleteFolder.key)).length;
+      return <SidebarConfirmDialog
+        title={l('删除文件夹？', 'Delete Folder?')}
+        description={descendantCount > 0
+          ? l(`文件夹“${folderTitle}”包含 ${descendantCount} 个子项，删除后其中的子文件夹、笔记和页面将一并移除。确定要继续吗？`, `Folder “${folderTitle}” contains ${descendantCount} items. Deleting it will remove all nested folders, notes, and pages inside. Continue?`)
+          : l(`确定要删除文件夹“${folderTitle}”及其全部内容吗？`, `Delete folder “${folderTitle}” and all of its contents?`)}
+        confirmLabel={l('删除文件夹', 'Delete Folder')}
+        onClose={() => { setConfirmDeleteFolder(null); treeRef.current?.focus({ preventScroll: true }); }}
+        onConfirm={() => deleteRow(confirmDeleteFolder)}
+      />;
+    })()}
     {drag.dragGhost}
   </section>;
 }

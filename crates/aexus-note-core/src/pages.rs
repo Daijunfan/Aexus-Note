@@ -29,6 +29,7 @@ pub(crate) fn execute(conn: &Connection, operation: &str, payload: &Value) -> Re
             let id = required(payload,"id")?;
             let existing = get(conn,id)?;
             let previous_title = existing["title"].clone();
+            let previous_cover = existing["coverStyle"].as_str().map(str::to_owned);
             let mut patch = payload.clone();
             if let Some(object)=patch.as_object_mut() {
                 for key in ["isDeleted","pageTrashRootId","createdAt","parentNoteId","parentPageId","folderId"] { object.remove(key); }
@@ -36,6 +37,13 @@ pub(crate) fn execute(conn: &Connection, operation: &str, payload: &Value) -> Re
             let prepared = input::prepare(existing, &patch)?;
             reject_nested_synced_source(&prepared)?;
             let mut value = save(conn, &prepared)?;
+            if let Some(old_cover) = previous_cover.as_deref() {
+                if old_cover.starts_with("Attachments/Covers/")
+                    && value["coverStyle"].as_str() != Some(old_cover)
+                {
+                    crate::asset_references::defer_if_unreferenced(conn, old_cover)?;
+                }
+            }
             if previous_title != value["title"] && value["isDeleted"].as_bool() != Some(true) {
                 crate::page_tree::sync_subpage_link_title(
                     conn,
@@ -108,15 +116,42 @@ fn map_page_summary(row:&Row<'_>)->rusqlite::Result<Value>{
     }))
 }
 
-pub(crate) fn get(conn:&Connection,id:&str)->Result<Value>{
+fn ensure_linked_note_unlocked(conn: &Connection, page: &Value) -> Result<()> {
+    let Some(note_id) = string(page, "linkedNoteId").filter(|id| !id.is_empty()) else {
+        return Ok(());
+    };
+    let locked: bool = conn
+        .prepare_cached("SELECT is_locked FROM notes WHERE upper(id)=upper(?1)")?
+        .query_row([note_id], |row| row.get(0))
+        .optional()?
+        .unwrap_or(false);
+    if locked {
+        return Err(Error::Message(
+            "This page is linked to a locked note. Remove the lock on the note before accessing or exporting it."
+                .into(),
+        ));
+    }
+    Ok(())
+}
+
+fn get_unchecked(conn:&Connection,id:&str)->Result<Value>{
     let value=conn.query_row(&format!("SELECT {COLUMNS} FROM block_pages WHERE id=?1"),[id],map_page)
         .optional()?.ok_or_else(||Error::Message(format!("Block page not found: {id}")))?;
     Ok(input::decorate(value))
 }
 
+pub(crate) fn get(conn:&Connection,id:&str)->Result<Value>{
+    let value = get_unchecked(conn, id)?;
+    ensure_linked_note_unlocked(conn, &value)?;
+    Ok(value)
+}
+
 pub(super) fn containing_text(conn:&Connection,needle:&str,exclude_id:Option<&str>,active_only:bool)->Result<Vec<Value>>{
     let mut clauses=vec!["instr(blocks_json, ?1) > 0"];
-    if active_only { clauses.push("is_deleted=0"); }
+    if active_only {
+        clauses.push("is_deleted=0");
+        clauses.push("(linked_note_id IS NULL OR NOT EXISTS (SELECT 1 FROM notes n WHERE upper(n.id)=upper(block_pages.linked_note_id) AND n.is_locked=1))");
+    }
     if exclude_id.is_some() { clauses.push("id<>?2"); }
     let sql=format!("SELECT {COLUMNS} FROM block_pages WHERE {} ORDER BY sort_order,created_at,id",clauses.join(" AND "));
     let mut statement=conn.prepare(&sql)?;
@@ -138,7 +173,9 @@ pub(crate) fn list(conn:&Connection,options:&Value)->Result<Vec<Value>>{
     let query=string(options,"query").unwrap_or("").trim().to_lowercase();
     let summary_only=boolean(options,"summaryOnly",false) && query.is_empty();
 
-    let mut clauses:Vec<&str>=Vec::new();
+    let mut clauses:Vec<&str>=vec![
+        "(linked_note_id IS NULL OR NOT EXISTS (SELECT 1 FROM notes n WHERE upper(n.id)=upper(block_pages.linked_note_id) AND n.is_locked=1))"
+    ];
     let mut binds:Vec<rusqlite::types::Value>=Vec::new();
     if deleted_only {
         clauses.push("is_deleted=1");
@@ -272,7 +309,8 @@ fn todos(conn: &Connection, payload: &Value) -> Result<Vec<Value>> {
     let limit = payload.get("limit").and_then(Value::as_u64).map(|v| (v as usize).min(200)).unwrap_or(12);
     let mut statement = conn.prepare(
         "SELECT id, blocks_json, properties_json, updated_at FROM block_pages \
-         WHERE is_deleted=0 AND is_template=0 AND instr(blocks_json, '\"todo\"') > 0"
+         WHERE is_deleted=0 AND is_template=0 AND instr(blocks_json, '\"todo\"') > 0 \
+           AND (linked_note_id IS NULL OR NOT EXISTS (SELECT 1 FROM notes n WHERE upper(n.id)=upper(block_pages.linked_note_id) AND n.is_locked=1))"
     )?;
     let mut rows = statement.query([])?;
     let mut collected = std::collections::HashMap::new();
@@ -319,6 +357,7 @@ pub(super) fn reject_nested_synced_source(page: &Value) -> Result<()> {
 pub(crate) fn create(conn:&Connection,input:&Value)->Result<Value>{
     let prepared=input::prepare(json!({}),input)?;
     reject_nested_synced_source(&prepared)?;
+    ensure_linked_note_unlocked(conn, &prepared)?;
     let input=&prepared;
     let id=string(input,"id").map(str::to_owned).unwrap_or_else(crate::util::new_id);
     let exists:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM block_pages WHERE id=?1)",[&id],|r|r.get(0))?;
@@ -367,7 +406,7 @@ pub(crate) fn save(conn:&Connection,input:&Value)->Result<Value>{
             serde_json::to_string(&blocks)?,serde_json::to_string(&properties)?,string(input,"linkedNoteId"),
             number(input,"sortOrder",0.0) as i64,number(input,"createdAt",now),now,string(input,"pageTrashRootId")]
     )?;
-    get(conn,id)
+    get_unchecked(conn,id)
 }
 
 fn hydrate_synced_mirrors(

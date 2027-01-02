@@ -16,14 +16,17 @@ export function usePreferences() {
   const pending = useRef<Record<string, unknown>>({});
   const work = useRef<Promise<void> | null>(null);
   const generation = useRef(0);
+  const storeEpochRef = useRef(0);
   const load = useCallback(async () => {
     const token = ++generation.current;
+    const epoch = storeEpochRef.current;
     try {
       if (work.current) await work.current.catch(() => undefined);
       if (loadWork.current) await loadWork.current.catch(() => undefined);
-      if (token !== generation.current) return;
+      if (token !== generation.current || epoch !== storeEpochRef.current) return;
       const read = async () => {
         let source = record(await request('settings.get'));
+        if (epoch !== storeEpochRef.current) return current.current;
         const migrationKey = 'aexus.typographyDefaultsMigration.v3';
         if (!bootstrapped.current && source[migrationKey] !== true) {
           const patch: Record<string, unknown> = { [migrationKey]: true };
@@ -31,25 +34,27 @@ export function usePreferences() {
           if (typeof source.zoomScale === 'number' && (source.zoomScale < .7 || source.zoomScale > 2) && !Object.hasOwn(pending.current, 'zoomScale')) patch.zoomScale = 1;
           source = record(await request('settings.update', patch));
         }
-        bootstrapped.current = true;
+        if (epoch === storeEpochRef.current) bootstrapped.current = true;
         return preferences(source);
       };
       const task = read().finally(() => { if (loadWork.current === task) loadWork.current = null; });
       loadWork.current = task;
       const settings = await task;
-      if (token === generation.current) {
+      if (token === generation.current && epoch === storeEpochRef.current) {
         current.current = preferences({ ...settings, ...pending.current });
         setValue(current.current); setLoaded(true); setError(null);
       }
-    } catch (failure) { if (token === generation.current) setError(message(failure)); }
+    } catch (failure) { if (token === generation.current && epoch === storeEpochRef.current) setError(message(failure)); }
   }, []);
   useEffect(() => {
     void load();
     const changed = () => { void load(); };
     const replaced = () => {
+      storeEpochRef.current += 1;
       pending.current = {};
       bootstrapped.current = false;
       loadWork.current = null;
+      work.current = null;
       setError(null);
       void load();
     };
@@ -58,6 +63,7 @@ export function usePreferences() {
     return () => { generation.current += 1; window.removeEventListener('aexus:settings-changed', changed); window.removeEventListener('aexus:store-replaced', replaced); };
   }, [load]);
   const update = useCallback((changes: Record<string, unknown>): Promise<void> => {
+    const epoch = storeEpochRef.current;
     generation.current += 1;
     pending.current = { ...pending.current, ...changes };
     const next = preferences({ ...current.current, ...changes });
@@ -65,13 +71,15 @@ export function usePreferences() {
     if (work.current) return work.current;
     const save = async () => {
       if (loadWork.current) await loadWork.current.catch(() => undefined);
-      while (Object.keys(pending.current).length > 0) {
+      while (epoch === storeEpochRef.current && Object.keys(pending.current).length > 0) {
         const patch = pending.current; pending.current = {};
         try {
           const saved = preferences(await request('settings.update', patch));
+          if (epoch !== storeEpochRef.current) return;
           const merged = preferences({ ...saved, ...pending.current });
           current.current = merged; setValue(merged); setLoaded(true);
         } catch (failure) {
+          if (epoch !== storeEpochRef.current) return;
           pending.current = { ...patch, ...pending.current };
           setError(message(failure)); throw failure;
         }
@@ -96,14 +104,13 @@ export function usePreferences() {
   }), [update]);
   useEffect(() => {
     applyPlatform();
-    if (!loaded) return;
     const root = document.documentElement;
     root.style.colorScheme = applyTheme(value.appearance);
     applyAccent(value.accentColorHex); applyTypography(value);
     const stop = watchSystemTheme((theme) => { root.style.colorScheme = theme; });
     root.style.setProperty('--ax-ui-scale', String(Math.max(.8, Math.min(1.5, value.zoomScale))));
     return stop;
-  }, [loaded, value.appearance, value.accentColorHex, value.zoomScale, value.defaultFontSize]);
+  }, [value.appearance, value.accentColorHex, value.zoomScale, value.defaultFontSize]);
   useEffect(() => {
     if (!loaded) return;
     const english = getInterfaceLanguage(value.language) === 'en';

@@ -11,3 +11,4 @@ playwright-report/
 .vite-cache/
 src-tauri/gen/schemas/
 __pycache__/
+proms/

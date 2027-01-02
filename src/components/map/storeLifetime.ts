@@ -15,7 +15,7 @@ registerWorkspaceFlush(() => {
   if (pending.size === 0) return;
   const expected = generation;
   return (async () => {
-    while (expected === generation && pending.size > 0) await Promise.all([...pending]);
+    while (expected === generation && pending.size > 0) await Promise.allSettled([...pending]);
   })();
 }, { priority: -100 });
 if (typeof window !== 'undefined') window.addEventListener('aexus:store-replaced', () => {
@@ -37,12 +37,19 @@ export function subscribeMapStore(listener: () => void): () => void {
 }
 export const useMapStoreGeneration = (): number => useSyncExternalStore(subscribeMapStore, mapStoreGeneration, mapStoreGeneration);
 
+function isReadOnlyMapOperation(operation: string): boolean {
+  return /(?:^|\.)(?:get|list|findByNote|layout|svg|serialize|parse|export)$/.test(operation)
+    || operation === 'note.links'
+    || operation === 'note.backlinks';
+}
+
 export function mapRequest<T = unknown>(operation: string, payload: RequestPayload = {}): Promise<T> {
   const expected = generation;
-  return trackMapOperation(request<T>(operation, payload).then(result => {
+  const task = request<T>(operation, payload).then(result => {
     assertMapStoreCurrent(expected);
     return result;
-  }));
+  });
+  return isReadOnlyMapOperation(operation) ? task : trackMapOperation(task);
 }
 
 /** A mounted owner may never write or publish results into a replacement store. */

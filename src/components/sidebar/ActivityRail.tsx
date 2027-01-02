@@ -127,7 +127,7 @@ export function ActivityRail({ section, onSectionChange, onSettings, sidebarExpa
     onSelect: () => { void setLanguage(value); },
   });
   const items: SidebarMenuItem[] = [
-    { label: l('标签与智能文件夹', 'Tags & Smart Folders'), icon: <Tag />, shortcut: utilityKey + '3', selected: sidebarExpanded && active === 'tags', onSelect: () => showUtility('tags') },
+    { label: l('标签与智能文件夹', 'Tags & Smart Folders'), icon: <Tag />, shortcut: utilityKey + '5', selected: sidebarExpanded && active === 'tags', onSelect: () => showUtility('tags') },
     { label: l('附件中心', 'Attachments'), icon: <Paperclip />, shortcut: utilityKey + '4', selected: sidebarExpanded && active === 'attachments', onSelect: () => showUtility('attachments') },
     { label: l('最近删除', 'Recently Deleted'), icon: <Trash2 />, shortcut: trashCount > 0 ? String(trashCount) : utilityKey + '6', selected: sidebarExpanded && active === 'trash', onSelect: () => showUtility('trash') },
     { type: 'separator' },
@@ -136,9 +136,9 @@ export function ActivityRail({ section, onSectionChange, onSettings, sidebarExpa
     languageRow('system', l('跟随系统', 'System')), languageRow('zhHans', '简体中文'), languageRow('en', 'English'),
   ];
   const primaryEntries = [
-    { section: 'notes', label: 'Notes', help: l('Notes · 笔记与页面', 'Notes & Pages') + ' (' + utilityKey + '1)' },
-    { section: 'pad', label: 'Pad', help: 'Pad · ' + l('节点流图', 'Node Flow') + ' (' + primaryKey() + '5)' },
-    { section: 'map', label: 'Map', help: 'Map · ' + l('笔记拓扑', 'Note Topology') + ' (' + primaryKey() + '4)' },
+    { section: 'notes', label: 'Notes', help: l('Notes · 主笔记与知识中枢', 'Notes · Knowledge Hub') + ' (' + utilityKey + '1)' },
+    { section: 'pad', label: 'Pad', help: 'Pad · ' + l('笔记内部元素图解画台', 'Internal Note Diagram Pad') + ' (' + utilityKey + '2)' },
+    { section: 'map', label: 'Map', help: 'Map · ' + l('跨笔记拓扑图谱与脑图', 'Cross-Note Topology & Mind Map') + ' (' + utilityKey + '3)' },
   ] as const;
   const activeEntry = primaryEntries.findIndex(entry => entry.section === active);
   return <nav className="ax-activity-rail" aria-label={l('工作区', 'Workspace')}>

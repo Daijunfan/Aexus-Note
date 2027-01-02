@@ -88,12 +88,11 @@ impl AiPermissionProfile {
     }
 }
 
-/// Normalized ID for permission comparisons.
-/// Strips prefixes like `notes:`, `notion:`, `note:`, `drawio:`, `canvas:`, `folder:`, `map:`, `pad:`
-/// and lowercases UUID/ASCII identifiers so comparisons are consistent across CLI/UI formats.
-pub fn normalize_entity_id(raw: &str) -> String {
+/// Strip known entity prefixes (`notes:`, `notion:`, `note:`, `page:`, `drawio:`, `canvas:`,
+/// `mindmap:`, `topology:`, `map:`, `pad:`, `folder:`) while preserving original case for store lookups.
+pub fn strip_entity_prefix(raw: &str) -> &str {
     let trimmed = raw.trim();
-    let stripped = trimmed
+    trimmed
         .split_once(':')
         .map(|(prefix, rest)| {
             if matches!(
@@ -105,8 +104,14 @@ pub fn normalize_entity_id(raw: &str) -> String {
                 trimmed
             }
         })
-        .unwrap_or(trimmed);
-    stripped.to_ascii_lowercase()
+        .unwrap_or(trimmed)
+}
+
+/// Normalized ID for permission comparisons.
+/// Strips prefixes like `notes:`, `notion:`, `note:`, `drawio:`, `canvas:`, `folder:`, `map:`, `pad:`
+/// and lowercases UUID/ASCII identifiers so comparisons are consistent across CLI/UI formats.
+pub fn normalize_entity_id(raw: &str) -> String {
+    strip_entity_prefix(raw).to_ascii_lowercase()
 }
 
 fn clean_id_list(ids: Vec<String>) -> Vec<String> {
@@ -447,8 +452,8 @@ fn collect_workspace_hierarchy(store: &Store) -> HashMap<String, Vec<String>> {
             }
         }
     }
-    // Notes (folderId + nested parentNoteId / parentPageId)
-    if let Ok(Value::Array(notes)) = store.execute_core("note.list", json!({})) {
+    // Notes (folderId + nested parentNoteId / parentPageId; includeDeleted so trashed items in denied folders cascade)
+    if let Ok(Value::Array(notes)) = store.execute_core("note.list", json!({ "includeDeleted": true })) {
         for n in notes {
             let id = n.get("id").and_then(Value::as_str);
             link(n.get("folderId").and_then(Value::as_str), id);
@@ -456,17 +461,18 @@ fn collect_workspace_hierarchy(store: &Store) -> HashMap<String, Vec<String>> {
             link(n.get("parentPageId").and_then(Value::as_str), id);
         }
     }
-    // Workspace pages (folderId + parentId + parentPageId + parentNoteId)
-    if let Ok(Value::Array(pages)) = store.execute_core("pages.list", json!({})) {
+    // Workspace pages (folderId + parentId + parentPageId + parentNoteId + linkedNoteId; includeDeleted)
+    if let Ok(Value::Array(pages)) = store.execute_core("pages.list", json!({ "includeDeleted": true })) {
         for p in pages {
             let id = p.get("id").and_then(Value::as_str);
             link(p.get("folderId").and_then(Value::as_str), id);
             link(p.get("parentId").and_then(Value::as_str), id);
             link(p.get("parentPageId").and_then(Value::as_str), id);
             link(p.get("parentNoteId").and_then(Value::as_str), id);
+            link(p.get("linkedNoteId").and_then(Value::as_str), id);
         }
     }
-    // Canvases / Pads (cover folderId, padFolderId, parentDiagramId, parentId)
+    // Canvases / Pads (folderId, padFolderId, parentDiagramId, parentId, pairedNoteId, linkedNoteId)
     if let Ok(Value::Array(canvases)) = store.execute_core("canvas.list", json!({})) {
         for c in canvases {
             let id = c.get("id").and_then(Value::as_str);
@@ -474,6 +480,10 @@ fn collect_workspace_hierarchy(store: &Store) -> HashMap<String, Vec<String>> {
             link(c.get("padFolderId").and_then(Value::as_str), id);
             link(c.get("parentDiagramId").and_then(Value::as_str), id);
             link(c.get("parentId").and_then(Value::as_str), id);
+            link(c.get("pairedNoteId").and_then(Value::as_str), id);
+            link(c.get("linkedNoteId").and_then(Value::as_str), id);
+            // Also link paired/linked note back under the pad if pad is granted/denied
+            link(id, c.get("subDiagramId").and_then(Value::as_str));
         }
     }
     // Topology Maps & Mindmaps (cover topology.list + mindmap.list, folderId, parentMapId, parentId)
@@ -484,6 +494,38 @@ fn collect_workspace_hierarchy(store: &Store) -> HashMap<String, Vec<String>> {
                 link(m.get("folderId").and_then(Value::as_str), id);
                 link(m.get("parentMapId").and_then(Value::as_str), id);
                 link(m.get("parentId").and_then(Value::as_str), id);
+            }
+        }
+    }
+    // Attachments (noteId / pageId -> attachment id)
+    if let Ok(Value::Array(attachments)) = store.execute_core("attachment.list", json!({})) {
+        for att in attachments {
+            let id = att.get("id").and_then(Value::as_str);
+            link(att.get("noteId").and_then(Value::as_str), id);
+            link(att.get("pageId").and_then(Value::as_str), id);
+            link(att.get("folderId").and_then(Value::as_str), id);
+        }
+    }
+    // Workspace databases & items (folderId / pageId / parentNoteId / noteId -> databaseId -> itemId)
+    if let Ok(Value::Array(databases)) = store.execute_core("workspace.database.list", json!({ "includeDeleted": true })) {
+        for db in databases {
+            let db_id = db.get("id").and_then(Value::as_str);
+            link(db.get("folderId").and_then(Value::as_str), db_id);
+            link(db.get("pageId").and_then(Value::as_str), db_id);
+            link(db.get("parentNoteId").and_then(Value::as_str), db_id);
+            link(db.get("noteId").and_then(Value::as_str), db_id);
+            link(db.get("parentPageId").and_then(Value::as_str), db_id);
+            if let Some(did) = db_id {
+                if let Ok(Value::Array(items)) =
+                    store.execute_core("workspace.item.list", json!({ "databaseId": did }))
+                {
+                    for item in items {
+                        let iid = item.get("id").and_then(Value::as_str);
+                        link(Some(did), iid);
+                        link(item.get("noteId").and_then(Value::as_str), iid);
+                        link(item.get("pageId").and_then(Value::as_str), iid);
+                    }
+                }
             }
         }
     }
@@ -531,8 +573,31 @@ pub enum SourceResolution {
     Unresolved,
 }
 
+fn execute_get_by_normalized_id(store: &Store, op: &str, raw_id: &str) -> Option<Value> {
+    let stripped = strip_entity_prefix(raw_id);
+    if stripped.is_empty() {
+        return None;
+    }
+    if let Ok(val) = store.execute_core(op, json!({ "id": stripped })) {
+        return Some(val);
+    }
+    let upper = stripped.to_ascii_uppercase();
+    if upper != stripped {
+        if let Ok(val) = store.execute_core(op, json!({ "id": upper })) {
+            return Some(val);
+        }
+    }
+    let lower = normalize_entity_id(raw_id);
+    if lower != stripped && lower != upper {
+        if let Ok(val) = store.execute_core(op, json!({ "id": lower })) {
+            return Some(val);
+        }
+    }
+    None
+}
+
 fn check_note_resolution(store: &Store, item_id: &str) -> Option<SourceResolution> {
-    let note = store.execute_core("note.get", json!({ "id": item_id })).ok()?;
+    let note = execute_get_by_normalized_id(store, "note.get", item_id)?;
     if note.get("isDeleted").and_then(Value::as_bool) == Some(true) {
         return Some(SourceResolution::Unresolved);
     }
@@ -545,7 +610,7 @@ fn check_note_resolution(store: &Store, item_id: &str) -> Option<SourceResolutio
 }
 
 fn check_page_resolution(store: &Store, item_id: &str) -> Option<SourceResolution> {
-    let page = store.execute_core("pages.get", json!({ "id": item_id })).ok()?;
+    let page = execute_get_by_normalized_id(store, "pages.get", item_id)?;
     if page.get("isDeleted").and_then(Value::as_bool) == Some(true) {
         return Some(SourceResolution::Unresolved);
     }
@@ -569,7 +634,7 @@ fn check_page_resolution(store: &Store, item_id: &str) -> Option<SourceResolutio
 }
 
 fn check_canvas_resolution(store: &Store, item_id: &str) -> Option<SourceResolution> {
-    let canvas = store.execute_core("canvas.get", json!({ "id": item_id })).ok()?;
+    let canvas = execute_get_by_normalized_id(store, "canvas.get", item_id)?;
     if canvas.get("isDeleted").and_then(Value::as_bool) == Some(true) {
         return Some(SourceResolution::Unresolved);
     }
@@ -582,10 +647,8 @@ fn check_canvas_resolution(store: &Store, item_id: &str) -> Option<SourceResolut
 }
 
 fn check_map_resolution(store: &Store, item_id: &str) -> Option<SourceResolution> {
-    let map = store
-        .execute_core("topology.get", json!({ "id": item_id }))
-        .or_else(|_| store.execute_core("mindmap.get", json!({ "id": item_id })))
-        .ok()?;
+    let map = execute_get_by_normalized_id(store, "topology.get", item_id)
+        .or_else(|| execute_get_by_normalized_id(store, "mindmap.get", item_id))?;
     if map.get("isDeleted").and_then(Value::as_bool) == Some(true) {
         return Some(SourceResolution::Unresolved);
     }
@@ -605,10 +668,11 @@ pub fn verify_selection_source(
     item_kind: Option<&str>,
     section: Option<&str>,
 ) -> SourceResolution {
-    let trimmed = item_id.trim();
-    if trimmed.is_empty() {
+    let norm = normalize_entity_id(item_id);
+    if norm.is_empty() {
         return SourceResolution::Unresolved;
     }
+    let stripped = strip_entity_prefix(item_id);
     let hint = item_kind
         .or(section)
         .unwrap_or("")
@@ -616,35 +680,38 @@ pub fn verify_selection_source(
         .to_ascii_lowercase();
 
     let resolved = if hint.contains("pad") || hint.contains("canvas") || hint.contains("diagram") {
-        check_canvas_resolution(store, trimmed)
+        check_canvas_resolution(store, stripped)
     } else if hint.contains("map") || hint.contains("mindmap") || hint.contains("topology") {
-        check_map_resolution(store, trimmed)
+        check_map_resolution(store, stripped)
     } else if hint.contains("notion") || hint.contains("workspace") || hint.contains("page") {
-        check_page_resolution(store, trimmed).or_else(|| check_note_resolution(store, trimmed))
+        check_page_resolution(store, stripped).or_else(|| check_note_resolution(store, stripped))
     } else if hint.contains("note") {
-        check_note_resolution(store, trimmed).or_else(|| check_page_resolution(store, trimmed))
+        check_note_resolution(store, stripped).or_else(|| check_page_resolution(store, stripped))
     } else {
-        check_note_resolution(store, trimmed)
-            .or_else(|| check_page_resolution(store, trimmed))
-            .or_else(|| check_canvas_resolution(store, trimmed))
-            .or_else(|| check_map_resolution(store, trimmed))
+        check_note_resolution(store, stripped)
+            .or_else(|| check_page_resolution(store, stripped))
+            .or_else(|| check_canvas_resolution(store, stripped))
+            .or_else(|| check_map_resolution(store, stripped))
     };
 
     resolved.unwrap_or(SourceResolution::Unresolved)
 }
 
 /// Check live store lock state for a note or workspace page.
+/// Strips entity prefixes (e.g. `notes:`, `note:`, `notion:`, `page:`) so prefixed IDs
+/// can NEVER bypass lock enforcement.
 /// Returns `true` if the item is currently locked and NOT unlocked in this session.
 pub fn is_item_locked(store: &Store, item_id: &str) -> bool {
-    let trimmed = item_id.trim();
-    if trimmed.is_empty() {
+    let norm = normalize_entity_id(item_id);
+    if norm.is_empty() {
         return false;
     }
+    let stripped = strip_entity_prefix(item_id);
     matches!(
-        check_note_resolution(store, trimmed),
+        check_note_resolution(store, stripped),
         Some(SourceResolution::Locked)
     ) || matches!(
-        check_page_resolution(store, trimmed),
+        check_page_resolution(store, stripped),
         Some(SourceResolution::Locked)
     )
 }
@@ -670,12 +737,13 @@ pub fn evaluate_context_gate_with_store(
         let item_id_clean = ctx
             .item_id
             .as_deref()
-            .map(str::trim)
+            .map(strip_entity_prefix)
             .filter(|s| !s.is_empty());
 
         if let Some(item_id) = item_id_clean {
             if is_item_locked(store, item_id) {
                 let locked_id = item_id.to_owned();
+                ctx.item_title = None;
                 ctx.selected_text = None;
                 ctx.selected_summary = None;
                 ctx.attach_page = false;
@@ -699,6 +767,7 @@ pub fn evaluate_context_gate_with_store(
                     SourceResolution::VerifiedUnlocked => {}
                     SourceResolution::Locked => {
                         let locked_id = item_id.to_owned();
+                        ctx.item_title = None;
                         ctx.selected_text = None;
                         ctx.selected_summary = None;
                         ctx.attach_page = false;
@@ -714,6 +783,7 @@ pub fn evaluate_context_gate_with_store(
                     }
                     SourceResolution::Unresolved => {
                         let unresolved_id = item_id.to_owned();
+                        ctx.item_title = None;
                         ctx.selected_text = None;
                         ctx.selected_summary = None;
                         ctx.attach_selection = false;
@@ -732,6 +802,7 @@ pub fn evaluate_context_gate_with_store(
         } else if has_selection_payload {
             // Selection without a verifiable source itemId cannot be validated against
             // lock state or allowlist/denylist policies — fail closed and strip selection.
+            ctx.item_title = None;
             ctx.selected_text = None;
             ctx.selected_summary = None;
             ctx.attach_selection = false;
@@ -749,7 +820,7 @@ pub fn evaluate_context_gate_with_store(
 
 /// Layer-1 Permission Enforcement: Context Gate.
 /// Strictly verifies whether `context.item_id` is permitted by `policy`.
-/// If blocked, strips all page/selection text and emits a mandatory policy notice.
+/// If blocked, strips all page/selection text AND item_title and emits a mandatory policy notice.
 pub fn evaluate_context_gate(
     policy: &ResolvedPermissionPolicy,
     context: Option<AiContext>,
@@ -765,6 +836,7 @@ pub fn evaluate_context_gate(
     if let Some(ref item_id) = ctx.item_id {
         if !item_id.trim().is_empty() && !policy.is_item_allowed(item_id) {
             let blocked_id = item_id.clone();
+            ctx.item_title = None;
             ctx.selected_text = None;
             ctx.selected_summary = None;
             ctx.attach_page = false;

@@ -1,6 +1,6 @@
 import { freeNodePosition } from './geometry';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { CodeXml, FilePlus2, FileText, Link, Link2Off, Pencil, Plus, Redo2, StickyNote, Trash2, Undo2, X } from 'lucide-react';
+import { CodeXml, Download, FilePlus2, FileText, Link, Link2Off, MoreHorizontal, Pencil, Plus, Redo2, Search, StickyNote, Trash2, Undo2, X } from 'lucide-react';
 import { MapFitSymbol, MapLayoutSymbol, MindMapSymbol, TopologySymbol } from './MapSymbols';
 import { MindMapWorkspace } from './MindMapWorkspace';
 import { createDefaultMindSheet, findTopicIdByNoteId } from './mindmapTypes';
@@ -16,7 +16,7 @@ import { MapCanvas } from './MapCanvas';
 import { ResizableSplit } from '../workspace/ResizableSplit';
 import type { MapCanvasHandle } from './MapCanvas';
 import { MapCodeDialog } from './MapCodeDialog';
-import { MapConfirmDialog } from './MapDialog';
+import { MapConfirmDialog, MapDialog } from './MapDialog';
 import { MapInlineField } from './MapObjects';
 import { MapNotePane } from './MapNotePane';
 import { MapPopover } from './MapPopover';
@@ -59,6 +59,10 @@ function MapWorkspaceOwner({ selectedId, onSelect, onOpenNote, onActionNoteChang
   const [openNodeId, setOpenNodeId] = useState<string | null>(null);
   const [menu, setMenu] = useState<Menu | null>(null);
   const [codeTarget, setCodeTarget] = useState<MapDocument | null>(null);
+  const [importNotesOpen, setImportNotesOpen] = useState(false);
+  const [importQuery, setImportQuery] = useState('');
+  const [selectedImportIds, setSelectedImportIds] = useState<Set<string>>(() => new Set());
+  const [importingNotes, setImportingNotes] = useState(false);
   const [codeVisibility, setCodeVisibility] = useState(visibility);
   const [renamingMap, setRenamingMap] = useState(false);
   const [confirmUnbind, setConfirmUnbind] = useState<{ node: MapNode; choice: BindingChoice | null } | null>(null);
@@ -233,27 +237,19 @@ function MapWorkspaceOwner({ selectedId, onSelect, onOpenNote, onActionNoteChang
     if (!map || masked || map.id !== id) return;
     const title = link?.title ?? t('新节点', 'New Node');
     run((async () => {
-      const note = await mapApi.createDetached(map.id, title);
-      let committed = false;
-      try {
-        if (state.current()?.id !== map.id || visibility !== mapVisibility()) return;
-        const created = newMapNode(state.current()!.nodes, title, point);
-        created.noteBinding = { kind: 'detachedMapNote', mapNoteId: note.id };
-        if (link) created.targetMapId = link.id;
-        state.registerDetached(note);
-        await state.mutate(current => {
-          const edges = sourceId && current.nodes.some(node => node.id === sourceId)
-            ? [...current.edges, newMapEdge(sourceId, created.id)] : current.edges;
-          const position = link ? point : freeNodePosition(point, current.nodes);
-          return { ...current, nodes: [...current.nodes, { ...created, ...position }], edges };
-        });
-        committed = true;
-        if (state.current()?.id !== map.id || visibility !== mapVisibility()) return;
-        setSelection({ kind: 'node', id: created.id });
-        if (!link) setEditing({ kind: 'node', id: created.id });
-      } finally {
-        if (!committed) await state.discardCreated(note);
-      }
+      if (state.current()?.id !== map.id || visibility !== mapVisibility()) return;
+      const created = newMapNode(state.current()!.nodes, title, point);
+      created.noteBinding = { kind: 'none' };
+      if (link) created.targetMapId = link.id;
+      await state.mutate(current => {
+        const edges = sourceId && current.nodes.some(node => node.id === sourceId)
+          ? [...current.edges, newMapEdge(sourceId, created.id)] : current.edges;
+        const position = link ? point : freeNodePosition(point, current.nodes);
+        return { ...current, nodes: [...current.nodes, { ...created, ...position }], edges };
+      });
+      if (state.current()?.id !== map.id || visibility !== mapVisibility()) return;
+      setSelection({ kind: 'node', id: created.id });
+      if (!link) setEditing({ kind: 'node', id: created.id });
     })());
   };
   const showLinks = async (anchor: Point) => {
@@ -393,6 +389,114 @@ function MapWorkspaceOwner({ selectedId, onSelect, onOpenNote, onActionNoteChang
       setCodeVisibility(visibility); setCodeTarget(structuredClone(projectMap(current, projectedNotes, state.unlockedNoteTitles)));
     }
   };
+  const importNotesIntoMap = async () => {
+    if (!map || masked || importingNotes || selectedImportIds.size === 0) return;
+    setImportingNotes(true);
+    try {
+      await flush();
+      const current = state.current();
+      if (!current || current.id !== map.id || visibility !== mapVisibility()) return;
+      const chosenIds = [...selectedImportIds];
+      const existingByNote = new Map<string, string>();
+      for (const n of current.nodes) {
+        if (n.noteBinding.kind === 'linkedNote') {
+          existingByNote.set(n.noteBinding.noteId.toUpperCase(), n.id);
+        }
+      }
+      const center = canvas.current?.newNodePoint() ?? { x: 240, y: 180 };
+      const addedNodes: MapNode[] = [];
+      let allNodes = [...current.nodes];
+      const cols = Math.max(1, Math.ceil(Math.sqrt(chosenIds.length)));
+      chosenIds.forEach((noteId, idx) => {
+        if (existingByNote.has(noteId.toUpperCase())) return;
+        const summary = projectedNotes.find(item => item.id.toUpperCase() === noteId.toUpperCase());
+        if (!summary || summary.isDeleted || summary.isRedacted) return;
+        const col = idx % cols;
+        const row = Math.floor(idx / cols);
+        const targetPt = { x: center.x + (col - (cols - 1) / 2) * 240, y: center.y + row * 120 };
+        const placed = freeNodePosition(targetPt, allNodes);
+        const node = newMapNode(allNodes, summary.title || t('无标题笔记', 'Untitled Note'), placed);
+        node.noteBinding = { kind: 'linkedNote', noteId: summary.id };
+        addedNodes.push(node);
+        allNodes = [...allNodes, node];
+        existingByNote.set(summary.id.toUpperCase(), node.id);
+      });
+      if (!addedNodes.length) {
+        setImportNotesOpen(false);
+        return;
+      }
+      // Fetch outgoing links / backlinks of imported notes to auto-connect existing bidirectional links
+      const linkReads = await Promise.allSettled(
+        addedNodes.map(n => request<{ outgoingLinks?: { targetNoteId?: string }[]; backlinks?: { sourceNoteId?: string }[] }>(
+          'note.get', { id: (n.noteBinding as { kind: 'linkedNote'; noteId: string }).noteId },
+        )),
+      );
+      if (state.current()?.id !== map.id || visibility !== mapVisibility()) return;
+      const existingEdgeKeys = new Set(current.edges.map(e => `${e.sourceNodeId}->${e.targetNodeId}`));
+      const addedEdges: MapEdge[] = [];
+      const addEdgeOnce = (srcId: string, dstId: string) => {
+        if (srcId === dstId) return;
+        const key = `${srcId}->${dstId}`;
+        if (existingEdgeKeys.has(key)) return;
+        existingEdgeKeys.add(key);
+        addedEdges.push(newMapEdge(srcId, dstId));
+      };
+      linkReads.forEach((res, idx) => {
+        if (res.status !== 'fulfilled' || !res.value) return;
+        const nodeId = addedNodes[idx].id;
+        for (const out of res.value.outgoingLinks ?? []) {
+          const targetNodeId = out.targetNoteId ? existingByNote.get(out.targetNoteId.toUpperCase()) : undefined;
+          if (targetNodeId) addEdgeOnce(nodeId, targetNodeId);
+        }
+        for (const back of res.value.backlinks ?? []) {
+          const sourceNodeId = back.sourceNoteId ? existingByNote.get(back.sourceNoteId.toUpperCase()) : undefined;
+          if (sourceNodeId) addEdgeOnce(sourceNodeId, nodeId);
+        }
+      });
+      await state.mutate(doc => {
+        const latestBound = new Set(
+          doc.nodes
+            .filter(n => n.noteBinding.kind === 'linkedNote')
+            .map(n => (n.noteBinding as { kind: 'linkedNote'; noteId: string }).noteId.toUpperCase()),
+        );
+        const dedupedNodes = addedNodes.filter(n => {
+          if (n.noteBinding.kind !== 'linkedNote') return true;
+          const key = n.noteBinding.noteId.toUpperCase();
+          if (latestBound.has(key)) return false;
+          latestBound.add(key);
+          return true;
+        });
+        const keptNodeIds = new Set([...doc.nodes.map(n => n.id), ...dedupedNodes.map(n => n.id)]);
+        const dedupedEdges = addedEdges.filter(e => keptNodeIds.has(e.sourceNodeId) && keptNodeIds.has(e.targetNodeId));
+        return {
+          ...doc,
+          nodes: [...doc.nodes, ...dedupedNodes],
+          edges: [...doc.edges, ...dedupedEdges],
+        };
+      });
+      setImportNotesOpen(false);
+      setSelectedImportIds(new Set());
+      setImportQuery('');
+      useWorkspaceStore.getState().refresh();
+      requestAnimationFrame(() => canvas.current?.fit());
+    } catch (cause) {
+      if (store.current()) setMessage(errorText(cause));
+    } finally {
+      if (store.current()) setImportingNotes(false);
+    }
+  };
+  useEffect(() => {
+    setImportNotesOpen(false);
+  }, [id, masked, visibility]);
+  const promoteNodeNote = async (promoted: { note: NoteSummary; map: MapDocument }) => {
+    if (!map || state.current()?.id !== map.id || visibility !== mapVisibility()) return;
+    setNotes(current => [
+      ...current.filter(n => n.id.toUpperCase() !== promoted.note.id.toUpperCase()),
+      projectNoteSummary(promoted.note, state.unlockedNoteTitles),
+    ]);
+    await state.reload(false);
+  };
+
   const applyCode = async (source: string, createNew: boolean) => {
     if (!codeTarget || masked || visibility !== mapVisibility()) return;
     await flush();
@@ -465,10 +569,10 @@ function MapWorkspaceOwner({ selectedId, onSelect, onOpenNote, onActionNoteChang
   }, []);
   const bindingTitles = useMemo(() => {
     const normal = new Map(projectedNotes.map(({ id, title, path }) => [id.toUpperCase(), { title, path }]));
-    const detached = new Map(state.notes.map(({ id, title }) => [id, { title }]));
+    const detached = new Map(state.notes.map(({ id, title }) => [id.toUpperCase(), { title }]));
     return new Map((map?.nodes ?? []).map(({ id, noteBinding }) => [id,
       noteBinding.kind === 'linkedNote' ? normal.get(noteBinding.noteId.toUpperCase())
-        : noteBinding.kind === 'detachedMapNote' ? detached.get(noteBinding.mapNoteId) : undefined]));
+        : noteBinding.kind === 'detachedMapNote' ? detached.get(noteBinding.mapNoteId.toUpperCase()) : undefined]));
   }, [map, projectedNotes, state.notes]);
   const maximumSplit = Math.max(280, Math.min(680, workspaceWidth * .56, workspaceWidth - 320));
   const contextNode = menu?.kind === 'context' && menu.nodeId ? map?.nodes.find(node => node.id === menu.nodeId) ?? null : null;
@@ -547,8 +651,14 @@ function MapWorkspaceOwner({ selectedId, onSelect, onOpenNote, onActionNoteChang
       {map && <>
         <button className="map-pill is-accent" onClick={addAtCenter} title={t('在画布中央快速新建节点（双击空白处也可新建）', 'Create a new node on canvas (or double-click empty space)')}
           aria-label={t('新建节点', 'New Node')}><Plus size={11} strokeWidth={2.8} /><span>{t('新建节点', 'New Node')}</span></button>
+        <button className="map-pill" onClick={() => { setSelectedImportIds(new Set()); setImportQuery(''); setImportNotesOpen(true); }}
+          title={t('从笔记库勾选导入为图谱节点并自动连接双链', 'Import notes from library as nodes and auto-connect wikilinks')}
+          aria-label={t('导入笔记', 'Import Notes')}><Download size={12} strokeWidth={2} /><span>{t('导入笔记', 'Import Notes')}</span></button>
+        <button className="map-icon-button" onClick={() => run(openCode())} title={t('拓扑代码', 'Topology Code')} aria-label={t('拓扑代码', 'Topology Code')}><CodeXml size={15} strokeWidth={1.75} /></button>
         <button className="map-icon-button" onClick={() => run(autoLayout())} title={t('自动整理布局', 'Auto Layout')} aria-label={t('自动整理布局', 'Auto Layout')}><MapLayoutSymbol size={16} strokeWidth={1.65} /></button>
         <button className="map-icon-button" onClick={() => canvas.current?.fit()} title={t('适应画布', 'Fit to View')} aria-label={t('适应画布', 'Fit to View')}><MapFitSymbol size={14} strokeWidth={1.65} /></button>
+        <button className="map-icon-button" onClick={event => { const rect = event.currentTarget.getBoundingClientRect(); setMenu({ kind: 'overflow', anchor: { x: rect.right, y: rect.bottom + 6 } }); }}
+          title={t('更多操作', 'More Actions')} aria-label={t('更多操作', 'More Actions')} aria-haspopup="menu"><MoreHorizontal size={15} strokeWidth={1.75} /></button>
 
       </>}
     </header>
@@ -593,8 +703,9 @@ function MapWorkspaceOwner({ selectedId, onSelect, onOpenNote, onActionNoteChang
           splitWrite.current = write;
           run(write);
         }}>
-        <MapNotePane key={bindingId(paneNode.noteBinding)} node={paneNode} notes={projectedNotes} revision={revision} translate={t} masked={masked} onActionNoteChange={onActionNoteChange}
+        <MapNotePane key={bindingId(paneNode.noteBinding)} mapId={map.id} node={paneNode} notes={projectedNotes} revision={revision} translate={t} masked={masked} onActionNoteChange={onActionNoteChange}
           onClose={() => { lastOpenNodeRef.current = null; setOpenNodeId(null); }} onOpenNote={openNote} onDetachedSaved={state.registerDetached}
+          onPromoteToNote={promoteNodeNote}
           onNoteSaved={saved => {
             if (visibility === mapVisibility()) setNotes(current => current.map(note =>
               note.id === saved.id ? projectNoteSummary({ ...saved, path: note.path }, state.unlockedNoteTitles) : note));
@@ -648,7 +759,7 @@ function MapWorkspaceOwner({ selectedId, onSelect, onOpenNote, onActionNoteChang
           setMenu(null);
         }}><Plus size={14} /><span>{t('新建节点', 'New Node')}</span></button>
         {menu.kind === 'context' && <button className="map-menu-row" onClick={() => run(showLinks(menu.anchor))}>
-          <Link size={14}/><span>{t('插入图谱或 XMind 链接…', 'Insert Map or XMind Link…')}</span></button>}
+          <Link size={14}/><span>{t('插入图谱或脑图链接…', 'Insert Map or Mind Map Link…')}</span></button>}
         {menu.kind === 'overflow' && <>
           <button className="map-menu-row" onClick={() => { setMenu(null); void createMap(); }}><FilePlus2 size={14} /><span>{t('新建图谱', 'New Map')}</span></button>
           <button className="map-menu-row" onClick={() => { setRenamingMap(true); setMenu(null); }}><Pencil size={14} /><span>{t('重命名图谱', 'Rename Map')}</span></button>
@@ -663,6 +774,64 @@ function MapWorkspaceOwner({ selectedId, onSelect, onOpenNote, onActionNoteChang
         <button className="map-menu-row" onClick={() => { run(openCode()); setMenu(null); }}><CodeXml size={14} /><span>{t('拓扑代码…', 'Topology Code…')}</span></button>
       </>}
     </MapPopover>}
+    {!masked && importNotesOpen && map && (() => {
+      const existingNoteIds = new Set(
+        map.nodes.filter(n => n.noteBinding.kind === 'linkedNote').map(n => (n.noteBinding as { kind: 'linkedNote'; noteId: string }).noteId.toUpperCase()),
+      );
+      const q = importQuery.trim().toLowerCase();
+      const candidates = projectedNotes.filter(n => !n.isDeleted && !n.isRedacted
+        && (!q || n.title.toLowerCase().includes(q) || formatForDisplay(n.title).toLowerCase().includes(q) || (n.path ?? '').toLowerCase().includes(q)));
+      const selectable = candidates.filter(n => !existingNoteIds.has(n.id.toUpperCase()));
+      return <MapDialog className="map-import-dialog" title={t('导入笔记到图谱', 'Import Notes to Map')} onClose={() => { if (!importingNotes) setImportNotesOpen(false); }} busy={importingNotes}>
+        <header>
+          <h2>{t('导入笔记到图谱', 'Import Notes to Map')}</h2>
+          <p>{t('勾选笔记库中的笔记批量创建图谱节点，并自动连接已有双向链接。', 'Select notes to place as map nodes and auto-connect existing wikilinks.')}</p>
+        </header>
+        <div className="map-import-dialog-body">
+          <div className="map-import-search-row">
+            <label className="map-import-search">
+              <Search size={13} />
+              <input data-autofocus="true"
+                value={importQuery} onChange={e => setImportQuery(e.target.value)}
+                placeholder={t('筛选笔记标题或路径…', 'Filter notes by title or path…')} />
+            </label>
+            <button type="button" className="map-button" disabled={!selectable.length || importingNotes} onClick={() => {
+              if (selectable.every(n => selectedImportIds.has(n.id))) setSelectedImportIds(new Set());
+              else setSelectedImportIds(new Set(selectable.map(n => n.id)));
+            }}>
+              {selectable.length > 0 && selectable.every(n => selectedImportIds.has(n.id)) ? t('取消全选', 'Clear All') : t('全选', 'Select All')}
+            </button>
+          </div>
+          <div className="map-import-list">
+            {candidates.length === 0 && <div className="map-muted">{t('没有可导入的笔记', 'No notes available to import')}</div>}
+            {candidates.map(item => {
+              const already = existingNoteIds.has(item.id.toUpperCase());
+              const checked = selectedImportIds.has(item.id);
+              return <label key={item.id} className={'map-import-row' + (already ? ' is-already' : '') + (checked ? ' is-checked' : '')}>
+                <input type="checkbox" disabled={already || importingNotes} checked={already || checked} onChange={e => {
+                  setSelectedImportIds(prev => {
+                    const next = new Set(prev);
+                    if (e.target.checked) next.add(item.id);
+                    else next.delete(item.id);
+                    return next;
+                  });
+                }} />
+                <FileText size={13} style={{ flexShrink: 0 }} />
+                <span className="map-import-row-title">{formatForDisplay(item.title) || t('无标题笔记', 'Untitled Note')}</span>
+                {already ? <span className="map-import-row-meta">{t('已在图谱中', 'On map')}</span>
+                  : item.path ? <span className="map-import-row-meta">{formatForDisplay(item.path)}</span> : null}
+              </label>;
+            })}
+          </div>
+        </div>
+        <footer>
+          <button type="button" className="map-button" disabled={importingNotes} onClick={() => setImportNotesOpen(false)}>{t('取消', 'Cancel')}</button>
+          <button type="button" className="map-button is-primary" disabled={importingNotes || selectedImportIds.size === 0} onClick={() => { void importNotesIntoMap(); }}>
+            {importingNotes ? t('导入中…', 'Importing…') : t(`导入 ${selectedImportIds.size} 篇笔记`, `Import ${selectedImportIds.size} Note${selectedImportIds.size === 1 ? '' : 's'}`)}
+          </button>
+        </footer>
+      </MapDialog>;
+    })()}
     {codeTarget && <MapCodeDialog key={codeVisibility} openedAt={codeVisibility} onReload={() => run(openCode())} masked={masked} map={codeTarget} notes={projectedNotes} translate={t} onApply={applyCode} onClose={() => setCodeTarget(null)} />}
     {!masked && confirmUnbind && <MapConfirmDialog
       title={!confirmUnbind.choice ? t('删除节点？', 'Delete node?') : confirmUnbind.choice.kind === 'none'

@@ -186,9 +186,9 @@
   .ax-workspace .ax-query-search > input {width:100%}
 }
 @container ax-database (width < 456px) {
-  .ax-workspace .ax-view-tab > button:first-child > svg,.ax-workspace .ax-query-strip .ax-control-pill > svg {display:none}
+  .ax-workspace .ax-view-tab > button:first-child > svg,.ax-workspace .ax-query-strip .ax-control-pill:not(.ax-db-more) > svg {display:none}
   .ax-workspace .ax-view-tab > button:first-child {padding-inline:6px 11px}
-  .ax-workspace .ax-query-strip .ax-control-pill {padding-inline:5px}
+  .ax-workspace .ax-query-strip .ax-control-pill:not(.ax-db-more) {padding-inline:5px}
 }
 .ax-workspace .ax-table-scroll {flex:1;min-width:0;overflow:auto}
 .ax-workspace .ax-table {width:100%;font-size:12px}

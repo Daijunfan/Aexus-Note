@@ -64,7 +64,12 @@ export function useMapDocument(id: string | null, revision: number) {
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [recovery, setRecovery] = useState<MapSnapshot | null>(null);
+  const [recovery, setRecoveryState] = useState<MapSnapshot | null>(null);
+  const recoveryRef = useRef<MapSnapshot | null>(null);
+  const setRecovery = useCallback((next: MapSnapshot | null) => {
+    recoveryRef.current = next;
+    setRecoveryState(next);
+  }, []);
   const [conflict, setConflict] = useState<EntityConflict | null>(null);
   const [, setHistoryVersion] = useState(0);
   const mapRef = useRef<MapDocument | null>(null);
@@ -215,16 +220,22 @@ export function useMapDocument(id: string | null, revision: number) {
 
   const registerDetached = useCallback((note: DetachedNote) => {
     if (!store.current() || note.mapId !== currentId.current) return;
-    const next = [...notesRef.current.filter(item => item.id !== note.id), note];
+    const upper = note.id.toUpperCase();
+    const next = [...notesRef.current.filter(item => item.id.toUpperCase() !== upper), note];
     notesRef.current = next; setNotes(next);
   }, []);
   const discardCreated = useCallback(async (note: DetachedNote) => {
     store.assert();
+    const upper = note.id.toUpperCase();
+    // Never prematurely delete a newly created detached note if a failed write retained it in the draft.
+    if (failure.current && recoveryRef.current && detachedIds(recoveryRef.current.map).has(upper)) {
+      return;
+    }
     const result = await mapApi.removeDetached(note.id, note.updatedAt);
     if (!result.deleted) return;
-    pruned.current.add(note.id);
+    pruned.current.add(upper);
     if (note.mapId === currentId.current) {
-      notesRef.current = notesRef.current.filter(item => item.id !== note.id);
+      notesRef.current = notesRef.current.filter(item => item.id.toUpperCase() !== upper);
       setNotes(notesRef.current);
     }
   }, [store]);
@@ -235,7 +246,7 @@ export function useMapDocument(id: string | null, revision: number) {
     const stack = history.current.get(next.id);
     const retain = new Set<string>();
     if (stack) for (const entry of [...stack.undo, ...stack.redo]) {
-      for (const note of entry.notes) retain.add(note.id);
+      for (const note of entry.notes) retain.add(note.id.toUpperCase());
     }
     const needed = detachedIds(next);
     for (const id of needed) retain.delete(id);
@@ -257,8 +268,9 @@ export function useMapDocument(id: string | null, revision: number) {
       let saved: MapDocument;
       try {
         for (const note of restore) {
-          if (!needed.has(note.id) || previous.has(note.id)) continue;
-          if (pruned.current.has(note.id)) {
+          const upper = note.id.toUpperCase();
+          if (!needed.has(upper) || previous.has(upper)) continue;
+          if (pruned.current.has(upper)) {
             // Legacy GC or a rolled-back creation explicitly removed this row.
             const restored = await mapApi.createDetached(next.id, note.title, note.document, note.id);
             recreated.push(restored);
@@ -272,18 +284,27 @@ export function useMapDocument(id: string | null, revision: number) {
         saved = await mapApi.patch(next.id, patch, expectedUpdatedAt, [...retain]);
       } catch (cause) {
         for (const note of recreated) {
-          store.assert();
-          await mapApi.removeDetached(note.id, note.updatedAt);
+          try {
+            store.assert();
+            await mapApi.removeDetached(note.id, note.updatedAt);
+            const upper = note.id.toUpperCase();
+            if (note.mapId === currentId.current) {
+              notesRef.current = notesRef.current.filter(item => item.id.toUpperCase() !== upper);
+              setNotes(notesRef.current);
+            }
+          } catch {
+            // Preserve the original write failure even if rollback cleanup fails
+          }
         }
         throw cause;
       }
       acknowledged.current.set(saved.id, saved);
-      for (const note of recreated) pruned.current.delete(note.id);
+      for (const note of recreated) pruned.current.delete(note.id.toUpperCase());
       // topology.update owns reference checks, asset cleanup and GC in the same transaction.
-      for (const id of saved.prunedDetachedNoteIds ?? []) pruned.current.add(id);
+      for (const id of saved.prunedDetachedNoteIds ?? []) pruned.current.add(id.toUpperCase());
       if (currentId.current === saved.id && mapRef.current) {
         const live = detachedIds(version.current === writeVersion ? saved : mapRef.current);
-        notesRef.current = notesRef.current.filter(note => !previous.has(note.id) || live.has(note.id));
+        notesRef.current = notesRef.current.filter(note => !previous.has(note.id.toUpperCase()) || live.has(note.id.toUpperCase()));
         setNotes(notesRef.current);
       }
       failure.current = null;
@@ -309,6 +330,7 @@ export function useMapDocument(id: string | null, revision: number) {
 
   const replace = useCallback((next: MapDocument, recordHistory = true, baselineToken?: number): Promise<void> => {
     store.assert();
+    if (failure.current) return Promise.reject(failure.current);
     const before = mapRef.current;
     if (!before || before.id !== next.id) return Promise.reject(new Error(isEnglishDocument() ? 'Map changed while editing.' : '编辑期间图谱已切换。'));
     if (next === before) return Promise.resolve();
@@ -325,13 +347,15 @@ export function useMapDocument(id: string | null, revision: number) {
     return replace(transform(mapRef.current));
   }, [replace]);
   const travel = useCallback((direction: 'undo' | 'redo'): Promise<void> => {
+    // Block Undo/Redo while a write failure is active to prevent corrupting the history stack.
+    if (failure.current) return Promise.resolve();
     const before = mapRef.current;
     if (!before) return Promise.resolve();
     const stack = history.current.get(before.id), restore = stack?.[direction].pop();
     if (!stack || !restore) return Promise.resolve();
     stack[direction === 'undo' ? 'redo' : 'undo'].push(snapshotMap(before, notesRef.current));
-    const currentNotes = new Map(notesRef.current.map(note => [note.id, note]));
-    restore.notes.forEach(note => { if (!currentNotes.has(note.id)) currentNotes.set(note.id, note); });
+    const currentNotes = new Map(notesRef.current.map(note => [note.id.toUpperCase(), note]));
+    restore.notes.forEach(note => { const k = note.id.toUpperCase(); if (!currentNotes.has(k)) currentNotes.set(k, note); });
     notesRef.current = [...currentNotes.values()]; setNotes(notesRef.current);
     mapRef.current = restore.map; setMap(restore.map); setHistoryVersion(value => value + 1);
     return persist(restore.map, before, restore.notes);
@@ -341,9 +365,9 @@ export function useMapDocument(id: string | null, revision: number) {
     const latest = current ? acknowledged.current.get(current.id) : null;
     const rejected = readEntityConflict(failure.current);
     const baseline = current && rejected && (!rejected.entity || rejected.entity === 'topology') ? failedTokens.current.get(current.id) : undefined;
-    return current && latest ? persist(current, latest, recovery?.notes ?? notesRef.current, true, baseline) : Promise.resolve();
+    return current && latest ? persist(current, latest, recoveryRef.current?.notes ?? notesRef.current, true, baseline) : Promise.resolve();
   }, [persist]);
-  const reload = useCallback(async (): Promise<void> => {
+  const reload = useCallback(async (preserveDraft = true): Promise<void> => {
     const current = mapRef.current;
     if (!current) return;
     const startedAt = mapVisibility();
@@ -351,7 +375,11 @@ export function useMapDocument(id: string | null, revision: number) {
     setLoading(true);
     await tail.current;
     if (!isCurrent()) return;
-    setRecovery(snapshotMap(mapRef.current ?? current, notesRef.current));
+    if (preserveDraft) {
+      setRecovery(snapshotMap(mapRef.current ?? current, notesRef.current));
+    } else {
+      setRecovery(null);
+    }
     try {
       const latest = await mapApi.get(current.id), latestNotes = await mapApi.referencedDetached(latest);
       if (!isCurrent()) return;
@@ -359,16 +387,18 @@ export function useMapDocument(id: string | null, revision: number) {
       acknowledged.current.set(latest.id, latest); releaseHistory(latest.id);
       mapRef.current = latest; notesRef.current = latestNotes;
       setMap(latest); setNotes(latestNotes); setUnlockedNoteTitles(extractUnlockedNoteTitles(latest)); setError(null); setConflict(null);
+      if (!preserveDraft) setRecovery(null);
     } catch (cause) { if (isCurrent()) { setError(errorText(cause)); throw cause; } }
     finally { if (isCurrent()) setLoading(false); }
-  }, [releaseHistory]);
+  }, [releaseHistory, setRecovery]);
   const clearRecovered = useCallback(() => {
     if (currentId.current) releaseHistory(currentId.current);
     epoch.current += 1; failure.current = null; setRecovery(null); setError(null); setConflict(null);
-  }, [releaseHistory]);
+  }, [releaseHistory, setRecovery]);
   const stack = map ? history.current.get(map.id) : undefined;
   const activeUnlockedTitles = checkingVisibility ? EMPTY_UNLOCKED_TITLES : unlockedNoteTitles;
+  const hasFailure = Boolean(failure.current || error);
   return { map, notes, unlockedNoteTitles: activeUnlockedTitles, loading, checkingVisibility, saving, error, conflict, recovery, mutate, replace, retry, reload, clearRecovered, registerDetached, discardCreated,
-    canUndo: Boolean(stack?.undo.length), canRedo: Boolean(stack?.redo.length),
+    canUndo: !hasFailure && Boolean(stack?.undo.length), canRedo: !hasFailure && Boolean(stack?.redo.length),
     undo: () => travel('undo'), redo: () => travel('redo'), current: () => mapRef.current };
 }

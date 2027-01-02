@@ -175,6 +175,28 @@ export function ItemDetail({ item, database, onClose, onSave, onDelete, onDiscar
     return () => { cancelled = true; };
   }, [browseNotes, linkedId]);
   const close = () => {
+    const active = document.activeElement;
+    if (active instanceof HTMLInputElement && active.getAttribute('aria-invalid') === 'true') {
+      onError(t('请修正无效的数字格式后再关闭。', 'Please fix the invalid number format before closing.'));
+      return;
+    }
+    const invalidField = document.querySelector<HTMLInputElement>('.ax-item-detail input[aria-invalid="true"]');
+    if (invalidField) {
+      invalidField.focus();
+      onError(t('请修正无效的数字格式后再关闭。', 'Please fix the invalid number format before closing.'));
+      return;
+    }
+    const pendingTag = tag.trim().replace(/^#/, '');
+    const pendingSubtask = subtask.trim();
+    if (pendingTag || pendingSubtask) {
+      change(current => ({
+        ...current,
+        ...(pendingTag && !current.tags.includes(pendingTag) ? { tags: [...current.tags, pendingTag] } : {}),
+        ...(pendingSubtask ? { subtasks: [...current.subtasks, { id: newId(), title: pendingSubtask, isCompleted: false, sortOrder: current.subtasks.length }] } : {}),
+      }));
+      setTag('');
+      setSubtask('');
+    }
     void flush().then(onClose).catch(onError);
   };
   const discardAndClose = () => {
@@ -231,7 +253,11 @@ export function ItemDetail({ item, database, onClose, onSave, onDelete, onDiscar
           onChange={hex => change(current => ({ ...current, coverColorHex: hex }))} onReset={() => change(current => ({ ...current, coverColorHex: null }))} />
         {draft.coverColorHex && <IconButton icon={X} label={t('移除颜色', 'Remove color')} onClick={() => change(current => ({ ...current, coverColorHex: null }))} />}</div>
       <label>{t('标签', 'Tags')}</label><div className="ax-tag-editor">{draft.tags.map(value => <span key={value} className="ax-tag">{value}<button aria-label={t('删除标签', 'Remove tag')} onClick={() => change(current => ({ ...current, tags: current.tags.filter(itemTag => itemTag !== value) }))}><X size={10} /></button></span>)}
-        <input value={tag} placeholder={t('添加标签…', 'Add tag…')} onChange={event => setTag(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing && event.keyCode !== 229) { event.preventDefault(); addTag(); } }} onBlur={addTag} /></div>
+        <input value={tag} placeholder={t('添加标签…', 'Add tag…')} onChange={event => setTag(event.target.value)}
+          onCompositionStart={event => { event.currentTarget.dataset.imeComposing = '1'; }}
+          onCompositionEnd={event => { delete event.currentTarget.dataset.imeComposing; }}
+          onKeyDown={event => { if (event.key === 'Enter' && !event.currentTarget.dataset.imeComposing && !event.nativeEvent.isComposing && event.keyCode !== 229) { event.preventDefault(); addTag(); } }}
+          onBlur={event => { if (!event.currentTarget.dataset.imeComposing) addTag(); }} /></div>
       <label>{t('关联笔记', 'Linked Note')}</label><div className="ax-control-line"><Select value={draft.linkedNoteId ?? ''}
         options={noteOptions} label={t('关联笔记', 'Linked Note')} search={t('搜索笔记…', 'Search notes…')}
         onOpenChange={open => { if (open) setBrowseNotes(true); }}
@@ -247,12 +273,14 @@ export function ItemDetail({ item, database, onClose, onSave, onDelete, onDiscar
           onValueChange={title => { change(current => ({ ...current, subtasks: current.subtasks.map(value => value.id === task.id ? { ...value, title } : value) })); }} />
         <IconButton icon={X} label={t('删除子任务', 'Remove subtask')} onClick={() => change(current => ({ ...current, subtasks: current.subtasks.filter(value => value.id !== task.id) }))} /></div>)}
       <div className="ax-control-line"><Plus size={14} /><input value={subtask} onChange={event => setSubtask(event.target.value)} placeholder={t('新建子任务…', 'New subtask…')}
-        onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing && event.keyCode !== 229) { event.preventDefault(); addSubtask(); } }} /><button className="ax-text-button" onClick={addSubtask}>{t('添加', 'Add')}</button></div>
+        onCompositionStart={event => { event.currentTarget.dataset.imeComposing = '1'; }}
+        onCompositionEnd={event => { delete event.currentTarget.dataset.imeComposing; }}
+        onKeyDown={event => { if (event.key === 'Enter' && !event.currentTarget.dataset.imeComposing && !event.nativeEvent.isComposing && event.keyCode !== 229) { event.preventDefault(); addSubtask(); } }} /><button className="ax-text-button" onClick={addSubtask}>{t('添加', 'Add')}</button></div>
     </section>
     <section className="ax-detail-section"><h3>{t('备注', 'Notes')}</h3><ImeTextarea className="ax-item-notes" value={draft.notes} beforeFlush={beforeFlushRef.current}
       placeholder={t('添加备注…', 'Add notes…')} onValueChange={notesText => { change(current => ({ ...current, notes: notesText })); }} onBlur={() => { if (status !== 'error') void flush().catch(onError); }} /></section>
     {confirmDelete && <Modal title={t('删除这条记录？', 'Delete this record?')} onClose={() => setConfirmDelete(false)} footer={<>
-      <button className="ax-secondary-button" onClick={() => setConfirmDelete(false)}>{t('取消', 'Cancel')}</button>
+      <button data-autofocus className="ax-secondary-button" onClick={() => setConfirmDelete(false)}>{t('取消', 'Cancel')}</button>
       <button className="ax-danger-button" onClick={() => {
         cancelTimer();
         setSuppressUnmountFlush(true);

@@ -83,9 +83,23 @@ impl SessionState {
     }
 
     pub(super) fn revoke(&mut self, id: &str) {
-        if self.unlocked.remove(id).is_some() {
-            self.revoked.insert(canonical_id(id));
+        let target = canonical_id(id);
+        let mut removed = false;
+        self.unlocked.retain(|existing, _| {
+            if canonical_id(existing) == target {
+                removed = true;
+                false
+            } else {
+                true
+            }
+        });
+        if removed {
+            self.revoked.insert(target);
         }
+    }
+
+    pub(crate) fn queue_close(&mut self, id: String) {
+        self.pending.push(SessionEffect::Close(id));
     }
 
     /// Called after permanent deletion commits. A missing cache entry never

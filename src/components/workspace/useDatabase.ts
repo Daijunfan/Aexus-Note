@@ -257,13 +257,23 @@ export function useDatabase(id: string, refreshRevision?: number, previewConfig?
     pendingItemMasks.current.set(item.id, mergeSupersedeMask(pendingItemMasks.current.get(item.id) ?? null, changes));
     applyItem(applyDelta(current, changes));
     return write(async () => {
-      const saved = await workspaceApi.saveItem(item, changes);
-      if (rowVersions.current.get(item.id) === version) { pendingRows.current.delete(item.id); pendingItemMasks.current.delete(item.id); }
-      acceptItemWrite(saved);
-      // Deadline changes and deletions can update the database's saved timeline.
-      if ('dueDate' in changes.fields) acceptDatabaseRead(await workspaceApi.database(id));
-      await reloadQuery();
-      return saved;
+      try {
+        const saved = await workspaceApi.saveItem(item, changes);
+        if (rowVersions.current.get(item.id) === version) { pendingRows.current.delete(item.id); pendingItemMasks.current.delete(item.id); }
+        acceptItemWrite(saved);
+        // Deadline changes and deletions can update the database's saved timeline.
+        if ('dueDate' in changes.fields) acceptDatabaseRead(await workspaceApi.database(id));
+        await reloadQuery();
+        return saved;
+      } catch (err) {
+        if (rowVersions.current.get(item.id) === version) {
+          pendingRows.current.delete(item.id);
+          pendingItemMasks.current.delete(item.id);
+          const ack = acknowledged<WorkspaceItem>('item', item.id);
+          if (ack) applyItem(ack);
+        }
+        throw err;
+      }
     });
   };
   const onCreate = (values: Partial<WorkspaceItem>): Promise<WorkspaceItem | undefined> => write(async () => {
@@ -336,11 +346,24 @@ export function useDatabase(id: string, refreshRevision?: number, previewConfig?
     const changes = entityDelta(sourceSnapshot(config), config), version = ++configVersion.current;
     const next = { ...retainActiveView(applyDelta(db.advancedConfig, changes)), updatedAt: db.updatedAt };
     replaceDatabase(renderSnapshot({ ...db, advancedConfig: renderSnapshot(next) }));
+    // Decouple local view switching / sorting / filtering from persistence failures so users are never locked out of views.
+    void reloadQuery(next).catch(() => undefined);
     return write(async () => {
-      const saved = await workspaceApi.saveConfig(db.id, next, changes);
-      const latest = acknowledged<WorkspaceDatabase>('database', db.id);
-      acceptDatabaseWrite(version, latest ?? { ...db, updatedAt: saved.updatedAt, advancedConfig: saved });
-      await reloadQuery();
+      try {
+        const saved = await workspaceApi.saveConfig(db.id, next, changes);
+        const latest = acknowledged<WorkspaceDatabase>('database', db.id);
+        acceptDatabaseWrite(version, latest ?? { ...db, updatedAt: saved.updatedAt, advancedConfig: saved });
+        await reloadQuery();
+      } catch (err) {
+        const isLocalViewOnly = Object.keys(changes.fields).every(field =>
+          field === 'activeViewTabId' || field === 'activeViewType' || field === 'filterGroup' || field === 'sortRules' || field === 'groupBy' || field === 'viewTabs'
+        );
+        if (!isLocalViewOnly && configVersion.current === version) {
+          const ack = acknowledged<WorkspaceDatabase>('database', db.id);
+          if (ack) replaceDatabase(renderSnapshot(ack));
+        }
+        throw err;
+      }
     });
   };
   const onDatabase = (value: WorkspaceDatabase): Promise<void> => {
@@ -379,10 +402,19 @@ export function useDatabase(id: string, refreshRevision?: number, previewConfig?
     const current = databaseRef.current;
     if (current) replaceDatabase(renderSnapshot(applyDelta(current, changes)));
     return write(async () => {
-      const saved = await workspaceApi.saveDatabase(value, changes);
-      if (configVersion.current === version) pendingDbMask.current = null;
-      acceptDatabaseWrite(version, saved);
-      await refreshItems();
+      try {
+        const saved = await workspaceApi.saveDatabase(value, changes);
+        if (configVersion.current === version) pendingDbMask.current = null;
+        acceptDatabaseWrite(version, saved);
+        await refreshItems();
+      } catch (err) {
+        if (configVersion.current === version) {
+          pendingDbMask.current = null;
+          const ack = acknowledged<WorkspaceDatabase>('database', value.id);
+          if (ack) replaceDatabase(renderSnapshot(ack));
+        }
+        throw err;
+      }
     });
   };
   const onDeleteColumn = (columnId: string, targetColumnId: string): Promise<void> => {

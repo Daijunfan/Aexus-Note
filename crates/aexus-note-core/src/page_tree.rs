@@ -243,7 +243,7 @@ pub(crate) fn list(conn:&Connection,options:&Value)->Result<Vec<Value>>{
     }
     let by_ref = if records.iter().any(|r| r.parent.is_some()) { index(&records) } else { HashMap::new() };
     let expected_parent=parent.as_ref().map(Reference::value);
-    let fallback=crate::notes::default_folder(conn)?;
+    let fallback=crate::notes::default_folder_if_exists(conn)?.unwrap_or_default();
     let mut result=Vec::new();
     for record in &records[..count]{
         if parent.as_ref().is_some_and(|p| record.parent.as_ref()!=Some(p)){continue;}
@@ -358,6 +358,57 @@ pub(crate) fn sync_subpage_link_title(
         crate::notes::write_content(conn, parent_id, &doc, false)?;
     }
     Ok(changed)
+}
+
+/// Scan all unlocked notes (regardless of `is_deleted` or `parent_note_id`) whose document
+/// contains a `subpageKind: "notes"` link to `child_id` and redact the link display text.
+pub(crate) fn redact_subpage_links_to_note(conn: &Connection, child_id: &str) -> Result<()> {
+    let mut statement = conn.prepare(
+        r#"SELECT id FROM notes
+           WHERE is_locked=0
+             AND document_json IS NOT NULL
+             AND instr(CAST(document_json AS TEXT), '"subpageKind"')>0
+             AND instr(upper(CAST(document_json AS TEXT)), upper(?1))>0"#,
+    )?;
+    let ids = statement
+        .query_map([child_id], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    drop(statement);
+    for note_id in ids {
+        let Ok(mut note) = crate::notes::load(conn, &note_id) else {
+            continue;
+        };
+        if note["isLocked"] == true {
+            continue;
+        }
+        let mut doc = note["document"].take();
+        let mut changed = false;
+        let runs = doc["segments"]
+            .as_array_mut()
+            .into_iter()
+            .flatten()
+            .filter_map(|s| s.get_mut("richText")?.get_mut("paragraphs")?.as_array_mut())
+            .flatten()
+            .filter_map(|p| p.get_mut("runs")?.as_array_mut())
+            .flatten();
+        for run in runs {
+            if run["subpageKind"].as_str() != Some("notes") {
+                continue;
+            }
+            if run["link"]["note"]["noteId"]
+                .as_str()
+                .is_some_and(|target| target.eq_ignore_ascii_case(child_id))
+                && run["text"].as_str() != Some("Locked Note")
+            {
+                run["text"] = Value::String("Locked Note".to_owned());
+                changed = true;
+            }
+        }
+        if changed {
+            crate::notes::write_content(conn, &note_id, &doc, true)?;
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn has_note_subpage_link(doc: &Value) -> bool {
@@ -558,10 +609,31 @@ fn lifecycle(conn:&Connection,reference:&Reference,deleted:bool)->Result<()>{
     let records=records(conn)?;let by_ref=index(&records);
     let root=by_ref.get(reference).copied().ok_or_else(||Error::Message(format!("Page not found: {}",reference.id)))?;
     if root.deleted==deleted{return Ok(());}
-    if !deleted&&root.parent.as_ref().and_then(|p|by_ref.get(p)).is_some_and(|p|p.deleted){
-        let fallback=crate::notes::default_folder(conn)?;
-        let folder=folder_of(root,&by_ref).unwrap_or(fallback);
-        write_location(conn,reference,None,Some(&folder),root.order)?;
+    if !deleted {
+        let parent_deleted = root.parent.as_ref().and_then(|p| by_ref.get(p)).is_some_and(|p| p.deleted);
+        // Enforce "Right cannot contain Left" on restore (including legacy trashed rows):
+        // a Page ancestor must never contain a Note or a subtree containing a Note.
+        let mut under_page = false;
+        let mut cursor = root.parent.clone();
+        let mut seen = HashSet::new();
+        while let Some(ancestor_ref) = cursor {
+            if !seen.insert(ancestor_ref.clone()) { break; }
+            if ancestor_ref.kind == Kind::Page {
+                under_page = true;
+                break;
+            }
+            cursor = by_ref.get(&ancestor_ref).and_then(|r| r.parent.clone());
+        }
+        let subtree_has_note = root.reference.kind == Kind::Note
+            || branch(root, &records, false).iter().any(|r| {
+                r.reference.kind == Kind::Note
+                    && (!r.deleted || (root.trash_root.is_some() && r.trash_root == root.trash_root))
+            });
+        if parent_deleted || (under_page && subtree_has_note) {
+            let fallback=crate::notes::default_folder(conn)?;
+            let folder=folder_of(root,&by_ref).unwrap_or(fallback);
+            write_location(conn,reference,None,Some(&folder),root.order)?;
+        }
     }
     let mut stack=vec![root];let mut visited=HashSet::new();let now=crate::util::now();
     while let Some(record)=stack.pop(){
@@ -582,6 +654,17 @@ fn set_deleted(conn:&Connection,record:&Record,deleted:bool,root:Option<&str>,no
             conn.execute("UPDATE notes SET is_deleted=?1,is_pinned=CASE WHEN ?1 THEN 0 ELSE is_pinned END,deleted_at=?2,page_trash_root_id=?3,updated_at=MAX(?4,updated_at+0.000001) WHERE id=?5",
                 params![deleted,deleted.then_some(now),root,now,record.reference.id])?;
             crate::notes::refresh_indexes(conn,&record.reference.id)?;
+            if !deleted {
+                if record.locked {
+                    crate::studios::redact_note(conn, &record.reference.id)?;
+                    redact_subpage_links_to_note(conn, &record.reference.id)?;
+                } else if let Ok(mut restored) = crate::notes::load(conn, &record.reference.id) {
+                    let mut doc = restored["document"].take();
+                    if redact_locked_subpage_links(conn, &mut doc)? {
+                        crate::notes::write_content(conn, &record.reference.id, &doc, false)?;
+                    }
+                }
+            }
         }
         Kind::Page=>{
             conn.execute("UPDATE block_pages SET is_deleted=?1,page_trash_root_id=?2,updated_at=MAX(?3,updated_at+0.000001) WHERE id=?4",
@@ -699,10 +782,25 @@ fn check_versions(conn:&Connection,payload:&Value,references:&[Reference])->Resu
     Ok(())
 }
 
+fn collect_synced_source_ids(blocks: &[Value], out: &mut HashSet<String>) {
+    crate::pages::blocks::visit(blocks, &mut |block| {
+        if block["type"].as_str() == Some("syncedBlock") {
+            if let Some(sid) = block["syncedSourceId"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                out.insert(sid.to_owned());
+            }
+        }
+    });
+}
+
 /// Capture file addresses while their owner still exists. The transaction
 /// retires only unreferenced paths after the database commit.
-fn prepare_purge(conn: &Connection, reference: &Reference) -> Result<Vec<String>> {
+fn prepare_purge(conn: &Connection, reference: &Reference) -> Result<(Vec<String>, HashSet<String>)> {
     let mut paths = Vec::new();
+    let mut synced_sources = HashSet::new();
     if reference.kind == Kind::Note {
         let mut attachments = conn.prepare(
             "SELECT relative_path FROM attachments WHERE note_id=?1 ORDER BY id",
@@ -711,14 +809,66 @@ fn prepare_purge(conn: &Connection, reference: &Reference) -> Result<Vec<String>
             .collect::<rusqlite::Result<_>>()?;
         crate::studios::remove_note_references(conn, &reference.id)?;
         crate::notes::delete_note_fts(conn, &reference.id)?;
+        conn.execute(
+            "UPDATE workspace_items SET linked_note_id=NULL, linked_checklist_item_id=NULL
+             WHERE upper(linked_note_id)=upper(?1)",
+            [&reference.id],
+        )?;
+    } else {
+        let page_meta: Option<(Option<String>, String)> = conn
+            .query_row(
+                "SELECT cover_style, blocks_json FROM block_pages WHERE id=?1",
+                [&reference.id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .ok();
+        if let Some((cover_style, blocks_raw)) = page_meta {
+            if let Some(cover) = cover_style.filter(|c| c.starts_with("Attachments/Covers/")) {
+                paths.push(cover);
+            }
+            if let Ok(blocks) = serde_json::from_str::<Vec<Value>>(&blocks_raw) {
+                collect_synced_source_ids(&blocks, &mut synced_sources);
+            }
+        }
+        conn.execute(
+            "UPDATE workspace_databases SET parent_page_id=NULL WHERE upper(parent_page_id)=upper(?1)",
+            [&reference.id],
+        )?;
     }
     let kind = if reference.kind == Kind::Note { "note" } else { "blockPage" };
-    conn.execute(
-        "DELETE FROM entity_cross_links WHERE (source_kind=?1 AND source_id=?2)
-         OR (target_kind=?1 AND target_id=?2)",
-        params![kind, reference.id],
-    )?;
-    Ok(paths)
+    crate::studios::delete_entity_links(conn, kind, &reference.id)?;
+    Ok((paths, synced_sources))
+}
+
+fn gc_orphan_synced_sources(conn: &Connection, candidates: &HashSet<String>) -> Result<()> {
+    for source_id in candidates {
+        let is_synced_source: bool = conn
+            .query_row(
+                "SELECT EXISTS(
+                    SELECT 1 FROM block_pages
+                    WHERE id=?1 AND json_valid(properties_json)
+                      AND json_extract(properties_json, '$._syncedSource') = 'true'
+                )",
+                [source_id],
+                |row| row.get(0),
+            )?;
+        if !is_synced_source {
+            continue;
+        }
+        let still_referenced: bool = conn.query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM block_pages
+                WHERE id<>?1 AND instr(blocks_json, ?1) > 0
+            )",
+            [source_id],
+            |row| row.get(0),
+        )?;
+        if !still_referenced {
+            crate::studios::delete_entity_links(conn, "blockPage", source_id)?;
+            conn.execute("DELETE FROM block_pages WHERE id=?1", [source_id])?;
+        }
+    }
+    Ok(())
 }
 
 fn purge(conn: &Connection, reference: &Reference) -> Result<Value> {
@@ -731,10 +881,13 @@ fn purge(conn: &Connection, reference: &Reference) -> Result<Value> {
         let label = if reference.kind == Kind::Note { "Note" } else { "Block page" };
         return Err(Error::Message(format!("{label} not found: {}", reference.id)));
     }
-    let paths = prepare_purge(conn, reference)?;
+    let (paths, synced_sources) = prepare_purge(conn, reference)?;
     let notes = if reference.kind == Kind::Note { vec![&reference.id] } else { Vec::new() };
     // Swift permanently deletes only the requested entity. Foreign keys detach children.
     conn.execute(&format!("DELETE FROM {} WHERE id=?1", reference.kind.table()), [&reference.id])?;
+    if !synced_sources.is_empty() {
+        gc_orphan_synced_sources(conn, &synced_sources)?;
+    }
     Ok(json!({"deleted":true,"id":reference.id,"kind":reference.kind.name(),
               "purgedNoteIds":notes,"purgedAttachmentPaths":paths}))
 }

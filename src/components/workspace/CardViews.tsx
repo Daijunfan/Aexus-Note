@@ -5,7 +5,7 @@ import type { DatabaseViewProps, KanbanColumn, WorkspaceItem } from './domain';
 import { newId, priorityColors, propertyText, swatches } from './domain';
 import { priorityName, stageName } from './query';
 import { formatCardDate, formatDueDate, startOfDay } from './dates';
-import { IconButton, MenuRow, Popover, t } from './ui';
+import { IconButton, MenuRow, Modal, Popover, t } from './ui';
 import { GroupHeader } from './TableView';
 import { ComputedCell } from './ComputedCell';
 import { DeferredField } from './DeferredField';
@@ -85,6 +85,7 @@ export function ItemCard({ item, props, gallery = false, advanced = false, group
 }) {
   const { database, readOnly = false, onOpen, onSave, onDelete, onMove, onError, config } = props;
   const [menuOpen, setMenuOpen] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const stage = database.columns.find(column => column.id === item.columnId);
   const color = item.coverColorHex || stage?.colorHex || database.colorHex;
   const complete = item.subtasks.filter(value => value.isCompleted).length;
@@ -171,7 +172,7 @@ export function ItemCard({ item, props, gallery = false, advanced = false, group
               {linkedNote && props.onOpenNote && <MenuRow icon={FileText} onClick={() => { close(); props.onOpenNote?.(linkedNote); }}>
                 {t('打开关联笔记', 'Open Linked Note')}
               </MenuRow>}
-              <div className="ax-menu-divider" /><MenuRow danger icon={Trash2} onClick={() => { close(); void onDelete(item.id).catch(onError); }}>{t('删除卡片', 'Delete Card')}</MenuRow>
+              <div className="ax-menu-divider" /><MenuRow danger icon={Trash2} onClick={() => { close(); setConfirmDelete(true); }}>{t('删除卡片', 'Delete Card')}</MenuRow>
             </>}
           </Popover>
         </div>}
@@ -209,6 +210,11 @@ export function ItemCard({ item, props, gallery = false, advanced = false, group
         {gallery && item.tags[0] && <small>#{item.tags[0]}</small>}
       </div>
     </div>
+    {confirmDelete && <Modal title={t('删除这张卡片？', 'Delete this card?')} onClose={() => setConfirmDelete(false)} footer={<>
+      <button data-autofocus className="ax-secondary-button" onClick={() => setConfirmDelete(false)}>{t('取消', 'Cancel')}</button>
+      <button className="ax-danger-button" onClick={() => { setConfirmDelete(false); void onDelete(item.id).catch(onError); }}>{t('删除', 'Delete')}</button></>}>
+      <p>{item.title || t('无标题', 'Untitled')}</p>
+    </Modal>}
   </article>;
 }
 function NewCard({ props, columnId, gallery = false, defaults }: { props: DatabaseViewProps; columnId?: string; gallery?: boolean; defaults?: Partial<WorkspaceItem> }) {
@@ -248,6 +254,7 @@ function ColumnEditor({ column, props, index, count }: { column: KanbanColumn; p
     [ordered[index], ordered[target]] = [ordered[target], ordered[index]];
     void props.onDatabase({ ...props.database, columns: ordered.map((value, sortOrder) => ({ ...value, sortOrder })) }).catch(props.onError);
   };
+  const [confirmRemove, setConfirmRemove] = useState(false);
   const remove = async () => {
     const target = props.database.columns.find(value => value.id !== column.id);
     if (!target) return;
@@ -259,7 +266,7 @@ function ColumnEditor({ column, props, index, count }: { column: KanbanColumn; p
       }
     } catch (error) { props.onError(error); }
   };
-  return <Popover title={t('编辑阶段', 'Edit Stage')} label={<MoreHorizontal size={14} />} align="end" width={244}>
+  return <><Popover title={t('编辑阶段', 'Edit Stage')} label={<MoreHorizontal size={14} />} align="end" width={244}>
     {close => <div className="ax-control-popover"><form className="ax-control-line" onSubmit={event => { event.preventDefault(); if (name.trim()) void save({ ...column, name: name.trim() }).then(close).catch(props.onError); }}>
       <input value={name} onChange={event => setName(event.target.value)} aria-label={t('阶段名称', 'Stage Name')}
         onKeyDown={event => { if (event.key === 'Enter' && (event.nativeEvent.isComposing || event.keyCode === 229)) event.preventDefault(); }} /><button className="ax-text-button">{t('保存', 'Save')}</button></form>
@@ -277,9 +284,15 @@ function ColumnEditor({ column, props, index, count }: { column: KanbanColumn; p
         }} /></label>
       <div className="ax-control-line"><IconButton icon={ArrowLeft} label={t('向左移动', 'Move Left')} disabled={index === 0} onClick={() => reorder(-1)} />
         <IconButton icon={ArrowRight} label={t('向右移动', 'Move Right')} disabled={index === count - 1} onClick={() => reorder(1)} />
-        <button className="ax-text-button is-danger" disabled={count <= 1} onClick={() => { close(); void remove(); }}>{t('删除阶段', 'Delete Stage')}</button></div>
+        <button className="ax-text-button is-danger" disabled={count <= 1} onClick={() => { close(); setConfirmRemove(true); }}>{t('删除阶段', 'Delete Stage')}</button></div>
     </div>}
-  </Popover>;
+  </Popover>
+  {confirmRemove && <Modal title={t('删除这个阶段？', 'Delete this stage?')} onClose={() => setConfirmRemove(false)} footer={<>
+    <button data-autofocus className="ax-secondary-button" onClick={() => setConfirmRemove(false)}>{t('取消', 'Cancel')}</button>
+    <button className="ax-danger-button" onClick={() => { setConfirmRemove(false); void remove(); }}>{t('删除阶段', 'Delete Stage')}</button></>}>
+    <p>{t('该阶段下的记录将迁移至其他阶段。', 'Records in this stage will be moved to another stage.')}</p>
+    <strong>{stageName(column.name)}</strong>
+  </Modal>}</>;
 }
 export function BoardView(props: DatabaseViewProps) {
   const readOnly = !!props.readOnly;

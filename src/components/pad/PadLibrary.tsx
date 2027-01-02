@@ -2,7 +2,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { CSSProperties } from 'react';
 import {
   ArrowUpToLine, BarChart3, ChevronDown, FolderInput, Layers3, MoreHorizontal, Network, Pencil, Plus,
-  Search, Trash2, WandSparkles, X,
+  Search, Trash2, LayoutTemplate, X,
 } from 'lucide-react';
 import { useResource } from '../common/useResource';
 import { formatForDisplay } from '../common/formulaDisplay';
@@ -235,7 +235,7 @@ export function PadLibrary({ selectedId, onSelect }: PadLibraryProps = {}) {
     canDropLibraryRow(source, target, ancestorsOf) && (!containsPad.has(source.key) ||
       !restricted(placement === 'inside' ? target : allRowsByKey.get(target?.parentKey ?? '')));
 
-  const { checkDoubleClick, resetDoubleClick } = useFastDoubleClick(190);
+  const { checkDoubleClick, resetDoubleClick } = useFastDoubleClick();
   const clearDragRef = useRef<() => void>(() => undefined);
 
   const act = (action: () => Promise<void>) => {
@@ -303,53 +303,9 @@ export function PadLibrary({ selectedId, onSelect }: PadLibraryProps = {}) {
       await withWorkspaceWriteBarrier(() => { assertPadStore(store); if (alive.current) installRename(value); });
     });
   };
-  const inFlightDeleteIds = useRef(new Set<string>());
   const confirmDelete = (row: Row) => {
     try { setDeleting({ ...row, acknowledged: acknowledge(row) }); }
     catch (reason) { setError(errorMessage(reason)); }
-  };
-  const requestDelete = (row: Row) => {
-    if (inFlightDeleteIds.current.has(row.id)) return;
-    let acknowledged: { updatedAt: number };
-    try { acknowledged = acknowledge(row); }
-    catch (reason) { setError(errorMessage(reason)); return; }
-    inFlightDeleteIds.current.add(row.id);
-    const target: DeleteTarget = { ...row, acknowledged };
-    const beforeIndex = rows.findIndex((r) => r.key === target.key);
-    const isRemoved = (r: Row) => r.key === target.key || (target.folder && r.folder && ancestorsOf(r.key).has(target.key));
-    const nextSibling = rows.slice(beforeIndex + 1).find((r) => !isRemoved(r))
-      ?? rows.slice(0, Math.max(0, beforeIndex)).reverse().find((r) => !isRemoved(r)) ?? null;
-    const store = padStoreVersion();
-    void act(async () => {
-      try {
-        if (target.folder) {
-          await withWorkspaceWriteBarrier(async () => {
-            assertPadStore(store);
-            await request('canvas.folder.delete', { id: target.id, expectedUpdatedAt: target.acknowledged.updatedAt });
-            assertPadStore(store); if (!alive.current) return;
-            if (nextSibling?.folder) setFocusKey(nextSibling.key);
-            else { setFocusKey(nextSibling?.key ?? null); if (nextSibling) chooseRef.current(nextSibling.id); }
-          });
-        } else {
-          await deletePad(target.id, target.acknowledged);
-          assertPadStore(store); if (!alive.current) return;
-          if (currentId === target.id) {
-            const visible = rows.filter((r) => !r.folder);
-            const idx = visible.findIndex((r) => r.id === target.id);
-            chooseRef.current(visible[idx + 1]?.id ?? visible[idx - 1]?.id ?? null);
-          }
-          setFocusKey(nextSibling?.key ?? null);
-        }
-        pendingDeleteFocusId.current = nextSibling?.id ?? null;
-        assertPadStore(store);
-        await reload(); assertPadStore(store); if (alive.current) refreshAndSkip();
-        window.dispatchEvent(new CustomEvent('aexus:toast', {
-          detail: { message: target.folder ? t('已删除文件夹', 'Folder deleted') : t('已删除画板', 'Pad deleted') },
-        }));
-      } finally {
-        inFlightDeleteIds.current.delete(row.id);
-      }
-    });
   };
 
   const creationDestination = (row?: Row | null, inside = false): { padFolderId: string | null; parentDiagramId: string | null } => {
@@ -376,12 +332,28 @@ export function PadLibrary({ selectedId, onSelect }: PadLibraryProps = {}) {
     });
   });
 
+  const resolveLeftDestination = (dest: { padFolderId: string | null; parentDiagramId: string | null }): { padFolderId: string | null; parentDiagramId: string | null } => {
+    let curId = dest.parentDiagramId;
+    let padFolderId = dest.padFolderId;
+    const seen = new Set<string>();
+    while (curId && !seen.has(curId)) {
+      seen.add(curId);
+      const ancestor = allRowsByKey.get(diagramKey(curId));
+      if (!ancestor) { curId = null; break; }
+      if (!restricted(ancestor)) return { padFolderId: ancestor.padFolderId, parentDiagramId: ancestor.id };
+      padFolderId = ancestor.padFolderId;
+      curId = ancestor.parentDiagramId;
+    }
+    return { padFolderId, parentDiagramId: null };
+  };
+
   const createDiagram = (
     dest: { padFolderId: string | null; parentDiagramId: string | null },
     template?: PadBuiltInTemplateId,
+    createLinkedNotes = false,
   ) => act(async () => {
     if (dest.parentDiagramId && restricted(allRowsByKey.get(diagramKey(dest.parentDiagramId)))) {
-      dest = { ...dest, parentDiagramId: null };
+      dest = resolveLeftDestination(dest);
     }
     const store = padStoreVersion();
     await withWorkspaceWriteBarrier(async () => {
@@ -389,7 +361,7 @@ export function PadLibrary({ selectedId, onSelect }: PadLibraryProps = {}) {
       setShowSearch(false); setQuery('');
       const value = template
         ? await request<PadDiagram>('canvas.template.create', {
-          name: template, createLinkedNotes: false,
+          name: template, createLinkedNotes,
           padFolderId: dest.padFolderId,
           ...(dest.parentDiagramId ? { parentDiagramId: dest.parentDiagramId } : {}),
           language: language === 'zh' ? 'zhHans' : 'en', isDark: dark,
@@ -520,7 +492,7 @@ export function PadLibrary({ selectedId, onSelect }: PadLibraryProps = {}) {
       if (active.placement === 'after') return t('移到下方', 'Move After');
       return active.target.folder ? t('放入文件夹', 'Into Folder') : t('嵌套为子画板', 'Nest Inside');
     },
-    disabled: Boolean(renaming),
+    disabled: Boolean(renaming) || Boolean(query.trim()),
   });
   clearDragRef.current = drag.cancelDrag;
 
@@ -535,7 +507,7 @@ export function PadLibrary({ selectedId, onSelect }: PadLibraryProps = {}) {
     const key = (inTree ? focused?.dataset.padKey : null) ?? focusedKeyRef.current ?? (currentId ? diagramKey(currentId) : null);
     const row = rows.find((item) => item.key === key);
     if (!row) return false;
-    requestDelete(row); return true;
+    confirmDelete(row); return true;
   }, { priority: 90, when: () => useWorkspaceStore.getState().section === 'pad' && useWorkspaceStore.getState().focusContext === 'tree' && !useWorkspaceStore.getState().isComposing && !isTextEditingTarget(document.activeElement) }), [rows, currentId]);
 
   const convertCurrentNoteItem = (): SidebarMenuItem | null => {
@@ -543,7 +515,7 @@ export function PadLibrary({ selectedId, onSelect }: PadLibraryProps = {}) {
     const noteTitle = formatForDisplay(activeNote.title.trim()) || t('当前笔记', 'Current Note');
     return {
       label: t(`将「${noteTitle}」转为画板`, `Convert “${noteTitle}” to Pad`),
-      icon: <WandSparkles size={14} />,
+      icon: <LayoutTemplate size={14} />,
       onSelect: () => {
         act(() => withWorkspaceWriteBarrier(async () => {
           const diagram = await request<PadDiagram>('note.compileToCanvas', { id: activeNote.id, expectedUpdatedAt: padVersion(activeNote) });
@@ -637,11 +609,13 @@ export function PadLibrary({ selectedId, onSelect }: PadLibraryProps = {}) {
     const childDest = row.folder
       ? { padFolderId: row.id, parentDiagramId: null }
       : { padFolderId: row.padFolderId, parentDiagramId: row.id };
-    const additions: SidebarMenuItem[] = restricted(row) ? buildDiagramSubmenu(childDest, row.key) : [
-      { label: row.folder ? t('新建画板', 'New Pad') : t('新建子画板', 'New Sub-Pad'), icon: <PadFlowchartSymbol size={14} strokeWidth={1.5} />, onSelect: () => { expandBranch(row.key); createDiagram(childDest); } },
-      { label: row.folder ? t('新建代码绘图', 'New Code Diagram') : t('新建子代码绘图', 'New Sub-Diagram'), icon: <CodeDiagramSymbol size={14} strokeWidth={1.5} />, submenuWidth: 232, children: buildDiagramSubmenu(childDest, row.key) },
-      { label: t('从模板新建', 'New from Template'), icon: <WandSparkles size={14} />, submenuWidth: 224, children: buildTemplateSubmenu(childDest, row.key) },
-    ];
+    const additions: SidebarMenuItem[] = restricted(row)
+      ? [{ label: t('新建子代码绘图', 'New Sub-Diagram'), icon: <CodeDiagramSymbol size={14} strokeWidth={1.5} />, submenuWidth: 232, children: buildDiagramSubmenu(childDest, row.key) }]
+      : [
+        { label: row.folder ? t('新建画板', 'New Pad') : t('新建子画板', 'New Sub-Pad'), icon: <PadFlowchartSymbol size={14} strokeWidth={1.5} />, onSelect: () => { expandBranch(row.key); createDiagram(childDest); } },
+        { label: row.folder ? t('新建代码绘图', 'New Code Diagram') : t('新建子代码绘图', 'New Sub-Diagram'), icon: <CodeDiagramSymbol size={14} strokeWidth={1.5} />, submenuWidth: 232, children: buildDiagramSubmenu(childDest, row.key) },
+        { label: t('从模板新建', 'New from Template'), icon: <LayoutTemplate size={14} />, submenuWidth: 224, children: buildTemplateSubmenu(childDest, row.key) },
+      ];
     if (menu.mode === 'quickAdd') {
       return row.folder
         ? [...additions, { type: 'separator' }, { label: t('新建子文件夹', 'New Subfolder'), icon: <FolderBadgePlusSymbol size={15} />, onSelect: () => createFolder(row.id) }]
@@ -775,7 +749,7 @@ export function PadLibrary({ selectedId, onSelect }: PadLibraryProps = {}) {
           });
         },
         onRename: beginRename,
-        onDelete: requestDelete,
+        onDelete: confirmDelete,
       })}>
       {drag.showRootDropZone && (
         <div className={'ax-tree-root-dropzone' + (drag.rootDropTopActive ? ' is-active' : '')} data-tree-root-drop="true">
@@ -808,13 +782,13 @@ export function PadLibrary({ selectedId, onSelect }: PadLibraryProps = {}) {
               onFocus={(event) => { if (renaming.value === renaming.original) event.target.select(); }}
               onChange={(event) => { const v = renameDraft.current; if (v?.key === row.key) { v.value = event.target.value; setRenaming({ ...v }); } }}
               onBlur={() => { if (!isWorkspaceInert()) act(commitRename); }}
-              onKeyDown={(event) => { event.stopPropagation(); if (event.nativeEvent.isComposing || event.keyCode === 229) return; if (event.key === 'Enter') { event.preventDefault(); act(commitRename); } else if (event.key === 'Escape') { event.preventDefault(); installRename(null); } }} /></div>
+              onKeyDown={(event) => { event.stopPropagation(); if (event.nativeEvent.isComposing || event.keyCode === 229) return; if (event.key === 'Enter') { event.preventDefault(); act(commitRename); } else if (event.key === 'Escape') { event.preventDefault(); installRename(null); tree.current?.focus(); } }} /></div>
             : <button type="button" className="ax-tree-label"
               onClick={(event) => {
                 if (drag.consumeSuppressedClick()) return;
                 if (checkDoubleClick(row.key, event)) {
                   event.stopPropagation();
-                  if (row.folder || row.hasChildren) toggle(row.key);
+                  if (row.folder) toggle(row.key);
                   beginRename(row);
                   return;
                 }
@@ -826,14 +800,11 @@ export function PadLibrary({ selectedId, onSelect }: PadLibraryProps = {}) {
                   await withWorkspaceWriteBarrier(() => {
                     assertPadStore(store); if (!alive.current) return;
                     if (row.folder) toggle(row.key);
-                    else {
-                      if (row.hasChildren) toggle(row.key);
-                      chooseRef.current(row.id);
-                    }
+                    else chooseRef.current(row.id);
                   });
                 });
               }}
-              title={row.hasChildren ? title + t('（点击展开/折叠）', ' (Click to expand/collapse)') : title}>{iconNode}<span>{title}</span></button>}
+              title={row.folder && row.hasChildren ? title + t('（点击展开/折叠）', ' (Click to expand/collapse)') : title}>{iconNode}<span>{title}</span></button>}
           {!renaming && <span className="ax-tree-actions">
             <button type="button" aria-label={t('更多操作：', 'More actions: ') + title} onClick={(event) => { const el = event.currentTarget; setMenu(prev => prev?.anchor.trigger === el ? null : { anchor: anchorAt(el, true), row, mode: 'row' }); }}><MoreHorizontal size={12} /></button>
             <button type="button" aria-label={(row.folder ? t('添加到文件夹：', 'Add to folder: ') : t('添加子项：', 'Add child: ')) + title} onClick={(event) => { const el = event.currentTarget; setMenu(prev => prev?.anchor.trigger === el ? null : { anchor: anchorAt(el, true), row, mode: 'quickAdd' }); }}><Plus size={12} /></button>

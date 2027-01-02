@@ -213,7 +213,8 @@ export function Modal({ title, children, onClose, footer, className = '' }: {
           }
           if (onContainer && footerBtns.length > 0) {
             event.preventDefault(); event.stopImmediatePropagation();
-            footerBtns[footerBtns.length - 1].click();
+            const hasDanger = footerBtns.some(btn => btn.classList.contains('ax-danger-button') || btn.classList.contains('is-danger'));
+            (hasDanger ? footerBtns[0] : footerBtns[footerBtns.length - 1]).click();
             return;
           }
         }
@@ -229,7 +230,9 @@ export function Modal({ title, children, onClose, footer, className = '' }: {
     };
     document.addEventListener('keydown', keydown, false);
     if (!ref.current?.contains(document.activeElement)) {
-      const footerAction = Array.from(ref.current?.querySelectorAll<HTMLElement>('.ax-modal-footer button:not([disabled]), footer button:not([disabled])') ?? []).at(-1);
+      const footerButtons = Array.from(ref.current?.querySelectorAll<HTMLElement>('.ax-modal-footer button:not([disabled]), footer button:not([disabled])') ?? []);
+      const hasDangerAction = footerButtons.some(btn => btn.classList.contains('ax-danger-button') || btn.classList.contains('is-danger'));
+      const footerAction = hasDangerAction ? footerButtons[0] : footerButtons.at(-1);
       const preferred = ref.current?.querySelector<HTMLElement>('[data-autofocus],[autofocus]')
         ?? ref.current?.querySelector<HTMLElement>('.ax-modal-body input:not([disabled]),.ax-modal-body textarea:not([disabled]),.ax-modal-body select:not([disabled])')
         ?? ref.current?.querySelector<HTMLElement>('.ax-modal-body button:not([disabled])')

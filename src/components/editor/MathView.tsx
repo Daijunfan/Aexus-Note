@@ -8,14 +8,17 @@ import { useLanguage } from "../common/useLanguage";
 import "katex/dist/katex.min.css";
 
 export function MathPreview({ expression, display = false }: { expression: string; display?: boolean }) {
-  const html = useMemo(() => {
+  const result = useMemo(() => {
     try {
-      return katex.renderToString(expression, { displayMode: display, throwOnError: false, trust: false, strict: "ignore", maxExpand: 1000 });
-    } catch { return null; }
+      return { html: katex.renderToString(expression, { displayMode: display, throwOnError: true, trust: false, strict: "ignore", maxExpand: 1000 }), error: "" };
+    } catch (failure) {
+      const msg = failure instanceof Error ? failure.message.replace(/^KaTeX parse error:\s*/i, "") : String(failure);
+      return { html: null, error: msg };
+    }
   }, [expression, display]);
-  return html === null
-    ? <span className="ax-editor-math-error">{expression}</span>
-    : <span className="ax-editor-math-preview" aria-label={expression} dangerouslySetInnerHTML={{ __html: html }} />;
+  return result.html === null
+    ? <span className="ax-editor-math-error" title={result.error}>{expression}{result.error ? <small className="ax-editor-math-error-msg"> ({result.error})</small> : null}</span>
+    : <span className="ax-editor-math-preview" aria-label={expression} dangerouslySetInnerHTML={{ __html: result.html }} />;
 }
 
 interface PopoverCoords { left: number; top: number; width: number }
@@ -36,7 +39,7 @@ function computeMathPopoverCoords(anchor: HTMLElement, popW = 220, popH = 44): P
   return { left, top, width: Math.round(desiredW) };
 }
 
-export function InlineMathView({ node, updateAttributes, editor, selected }: NodeViewProps) {
+export function InlineMathView({ node, updateAttributes, deleteNode, editor, selected }: NodeViewProps) {
   const t = useLanguage();
   const expression = text(node.attrs.expression);
   const [editing, setEditing] = useState(false);
@@ -60,7 +63,11 @@ export function InlineMathView({ node, updateAttributes, editor, selected }: Nod
     if (closedRef.current) return;
     closedRef.current = true;
     const value = draftRef.current.trim();
-    if (value && value !== expression && editor.isEditable) updateAttributes({ expression: value });
+    if (!value && editor.isEditable) {
+      deleteNode();
+    } else if (value && value !== expression && editor.isEditable) {
+      updateAttributes({ expression: value });
+    }
     setEditing(false);
   };
   const cancel = () => {
@@ -109,7 +116,7 @@ export function InlineMathView({ node, updateAttributes, editor, selected }: Nod
       onMouseDown={event => { if (event.detail >= 2 && editor.isEditable) event.preventDefault(); }}
       onDoubleClick={event => { event.preventDefault(); event.stopPropagation(); openEdit(); }}
       onKeyDown={event => { if (event.key === "Enter" && editor.isEditable) { event.preventDefault(); openEdit(); } }}>
-      <MathPreview expression={expression} />
+      <MathPreview expression={editing ? (draft.trim() || expression) : expression} />
     </span>
     {editing && coords && createPortal(<span ref={popoverRef} className="ax-editor-inline-math-input"
       style={{ left: coords.left, top: coords.top, width: coords.width, minWidth: 0 }}>

@@ -63,7 +63,7 @@ fn purge_before(conn: &Connection, cutoff: f64, manual: Option<&Value>) -> Resul
         if !target.updated.is_finite() || !target.deleted.is_finite() {
             return Err(Error::Message("Invalid version or deletion timestamp in trash".into()));
         }
-        paths.extend(prepare_purge(conn, &target.note)?);
+        paths.extend(prepare_purge(conn, &target.note)?.0);
         // Recheck both the observed version and eligibility at deletion. On a
         // mismatch the store rolls back this whole batch, including its indexes.
         // FK SET NULL detaches surviving children; they are never walked here.

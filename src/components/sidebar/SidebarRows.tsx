@@ -27,6 +27,7 @@ interface Props<T extends Item> {
   rows: readonly T[];
   active: string | null;
   editing?: string;
+  draggingKey?: string | null;
   previews?: boolean;
   children: (row: T) => ReactElement;
 }
@@ -36,7 +37,7 @@ export function SidebarRows<T extends Item>(props: Props<T>) {
   return <WindowedRows {...props} />;
 }
 
-function WindowedRows<T extends Item>({ rows, active, editing, previews, children }: Props<T>) {
+function WindowedRows<T extends Item>({ rows, active, editing, draggingKey, previews, children }: Props<T>) {
   const host = useRef<HTMLDivElement>(null);
   const [metrics, setMetrics] = useState({ pitch: 33, scale: 1 });
   const [range, setRange] = useState({ from: 0, to: 50 });
@@ -95,10 +96,10 @@ function WindowedRows<T extends Item>({ rows, active, editing, previews, childre
     };
   }, [offsets, rows.length]);
 
-  // Keep the active descendant, IME input and native drag source mounted outside the viewport.
+  // Keep the active descendant, IME input and pointer/native drag source mounted outside the viewport.
   const rendered = new Set<number>();
   for (let i = range.from; i < Math.min(range.to, rows.length); i++) rendered.add(i);
-  for (const k of [active, editing, dragging, focus]) {
+  for (const k of [active, editing, draggingKey, dragging, focus]) {
     const i = k ? index.get(k) : undefined;
     if (i === undefined) continue;
     rendered.add(i);

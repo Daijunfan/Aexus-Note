@@ -125,6 +125,7 @@ impl Resolver {
             "workspaceDatabase"=>fallback(title,"Untitled Database").to_owned(),
             "workspaceItem"=>fallback(title,"Untitled Item").to_owned(),
             "drawioDiagram"=>fallback(title,"Untitled Diagram").to_owned(),
+            "topologyMap"=>fallback(title,"Untitled Map").to_owned(),
             _=>missing_title(&endpoint.kind).to_owned(),
         })
     }
@@ -132,11 +133,11 @@ impl Resolver {
 
 fn operation(kind:&str)->&str{
     match kind{"note"=>"note.get","blockPage"=>"pages.get","workspaceDatabase"=>"workspace.database.get",
-        "workspaceItem"=>"workspace.item.get","drawioDiagram"=>"canvas.get",_=>"mindmap.get"}
+        "workspaceItem"=>"workspace.item.get","drawioDiagram"=>"canvas.get","topologyMap"=>"topology.get",_=>"mindmap.get"}
 }
 fn missing_title(kind:&str)->&str{
     match kind{"note"=>"Deleted Note","blockPage"=>"Workspace Page","workspaceDatabase"=>"Database",
-        "workspaceItem"=>"Database Item","drawioDiagram"=>"Aexus Pad Diagram",_=>"Missing Mind Map"}
+        "workspaceItem"=>"Database Item","drawioDiagram"=>"Aexus Pad Diagram","topologyMap"=>"Topology Map",_=>"Missing Mind Map"}
 }
 fn fallback<'a>(value:&'a str,default:&'a str)->&'a str{if value.is_empty(){default}else{value}}
 fn string<'a>(value:&'a Value,key:&str)->&'a str{value.get(key).and_then(Value::as_str).unwrap_or("")}

@@ -61,6 +61,7 @@ pub struct AexusStore {
     path: PathBuf,
     ownership: Option<managed_store::Ownership>,
     client: Client,
+    read_only: bool,
     conn: Connection,
     sessions: crypto::SessionState,
     revision: u64,
@@ -81,13 +82,61 @@ impl AexusStore {
         Self::open_for(path.as_ref(), Client::PublicCli)
     }
 
-    fn open_for(path: &Path, client: Client) -> Result<Self> {
+    /// Pure read-only opener with Workspace/RPC semantics for sandboxed read-only queries.
+    /// Skips directory creation, WAL mode toggling, migrations, and builtin template seeding.
+    pub fn open_readonly(path: impl AsRef<Path>) -> Result<Self> {
+        Self::open_readonly_for(path.as_ref(), Client::Workspace)
+    }
+
+    /// Pure read-only CLI opener for sandboxed processes (e.g. Codex read-only sandbox).
+    /// Skips directory creation, WAL mode toggling, migrations, and builtin template seeding.
+    pub fn open_cli_readonly(path: impl AsRef<Path>) -> Result<Self> {
+        Self::open_readonly_for(path.as_ref(), Client::PublicCli)
+    }
+
+    fn open_readonly_for(path: &Path, client: Client) -> Result<Self> {
         let path = path.to_path_buf();
         let path = match path.to_str() {
             Some(raw) if raw.starts_with('~') => util::expanded_path(raw)?,
             _ => path,
         };
-        let conn = database::open(&path)?;
+        let conn = database::open_readonly(&path)?;
+        let data_version = conn.query_row("PRAGMA data_version", [], |row| row.get(0))?;
+        Ok(Self {
+            path,
+            conn,
+            sessions: crypto::SessionState::default(),
+            revision: 0,
+            data_version,
+            ownership: None,
+            client,
+            read_only: true,
+            host_managed_session_expiry: false,
+            search_cache_warm: false,
+            maintenance_warnings: Vec::new(),
+        })
+    }
+
+    /// Upgrades a read-only store handle to read-write in place while preserving its
+    /// unlocked encryption `SessionState` (and revalidating against any external DB changes).
+    pub fn upgrade_to_read_write(&mut self) -> Result<()> {
+        if !self.read_only {
+            return Ok(());
+        }
+        let (conn, data_version) = Self::open_rw_connection(&self.path, self.client)?;
+        self.conn = conn;
+        self.read_only = false;
+        self.data_version = data_version;
+        self.search_cache_warm = false;
+        if let Err(error) = crypto::revalidate_external_change(&self.conn, &mut self.sessions) {
+            self.maintenance_warnings.push(error.to_string());
+            self.sessions.reset();
+        }
+        Ok(())
+    }
+
+    fn open_rw_connection(path: &Path, client: Client) -> Result<(Connection, i64)> {
+        let conn = database::open(path)?;
         conn.execute_batch("BEGIN IMMEDIATE")?;
         let folder = match client {
             Client::Workspace => notes::default_folder(&conn).map(|_| ()),
@@ -100,10 +149,20 @@ impl AexusStore {
                 return Err(error);
             }
         }
-        let data_version = conn.query_row("PRAGMA data_version",[],|row|row.get(0))?;
+        let data_version = conn.query_row("PRAGMA data_version", [], |row| row.get(0))?;
+        Ok((conn, data_version))
+    }
+
+    fn open_for(path: &Path, client: Client) -> Result<Self> {
+        let path = path.to_path_buf();
+        let path = match path.to_str() {
+            Some(raw) if raw.starts_with('~') => util::expanded_path(raw)?,
+            _ => path,
+        };
+        let (conn, data_version) = Self::open_rw_connection(&path, client)?;
         Ok(Self {
             path, conn, sessions: crypto::SessionState::default(), revision: 0, data_version,
-            ownership: None, client,
+            ownership: None, client, read_only: false,
             host_managed_session_expiry: false,
             search_cache_warm: false,
             maintenance_warnings: Vec::new(),
@@ -234,11 +293,12 @@ impl AexusStore {
             }
         }
         command_ids::normalize(&operation,&mut payload)?;
-        if !matches!(operation.as_str(), "security.status" | "settings.resolvedLanguage") {
-            self.refresh_session_visibility()?;
-        }
         let files = asset_files::FileTransaction::begin()?;
         if operation.starts_with("backup.") || operation == "database.import" {
+            self.refresh_session_visibility()?;
+            if self.read_only && operation != "backup.inspect" {
+                return Err(self.recover(files, Error::Message("Database is opened read-only".into()), false));
+            }
             let value = match backups::execute(&mut self.conn, &operation, &payload) {
                 Ok(value) => value,
                 Err(error) => return Err(self.recover(files, error, false)),
@@ -259,37 +319,53 @@ impl AexusStore {
             }
             return Ok(value);
         }
-        let read_only = is_read_only(&operation) && !(operation == "doctor" && util::bool_or(&payload,"pruneLinks",false));
+        let read_only_op = is_read_only_operation(&operation, &payload);
         let publishes_files=(payload.get("path").is_some()||payload.get("directory").is_some()) && (operation.ends_with(".export")||operation=="note.exportAll");
         let kind = match operation.as_str() {
             "note.purge" | "tree.purge" | "trash.purge" | "trash.empty" | "pages.purge" => RequestKind::Purge,
             "canvas.pair.set" | "canvas.elementBinding.set" | "canvas.elementBinding.delete" |
             "tree.insertSubpageLink" => RequestKind::Write,
-            _ if !read_only => RequestKind::Write,
+            _ if !read_only_op => RequestKind::Write,
             _ if publishes_files => RequestKind::Export,
             _ => RequestKind::Read,
         };
-        self.transact(files, kind, |store| {
+        if self.read_only && !matches!(kind, RequestKind::Read | RequestKind::Export) {
+            return Err(self.recover(files, Error::Message("Database is opened read-only".into()), false));
+        }
+        let refresh_visibility = !matches!(operation.as_str(), "security.status" | "settings.resolvedLanguage");
+        self.transact(files, kind, refresh_visibility, |store| {
             export_paths::validate(&store.conn, &operation, &payload)?;
             store.dispatch(&operation, &payload)
         })
     }
 
     fn expire_deleted_notes_at(&mut self, now: f64) -> Result<Value> {
-        self.refresh_session_visibility()?;
         let files = asset_files::FileTransaction::begin()?;
-        self.transact(files, RequestKind::Retention, |store| page_tree::expire_notes(&store.conn, now))
+        self.transact(files, RequestKind::Retention, true, |store| page_tree::expire_notes(&store.conn, now))
     }
 
     fn transact(
         &mut self, files: asset_files::FileTransaction, kind: RequestKind,
+        refresh_visibility: bool,
         request: impl FnOnce(&mut Self) -> Result<Value>,
     ) -> Result<Value> {
-        let begin = if matches!(kind, RequestKind::Read) { "BEGIN DEFERRED" } else { "BEGIN IMMEDIATE" };
+        let begin = if matches!(kind, RequestKind::Read) || self.read_only { "BEGIN DEFERRED" } else { "BEGIN IMMEDIATE" };
         if let Err(error) = self.conn.execute_batch(begin) {
             return Err(self.recover(files, error.into(), false));
         }
         let visible_before = self.sessions.unlocked_ids();
+        // Check `PRAGMA data_version` and revalidate external ciphertext changes AFTER
+        // acquiring the transaction snapshot to eliminate TOCTOU races between check and read.
+        if refresh_visibility {
+            if let Err(error) = self.refresh_session_visibility() {
+                let error = self.recover(files, error, true);
+                self.sessions.finish(false);
+                if visible_before != self.sessions.unlocked_ids() {
+                    self.revision = self.revision.saturating_add(1);
+                }
+                return Err(error);
+            }
+        }
         let result = request(self).and_then(|value| {
             // Arbitrary documents and settings may contain keys named like
             // cleanup metadata. Only dedicated purge handlers own that data.
@@ -404,7 +480,7 @@ impl AexusStore {
                 crypto::save_locked(&self.conn,&mut self.sessions,payload),
             "note.update" => {
                 let mut note = notes::execute(&self.conn, operation, payload)?;
-                crypto::project_unlocked_subpages(&self.sessions, &mut note["document"])?;
+                crypto::project_unlocked_subpages(&self.conn, &self.sessions, &mut note["document"])?;
                 Ok(note)
             }
             "note.connection.set" =>
@@ -415,8 +491,13 @@ impl AexusStore {
                 crypto::unlock_cli(&self.conn,&mut self.sessions,operation,payload),
             "note.lock" | "note.unlock" | "note.close" | "note.removeLock" =>
                 crypto::execute(&self.conn,&mut self.sessions,operation,payload),
-            "note.delete" | "note.restore" | "note.purge" | "note.duplicate" | "note.move" =>
-                workspace::execute(&self.conn,operation,payload),
+            "note.delete" | "note.restore" | "note.purge" | "note.duplicate" | "note.move" => {
+                let result = workspace::execute(&self.conn,operation,payload)?;
+                if operation == "note.delete" {
+                    crypto::revoke_deleted_sessions(&self.conn, &mut self.sessions)?;
+                }
+                Ok(result)
+            }
             "search" if payload["mode"].as_str() == Some("omni") =>
                 search::omni_search(&self.conn, payload),
             "search" => {
@@ -444,14 +525,24 @@ impl AexusStore {
                 templates::create_from_authorized(&self.conn,payload,&note)
             },
             _ if operation.starts_with("template.") => templates::execute(&self.conn,operation,payload),
-            _ if ["workspace.","pages.","blocks.","tree.","trash."].iter().any(|prefix| operation.starts_with(*prefix)) =>
-                workspace::execute(&self.conn,operation,payload),
+            _ if ["workspace.","pages.","blocks.","tree.","trash."].iter().any(|prefix| operation.starts_with(*prefix)) => {
+                let result = workspace::execute(&self.conn,operation,payload)?;
+                if matches!(operation, "tree.delete" | "pages.delete") {
+                    crypto::revoke_deleted_sessions(&self.conn, &mut self.sessions)?;
+                }
+                Ok(result)
+            }
             _ if self.client == Client::PublicCli && operation.starts_with("canvas.") =>
                 studios::cli_canvas(&self.conn,&mut self.sessions,operation,payload),
             _ if ["canvas.","topology.","mindmap.","cross-link.","crosslink."].iter().any(|prefix| operation.starts_with(*prefix)) =>
                 studios::execute_with_session(&self.conn,&mut self.sessions,operation,payload),
-            _ if ["note.","folder.","tag.","smart-folder.","task."].iter().any(|prefix| operation.starts_with(*prefix)) =>
-                notes::execute(&self.conn,operation,payload),
+            _ if ["note.","folder.","tag.","smart-folder.","task."].iter().any(|prefix| operation.starts_with(*prefix)) => {
+                let result = notes::execute(&self.conn,operation,payload)?;
+                if operation == "folder.delete" {
+                    crypto::revoke_deleted_sessions(&self.conn, &mut self.sessions)?;
+                }
+                Ok(result)
+            }
             _ => Err(Error::Message(format!("Unknown operation: {operation}"))),
         }
     }
@@ -464,6 +555,18 @@ fn canonical_operation(operation: &str) -> String {
         _ => operation.replace("canvas.detached-note.","canvas.detached.")
             .replace("topology.detached-note.","topology.detached."),
     }
+}
+
+/// True when `operation` with `payload` only reads from SQLite and can safely use a read-only connection.
+pub fn is_read_only_operation(operation: &str, payload: &Value) -> bool {
+    let op = canonical_operation(operation);
+    if op == "backup.inspect" {
+        return true;
+    }
+    if op.starts_with("backup.") || op == "database.import" {
+        return false;
+    }
+    is_read_only(&op) && !(op == "doctor" && util::bool_or(payload, "pruneLinks", false))
 }
 
 fn is_read_only(operation: &str) -> bool {

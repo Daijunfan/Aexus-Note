@@ -106,6 +106,7 @@ pub(crate) fn edit_explicit_connection(
     }
 }
 
+#[allow(dead_code)]
 pub(crate) fn update_link(conn:&Connection,source:&str,target:&str,adding:bool)->Result<()>{
     if source.eq_ignore_ascii_case(target){return Ok(());}
     let source_id=conn.query_row("SELECT id FROM notes WHERE upper(id)=upper(?1) AND is_locked=0 AND is_deleted=0",

@@ -28,8 +28,40 @@ import { registerPadSession } from './padSessions';
 import { usePadCommands } from './usePadCommands';
 import { isPadConflict } from './padErrors';
 import { isPadUnavailable, isPrivateNote, normId, numberValue, record, stringValue } from './types';
-import type { DrawioMethod, PadBindingTarget, PadDiagram, PadElementBinding, NoteElementRef, PadNoteSummary, PadWorkspaceProps } from './types';
+import type { DrawioMethod, PadBindingTarget, PadDiagram, PadElementBinding, NoteElementRef, PadNoteSummary, PadWorkspaceProps, Translate } from './types';
+import type { OpenEntity, PadCellRef, PadElement, PairedPad } from '../../types/cross-links';
+import { FloatingPanel } from '../editor/FloatingPanel';
+import { makeRichText } from '../editor/model';
 import './pad.css';
+
+function PadSplitCellPicker({ diagramId, anchor, revision, busy, t, onPick, onClose }: {
+  diagramId: string;
+  anchor: DOMRect;
+  revision: number;
+  busy?: boolean;
+  t: Translate;
+  onPick: (cell: PadCellRef) => void;
+  onClose: () => void;
+}) {
+  const cells = useResource<PadCellRef[]>('canvas.cells.list', { diagramId }, revision);
+  return <FloatingPanel anchor={anchor} className="ax-link-picker" label={t('绑定画板节点', 'Bind to Pad Node')} onClose={onClose}>
+    <strong>{t('绑定画板节点', 'Bind to Pad Node')}</strong>
+    {cells.loading && <small>{t('正在读取…', 'Loading…')}</small>}
+    {cells.error && <span role="alert">{cells.error}</span>}
+    {cells.data && cells.data.length === 0 && <small>{t('画板中暂无可绑定形状', 'No shapes available on this Pad')}</small>}
+    {cells.data?.map((item) => {
+      const occupied = Boolean(item.boundElementId);
+      return (
+        <button type="button" key={item.pageId + ':' + item.cellId} disabled={busy} onClick={() => onPick(item)}
+          title={occupied ? t(`已绑定：${item.boundElementLabel || item.boundElementId}（点击替换）`, `Already bound to: ${item.boundElementLabel || item.boundElementId} (click to replace)`) : undefined}>
+          <Shapes size={13} />
+          <span>{formatForDisplay(item.label) || item.cellId}</span>
+          {occupied && <small style={{ marginLeft: 'auto', opacity: 0.72, fontSize: 11 }}>{t('已绑定', 'Bound')}</small>}
+        </button>
+      );
+    })}
+  </FloatingPanel>;
+}
 
 function canOpenBinding(binding: PadElementBinding) {
   return binding.elementExists || binding.noteLocked === true;
@@ -55,7 +87,7 @@ export function PadWorkspace(props: PadWorkspaceProps = {}) {
   return <PadWorkspaceSession key={generation} {...props}/>;
 }
 
-function PadWorkspaceSession({ selectedId, onSelect, onOpenNote, onSplitVisibilityChange, onActionNoteChange, isActive, getTemplateFolderId }: PadWorkspaceProps) {
+function PadWorkspaceSession({ selectedId, onSelect, onOpenNote, onSplitVisibilityChange, onCodeDiagramModeChange, onActionNoteChange, isActive, getTemplateFolderId }: PadWorkspaceProps) {
   const storeVersion = useRef(padStoreVersion()).current;
   const environment = usePadEnvironment();
   const { t, shortcut, dark, language } = environment;
@@ -82,6 +114,16 @@ function PadWorkspaceSession({ selectedId, onSelect, onOpenNote, onSplitVisibili
       pageId, cellId: binding.cellId, shapeLabel: selection.plainTitle || binding.subDiagramTitle || '',
       elementId: binding.elementId,
     };
+    const activeMainNoteId = controller.getSnapshot().noteId ?? noteId;
+    if (controller.options.splitVisible && activeMainNoteId && normId(activeMainNoteId) === normId(binding.noteId)) {
+      setSplitScrollTarget(binding.elementId);
+      requestAnimationFrame(() => {
+        window.dispatchEvent(new CustomEvent('aexus:editor-scroll', {
+          detail: { noteId: activeMainNoteId, paragraphId: binding.elementId },
+        }));
+      });
+      return;
+    }
     if (onOpenNote) onOpenNote(noteId, origin);
     else void withWorkspaceWriteBarrier(() => {
       assertPadStore(storeVersion);
@@ -103,7 +145,19 @@ function PadWorkspaceSession({ selectedId, onSelect, onOpenNote, onSplitVisibili
       await savePadFile(file.filename, file.data, file.mimeType, file.isBase64, current);
     },
   }));
-  controller.options = { ...controller.options, language, dark, isActive: active, onOpenNote: openNote, onOpenPad: choose, onChanged: refresh };
+  controller.options = {
+    ...controller.options,
+    language,
+    dark,
+    isActive: active,
+    onOpenNote: openNote,
+    onOpenPad: choose,
+    onOpenElementBinding: (cellId, pageId) => {
+      const found = byCellRef.current.get(pageId + ':' + cellId);
+      if (found) jumpToElement(found);
+    },
+    onChanged: refresh,
+  };
   const state = useSyncExternalStore(controller.subscribe, controller.getSnapshot);
   const [templatesVisible, setTemplatesVisible] = useState(false);
   const [noteVisible, setNoteVisible] = useState(false);
@@ -111,10 +165,21 @@ function PadWorkspaceSession({ selectedId, onSelect, onOpenNote, onSplitVisibili
   const [placeOpen, setPlaceOpen] = useState(false);
   const [bindings, setBindings] = useState<PadElementBinding[]>([]);
   const [bindingRevision, setBindingRevision] = useState(0);
+  const [splitScrollTarget, setSplitScrollTarget] = useState<string | undefined>(undefined);
+  const [splitPicker, setSplitPicker] = useState<{ element: PadElement; anchor: DOMRect } | null>(null);
   const target = state.bindingTarget;
   const diagram = state.diagram;
   const padId = diagram?.padKind === 'code' ? undefined : diagram?.id;
   const pairedId = diagram?.pairedNoteId?.trim() || null;
+  useEffect(() => {
+    setSteps([]);
+    setStepIndex(0);
+    setSplitPicker(null);
+    setSplitScrollTarget(undefined);
+  }, [diagram?.id]);
+  useEffect(() => {
+    if (!noteVisible) setSplitPicker(null);
+  }, [noteVisible]);
   useEffect(() => {
     setPairOpen(false);
     setPlaceOpen(false);
@@ -133,6 +198,12 @@ function PadWorkspaceSession({ selectedId, onSelect, onOpenNote, onSplitVisibili
     return new Map(bindings.filter(b => owner && b.diagramId === padId && normId(b.noteId) === owner)
       .map(b => [b.pageId + ':' + b.cellId, b]));
   }, [bindings, padId, pairedId]);
+  const byCellRef = useRef(byCell);
+  byCellRef.current = byCell;
+  useEffect(() => {
+    if (!active || !state.visualReady || state.privacyPending || !padId) return;
+    void controller.syncElementBindings(bindings).catch(() => undefined);
+  }, [active, state.visualReady, state.privacyPending, padId, state.pageId, bindings, controller]);
   const { data: catalog, invalidate: clearCatalog } = useResource<PadNoteSummary[]>(
     'note.list', { projection: 'sidebar' }, revision, noteVisible && !state.privacyPending, active,
   );
@@ -141,6 +212,9 @@ function PadWorkspaceSession({ selectedId, onSelect, onOpenNote, onSplitVisibili
   const splitVisible = !isCodeDiagram && noteVisible && Boolean(state.diagram) && !isPadUnavailable(state.diagram);
   controller.options.splitVisible = splitVisible;
   useEffect(() => { onSplitVisibilityChange?.(splitVisible); }, [onSplitVisibilityChange, splitVisible]);
+  useEffect(() => {
+    if (active) onCodeDiagramModeChange?.(isCodeDiagram);
+  }, [active, onCodeDiagramModeChange, isCodeDiagram]);
   const toggleSplit = () => withWorkspaceWriteBarrier(() => {
     const snapshot = controller.getSnapshot();
     if (!snapshot.diagram || snapshot.diagram.padKind === 'code' || isPadUnavailable(snapshot.diagram)) return false;
@@ -219,6 +293,7 @@ function PadWorkspaceSession({ selectedId, onSelect, onOpenNote, onSplitVisibili
   }, [controller, active]);
 
   const syncStateRef = useRef<{ controller: PadController; key: string; dirty: boolean } | null>(null);
+  const catalogLoadedRef = useRef(false);
   useEffect(() => {
     const syncKey = `${revision}:${state.visibilityRevision}`;
     const prev = syncStateRef.current;
@@ -226,12 +301,17 @@ function PadWorkspaceSession({ selectedId, onSelect, onOpenNote, onSplitVisibili
       syncStateRef.current = { controller, key: syncKey, dirty: true };
     }
     if (!active) return;
-    if (syncStateRef.current && !syncStateRef.current.dirty) return;
     let cancelled = false;
-    void controller.refreshCatalog().then(async (catalog) => {
-      if (cancelled) return;
+    void (async () => {
+      const needsCatalog = !catalogLoadedRef.current || Boolean(syncStateRef.current?.dirty);
+      let catalog = controller.getSnapshot().catalog;
+      if (needsCatalog) {
+        catalog = await controller.refreshCatalog();
+        if (cancelled) return;
+        catalogLoadedRef.current = true;
+      }
       const desired = latestChoice.current;
-      const latest = catalog.find(item => item.id === desired);
+      const latest = desired ? catalog.find(item => item.id === desired) : undefined;
       if (desired && latest) {
         const current = controller.getSnapshot().diagram;
         // Notes can change a pairing while the mounted Pad is hidden. A new
@@ -248,42 +328,29 @@ function PadWorkspaceSession({ selectedId, onSelect, onOpenNote, onSplitVisibili
           }
           await controller.open(desired);
         }
-      } else if (desired) {
+      } else if (desired && catalogLoadedRef.current) {
         const fallback = catalog[0]?.id ?? null;
         choose(fallback);
         await controller.open(fallback);
-      } else if (!controller.getSnapshot().diagram && selectedId === undefined && catalog[0]) {
-        await controller.open(catalog[0].id);
-        choose(catalog[0].id);
+      } else if (!desired) {
+        if (!controller.getSnapshot().diagram && selectedId === undefined && catalog[0]) {
+          await controller.open(catalog[0].id);
+          choose(catalog[0].id);
+        } else if (controller.getSnapshot().diagram && selectedId !== undefined) {
+          await controller.open(null);
+        }
       }
-      if (!cancelled) {
-        // mountDiagram and firstFrameReady own the initial projection. A parallel
-        // refresh here would invalidate their generation and re-read every binding.
+      if (!cancelled && needsCatalog) {
         if (controller.getSnapshot().visualReady) await controller.refreshNotes();
         if (!cancelled && syncStateRef.current?.controller === controller && syncStateRef.current.key === syncKey) {
           syncStateRef.current.dirty = false;
         }
       }
-    }).catch(controller.report);
-    return () => { cancelled = true; };
-  }, [active, revision, state.visibilityRevision, controller]);
-
-  useEffect(() => {
-    if (!active) return;
-    if (!chosenId) {
-      if (controller.getSnapshot().diagram) void controller.open(null).catch(controller.report);
-      return;
-    }
-    let cancelled = false;
-    void controller.open(chosenId).then((opened) => {
-      if (cancelled || opened || latestChoice.current !== chosenId) return;
-      const catalog = controller.getSnapshot().catalog;
-      if (!catalog.some((item) => item.id === chosenId)) choose(catalog[0]?.id ?? null);
-    }).catch((reason: unknown) => {
+    })().catch((reason: unknown) => {
       if (!cancelled && latestChoice.current === chosenId) controller.report(reason);
     });
     return () => { cancelled = true; };
-  }, [active, chosenId, controller, state.privacyPending, state.visibilityRevision]);
+  }, [active, chosenId, revision, state.privacyPending, state.visibilityRevision, controller]);
   useEffect(() => {
     const target = navigationTarget;
     if (!active || !['pad', 'drawio'].includes(target.section) || !target.id || target.id !== chosenId) return;
@@ -454,9 +521,19 @@ function PadWorkspaceSession({ selectedId, onSelect, onOpenNote, onSplitVisibili
   });
   const synthesize = async () => withWorkspaceWriteBarrier(async () => {
     assertPadStore(storeVersion);
-    const diagram = controller.getSnapshot().diagram; if (!diagram) return;
-    const note = await request<PadNoteSummary>('canvas.compileToNote', { id: diagram.id });
-    await controller.refreshNotes(); controller.patch({ noteId: note.id, noteDetached: false }); setNoteVisible(true);
+    const currentDiagram = controller.getSnapshot().diagram; if (!currentDiagram) return;
+    const note = await request<PadNoteSummary>('canvas.compileToNote', { id: currentDiagram.id });
+    if (!currentDiagram.pairedNoteId?.trim()) {
+      const latest = await padApi.get(currentDiagram.id);
+      const { diagram: saved } = await padApi.setPair(currentDiagram.id, note.id, { clearBindings: false, expectedUpdatedAt: padVersion(latest) });
+      const snap = controller.getSnapshot();
+      if (snap.diagram?.id === currentDiagram.id) {
+        controller.patch({ diagram: saved, catalog: snap.catalog.map(item => item.id === saved.id ? saved : item), noteId: note.id, noteDetached: false });
+      }
+    } else {
+      controller.patch({ noteId: note.id, noteDetached: false });
+    }
+    await controller.refreshNotes(); setNoteVisible(true);
     refresh();
   });
   const codeDraftActionsRef = useRef<{ getDraft: () => Partial<PadDiagram>; clearDirty: (resetToDiagram?: boolean) => void } | null>(null);
@@ -478,12 +555,12 @@ function PadWorkspaceSession({ selectedId, onSelect, onOpenNote, onSplitVisibili
     await controller.refreshCatalog(); await controller.open(diagram.id); choose(diagram.id); refresh();
   };
 
-  const createFromTemplate = (name: PadBuiltInTemplateId) => withWorkspaceWriteBarrier(async () => {
+  const createFromTemplate = (name: PadBuiltInTemplateId, createLinkedNotes = false) => withWorkspaceWriteBarrier(async () => {
     assertPadStore(storeVersion);
     const folderId = name === 'blankCanvas' ? undefined : await getTemplateFolderId?.();
     assertPadStore(storeVersion);
     const diagram = await request<PadDiagram>('canvas.template.create', {
-      name, folderId, createLinkedNotes: false, language: language === 'zh' ? 'zhHans' : 'en', isDark: dark,
+      name, folderId, createLinkedNotes, language: language === 'zh' ? 'zhHans' : 'en', isDark: dark,
     });
     await controller.refreshCatalog(); await controller.open(diagram.id); choose(diagram.id);
     await controller.refreshNotes();
@@ -494,6 +571,59 @@ function PadWorkspaceSession({ selectedId, onSelect, onOpenNote, onSplitVisibili
   const splitMaximum = Math.min(640, Math.max(320, width - 389), Math.max(320, width * 0.45));
   const narrow = width < 760;
   const mainNoteId = state.noteId ?? pairedId;
+  const splitPairedPad: PairedPad | null = useMemo(() => {
+    if (!diagram || diagram.padKind === 'code' || !mainNoteId || normId(diagram.pairedNoteId) !== normId(mainNoteId)) return null;
+    return {
+      id: diagram.id,
+      title: diagram.title,
+      icon: diagram.icon ?? '',
+      accentHex: diagram.accentHex ?? '#C68A12',
+      nodeCount: diagram.nodeCount,
+      subDiagramCount: typeof diagram.subDiagramCount === 'number' ? diagram.subDiagramCount : 0,
+    };
+  }, [diagram, mainNoteId]);
+  const openEntityFromSplit: OpenEntity = (id, kind, subId) => {
+    if ((kind === 'drawio' || kind === 'pad' || kind === 'drawioDiagram') && id === diagram?.id) {
+      const splitAt = subId?.indexOf(':') ?? -1;
+      const pId = splitAt > 0 ? subId!.slice(0, splitAt) : undefined;
+      const cId = splitAt > 0 ? subId!.slice(splitAt + 1) : subId;
+      void controller.locate(id, cId ? { pageId: pId, cellId: cId } : {}).catch(controller.report);
+      return;
+    }
+    void withWorkspaceWriteBarrier(() => {
+      assertPadStore(storeVersion);
+      const sectionMap: Record<string, 'notes' | 'pad' | 'map' | 'pages'> = {
+        notes: 'notes', note: 'notes',
+        drawio: 'pad', pad: 'pad', drawioDiagram: 'pad',
+        map: 'map', mindmap: 'map', mindMap: 'map',
+        database: 'pages', pages: 'pages', workspaceDatabase: 'pages', blockPage: 'pages',
+      };
+      useWorkspaceStore.getState().navigateTo(sectionMap[kind] ?? 'notes', id, subId ? { subId } : undefined);
+    }).catch(controller.report);
+  };
+  const createAndPairNote = () => guard(() => withWorkspaceWriteBarrier(async () => {
+    assertPadStore(storeVersion);
+    const owner = controller.getSnapshot().diagram;
+    if (!owner || owner.padKind === 'code') return;
+    const title = owner.title?.trim() || t('未命名笔记', 'Untitled Note');
+    const created = await request<PadNoteSummary>('note.create', {
+      title,
+      folderId: owner.folderId ?? null,
+      document: { schemaVersion: 1, segments: [makeRichText(title, 'title')] },
+    });
+    assertPadStore(storeVersion);
+    const { diagram: saved } = await padApi.setPair(owner.id, created.id, { clearBindings: false, expectedUpdatedAt: padVersion(owner) });
+    const current = controller.getSnapshot();
+    if (current.diagram?.id !== owner.id) return;
+    controller.patch({
+      diagram: saved,
+      catalog: current.catalog.map(item => item.id === saved.id ? saved : item),
+      noteId: created.id,
+      noteDetached: false,
+    });
+    setBindings([]);
+    refresh();
+  }));
   const bannerError = state.writeError || state.error;
   const bannerFailure = state.writeFailure ?? state.failure;
   const showBlankGuide = Boolean(state.diagram && state.diagram.nodeCount === 0 && !unavailable &&
@@ -501,82 +631,68 @@ function PadWorkspaceSession({ selectedId, onSelect, onOpenNote, onSplitVisibili
     state.selection.selectionCount === 0 && !steps.length);
 
   const fatalError = isFatalPadError(state);
-
-  if (isCodeDiagram && state.diagram) {
-    const saveCodeConflictCopy = async () => {
-      const override = codeDraftActionsRef.current?.getDraft();
-      const copy = await controller.saveConflictCopy(override, () => {
-        codeDraftActionsRef.current?.clearDirty();
-      });
-      choose(copy.id);
-    };
-    const discardCodeFailed = async () => {
-      const retryTarget = chosenId;
-      codeDraftActionsRef.current?.clearDirty(true);
-      const outcome = await controller.discardFailedWrite(retryTarget);
-      if (outcome === 'missing' && latestChoice.current === retryTarget) {
-        choose(controller.getSnapshot().catalog[0]?.id ?? null);
-      }
-    };
-    return (
-      <div ref={root} className={`pad-workspace ${narrow ? 'pad-narrow' : ''}`} style={{ '--pad-accent': state.diagram.accentHex || '#C68A12' } as CSSProperties} data-active={active} data-workspace-focus="canvas" onKeyDown={(event) => {
-        if (!active || event.nativeEvent.isComposing || event.keyCode === 229 || event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement || (event.target instanceof HTMLElement && event.target.isContentEditable)) return;
-        const primary = environment.isMac ? event.metaKey : event.ctrlKey;
-        if (primary && event.key.toLowerCase() === 's') { event.preventDefault(); guard(flushWorkspaceChanges); }
-      }}>
-        <input ref={importInput} type="file" accept=".drawio,.xml" className="pad-file-input" aria-label={t('导入画布文件', 'Import canvas file')} onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ''; if (file) guard(() => importDiagram(file)); }}/>
-        {bannerError && <div className="pad-error-banner" data-fatal={fatalError || undefined} role="alert">
-          <span>{bannerError}</span>
-          {!isPadConflict(bannerFailure) && <button type="button" onClick={() => { const retryTarget = chosenId; guard(async () => { try { const outcome = await controller.retry(retryTarget); if (outcome === 'stale' || latestChoice.current !== retryTarget) return; if (outcome === 'missing') { choose(controller.getSnapshot().catalog[0]?.id ?? null); } } catch (reason) { if (latestChoice.current === retryTarget) throw reason; } }); }}><RefreshCw size={13}/>{t('重试', 'Retry')}</button>}
-          {isPadConflict(bannerFailure) && <button type="button" onClick={() => guard(saveCodeConflictCopy)}>{t('草稿另存为副本', 'Save draft as a copy')}</button>}
-          {Boolean(state.writeFailure) && <button type="button" onClick={() => guard(discardCodeFailed)}>{t('放弃草稿并重载', 'Discard & Reload')}</button>}
-          {!fatalError && !state.writeFailure && <button type="button" aria-label={t('关闭提示', 'Dismiss')} onClick={() => controller.patch({ error: '', failure: null })}><X size={13}/></button>}
-        </div>}
-        <PadCodeDiagramWorkspace
-          key={state.diagram.id}
-          diagram={state.diagram}
-          dark={dark}
-          t={t}
-          draftActionsRef={codeDraftActionsRef}
-          onUpdate={(targetId, patch) => controller.update(patch, targetId)}
-          onRetry={async () => {
-            const retryTarget = chosenId;
-            const outcome = await controller.retry(retryTarget);
-            if (outcome === 'missing' && latestChoice.current === retryTarget) {
-              choose(controller.getSnapshot().catalog[0]?.id ?? null);
-            }
-          }}
-          onSaveConflictCopy={saveCodeConflictCopy}
-          onDiscardAndReload={discardCodeFailed}
-        />
-        {dialog && <PadTextDialog key={`${dialog.title}:${dialog.initialValue ?? ''}`} {...dialog} t={t}
-          onClose={() => setDialog(null)} onSubmit={dialog.submit}/>}
-      </div>
-    );
-  }
+  const saveCodeConflictCopy = async () => {
+    const override = codeDraftActionsRef.current?.getDraft();
+    const copy = await controller.saveConflictCopy(override, () => {
+      codeDraftActionsRef.current?.clearDirty();
+    });
+    choose(copy.id);
+  };
+  const discardCodeFailed = async () => {
+    const retryTarget = chosenId;
+    codeDraftActionsRef.current?.clearDirty(true);
+    const outcome = await controller.discardFailedWrite(retryTarget);
+    if (outcome === 'missing' && latestChoice.current === retryTarget) {
+      choose(controller.getSnapshot().catalog[0]?.id ?? null);
+    }
+  };
 
   return <div ref={root} className={`pad-workspace ${narrow ? 'pad-narrow' : ''}`} style={{ '--pad-accent': state.diagram?.accentHex || '#C68A12' } as CSSProperties} data-active={active} data-workspace-focus="canvas" onKeyDown={(event) => {
     if (!active || event.nativeEvent.isComposing || event.keyCode === 229 || event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement || (event.target instanceof HTMLElement && event.target.isContentEditable)) return;
     const primary = environment.isMac ? event.metaKey : event.ctrlKey;
     if (primary && event.key.toLowerCase() === 's') { event.preventDefault(); guard(flushWorkspaceChanges); }
-    if (event.key === 'Escape') { setSteps([]); controller.patch({ bindingTarget: null }); }
+    if (!isCodeDiagram && event.key === 'Escape') { setSteps([]); controller.patch({ bindingTarget: null }); }
   }}>
-    <PadHeader controller={controller} state={state} t={t} shortcut={shortcut} noteVisible={noteVisible} heatmap={heatmap} walkthrough={steps.length > 0}
+    {!isCodeDiagram && <PadHeader controller={controller} state={state} t={t} shortcut={shortcut} noteVisible={noteVisible} heatmap={heatmap} walkthrough={steps.length > 0}
       onPair={() => setPairOpen(true)} onOpenNote={openNote} onPlace={() => setPlaceOpen(true)}
       onCreate={createDiagram} onRename={rename} onImport={chooseImport}
       onNote={() => guard(toggleSplit)}
       onHeatmap={() => { const next = !heatmap; setHeatmap(next); controller.notes.heatmap = next; guard(() => controller.applyPreferences()); }}
-      onWalkthrough={() => guard(startWalkthrough)} onSynthesize={() => guard(synthesize)} run={run}/>
+      onWalkthrough={() => guard(startWalkthrough)} onSynthesize={() => guard(synthesize)} run={run}/>}
     <input ref={importInput} type="file" accept=".drawio,.xml" className="pad-file-input" aria-label={t('导入画布文件', 'Import canvas file')} onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ''; if (file) guard(() => importDiagram(file)); }}/>
-    {bannerError && <div className="pad-error-banner" data-fatal={fatalError || undefined} role="alert"><span>{bannerError}</span><button type="button" onClick={() => { const retryTarget = chosenId; guard(async () => { if (state.privacyPending) { controller.retryVisibility(); } else if (!state.engineReady) { controller.patch({ error: '', failure: null }); setFrameKey((value) => value + 1); } else { try { const outcome = await controller.retry(retryTarget); if (outcome === 'stale' || latestChoice.current !== retryTarget) return; if (outcome === 'missing') { choose(controller.getSnapshot().catalog[0]?.id ?? null); } } catch (reason) { if (latestChoice.current === retryTarget) throw reason; } } }); }}><RefreshCw size={13}/>{t('重试', 'Retry')}</button>{!state.privacyPending && isPadConflict(bannerFailure) && <button type="button" onClick={() => guard(async () => { const copy = await controller.saveConflictCopy(); choose(copy.id); })}>{t('将画布草稿保存为副本', 'Save canvas draft as a copy')}</button>}{!fatalError && !state.writeFailure && <button type="button" aria-label={t('关闭提示', 'Dismiss')} onClick={() => controller.patch({ error: '', failure: null })}><X size={13}/></button>}</div>}
-    {state.privacyPending && <div className="pad-privacy-notice" role="status"><LockKeyhole size={16}/><span>{t('正在重新确认笔记的访问权限…', 'Checking access to linked notes…')}</span></div>}
-    <div ref={body} className="pad-workspace-body" inert={state.privacyPending} style={{ opacity: state.privacyPending ? 0 : undefined }}>
+    {bannerError && (isCodeDiagram ? <div className="pad-error-banner" data-fatal={fatalError || undefined} role="alert">
+      <span>{bannerError}</span>
+      {!isPadConflict(bannerFailure) && <button type="button" onClick={() => { const retryTarget = chosenId; guard(async () => { try { const outcome = await controller.retry(retryTarget); if (outcome === 'stale' || latestChoice.current !== retryTarget) return; if (outcome === 'missing') { choose(controller.getSnapshot().catalog[0]?.id ?? null); } } catch (reason) { if (latestChoice.current === retryTarget) throw reason; } }); }}><RefreshCw size={13}/>{t('重试', 'Retry')}</button>}
+      {isPadConflict(bannerFailure) && <button type="button" onClick={() => guard(saveCodeConflictCopy)}>{t('草稿另存为副本', 'Save draft as a copy')}</button>}
+      {Boolean(state.writeFailure) && <button type="button" onClick={() => guard(discardCodeFailed)}>{t('放弃草稿并重载', 'Discard & Reload')}</button>}
+      {!fatalError && !state.writeFailure && <button type="button" aria-label={t('关闭提示', 'Dismiss')} onClick={() => controller.patch({ error: '', failure: null })}><X size={13}/></button>}
+    </div> : <div className="pad-error-banner" data-fatal={fatalError || undefined} role="alert"><span>{bannerError}</span><button type="button" onClick={() => { const retryTarget = chosenId; guard(async () => { if (state.privacyPending) { controller.retryVisibility(); } else if (!state.engineReady) { controller.patch({ error: '', failure: null }); setFrameKey((value) => value + 1); } else { try { const outcome = await controller.retry(retryTarget); if (outcome === 'stale' || latestChoice.current !== retryTarget) return; if (outcome === 'missing') { choose(controller.getSnapshot().catalog[0]?.id ?? null); } } catch (reason) { if (latestChoice.current === retryTarget) throw reason; } } }); }}><RefreshCw size={13}/>{t('重试', 'Retry')}</button>{!state.privacyPending && isPadConflict(bannerFailure) && <button type="button" onClick={() => guard(async () => { const copy = await controller.saveConflictCopy(); choose(copy.id); })}>{t('将画布草稿保存为副本', 'Save canvas draft as a copy')}</button>}{!state.privacyPending && Boolean(state.writeFailure) && <button type="button" onClick={() => { const retryTarget = chosenId; guard(async () => { const outcome = await controller.discardFailedWrite(retryTarget); if (outcome === 'missing' && latestChoice.current === retryTarget) choose(controller.getSnapshot().catalog[0]?.id ?? null); }); }}>{t('放弃变更并重新加载', 'Discard & Reload')}</button>}{!fatalError && !state.writeFailure && <button type="button" aria-label={t('关闭提示', 'Dismiss')} onClick={() => controller.patch({ error: '', failure: null })}><X size={13}/></button>}</div>)}
+    {isCodeDiagram && state.diagram && <PadCodeDiagramWorkspace
+      key={state.diagram.id}
+      diagram={state.diagram}
+      dark={dark}
+      t={t}
+      draftActionsRef={codeDraftActionsRef}
+      suppressSaveErrorBanner={Boolean(bannerError)}
+      onUpdate={(targetId, patch) => controller.update(patch, targetId)}
+      onRetry={async () => {
+        const retryTarget = chosenId;
+        const outcome = await controller.retry(retryTarget);
+        if (outcome === 'missing' && latestChoice.current === retryTarget) {
+          choose(controller.getSnapshot().catalog[0]?.id ?? null);
+        }
+      }}
+      onSaveConflictCopy={saveCodeConflictCopy}
+      onDiscardAndReload={discardCodeFailed}
+    />}
+    {!isCodeDiagram && state.privacyPending && <div className="pad-privacy-notice" role="status"><LockKeyhole size={16}/><span>{t('正在重新确认笔记的访问权限…', 'Checking access to linked notes…')}</span></div>}
+    <div ref={body} className="pad-workspace-body" hidden={isCodeDiagram} inert={state.privacyPending || isCodeDiagram} style={{ ...(isCodeDiagram ? { display: 'none' } : {}), ...(state.privacyPending ? { opacity: 0 } : {}) }}>
       <div className="pad-stage">
-        <div className="pad-canvas-area" style={{ visibility: state.diagram ? 'visible' : 'hidden' }}>
-          {unavailable ? <div className="pad-loading-cover" role="alert"><LockKeyhole size={20}/><span>{state.diagram?.xmlUnavailableForPrivacy
+        <div className="pad-canvas-area" style={{ visibility: state.diagram && !isCodeDiagram ? 'visible' : 'hidden' }}>
+          {unavailable && !isCodeDiagram ? <div className="pad-loading-cover" role="alert"><LockKeyhole size={20}/><span>{state.diagram?.xmlUnavailableForPrivacy
             ? t('无法安全显示此画布。原始内容已保留，当前不可编辑。', 'This canvas cannot be displayed safely. The original is preserved and editing is disabled.')
             : t('无法读取此画布的 XML。原始内容已保留，当前不可编辑。', 'This canvas XML could not be read. The original is preserved and editing is disabled.')}</span></div>
-            : <PadFrame key={`${frameKey}:${state.frameRevision}`} controller={controller} ready={state.visualReady && !state.loading}/>}
+            : <PadFrame key={`${frameKey}:${state.frameRevision}`} controller={controller} ready={!isCodeDiagram && state.visualReady && !state.loading}/>}
           {state.diagram && active && !state.loading && steps.length === 0 && !unavailable && state.visualReady && !state.privacyPending &&
             <PadCanvasLinks key={state.diagram.id + ':' + state.pageId} controller={controller} diagram={state.diagram}
               catalog={state.catalog} open={placeOpen} onClose={() => setPlaceOpen(false)} t={t} />}
@@ -606,14 +722,63 @@ function PadWorkspaceSession({ selectedId, onSelect, onOpenNote, onSplitVisibili
             handleClass="pad-split-handle" paneClass="pad-split-pane" label={t('调整笔记宽度', 'Resize note pane')}
             onCommit={width => { split.changeSplitWidth(width); guard(split.persistSplitWidth); }}>
             {mainNoteId ? <PadNotePane key={mainNoteId} noteId={mainNoteId} detached={false} revision={revision}
-              inlineVisible={noteVisible} onActionNoteChange={active ? onActionNoteChange : undefined}
+              inlineVisible={noteVisible} active={active && noteVisible} onActionNoteChange={active ? onActionNoteChange : undefined}
+              pairedPad={splitPairedPad}
+              elementBindings={splitPairedPad ? bindings : undefined}
+              scrollTargetId={splitScrollTarget}
+              onBindElement={splitPairedPad ? (element, anchor) => setSplitPicker({ element, anchor }) : undefined}
+              onUnbindElement={splitPairedPad ? (item) => guard(() => withWorkspaceWriteBarrier(async () => {
+                assertPadStore(storeVersion);
+                await padApi.deleteElementBinding({ id: item.id });
+                if (controller.getSnapshot().diagram?.id !== padId) return;
+                setBindings(rows => rows.filter(b => b.id !== item.id));
+                setBindingRevision(v => v + 1);
+                refresh();
+              })) : undefined}
+              onOpenPadCell={(item) => {
+                if (item.diagramId === diagram?.id) {
+                  void controller.locate(item.diagramId, { pageId: item.pageId, cellId: item.cellId }).catch(controller.report);
+                } else {
+                  openEntityFromSplit(item.diagramId, 'drawio', item.pageId + ':' + item.cellId);
+                }
+              }}
+              onOpenEntity={openEntityFromSplit}
               onError={controller.report} onSelectNote={id => controller.patch({ noteId: id, noteDetached: false })}
               t={t} availableNotes={visibleNotes} onClose={() => setNoteVisible(false)} onOpenNote={openNote} onOpenNoteInNotes={openNote} onSelectTag={(tag) => selectTag(tag, mainNoteId, false)} onSaved={refresh}/>
-              : <div className="pad-note-empty"><span className="pad-note-empty-badge" aria-hidden="true"><FileText size={24}/></span><h3>{t('关联笔记分屏', 'Split Note Pane')}</h3><p>{t('请先配对笔记，即可在此同步阅读与编辑。', 'Pair a note to read and edit it beside the canvas.')}</p><button type="button" className="pad-icon-button" aria-label={t('关闭分屏', 'Close split pane')} onClick={() => setNoteVisible(false)}><X size={14}/></button></div>}
+              : <div className="pad-note-empty"><span className="pad-note-empty-badge" aria-hidden="true"><FileText size={24}/></span><h3>{t('关联笔记分屏', 'Split Note Pane')}</h3><p>{t('请先配对笔记，即可在此同步阅读与编辑。', 'Pair a note to read and edit it beside the canvas.')}</p><div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'center', marginTop: 4 }}><button type="button" className="pad-primary-button" onClick={() => setPairOpen(true)}><Link2 size={13}/>{t('配对已有笔记', 'Pair Note')}</button><button type="button" className="pad-text-button" onClick={createAndPairNote}><Plus size={13}/>{t('新建关联笔记', 'New Paired Note')}</button></div><button type="button" className="pad-icon-button" aria-label={t('关闭分屏', 'Close split pane')} onClick={() => setNoteVisible(false)}><X size={14}/></button></div>}
           </ResizableSplit>
         </>}
       </div>
     </div>
+    {active && noteVisible && splitPicker && diagram && mainNoteId && <PadSplitCellPicker
+      diagramId={diagram.id} anchor={splitPicker.anchor} revision={revision} busy={bindingBusy} t={t}
+      onClose={() => setSplitPicker(null)}
+      onPick={(picked) => {
+        if (bindingBusy) return;
+        const element = splitPicker.element;
+        setSplitPicker(null);
+        guard(() => withWorkspaceWriteBarrier(async () => {
+          assertPadStore(storeVersion);
+          const current = controller.getSnapshot();
+          if (current.diagram?.id !== diagram.id || normId(current.diagram.pairedNoteId) !== normId(mainNoteId)) {
+            throw new Error(t('画板或配对已更改，请重新绑定。', 'The Pad or pairing changed. Try binding again.'));
+          }
+          setBindingBusy(true);
+          try {
+            const saved = await padApi.setElementBinding({
+              diagramId: diagram.id, pageId: picked.pageId, cellId: picked.cellId, cellLabel: picked.label,
+              subDiagramId: picked.subDiagramId ?? null, noteId: mainNoteId,
+              elementKind: element.elementKind, elementId: element.elementId, elementLabel: element.elementLabel,
+            });
+            if (controller.getSnapshot().diagram?.id !== diagram.id) return;
+            setBindings(rows => [...rows.filter(b => b.pageId !== picked.pageId || b.cellId !== picked.cellId), saved]);
+            setBindingRevision(v => v + 1);
+            refresh();
+          } finally {
+            setBindingBusy(false);
+          }
+        }));
+      }} />}
     {active && templatesVisible && <PadTemplateGallery t={t} onClose={() => setTemplatesVisible(false)} onSelect={createFromTemplate}/>}
     {active && diagram && !state.privacyPending && (pairOpen || (target && !pairedId)) &&
       <PadPairNoteDialog key={diagram.id} diagram={diagram} t={t} onClose={closeBinding} onPair={changePair}/>}

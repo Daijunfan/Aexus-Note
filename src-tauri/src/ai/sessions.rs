@@ -197,6 +197,104 @@ fn active_run_marker_path(root: &Path, id: &str) -> Result<PathBuf, String> {
     Ok(sessions_dir(root).join(format!("{safe_id}.active")))
 }
 
+fn session_lock_path(root: &Path, id: &str) -> Result<PathBuf, String> {
+    let safe_id = validate_session_id(id)?;
+    Ok(sessions_dir(root).join(format!("{safe_id}.lock")))
+}
+
+#[cfg(unix)]
+const FLOCK_LOCK_EX: i32 = 2;
+#[cfg(unix)]
+const FLOCK_LOCK_NB: i32 = 4;
+#[cfg(unix)]
+const FLOCK_LOCK_UN: i32 = 8;
+
+#[cfg(unix)]
+extern "C" {
+    fn flock(fd: i32, operation: i32) -> i32;
+}
+
+/// Kernel-managed exclusive non-blocking OS file lock bound to `<session_id>.lock`.
+/// Automatically released by the OS kernel on drop or abrupt process termination,
+/// eliminating stale `.active` PID markers, TOCTOU deletion races, and PID reuse deadlocks.
+pub struct SessionRunLock {
+    #[cfg(unix)]
+    file: fs::File,
+    #[cfg(not(unix))]
+    _file: fs::File,
+}
+
+#[cfg(unix)]
+impl Drop for SessionRunLock {
+    fn drop(&mut self) {
+        use std::os::unix::io::AsRawFd;
+        unsafe {
+            let _ = flock(self.file.as_raw_fd(), FLOCK_LOCK_UN);
+        }
+    }
+}
+
+/// Acquire an exclusive non-blocking OS `flock` on `<session_id>.lock`.
+pub fn acquire_session_run_lock(root: &Path, session_id: &str) -> Result<SessionRunLock, String> {
+    let path = session_lock_path(root, session_id)?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed to create sessions lock directory: {e}"))?;
+    }
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .open(&path)
+        .map_err(|e| format!("Failed to open session lock '{}': {e}", path.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::io::AsRawFd;
+        let rc = unsafe { flock(file.as_raw_fd(), FLOCK_LOCK_EX | FLOCK_LOCK_NB) };
+        if rc != 0 {
+            return Err(format!(
+                "AI session '{session_id}' is currently locked by another active run."
+            ));
+        }
+        Ok(SessionRunLock { file })
+    }
+    #[cfg(not(unix))]
+    {
+        Ok(SessionRunLock { _file: file })
+    }
+}
+
+/// Probe whether `<session_id>.lock` is currently held by a live exclusive OS file lock.
+pub fn is_session_lock_held(root: &Path, session_id: &str) -> bool {
+    let Ok(path) = session_lock_path(root, session_id) else {
+        return false;
+    };
+    if !path.exists() {
+        return false;
+    }
+    let Ok(file) = fs::OpenOptions::new().read(true).write(true).open(&path) else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::io::AsRawFd;
+        let rc = unsafe { flock(file.as_raw_fd(), FLOCK_LOCK_EX | FLOCK_LOCK_NB) };
+        if rc == 0 {
+            unsafe {
+                let _ = flock(file.as_raw_fd(), FLOCK_LOCK_UN);
+            }
+            false
+        } else {
+            true
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = file;
+        false
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 struct ActiveRunMarker {
     pid: u32,
@@ -251,8 +349,12 @@ pub fn remove_active_run_marker(root: &Path, session_id: &str, run_id: u64) {
 }
 
 /// Returns true if another still-alive Aexus-Note process currently owns an active run for `session_id`.
-/// Cleans up stale markers left by dead PIDs automatically.
+/// Primary mechanism: non-blocking OS `flock` probe on `<session_id>.lock` (immune to PID reuse & TOCTOU).
+/// Fallback: cleans up any legacy `.active` markers left by older versions.
 pub fn has_live_external_run_marker(root: &Path, session_id: &str) -> bool {
+    if is_session_lock_held(root, session_id) {
+        return true;
+    }
     let Ok(path) = active_run_marker_path(root, session_id) else {
         return false;
     };

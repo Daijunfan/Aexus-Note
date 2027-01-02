@@ -3,7 +3,7 @@ import type { KeyboardEvent, MutableRefObject } from 'react';
 import { createPortal } from 'react-dom';
 import {
   AlertCircle, BookOpen, Check, ChevronDown, ClipboardPaste, Code2, Columns2, Copy, Download,
-  Eye, Maximize, Minus, Plus, RefreshCw, Sparkles, WrapText, X,
+  Eye, Layers3, Maximize, Minus, Plus, RefreshCw, WrapText, X,
 } from 'lucide-react';
 import { isTextEditingTarget, isWorkspaceInert, registerWorkspaceCommand, registerWorkspaceFlush, useWorkspaceStore } from '../../store';
 import { readClipboardText, writeClipboardText } from '../common/clipboard';
@@ -37,6 +37,7 @@ export interface PadCodeDiagramWorkspaceProps {
   onRetry?: () => Promise<void>;
   onSaveConflictCopy?: () => Promise<void>;
   onDiscardAndReload?: () => Promise<void>;
+  suppressSaveErrorBanner?: boolean;
 }
 
 function ThemeSwatches({ colors }: { colors: readonly string[] }) {
@@ -47,13 +48,23 @@ function ThemeSwatches({ colors }: { colors: readonly string[] }) {
   );
 }
 
-function savedTheme(svg?: string | null) {
-  const name = svg?.match(/<svg\b[^>]*\bdata-diagram-theme=["']([^"']+)["']/i)?.[1];
+function savedTheme(svg?: string | null): DiagramTheme | null {
+  if (!svg || !/<svg\b[^>]*\bdata-diagram-theme-locked=["']1["']/i.test(svg)) return null;
+  const name = svg.match(/<svg\b[^>]*\bdata-diagram-theme=["']([^"']+)["']/i)?.[1];
   return name ? normalizeDiagramTheme(name) : null;
 }
 
+function stampThemeLock(svg: string, locked: boolean): string {
+  if (!svg) return svg;
+  if (locked) {
+    if (/\bdata-diagram-theme-locked=/i.test(svg)) return svg;
+    return svg.replace(/<svg\b/i, '<svg data-diagram-theme-locked="1"');
+  }
+  return svg.replace(/\s+data-diagram-theme-locked=["'][^"']*["']/gi, '');
+}
+
 export function PadCodeDiagramWorkspace({
-  diagram, dark, t, draftActionsRef, onUpdate, onRetry, onSaveConflictCopy, onDiscardAndReload,
+  diagram, dark, t, draftActionsRef, onUpdate, onRetry, onSaveConflictCopy, onDiscardAndReload, suppressSaveErrorBanner = false,
 }: PadCodeDiagramWorkspaceProps) {
   const isChinese = t('中文', 'EN') === '中文';
   const diagramId = diagram.id;
@@ -66,12 +77,16 @@ export function PadCodeDiagramWorkspace({
   const [split, setSplit] = useState(40);
   const editorRef = useRef<HTMLTextAreaElement>(null);
   const [wordWrap, setWordWrap] = useState(true);
-  const [selectedTheme, setSelectedTheme] = useState(() => savedTheme(diagram.svgPreview));
+  // Restore selectedTheme ONLY when the user explicitly locked a palette (`data-diagram-theme-locked="1"`);
+  // otherwise keep `null` so the diagram dynamically follows global dark/light mode.
+  const [selectedTheme, setSelectedTheme] = useState<DiagramTheme | null>(() => savedTheme(diagram.svgPreview));
+  const selectedThemeRef = useRef<DiagramTheme | null>(selectedTheme);
+  selectedThemeRef.current = selectedTheme;
   const theme = selectedTheme ?? (dark ? 'dark' : 'warm');
   const activeTheme = DIAGRAM_THEME_OPTIONS.find(option => option.id === theme)!;
   const themeTrigger = useRef<HTMLButtonElement>(null);
   const [themeAnchor, setThemeAnchor] = useState<DOMRect | null>(null);
-  const pendingTheme = useRef<DiagramTheme | null>(null);
+  const pendingTheme = useRef<DiagramTheme | 'auto' | null>(null);
   const [rendered, setRendered] = useState<{ svg: string; key: string; source: string }>({ svg: '', key: '', source: '' });
   const [renderError, setRenderError] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -202,7 +217,7 @@ export function PadCodeDiagramWorkspace({
     }
     if (!dirtyRef.current) {
       const restoredTheme = savedTheme(diagram.svgPreview);
-      if (restoredTheme && !pendingTheme.current) setSelectedTheme(restoredTheme);
+      if (!pendingTheme.current) setSelectedTheme(restoredTheme);
       const nextType = (diagram.diagramType as PadCodeDiagramType | undefined) ?? 'sequence';
       const nextCode = diagram.codeSource ?? starterPadDiagramCode(nextType, isChinese);
       if (nextType !== latestDraftRef.current.diagramType || nextCode !== latestDraftRef.current.source) {
@@ -215,9 +230,9 @@ export function PadCodeDiagramWorkspace({
     }
   }, [diagram.id, diagram.updatedAt, diagram.title, diagram.codeSource, diagram.diagramType, diagram.svgPreview, isChinese]);
 
-  // Debounce source rendering
+  // Debounce source rendering (280ms avoids mid-keystroke white flashes)
   useEffect(() => {
-    const timer = window.setTimeout(() => setDebouncedSource(source), 160);
+    const timer = window.setTimeout(() => setDebouncedSource(source), 280);
     return () => window.clearTimeout(timer);
   }, [source]);
 
@@ -250,7 +265,9 @@ export function PadCodeDiagramWorkspace({
           padKind: 'code',
           diagramType: nextType,
           codeSource: nextSource,
-          svgPreview: svgSource === nextSource.trim() ? (nextSvg || null) : null,
+          svgPreview: svgSource === nextSource.trim()
+            ? (nextSvg ? stampThemeLock(nextSvg, selectedThemeRef.current !== null) : null)
+            : null,
         };
         if (includeTitle) {
           patch.title = nextTitle.trim() || diagramTitleRef.current;
@@ -361,16 +378,17 @@ export function PadCodeDiagramWorkspace({
     void renderDiagram(code, theme, () => active).then(svg => {
       if (!active || !svg) return;
       setRendered({ svg, key: renderKey, source: code });
-      // Persist a deliberate choice with its matching SVG, never on initial load.
-      if (pendingTheme.current === theme) {
+      // Persist a deliberate choice with its matching SVG, or backfill svgPreview if a slow render finished after save.
+      if (pendingTheme.current === theme || pendingTheme.current === 'auto') {
         pendingTheme.current = null;
+        scheduleSave();
+      } else if (!dirtyRef.current && !diagramPropRef.current.svgPreview && code === latestDraftRef.current.source.trim()) {
         scheduleSave();
       }
       setRenderError(null);
     }).catch(err => {
       if (!active) return;
-      // Clear stale preview SVG so an invalid diagram never pretends to be the prior valid SVG.
-      setRendered({ svg: '', key: renderKey, source: '' });
+      // Preserve last valid rendered SVG (dimmed + error pill) to avoid white-screen flashes while typing.
       const message = err instanceof Error ? err.message : String(err);
       const line = Number(message.match(/\bline\s*:?\s*(\d+)/i)?.[1] ?? err?.hash?.loc?.first_line);
       const offset = debouncedSource.slice(0, debouncedSource.indexOf(code)).split('\n').length - 1;
@@ -568,8 +586,9 @@ export function PadCodeDiagramWorkspace({
         });
         return;
       }
+      const detectedRaw = detectDiagramType(text);
       const cleaned = stripMermaidFences(text);
-      const detected = detectDiagramType(cleaned);
+      const detected = detectedRaw ?? detectDiagramType(cleaned);
       const hasCustomExisting = !isSourceStarter(latestDraftRef.current.source, latestDraftRef.current.diagramType);
       if (!detected && hasCustomExisting) {
         setActionError(t(
@@ -694,7 +713,7 @@ export function PadCodeDiagramWorkspace({
         </div>
       </header>
 
-      {saveError && (
+      {saveError && !suppressSaveErrorBanner && (
         <div className="pad-code-error-bar" role="alert">
           <AlertCircle size={13} />
           <span>{t('保存失败：', 'Save failed: ')}{saveError}</span>
@@ -827,8 +846,9 @@ export function PadCodeDiagramWorkspace({
               onPaste={e => {
                 const pasted = e.clipboardData.getData('text/plain');
                 if (!pasted) return;
+                // Detect diagram type on raw fenced text BEFORE stripping fences (preserves ```markdown / ```dfd hints).
+                const detected = detectDiagramType(pasted);
                 const cleaned = stripMermaidFences(pasted);
-                const detected = detectDiagramType(cleaned);
                 const el = e.currentTarget;
                 const replacesAll = el.selectionStart === 0 && el.selectionEnd === el.value.length;
                 const replaceStarterWithFullDiagram = Boolean(detected && isSourceStarter(el.value, diagramType));
@@ -837,7 +857,7 @@ export function PadCodeDiagramWorkspace({
                   const next = (replacesAll || replaceStarterWithFullDiagram)
                     ? cleaned
                     : el.value.slice(0, el.selectionStart) + cleaned + el.value.slice(el.selectionEnd);
-                  const nextType = detectDiagramType(next) ?? diagramType;
+                  const nextType = detected ?? detectDiagramType(next) ?? diagramType;
                   updateSource(next, nextType, 'insertFromPaste');
                   setDebouncedSource(next);
                   scheduleSave();
@@ -875,7 +895,9 @@ export function PadCodeDiagramWorkspace({
               svg={rendered.svg}
               fitKey={`${diagramId}:${diagramType}`}
               paperBackground={diagramBackground(theme)}
+              isolateShadow
               bottomHudInset={72}
+              className={renderError && rendered.svg ? 'is-stale-preview' : undefined}
               ariaLabel={t('图表预览画布', 'Diagram Preview Canvas')}
               onZoomChange={setZoomPct}
             >
@@ -965,13 +987,34 @@ export function PadCodeDiagramWorkspace({
             buttons[next].focus();
           }}
         >
+          <button type="button" role="menuitemradio" aria-checked={selectedTheme === null}
+            autoFocus={selectedTheme === null}
+            onClick={() => {
+              if (selectedTheme !== null) {
+                pendingTheme.current = 'auto';
+                setSelectedTheme(null);
+                scheduleSave();
+              }
+              setThemeAnchor(null);
+              themeTrigger.current?.focus();
+            }}
+          >
+            <ThemeSwatches colors={dark ? DIAGRAM_THEME_OPTIONS.find(o => o.id === 'dark')!.swatches : DIAGRAM_THEME_OPTIONS.find(o => o.id === 'warm')!.swatches} />
+            <span>
+              <strong>{t('跟随系统', 'Auto Theme')}</strong>
+              <span className="pad-theme-alt">{t('Auto Theme', '跟随系统')}</span>
+              <small>{t('随应用深浅模式自动切换暖纸与暗夜纸配色', 'Automatically follows app light/dark appearance')}</small>
+            </span>
+            {selectedTheme === null && <Check size={15} />}
+          </button>
           {DIAGRAM_THEME_OPTIONS.map(option => (
-            <button key={option.id} type="button" role="menuitemradio" aria-checked={option.id === theme}
-              autoFocus={option.id === theme}
+            <button key={option.id} type="button" role="menuitemradio" aria-checked={selectedTheme === option.id}
+              autoFocus={selectedTheme === option.id}
               onClick={() => {
-                if (option.id !== theme) {
+                if (selectedTheme !== option.id) {
                   pendingTheme.current = option.id;
                   setSelectedTheme(option.id);
+                  if (option.id === theme) scheduleSave();
                 }
                 setThemeAnchor(null);
                 themeTrigger.current?.focus();
@@ -983,7 +1026,7 @@ export function PadCodeDiagramWorkspace({
                 <span className="pad-theme-alt">{t(option.labelEn, option.labelZh)}</span>
                 <small>{t(option.descZh, option.descEn)}</small>
               </span>
-              {theme === option.id && <Check size={15} />}
+              {selectedTheme === option.id && <Check size={15} />}
             </button>
           ))}
         </div>, document.body,
@@ -1045,7 +1088,7 @@ export function PadCodeDiagramWorkspace({
         >
           <div className="pad-syntax-guide-head">
             <div className="pad-syntax-guide-title">
-              <Sparkles size={14} />
+              <Layers3 size={14} />
               <strong>{t('支持的代码渲染语法（8 大引擎 · 26 类图表/文档）', 'Supported Code Languages (8 Engines · 26 Types)')}</strong>
             </div>
             <button type="button" className="pad-code-mini-btn" aria-label={t('关闭', 'Close')} onClick={() => setSyntaxGuideAnchor(null)}>

@@ -360,6 +360,7 @@ fn activate_storage(
         }
 
         app.state::<SpeechState>().cancel_all();
+        app.state::<crate::ai::AiState>().cancel_all();
         let (mut next, mut summary) = pending.commit();
         next.set_host_managed_session_expiry(true);
         let next_db = next.path().to_path_buf();
@@ -390,6 +391,7 @@ fn activate_storage(
         }
 
         app.state::<SpeechState>().cancel_all();
+        app.state::<crate::ai::AiState>().cancel_all();
         next.set_host_managed_session_expiry(true);
         let db_path = next.path().to_path_buf();
         let stats = next.storage_stats();

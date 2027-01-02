@@ -103,7 +103,29 @@ export function AiPermissionModal({
     onRefreshEntities();
   }, [onRefreshEntities]);
 
+  const isDraftDirty = useMemo(() => {
+    if (isNewDraft) return true;
+    const saved = profiles.find(p => p.id === draft.id);
+    if (!saved) return false;
+    const sameList = (a: string[], b: string[]) => a.length === b.length && a.every((v, i) => v === b[i]);
+    return saved.name !== draft.name
+      || saved.mode !== draft.mode
+      || saved.allowCliWrite !== draft.allowCliWrite
+      || !sameList(saved.allowedIds, draft.allowedIds)
+      || !sameList(saved.deniedIds, draft.deniedIds);
+  }, [draft, isNewDraft, profiles]);
+
+  const confirmDiscardIfDirty = (): boolean => {
+    if (!isDraftDirty) return true;
+    return window.confirm(t(
+      '当前权限方案有未保存的修改，切换将放弃这些草稿。是否继续？',
+      'Current permission profile has unsaved changes. Switch and discard draft?',
+    ));
+  };
+
   const selectProfile = (profile: AiPermissionProfile) => {
+    if (profile.id === selectedId && !isNewDraft) return;
+    if (!confirmDiscardIfDirty()) return;
     setIsNewDraft(false);
     setSelectedId(profile.id);
     setDraft({
@@ -115,6 +137,7 @@ export function AiPermissionModal({
   };
 
   const handleCreateNew = () => {
+    if (!confirmDiscardIfDirty()) return;
     const fresh = makeDraftProfile(isEn);
     setIsNewDraft(true);
     setSelectedId(fresh.id);

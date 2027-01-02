@@ -9,7 +9,7 @@ import { emptySelection, errorMessage, isPadUnavailable } from './types';
 import { padVersion } from './padVersion';
 import { captureProtectedDraft, readProtectedPad } from './padVisibility';
 import { assertPadStore, padRequest as request, padStoreVersion } from './padStore';
-import type { DrawioEvent, DrawioMethod, PadBindingTarget, PadDiagram, PadFloatingNoteTarget, PadPage, PadSelection, PadSnapshot, PadTool } from './types';
+import type { DrawioEvent, DrawioMethod, PadBindingTarget, PadDiagram, PadElementBinding, PadFloatingNoteTarget, PadPage, PadSelection, PadSnapshot, PadTool } from './types';
 import { dispatchPadEvent } from './padBridgeEvents';
 
 export interface PadState {
@@ -55,6 +55,7 @@ export interface PadControllerOptions {
   splitVisible?: boolean;
   onOpenPad: (id: string) => void;
   onOpenNote: (id: string, shape?: PadFloatingNoteTarget) => void;
+  onOpenElementBinding?: (cellId: string, pageId: string) => void;
   onChanged: () => void;
   onExport: (payload: Record<string, unknown>) => Promise<void>;
   onExportPdf: (payload: Record<string, unknown>) => Promise<void>;
@@ -152,6 +153,14 @@ export class PadController {
   private restoreSidebarFocusOnReady = false;
   private requestedId: string | null = null;
   private mountGeneration = 0;
+  private firstFrameTimer: ReturnType<typeof setTimeout> | null = null;
+
+  private clearFirstFrameTimer(): void {
+    if (this.firstFrameTimer !== null) {
+      clearTimeout(this.firstFrameTimer);
+      this.firstFrameTimer = null;
+    }
+  }
   private isActiveView = true;
   private justFlushedClean = false;
   private cleanWhileHidden = false;
@@ -287,6 +296,7 @@ export class PadController {
   };
 
   attachBridge(bridge: PadBridge | null, frame: HTMLIFrameElement | null = null): void {
+    this.clearFirstFrameTimer();
     this.detachFrameListeners?.();
     this.detachFrameListeners = null;
     this.bridge = bridge;
@@ -308,7 +318,8 @@ export class PadController {
     if (this.state.privacyPending) this.privacyFrame = bridge;
     this.acceptingSnapshots = false;
     this.markCanvasActivity();
-    this.patch({ engineReady: false, visualReady: false });
+    const preserveCodeReady = bridge === null && this.state.diagram?.padKind === 'code';
+    this.patch({ engineReady: false, visualReady: preserveCodeReady });
   }
 
   async refreshCatalog(): Promise<PadDiagram[]> {
@@ -323,6 +334,23 @@ export class PadController {
     if (!this.isCurrent || this.state.privacyPending || !this.state.diagram || isPadUnavailable(this.state.diagram)) return;
     await this.runNotesRefresh(this.state.diagram.id, this.state.engineReady ? this.bridge : null, this.state.diagram.xmlContent);
     this.patch({ metadataRevision: this.state.metadataRevision + 1 });
+  }
+
+  async syncElementBindings(bindings: readonly PadElementBinding[]): Promise<void> {
+    if (!this.isCurrent || this.state.privacyPending || !this.state.diagram || this.state.diagram.padKind === 'code' || !this.bridge || !this.state.engineReady) return;
+    const payload = [
+      ...this.notes.overlays(),
+      { _kind: 'elementBindingsClear' },
+      ...bindings.map(b => ({
+        _kind: 'elementBinding',
+        cellId: b.cellId,
+        pageId: b.pageId,
+        elementId: b.elementId,
+        elementKind: b.elementKind,
+        previewText: b.elementLabel || '',
+      })),
+    ];
+    await this.bridge.call('syncNoteMetadataOverlays', payload, this.notes.heatmap);
   }
 
   /** Shut the old frame immediately. A new frame identity is required because
@@ -349,6 +377,9 @@ export class PadController {
     if (capture && bridge) {
       this.privacyCapture = captureProtectedDraft(bridge, diagram.id, [...this.revokedIds]).then((draft) => {
         if (draft && this.isCurrent && this.state.diagram?.id === diagram.id) this.unconfirmedSnapshot = draft;
+      }).catch((reason: unknown) => {
+        this.privacyCapture = Promise.resolve();
+        throw reason;
       });
     }
     void (async () => {
@@ -370,6 +401,7 @@ export class PadController {
 
   retryVisibility(): void {
     if (!this.state.privacyPending || !this.isCurrent) return;
+    this.privacyCapture = Promise.resolve();
     this.patch({ error: '' });
     if (this.bridge && this.frame?.style.visibility === 'hidden') {
       // A failed dirty-draft capture must retry against the original frame.
@@ -414,11 +446,14 @@ export class PadController {
     }
     if (force && this.activeRetry && this.activeRetry.id !== id) this.activeRetry = null;
     const generation = ++this.loadGeneration;
+    if (this.activeRetry && this.activeRetry.id === id) {
+      this.activeRetry.generation = generation;
+    }
     this.inFlightOpenId = id;
     const task = (async (): Promise<boolean> => {
     try {
       await flushWorkspaceChanges();
-      if (!this.isCurrent || generation !== this.loadGeneration) return false;
+      if (!this.isCurrent || !this.isActiveView || generation !== this.loadGeneration) return false;
       if (!id) {
         this.acceptingSnapshots = false;
         this.markCanvasActivity();
@@ -427,7 +462,7 @@ export class PadController {
       }
       this.patch({ loading: true, error: '', failure: null });
       const diagram = await padApi.get(id);
-      if (!this.isCurrent || generation !== this.loadGeneration) return false;
+      if (!this.isCurrent || !this.isActiveView || generation !== this.loadGeneration) return false;
       this.acceptingSnapshots = false;
       this.markCanvasActivity();
       this.patch({ diagram, floatingNote: null, noteId: null, noteDetached: false, bindingTarget: null, selection: emptySelection, pages: [], visualReady: diagram.padKind === 'code', error: '', failure: null });
@@ -524,24 +559,31 @@ export class PadController {
     this.patch({ visualReady: false, liveCanvasHasNodes: diagram.nodeCount > 0 || diagram.edgeCount > 0 });
     const epoch = this.visibilityEpoch;
     const loadGen = this.loadGeneration;
-    const mountGen = ++this.mountGeneration;
+    const mountToken = ++this.mountGeneration;
+    this.clearFirstFrameTimer();
     const projected = await this.runNotesRefresh(diagram.id, null, diagram.xmlContent);
-    if (!this.isCurrent || this.bridge !== bridge || this.state.diagram?.id !== diagram.id || epoch !== this.visibilityEpoch || loadGen !== this.loadGeneration || mountGen !== this.mountGeneration) return;
+    if (!this.isCurrent || !this.isActiveView || this.bridge !== bridge || this.state.diagram?.id !== diagram.id || epoch !== this.visibilityEpoch || loadGen !== this.loadGeneration || mountToken !== this.mountGeneration) return;
     if (!projected && this.state.privacyPending) throw new Error(this.t('受保护的画布元数据已变更，请重试加载。', 'The protected canvas metadata changed. Retry loading.'));
     const priorFocus = document.activeElement instanceof HTMLElement && document.activeElement !== this.frame ? document.activeElement : null;
     const preserveSidebarFocus = !this.focusTarget && document.activeElement !== this.frame;
     this.restoreSidebarFocusOnReady = preserveSidebarFocus;
+    this.firstFrameTimer = setTimeout(() => {
+      if (!this.isCurrent || !this.isActiveView || mountToken !== this.mountGeneration || this.state.visualReady) return;
+      this.report(this.t('画布渲染超时，请点击重试恢复。', 'Canvas rendering timed out. Click Retry to recover.'));
+    }, 6500);
     await bridge.call('loadDiagram', diagram.id, diagram.xmlContent, {
       title: diagram.title, language: this.options.language, darkMode: this.options.dark,
       autoBindNewNodes: diagram.autoBindNewNodes, autoBindImportedVertices: false,
       metadataOverlays: this.notes.overlays(), heatmapMode: this.notes.heatmap,
       chromeStyle: 'freeformClean', showGrid: this.state.showGrid, gridSize: 10,
     });
+    if (!this.isCurrent || !this.isActiveView || mountToken !== this.mountGeneration) return;
     if (preserveSidebarFocus) this.keepSidebarFocus(priorFocus);
     this.patch({ metadataRevision: this.state.metadataRevision + 1 });
   }
 
   async firstFrameReady(): Promise<void> {
+    this.clearFirstFrameTimer();
     if (!this.isCurrent || !this.state.diagram || isPadUnavailable(this.state.diagram)) return;
     const openingBridge = this.bridge, openingOwner = this.state.diagram.id, openingEpoch = this.visibilityEpoch;
     if (this.state.privacyPending) {
@@ -755,9 +797,8 @@ export class PadController {
       if (!desired) return 'completed';
       if (!catalog.some((item) => item.id === desired)) return 'missing';
       if (this.state.privacyPending) return 'stale';
-      const openGeneration = this.loadGeneration + 1;
-      if (this.activeRetry === token) token.generation = openGeneration;
-      const isOpenStale = () => !this.isCurrent || this.loadGeneration !== openGeneration || this.requestedId !== desired;
+      const expectedOpenGen = this.loadGeneration + 1;
+      const isOpenStale = () => !this.isCurrent || this.loadGeneration !== expectedOpenGen || this.requestedId !== desired;
       try {
         const opened = await this.open(desired, true);
         if (isOpenStale()) return 'stale';

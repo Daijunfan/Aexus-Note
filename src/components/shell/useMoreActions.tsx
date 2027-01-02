@@ -1,4 +1,4 @@
-import { ArrowUpRight, BookOpen, Copy, FileDown, FileText, Focus, Globe, Grid2X2, KeyRound, Keyboard, Link, LockKeyhole, Printer, Search, Sparkles, Trash2, UnlockKeyhole } from 'lucide-react';
+import { ArrowUpRight, BookOpen, Compass, Copy, FileDown, FileText, Focus, Globe, Grid2X2, KeyRound, Keyboard, Link, LockKeyhole, Printer, Search, Trash2, UnlockKeyhole } from 'lucide-react';
 import { getPlatform, shortcutLabel } from '../../api';
 import type { MenuItem } from '../common/Dropdown';
 import { modifierLabel } from '../common/models';
@@ -20,7 +20,7 @@ export function useMoreActions(app: ReturnType<typeof useAppController>): MenuIt
     { id: 'guide', section: t('搜索与指南', 'Search & Guide') },
     { id: 'search', label: t('全局搜索…', 'Global Search…'), icon: <Search size={15} />, shortcut: modifier + 'K', onSelect: () => app.openSearch() },
     { id: 'shortcuts', label: t('快捷键指南…', 'Keyboard Shortcuts…'), icon: <Keyboard size={15} />, shortcut: modifier + '/', onSelect: () => app.setShortcutsOpen(true) },
-    { id: 'welcome', label: t('欢迎与功能导览…', 'Welcome & Tour…'), icon: <Sparkles size={15} />, onSelect: () => app.setWelcomeOpen(true) },
+    { id: 'welcome', label: t('欢迎与功能导览…', 'Welcome & Tour…'), icon: <Compass size={15} />, onSelect: () => app.setWelcomeOpen(true) },
   ];
   if (!note) return items;
   items.push({ id: 'security-divider', separator: true }, { id: 'security', section: t('安全与锁定', 'Security & Lock') });

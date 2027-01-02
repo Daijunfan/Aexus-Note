@@ -33,8 +33,9 @@ export function isGraphvizDotCode(code: string): boolean {
     .map(l => l.trim())
     .find(l => l && !l.startsWith('//') && !l.startsWith('#'));
   if (!cleaned) return false;
-  return /^(?:strict\s+)?(?:di)?graph\b[\s\S]*\{?/i.test(cleaned)
-    && code.includes('{')
+  // Never hijack Mermaid flowcharts (`graph TD`, `graph LR`, etc.) that contain diamond `{}` nodes.
+  if (/^graph\s+(?:TB|TD|BT|RL|LR)\b/i.test(cleaned)) return false;
+  return /^(?:strict\s+)?(?:di)?graph(?:\s+(?:"[^"]*"|[A-Za-z0-9_.-]+))?\s*\{/i.test(cleaned)
     && code.includes('}');
 }
 
@@ -107,10 +108,16 @@ export function isD2Code(code: string): boolean {
 
 type VizEngine = 'dot' | 'neato' | 'fdp' | 'circo' | 'twopi' | 'osage' | 'patchwork';
 let vizInstancePromise: Promise<import('@viz-js/viz').Viz> | null = null;
+let multiEngineIdSeq = 0;
 
 async function getViz() {
   if (!vizInstancePromise) {
-    vizInstancePromise = import('@viz-js/viz').then(m => m.instance());
+    vizInstancePromise = import('@viz-js/viz')
+      .then(m => m.instance())
+      .catch(err => {
+        vizInstancePromise = null;
+        throw err;
+      });
   }
   return vizInstancePromise;
 }
@@ -248,39 +255,138 @@ export async function renderGraphvizDotSvg(source: string, theme: DiagramTheme):
   bg.setAttribute('stroke', 'none');
   svgEl.prepend(bg);
 
-  return new XMLSerializer().serializeToString(svgEl);
+  return sanitizeDiagramSvg(new XMLSerializer().serializeToString(svgEl));
 }
 
 /* ============================================================================
- * 3. RAW SVG SANITIZER & FRAMER
+ * 3. UNIFIED STRICT SVG SANITIZER & RAW SVG FRAMER
  * ========================================================================== */
 
-export function renderRawSvg(source: string, theme: DiagramTheme): string {
-  const cleaned = source.trim().replace(/^<\?xml[\s\S]*?\?>\s*/i, '');
-  const sanitized = DOMPurify.sanitize(cleaned, {
+const SVG_FORBID_TAGS = [
+  'script',
+  'foreignObject',
+  'animate',
+  'animateMotion',
+  'animateTransform',
+  'set',
+  'a',
+  'style',
+  'iframe',
+  'object',
+  'embed',
+];
+
+const SVG_FORBID_ATTR = [
+  'onload',
+  'onerror',
+  'onclick',
+  'onmouseover',
+  'onmouseout',
+  'onmouseenter',
+  'onmouseleave',
+  'onfocus',
+  'onblur',
+  'onanimationstart',
+  'onanimationend',
+  'onbegin',
+  'onend',
+  'onrepeat',
+];
+
+const EXTERNAL_URL_RE = /url\(\s*['"]?(?!#)[^)'"]+['"]?\s*\)/gi;
+
+/**
+ * Strict XSS sanitizer for Graphviz DOT and arbitrary user Raw SVG.
+ * Strips script/foreignObject/animate* /a/style tags, event handlers, external
+ * href/xlink:href references, and external url(...) references inside style/attributes.
+ */
+export function sanitizeDiagramSvg(svgMarkup: string): string {
+  let cleaned = svgMarkup.trim().replace(/^<\?xml[\s\S]*?\?>\s*/i, '');
+  if (/\bxlink:/i.test(cleaned) && !/\bxmlns:xlink\s*=/i.test(cleaned)) {
+    cleaned = cleaned.replace(/<svg\b/i, '<svg xmlns:xlink="http://www.w3.org/1999/xlink"');
+  }
+  const fragment = DOMPurify.sanitize(cleaned, {
     USE_PROFILES: { svg: true, svgFilters: true },
     ADD_TAGS: ['use'],
-    FORBID_TAGS: ['script', 'foreignObject'],
-    FORBID_ATTR: ['onload', 'onerror', 'onclick', 'onmouseover'],
+    FORBID_TAGS: SVG_FORBID_TAGS,
+    FORBID_ATTR: SVG_FORBID_ATTR,
+    RETURN_DOM_FRAGMENT: true,
   });
+  const svg = fragment?.querySelector('svg');
+  if (!svg) {
+    throw new Error('Invalid SVG markup');
+  }
+  const elements = [svg, ...Array.from(svg.querySelectorAll('*'))];
+  for (const el of elements) {
+    for (const attr of Array.from(el.attributes)) {
+      const name = attr.name.toLowerCase();
+      if (name.startsWith('on')) {
+        el.removeAttribute(attr.name);
+        continue;
+      }
+      if (name === 'href' || name === 'xlink:href') {
+        const val = attr.value.trim();
+        if (!val.startsWith('#')) {
+          el.removeAttribute(attr.name);
+        }
+        continue;
+      }
+      if (EXTERNAL_URL_RE.test(attr.value)) {
+        EXTERNAL_URL_RE.lastIndex = 0;
+        const stripped = attr.value.replace(EXTERNAL_URL_RE, 'none').trim();
+        if (name === 'style') {
+          const safeDecls = stripped
+            .split(';')
+            .map(d => d.trim())
+            .filter(d => d && !/:\s*none\s*$/i.test(d));
+          if (safeDecls.length) el.setAttribute('style', safeDecls.join('; '));
+          else el.removeAttribute('style');
+        } else if (stripped && stripped !== 'none') {
+          el.setAttribute(attr.name, stripped);
+        } else {
+          el.removeAttribute(attr.name);
+        }
+      }
+    }
+  }
+  return new XMLSerializer().serializeToString(svg);
+}
+
+function parseSvgNumericAttr(raw: string | null): number {
+  if (!raw) return NaN;
+  const trimmed = raw.trim();
+  if (trimmed.endsWith('%')) return NaN;
+  const match = trimmed.match(/^([\d.]+(?:e[+-]?\d+)?)(?:px)?$/i);
+  if (!match) return NaN;
+  const n = Number(match[1]);
+  return Number.isFinite(n) && n > 0 ? n : NaN;
+}
+
+export function renderRawSvg(source: string, theme: DiagramTheme): string {
+  const sanitized = sanitizeDiagramSvg(source);
   const doc = new DOMParser().parseFromString(sanitized, 'image/svg+xml');
   const svg = doc.querySelector('svg');
   if (!svg || doc.querySelector('parsererror')) {
     throw new Error('Invalid SVG markup');
   }
+  let w = NaN;
+  let h = NaN;
   const vb = svg.getAttribute('viewBox');
-  let w = parseFloat(svg.getAttribute('width') || '');
-  let h = parseFloat(svg.getAttribute('height') || '');
   if (vb) {
     const nums = vb.trim().split(/[\s,]+/).map(Number).filter(Number.isFinite);
     if (nums.length === 4 && nums[2] > 0 && nums[3] > 0) {
-      if (!Number.isFinite(w) || w <= 0) w = nums[2];
-      if (!Number.isFinite(h) || h <= 0) h = nums[3];
+      w = nums[2];
+      h = nums[3];
     }
   }
+  if (!Number.isFinite(w) || w <= 0) w = parseSvgNumericAttr(svg.getAttribute('width'));
+  if (!Number.isFinite(h) || h <= 0) h = parseSvgNumericAttr(svg.getAttribute('height'));
   if (!Number.isFinite(w) || w <= 0) w = 800;
   if (!Number.isFinite(h) || h <= 0) h = 560;
   if (!vb) svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
+  svg.style.removeProperty('width');
+  svg.style.removeProperty('height');
+  if (!svg.getAttribute('style')?.trim()) svg.removeAttribute('style');
   svg.setAttribute('width', String(w));
   svg.setAttribute('height', String(h));
   svg.setAttribute('data-diagram-theme', theme);
@@ -385,8 +491,14 @@ export function transpilePlantUml(source: string): string {
   }
 
   // C. PlantUML Sequence -> Mermaid sequenceDiagram
-  if (/^\s*(?:participant|actor|boundary|control|entity|database|queue|autonumber)\b/im.test(joined)
-    || /^\s*\w+\s*(?:-->|->|->>|-->>)\s*\w+\s*:/im.test(joined)) {
+  // Never steal Component/Deployment/State diagrams that use `package`/`component`/`[Comp]` or `[*] -->`!
+  const isComponentLike = /^\s*(?:package|component|node|cloud|folder|frame)\s+/im.test(joined)
+    || /^\s*\[[^\]]+\]\s*(?:-->|->|\.\.>|--)/im.test(joined);
+  const isStateLike = /\[\*\]\s*-->/.test(joined) || /^\s*state\s+/im.test(joined);
+  if (!isComponentLike && !isStateLike && (
+    /^\s*(?:participant|actor|boundary|control|entity|database|queue|autonumber)\b/im.test(joined)
+    || /^\s*\w+\s*(?:-->|->|->>|-->>)\s*\w+\s*:/im.test(joined)
+  )) {
     const out = ['sequenceDiagram'];
     for (const l of bodyLines) {
       if (/^title\s+/i.test(l)) continue;
@@ -450,11 +562,12 @@ export function transpilePlantUml(source: string): string {
   }
 
   // E. PlantUML State -> Mermaid stateDiagram-v2
-  if (/\[\*\]\s*-->/.test(joined) || /^\s*state\s+/im.test(joined)) {
+  if (isStateLike) {
     const out = ['stateDiagram-v2'];
     for (const l of bodyLines) {
       if (/^title\s+/i.test(l)) continue;
-      out.push(`  ${l.replace(/\s*->\s*/g, ' --> ')}`);
+      // Only upgrade standalone `->` without mangling existing `-->` into `- -->`
+      out.push(`  ${l.replace(/([^-])\s*->\s*/g, '$1 --> ')}`);
     }
     return out.join('\n');
   }
@@ -550,8 +663,21 @@ export function transpileD2ToFlowchart(source: string): string {
     }
   };
 
+  const stripD2Comment = (input: string) => {
+    let inSingle = false;
+    let inDouble = false;
+    for (let idx = 0; idx < input.length; idx += 1) {
+      const ch = input[idx];
+      if (ch === '\\' && (inSingle || inDouble)) { idx += 1; continue; }
+      if (ch === '"' && !inSingle) inDouble = !inDouble;
+      else if (ch === "'" && !inDouble) inSingle = !inSingle;
+      else if (ch === '#' && !inSingle && !inDouble) return input.slice(0, idx);
+    }
+    return input;
+  };
+
   for (const rawLine of lines) {
-    const line = rawLine.replace(/#.*$/, '').trim();
+    const line = stripD2Comment(rawLine).trim();
     if (!line) continue;
 
     const dirM = line.match(/^direction\s*:\s*(right|left|up|down)\b/i);
@@ -563,6 +689,20 @@ export function transpileD2ToFlowchart(source: string): string {
 
     if (line === '}') {
       containerStack.pop();
+      continue;
+    }
+
+    // Single-line inline block: `auth: "JWT Auth" { shape: diamond }` or `db { shape: cylinder }`
+    const inlineBlockM = line.match(/^([A-Za-z0-9_.-]+)(?:\s*:\s*([^\{]+))?\s*\{\s*([^}]+)\s*\}$/);
+    if (inlineBlockM) {
+      const rawKey = inlineBlockM[1].trim();
+      const id = qualify(rawKey);
+      const display = (inlineBlockM[2] ?? rawKey.split('.').pop() ?? rawKey).trim().replace(/^["']|["']$/g, '');
+      const body = inlineBlockM[3];
+      const inlineShape = body.match(/\bshape\s*:\s*([A-Za-z0-9_]+)/i)?.[1]?.toLowerCase();
+      if (inlineShape) shapes.set(id, inlineShape);
+      labels.set(id, display);
+      registerMember(id, display);
       continue;
     }
 
@@ -797,11 +937,12 @@ export function renderDfdSvg(source: string, theme: DiagramTheme): string {
 
   const leftColW = leftEntities.length ? Math.max(...leftEntities.map(e => e.w)) : 0;
   const rightColW = rightEntities.length ? Math.max(...rightEntities.map(e => e.w)) : 0;
-  const sideGap = 118;
+  const maxFlowLabelW = flows.reduce((acc, f) => Math.max(acc, f.label ? measureTextWidth(f.label, 11.5, 600) + 28 : 0), 0);
+  const sideGap = Math.max(118, Math.min(220, Math.ceil(maxFlowLabelW + 24)));
 
   // Arrange processes in 1 horizontal row (up to 4) or 2 balanced rows
   const procPerRow = processes.length <= 4 ? Math.max(1, processes.length) : Math.ceil(processes.length / 2);
-  const procGapX = 104;
+  const procGapX = Math.max(104, Math.min(210, Math.ceil(maxFlowLabelW + 20)));
   const procGapY = 118;
   const procRows = Math.max(1, Math.ceil(processes.length / procPerRow));
 
@@ -879,8 +1020,9 @@ export function renderDfdSvg(source: string, theme: DiagramTheme): string {
   const totalH = Math.max(280, maxNodeBottom + padBottom);
 
   const out: string[] = [];
+  const dfdArrowId = `dfd-arrow-${++multiEngineIdSeq}`;
   out.push(`<defs>
-    <marker id="dfd-arrow" viewBox="0 0 10 10" refX="8.8" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto-start-reverse">
+    <marker id="${dfdArrowId}" viewBox="0 0 10 10" refX="8.8" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto-start-reverse">
       <path d="M 1.2 1.6 L 8.8 5 L 1.2 8.4 z" fill="${p.line}" />
     </marker>
   </defs>`);
@@ -1041,7 +1183,7 @@ export function renderDfdSvg(source: string, theme: DiagramTheme): string {
       }
     }
 
-    out.push(`<path d="${pathD}" fill="none" stroke="${p.line}" stroke-width="1.6" stroke-linecap="round" ${f.bi ? 'marker-start="url(#dfd-arrow)"' : ''} marker-end="url(#dfd-arrow)" />`);
+    out.push(`<path d="${pathD}" fill="none" stroke="${p.line}" stroke-width="1.6" stroke-linecap="round" ${f.bi ? `marker-start="url(#${dfdArrowId})"` : ''} marker-end="url(#${dfdArrowId})" />`);
 
     if (f.label) {
       const lw = measureTextWidth(f.label, 11.5, 600) + 16;
@@ -1056,9 +1198,9 @@ export function renderDfdSvg(source: string, theme: DiagramTheme): string {
       labelLayer.push(`<text x="${lx.toFixed(1)}" y="${ly.toFixed(1)}" text-anchor="middle" dominant-baseline="central" font-size="11.5" font-weight="600" fill="${p.ink}">${escapeSvgText(f.label)}</text>`);
     }
   }
-  out.push(...labelLayer);
 
   // Draw DFD Nodes in authentic Gane-Sarson notation
+  const dfdNodePrefix = `dfd-proc-${++multiEngineIdSeq}`;
   nodes.forEach((n, idx) => {
     const x = n.x - n.w / 2;
     const y = n.y - n.h / 2;
@@ -1078,7 +1220,7 @@ export function renderDfdSvg(source: string, theme: DiagramTheme): string {
       const surface = p.surfaces[0];
       const accent = p.series[0];
       const headerH = 24;
-      const clipId = `dfd-proc-${idx}`;
+      const clipId = `${dfdNodePrefix}-${idx}`;
       out.push(`<defs><clipPath id="${clipId}"><rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${n.w.toFixed(1)}" height="${n.h}" rx="12" /></clipPath></defs>`);
       out.push(`<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${n.w.toFixed(1)}" height="${n.h}" rx="12" fill="${p.card}" stroke="${stroke}" stroke-width="1.55" />`);
       out.push(`<g clip-path="url(#${clipId})">
@@ -1102,6 +1244,8 @@ export function renderDfdSvg(source: string, theme: DiagramTheme): string {
       out.push(`<text x="${(x + codeW + (n.w - codeW) / 2).toFixed(1)}" y="${n.y.toFixed(1)}" text-anchor="middle" dominant-baseline="central" font-size="13" font-weight="600" fill="${p.ink}">${escapeSvgText(n.label)}</text>`);
     }
   });
+  // Draw flow labels above nodes so long labels are never occluded by adjacent cards
+  out.push(...labelLayer);
 
   const w = Math.ceil(totalW);
   const h = Math.ceil(totalH);
@@ -1553,14 +1697,37 @@ export function renderMarkdownSvg(source: string, theme: DiagramTheme): string {
       }
       if (i < lines.length) i += 1;
       const lh = 19;
-      const boxH = Math.max(46, codeLines.length * lh + 32);
+      const maxCodeW = contentW - 32;
+      const wrappedCodeLines: string[] = [];
+      for (const rawLine of codeLines) {
+        if (!rawLine) { wrappedCodeLines.push(''); continue; }
+        if (measureTextWidth(rawLine, 12, 400, true) <= maxCodeW) {
+          wrappedCodeLines.push(rawLine);
+          continue;
+        }
+        // Monospace-accurate hard-wrap that also breaks long unbroken identifiers
+        let current = '';
+        for (const ch of Array.from(rawLine)) {
+          const candidate = current + ch;
+          if (current && measureTextWidth(candidate, 12, 400, true) > maxCodeW) {
+            wrappedCodeLines.push(current);
+            current = ch;
+          } else {
+            current = candidate;
+          }
+        }
+        if (current) wrappedCodeLines.push(current);
+      }
+      const headerBarH = 26;
+      const boxH = Math.max(54, headerBarH + wrappedCodeLines.length * lh + 20);
       const codeBg = theme === 'dark' ? '#0D1016' : p.subtle;
       out.push(`<rect x="${padX}" y="${y.toFixed(1)}" width="${contentW}" height="${boxH.toFixed(1)}" rx="10" fill="${codeBg}" stroke="${p.grid}" stroke-width="1.15" />`);
+      out.push(`<line x1="${padX}" y1="${(y + headerBarH).toFixed(1)}" x2="${padX + contentW}" y2="${(y + headerBarH).toFixed(1)}" stroke="${p.grid}" stroke-opacity="0.6" stroke-width="0.9" />`);
       const badgeW = measureTextWidth(lang, 10, 700, true) + 14;
-      out.push(`<rect x="${(padX + contentW - badgeW - 10).toFixed(1)}" y="${(y + 8).toFixed(1)}" width="${badgeW.toFixed(1)}" height="18" rx="5" fill="${p.card}" stroke="${p.grid}" stroke-width="0.9" />`);
-      out.push(`<text x="${(padX + contentW - badgeW / 2 - 10).toFixed(1)}" y="${(y + 17).toFixed(1)}" text-anchor="middle" dominant-baseline="central" font-family='${DIAGRAM_MONO_FAMILY}' font-size="10" font-weight="700" fill="${p.muted}">${escapeSvgText(lang)}</text>`);
-      codeLines.forEach((cl, idx) => {
-        out.push(`<text x="${padX + 16}" y="${(y + 24 + idx * lh).toFixed(1)}" xml:space="preserve" font-family='${DIAGRAM_MONO_FAMILY}' font-size="12" fill="${p.ink}">${escapeSvgText(cl)}</text>`);
+      out.push(`<rect x="${(padX + contentW - badgeW - 10).toFixed(1)}" y="${(y + 4).toFixed(1)}" width="${badgeW.toFixed(1)}" height="18" rx="5" fill="${p.card}" stroke="${p.grid}" stroke-width="0.9" />`);
+      out.push(`<text x="${(padX + contentW - badgeW / 2 - 10).toFixed(1)}" y="${(y + 13).toFixed(1)}" text-anchor="middle" dominant-baseline="central" font-family='${DIAGRAM_MONO_FAMILY}' font-size="10" font-weight="700" fill="${p.muted}">${escapeSvgText(lang)}</text>`);
+      wrappedCodeLines.forEach((cl, idx) => {
+        out.push(`<text x="${padX + 16}" y="${(y + headerBarH + 17 + idx * lh).toFixed(1)}" xml:space="preserve" font-family='${DIAGRAM_MONO_FAMILY}' font-size="12" fill="${p.ink}">${escapeSvgText(cl)}</text>`);
       });
       y += boxH + 16;
       continue;
@@ -1609,20 +1776,30 @@ export function renderMarkdownSvg(source: string, theme: DiagramTheme): string {
       const cols = headers.length;
       const colW = contentW / Math.max(1, cols);
       const headerH = 36;
-      const rowH = 34;
-      const tableH = headerH + bodyRows.length * rowH;
-      const clipId = `md-tbl-${i}`;
+      const measuredRows = bodyRows.map((row) => {
+        let maxCellH = 18;
+        const cells = row.slice(0, cols).map((cell, ci) => {
+          const r = renderInlineRunsSvg(cell, padX + ci * colW + 12, 0, Math.max(36, colW - 24), 12.5, 18, theme, aligns[ci]);
+          if (r.height > maxCellH) maxCellH = r.height;
+          return { cell, ci };
+        });
+        return { cells, rowH: Math.max(34, Math.ceil(maxCellH + 16)) };
+      });
+      const tableH = headerH + measuredRows.reduce((acc, r) => acc + r.rowH, 0);
+      const clipId = `md-tbl-${++multiEngineIdSeq}-${i}`;
       out.push(`<defs><clipPath id="${clipId}"><rect x="${padX}" y="${y.toFixed(1)}" width="${contentW}" height="${tableH.toFixed(1)}" rx="9" /></clipPath></defs>`);
       out.push(`<g clip-path="url(#${clipId})">`);
       out.push(`<rect x="${padX}" y="${y.toFixed(1)}" width="${contentW}" height="${headerH}" fill="${p.surfaces[0]}" />`);
-      bodyRows.forEach((row, ri) => {
-        const ry = y + headerH + ri * rowH;
-        out.push(`<rect x="${padX}" y="${ry.toFixed(1)}" width="${contentW}" height="${rowH}" fill="${ri % 2 === 0 ? p.card : p.subtle}" />`);
+      let ry = y + headerH;
+      measuredRows.forEach((measured, ri) => {
+        const curH = measured.rowH;
+        out.push(`<rect x="${padX}" y="${ry.toFixed(1)}" width="${contentW}" height="${curH}" fill="${ri % 2 === 0 ? p.card : p.subtle}" />`);
         out.push(`<line x1="${padX}" y1="${ry.toFixed(1)}" x2="${padX + contentW}" y2="${ry.toFixed(1)}" stroke="${p.grid}" stroke-width="0.9" />`);
-        row.slice(0, cols).forEach((cell, ci) => {
-          const rendered = renderInlineRunsSvg(cell, padX + ci * colW + 12, ry + 8, colW - 24, 12.5, 18, theme, aligns[ci]);
+        measured.cells.forEach(({ cell, ci }) => {
+          const rendered = renderInlineRunsSvg(cell, padX + ci * colW + 12, ry + 8, Math.max(36, colW - 24), 12.5, 18, theme, aligns[ci]);
           out.push(rendered.svg);
         });
+        ry += curH;
       });
       headers.forEach((hdr, ci) => {
         const tx = aligns[ci] === 'center' ? padX + ci * colW + colW / 2

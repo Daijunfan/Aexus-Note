@@ -1,16 +1,19 @@
 import type { OpenEntity } from "../../types/cross-links";
-import { array, record } from "./model";
+import { record } from "./model";
 import { RichTableEditor } from "./RichTableEditor";
 import type { JsonRecord, NoteReference } from "./types";
+
+const EMPTY_ARRAY: readonly unknown[] = [];
 
 export interface TableBlockProps {
   data: JsonRecord;
   readOnly: boolean;
   notes?: readonly NoteReference[];
   beforeFlush?: Set<() => void>;
+  onCompositionSettled?: (committed?: boolean) => void;
   onOpenNote?: (id: string, subId?: string) => void;
   onOpenEntity?: OpenEntity;
-  onChange: (data: JsonRecord, streaming?: boolean) => void;
+  onChange: (data: JsonRecord, streaming?: boolean, groupSuffix?: string) => void;
 }
 
 export function TableBlock({
@@ -18,6 +21,7 @@ export function TableBlock({
   readOnly,
   notes,
   beforeFlush,
+  onCompositionSettled,
   onOpenNote,
   onOpenEntity,
   onChange,
@@ -28,16 +32,17 @@ export function TableBlock({
       rows={data.rows}
       richRows={data.richRows}
       hasHeaderRow={data.hasHeaderRow === true}
-      columnWidths={array(data.columnWidths)}
-      rowHeights={array(data.rowHeights)}
+      columnWidths={Array.isArray(data.columnWidths) ? data.columnWidths : EMPTY_ARRAY}
+      rowHeights={Array.isArray(data.rowHeights) ? data.rowHeights : EMPTY_ARRAY}
       cellColors={data.cellColors}
       cellSpans={data.cellSpans}
       readOnly={readOnly}
       notes={notes}
       beforeFlush={beforeFlush}
+      onCompositionSettled={onCompositionSettled}
       onOpenNote={onOpenNote}
       onOpenEntity={onOpenEntity}
-      onChange={(next, streaming) => {
+      onChange={(next, streaming, cellKey) => {
         const updated: JsonRecord = {
           ...data,
           rows: next.rows,
@@ -48,7 +53,7 @@ export function TableBlock({
           ...(next.cellColors !== undefined ? { cellColors: next.cellColors } : {}),
           ...(next.cellSpans !== undefined ? { cellSpans: next.cellSpans } : {}),
         };
-        onChange(updated, streaming);
+        onChange(updated, streaming, cellKey);
       }}
     />
   );

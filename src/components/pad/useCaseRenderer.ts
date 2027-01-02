@@ -126,8 +126,10 @@ export function renderUseCaseDiagramSvg(source: string, theme: DiagramTheme | 'd
 
   const ovalRx = Math.max(88, ...usecases.map(uc => measureTextWidth(uc.label, 13, 600) / 2 + 26));
   const ovalRy = 25;
-  const hasInternalRel = relations.some(r => seenCases.has(r.from) && seenCases.has(r.to));
-  const sysW = Math.max(measureTextWidth(systemTitle, 14.5, 700) + 64, ovalRx * 2 + (hasInternalRel ? 256 : 116));
+  const internalRelCount = relations.filter(r => seenCases.has(r.from) && seenCases.has(r.to)).length;
+  const hasInternalRel = internalRelCount > 0;
+  const extraInternalW = hasInternalRel ? Math.max(256, 150 + internalRelCount * 46) : 116;
+  const sysW = Math.max(measureTextWidth(systemTitle, 14.5, 700) + 64, ovalRx * 2 + extraInternalW);
   const sysXEnd = sysX + sysW;
   const totalW = sysXEnd + (hasRight ? actorColW + 48 : 0) + padX;
 
@@ -187,13 +189,14 @@ export function renderUseCaseDiagramSvg(source: string, theme: DiagramTheme | 'd
 
   // Relations
   let internalIdx = 0;
+  const placedInternalLabels: Array<{ x: number; y: number; w: number; h: number }> = [];
   for (const rel of relations) {
     const a = coords.get(rel.from);
     const b = coords.get(rel.to);
     if (!a || !b) throw new Error('Line ' + rel.line + ' · Unknown ID ' + (!a ? rel.from : rel.to));
 
     if (a.kind === 'usecase' && b.kind === 'usecase') {
-      const offset = 74 + (internalIdx % 3) * 24;
+      const offset = 68 + internalIdx * 44;
       internalIdx += 1;
       const sx = a.x + a.rx;
       const sy = a.y;
@@ -205,9 +208,18 @@ export function renderUseCaseDiagramSvg(source: string, theme: DiagramTheme | 'd
       const marker = rel.arrow ? (rel.dashed ? `marker-end="url(#${id}-arrow)"` : `marker-end="url(#${id}-solid-arrow)"`) : '';
       parts.push(`<path d="M ${sx} ${sy} C ${cx} ${sy}, ${cx} ${ey}, ${ex} ${ey}" fill="none" stroke="${stroke}" stroke-width="1.55" ${dash} ${marker} />`);
       if (rel.label) {
-        const lx = sx + 0.75 * offset;
-        const ly = (sy + ey) / 2;
+        const lx = Math.max(sx, ex) + 0.75 * offset;
+        let ly = (sy + ey) / 2;
         const pillW = Math.max(68, measureTextWidth(rel.label, 11, 600, true) + 18);
+        const pillH = 22;
+        for (let attempt = 0; attempt < 6; attempt += 1) {
+          const hit = placedInternalLabels.some(
+            prev => Math.abs(lx - prev.x) < (pillW + prev.w) / 2 + 6 && Math.abs(ly - prev.y) < (pillH + prev.h) / 2 + 4,
+          );
+          if (!hit) break;
+          ly += attempt % 2 === 0 ? 26 * (Math.floor(attempt / 2) + 1) : -26 * (Math.floor(attempt / 2) + 1);
+        }
+        placedInternalLabels.push({ x: lx, y: ly, w: pillW, h: pillH });
         parts.push(`<rect x="${(lx - pillW / 2).toFixed(1)}" y="${(ly - 11).toFixed(1)}" width="${pillW}" height="22" rx="11" fill="${p.card}" stroke="${stroke}" stroke-opacity="0.45" stroke-width="1.1" />`);
         parts.push(`<text x="${lx.toFixed(1)}" y="${ly.toFixed(1)}" text-anchor="middle" dominant-baseline="central" font-family='${DIAGRAM_MONO_FAMILY}' font-size="10.5" font-weight="600" fill="${stroke}">${escapeSvgText(rel.label)}</text>`);
       }

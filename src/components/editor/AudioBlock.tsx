@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Check, FileText, LoaderCircle, Mic, Square, X } from "lucide-react";
+import { Dialog } from "../common/Dialog";
 import { number, text } from "./model";
 import { registerWorkspaceFlush } from "../../store";
 import { useLanguage } from "../common/useLanguage";
@@ -32,6 +33,7 @@ export function AudioBlock({ noteId, data, source, sourceLoading, sourceError, r
   const cancelled = useRef(false), starting = useRef(false), recordingGeneration = useRef(0);
   const [recording, setRecording] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [confirmRerecord, setConfirmRerecord] = useState(false);
   const [seconds, setSeconds] = useState(0);
   const [unsaved, setUnsaved] = useState<{ file: File; duration: number } | null>(null);
   const [autoTranscribe, setAutoTranscribe] = useState(() => !!autoRequest);
@@ -169,7 +171,7 @@ export function AudioBlock({ noteId, data, source, sourceLoading, sourceError, r
         ? <button type="button" className="is-recording" onClick={() => recorder.current?.stop()}><Square size={12} />{t("停止并保存录音", "Stop and Save Recording")}</button>
         : unsaved ? <button type="button" disabled={saving} onClick={() => void saveRecording(unsaved.file, unsaved.duration)}>{saving ? t("正在保存…", "Saving…") : t("重试保存录音", "Retry Saving Recording")}</button>
           : <button type="button" disabled={!onCreateAttachment || saving} title={!onCreateAttachment ? t("附件保存服务不可用", "Attachment saving is unavailable") : undefined}
-            onClick={() => void begin()}><Mic size={13} />{saving ? t("正在保存…", "Saving…") : attachmentId ? t("重新录制", "Re-Record") : t("开始语音录制", "Start Voice Recording")}</button>)}
+            onClick={() => { if (attachmentId) setConfirmRerecord(true); else void begin(); }}><Mic size={13} />{saving ? t("正在保存…", "Saving…") : attachmentId ? t("重新录制", "Re-Record") : t("开始语音录制", "Start Voice Recording")}</button>)}
     </div>
     {source?.url && <audio controls preload="metadata" src={source.url} aria-label={source.name || t("语音备忘录", "Audio Recording")} />}
     {!source && attachmentId && <p className="ax-editor-muted">{sourceLoading ? t("正在载入录音…", "Loading recording…") : sourceError || t("录音文件不可用", "Audio Recording Unavailable")}</p>}
@@ -186,5 +188,12 @@ export function AudioBlock({ noteId, data, source, sourceLoading, sourceError, r
     <textarea className="ax-editor-transcript" value={text(data.transcript)} readOnly={readOnly}
       aria-label={t("语音转写", "Transcript")} placeholder={t("添加转写或录音备注…", "Add a transcript or recording notes…")} rows={2}
       onCompositionStart={transcription.cancel} onChange={event => { transcription.cancel(); onChange({ transcript: event.target.value }, true); }} />
+    {confirmRerecord && <Dialog title={t("重新录制并覆盖当前录音？", "Re-record and replace existing audio?")} onClose={() => setConfirmRerecord(false)}
+      footer={<>
+        <button type="button" data-autofocus onClick={() => setConfirmRerecord(false)}>{t("取消", "Cancel")}</button>
+        <button type="button" className="is-danger" onClick={() => { setConfirmRerecord(false); void begin(); }}>{t("覆盖并重录", "Replace & Record")}</button>
+      </>}>
+      <p>{t("开始新录音后，保存的新录音将替换当前音频文件与转写内容。", "Saving a new recording will replace the current audio file and transcript.")}</p>
+    </Dialog>}
   </div>;
 }

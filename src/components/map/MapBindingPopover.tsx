@@ -15,7 +15,8 @@ export function MapBindingPopover({ anchor, node, nodes = [], notes, busy, trans
   const [query, setQuery] = useState('');
   const needle = query.trim().toLocaleLowerCase();
   const linkedId = node.noteBinding.kind === 'linkedNote' ? node.noteBinding.noteId : null;
-  const linked = linkedId && notes.find(note => note.id === linkedId);
+  const linkedUpper = linkedId?.toUpperCase() ?? null;
+  const linked = linkedUpper && notes.find(note => note.id.toUpperCase() === linkedUpper);
   const owners = new Map<string, string>();
   for (const item of nodes) {
     if (item.id !== node.id && item.noteBinding.kind === 'linkedNote') owners.set(item.noteBinding.noteId.toUpperCase(), item.title);
@@ -43,12 +44,13 @@ export function MapBindingPopover({ anchor, node, nodes = [], notes, busy, trans
         const title = formatForDisplay(note.title) || t('未命名笔记', 'Untitled Note');
         const path = formatForDisplay(note.path || '');
         const fullTitle = [path, title].filter(Boolean).join(' / ');
-        return <button key={note.id} title={fullTitle} disabled={busy || owner !== undefined} className={'map-menu-row ' + (linkedId === note.id ? 'is-selected' : '')}
+        const isCurrent = linkedUpper !== null && note.id.toUpperCase() === linkedUpper;
+        return <button key={note.id} title={fullTitle} disabled={busy || owner !== undefined} className={'map-menu-row ' + (isCurrent ? 'is-selected' : '')}
         onClick={() => onChoose({ kind: 'existing', noteId: note.id })}>
         {note.isLocked ? <LockKeyhole size={13} /> : <FileText size={13} />}<span>{title}
           {path && <small>{path}</small>}
           {owner !== undefined && <small>{t('已绑定其他节点，请先解绑', 'Already bound. Unbind first')} · {formatForDisplay(owner)}</small>}</span>
-        {linkedId === note.id && <Check size={12} />}
+        {isCurrent && <Check size={12} />}
       </button>;
       })}
       {!matches.length && <p className="map-muted">{t('没有匹配的笔记', 'No matching notes')}</p>}

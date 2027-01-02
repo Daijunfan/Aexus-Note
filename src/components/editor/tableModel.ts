@@ -742,11 +742,15 @@ export function splitTableCellVertical(
 
 export function normalizeCellRuns(runs: readonly unknown[]): TableCellRuns {
   const result: TableCellRuns = [];
+  let preservedEmptyId = "";
   for (const item of runs) {
     if (!isRecord(item)) continue;
     const runText = text(item.text);
     const expr = text(item.latexExpression);
-    if (!runText && !expr) continue;
+    if (!runText && !expr) {
+      if (!preservedEmptyId) preservedEmptyId = text(item.id);
+      continue;
+    }
     result.push({
       ...makeRun(runText || (expr ? "$" + expr + "$" : "")),
       ...item,
@@ -754,7 +758,7 @@ export function normalizeCellRuns(runs: readonly unknown[]): TableCellRuns {
       text: runText || (expr ? "$" + expr + "$" : ""),
     });
   }
-  return result.length ? result : [makeRun("")];
+  return result.length ? result : [makeRun("", preservedEmptyId ? { id: preservedEmptyId } : {})];
 }
 
 export function runsToPlainText(runs: readonly unknown[]): string {

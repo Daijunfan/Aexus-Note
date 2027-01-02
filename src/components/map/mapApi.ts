@@ -42,10 +42,10 @@ function normalizeMap(document: MapDocument): MapDocument {
 }
 export const detachedIds = (map: MapDocument): Set<string> => {
   const ids = new Set(map.nodes.flatMap(node =>
-    node.noteBinding.kind === 'detachedMapNote' ? [node.noteBinding.mapNoteId] : []));
+    node.noteBinding.kind === 'detachedMapNote' ? [node.noteBinding.mapNoteId.toUpperCase()] : []));
   const collect = (topic: Parameters<typeof getTopicBinding>[0]) => {
     const b = getTopicBinding(topic);
-    if (b.kind === 'detachedMapNote') ids.add(b.mapNoteId);
+    if (b.kind === 'detachedMapNote') ids.add(b.mapNoteId.toUpperCase());
   };
   if (map.mindmap?.root) walkTopics(map.mindmap.root, collect);
   for (const floating of map.mindmap?.floating ?? []) walkTopics(floating, collect);
@@ -131,16 +131,34 @@ export const mapApi = {
     const listed = await request<DetachedNote[]>('topology.detached.list', { mapId: map.id });
     const byId = new Map<string, DetachedNote>();
     for (const note of listed) {
-      if (ids.has(note.id)) byId.set(note.id, note);
+      const upper = note.id.toUpperCase();
+      if (ids.has(upper)) byId.set(upper, note);
     }
-    const missing = [...ids].filter(id => !byId.has(id));
+    // Preserve original casing from map bindings when fetching any un-listed detached notes.
+    const rawIdsByUpper = new Map<string, string>();
+    for (const node of map.nodes) {
+      if (node.noteBinding.kind === 'detachedMapNote') rawIdsByUpper.set(node.noteBinding.mapNoteId.toUpperCase(), node.noteBinding.mapNoteId);
+    }
+    const collectRaw = (topic: Parameters<typeof getTopicBinding>[0]) => {
+      const b = getTopicBinding(topic);
+      if (b.kind === 'detachedMapNote') rawIdsByUpper.set(b.mapNoteId.toUpperCase(), b.mapNoteId);
+    };
+    if (map.mindmap?.root) walkTopics(map.mindmap.root, collectRaw);
+    for (const floating of map.mindmap?.floating ?? []) walkTopics(floating, collectRaw);
+    const missing = [...ids].filter(upper => !byId.has(upper));
     if (missing.length) {
-      const settled = await Promise.allSettled(missing.map(id => request<DetachedNote>('topology.detached.get', { id })));
+      const settled = await Promise.allSettled(
+        missing.map(upper => request<DetachedNote>('topology.detached.get', { id: rawIdsByUpper.get(upper) ?? upper })),
+      );
       for (const result of settled) {
-        if (result.status === 'fulfilled') byId.set(result.value.id, result.value);
+        if (result.status === 'fulfilled') byId.set(result.value.id.toUpperCase(), result.value);
       }
     }
-    return [...ids].map(id => byId.get(id)).filter((note): note is DetachedNote => Boolean(note));
+    return [...ids].map(upper => byId.get(upper)).filter((note): note is DetachedNote => Boolean(note));
+  },
+  promoteDetachedToNote: async (params: { mapId: string; nodeId?: string; detachedId?: string; folderId?: string | null }): Promise<{ note: NoteSummary; map: MapDocument }> => {
+    const result = await request<{ note: NoteSummary; map: MapDocument }>('topology.detached.promoteToNote', params);
+    return { note: result.note, map: normalizeMap(result.map) };
   },
   createDetached: (mapId: string, title: string, document?: unknown, id?: string): Promise<DetachedNote> =>
     request('topology.detached.create', { mapId, title, ...(document === undefined ? {} : { document }), ...(id ? { id } : {}) }),

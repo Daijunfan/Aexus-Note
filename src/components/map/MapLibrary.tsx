@@ -229,7 +229,7 @@ function MapLibraryOwner({ selectedId, onSelect }: MapWorkspaceProps) {
     canDropLibraryRow(source, target, ancestorsOf) && (!containsMap.has(source.key) ||
       !restricted(placement === 'inside' ? target : allRowsByKey.get(target?.parentKey ?? '')));
 
-  const { checkDoubleClick, resetDoubleClick } = useFastDoubleClick(190);
+  const { checkDoubleClick, resetDoubleClick } = useFastDoubleClick();
 
   const expandBranch = (key: string) => {
     const parents = ancestorsOf(key);
@@ -292,9 +292,24 @@ function MapLibraryOwner({ selectedId, onSelect }: MapWorkspaceProps) {
     }, () => { if (nextRenaming) updateRenaming(nextRenaming); });
   };
 
+  const resolveLeftDestination = (dest: { folderId: string | null; parentMapId: string | null }): { folderId: string | null; parentMapId: string | null } => {
+    let curId = dest.parentMapId;
+    let folderId = dest.folderId;
+    const seen = new Set<string>();
+    while (curId && !seen.has(curId)) {
+      seen.add(curId);
+      const ancestor = allRowsByKey.get(mapKey(curId));
+      if (!ancestor) { curId = null; break; }
+      if (!restricted(ancestor)) return { folderId: ancestor.folderId, parentMapId: ancestor.id };
+      folderId = ancestor.folderId;
+      curId = ancestor.parentMapId;
+    }
+    return { folderId, parentMapId: null };
+  };
+
   const createMap = (mapKind: MapKind, dest = creationDestination(), preset: typeof MIND_STARTERS[number] = MIND_STARTERS[0]) => {
     if (mapKind === 'topology' && dest.parentMapId && restricted(allRowsByKey.get(mapKey(dest.parentMapId)))) {
-      dest = { ...dest, parentMapId: null };
+      dest = resolveLeftDestination(dest);
     }
     setMenu(null);
     if (query) setQuery('');
@@ -390,7 +405,10 @@ function MapLibraryOwner({ selectedId, onSelect }: MapWorkspaceProps) {
           skipRevisionRef.current = useWorkspaceStore.getState().revision;
         }
       } catch (cause) {
-        if (store.current()) setError(errorText(cause));
+        if (store.current()) {
+          setError(errorText(cause));
+          if (!renamingRef.current) updateRenaming({ row, value: trimmed });
+        }
       }
     })();
     const tracked = task.finally(() => {
@@ -485,7 +503,7 @@ function MapLibraryOwner({ selectedId, onSelect }: MapWorkspaceProps) {
       if (active.placement === 'after') return t('移到下方', 'Move After');
       return active.target.kind === 'folder' ? t('放入文件夹', 'Into Folder') : t('嵌套为子项', 'Nest Inside');
     },
-    disabled: busy || Boolean(renaming),
+    disabled: busy || Boolean(renaming) || Boolean(query.trim()) || kindFilter !== 'all',
   });
 
   const rowsRef = useRef<Row[]>(rows);
@@ -495,7 +513,7 @@ function MapLibraryOwner({ selectedId, onSelect }: MapWorkspaceProps) {
     const key = focused?.dataset.mapKey ?? focusedKey ?? (selected ? mapKey(selected) : null);
     const match = rowsRef.current.find(item => item.key === key);
     if (!match) return false;
-    void removeRef.current(match);
+    setDeleting(match);
     return true;
   }, {
     priority: 90,
@@ -594,10 +612,12 @@ function MapLibraryOwner({ selectedId, onSelect }: MapWorkspaceProps) {
     const childDest = row.kind === 'folder'
       ? { folderId: row.id, parentMapId: null }
       : { folderId: row.folderId, parentMapId: row.id };
-    const additions: SidebarMenuItem[] = restricted(row) ? skeletons(childDest) : [
-      { label: row.kind === 'folder' ? t('新建图谱', 'New Map') : t('新建子图谱', 'New Sub-Map'), icon: <TopologySymbol size={14} />, onSelect: () => { expandBranch(row.key); createMap('topology', childDest); } },
-      { label: row.kind === 'folder' ? t('新建脑图', 'New Mind Map') : t('新建子脑图', 'New Sub-Mind Map'), icon: <MindMapSymbol size={14} />, children: skeletons(childDest) },
-    ];
+    const additions: SidebarMenuItem[] = restricted(row)
+      ? [{ label: t('新建子脑图', 'New Sub-Mind Map'), icon: <MindMapSymbol size={14} />, children: skeletons(childDest) }]
+      : [
+        { label: row.kind === 'folder' ? t('新建图谱', 'New Map') : t('新建子图谱', 'New Sub-Map'), icon: <TopologySymbol size={14} />, onSelect: () => { expandBranch(row.key); createMap('topology', childDest); } },
+        { label: row.kind === 'folder' ? t('新建脑图', 'New Mind Map') : t('新建子脑图', 'New Sub-Mind Map'), icon: <MindMapSymbol size={14} />, children: skeletons(childDest) },
+      ];
     if (menu.mode === 'quickAdd') {
       return row.kind === 'folder'
         ? [...additions, { type: 'separator' }, { label: t('新建子文件夹', 'New Subfolder'), icon: <FolderBadgePlusSymbol size={15} />, onSelect: () => createFolder(row.id) }]
@@ -697,9 +717,9 @@ function MapLibraryOwner({ selectedId, onSelect }: MapWorkspaceProps) {
       <button type="button" disabled={busy} title={t('新建知识图谱', 'New Knowledge Map')} onClick={() => createMap('topology')}>
         <Plus className="ax-create-plus" strokeWidth={2.4} /><span>{t('新建图谱', 'New Map')}</span>
       </button>
-      <button type="button" disabled={busy} title={t('新建 XMind 骨架', 'New XMind structure')} aria-haspopup="menu"
+      <button type="button" disabled={busy} title={t('新建脑图', 'New Mind Map')} aria-haspopup="menu"
         onClick={event => { const el = event.currentTarget; setMenu(prev => prev?.anchor.trigger === el ? null : { anchor: anchorAt(el), row: null, mode: 'skeletons' }); }}>
-        <Plus className="ax-create-plus" strokeWidth={2.4} /><span>XMind</span><ChevronDown size={11} />
+        <Plus className="ax-create-plus" strokeWidth={2.4} /><span>{t('新建脑图', 'Mind Map')}</span><ChevronDown size={11} />
       </button>
     </div>
     <div className="ax-sidebar-hairline" />
@@ -730,7 +750,7 @@ function MapLibraryOwner({ selectedId, onSelect }: MapWorkspaceProps) {
           else activateMap(row.id);
         },
         onRename: row => updateRenaming({ row, value: row.name }),
-        onDelete: row => { void remove(row); },
+        onDelete: row => { if (!busy) setDeleting(row); },
       })}>
       {drag.showRootDropZone && (
         <div className={'ax-tree-root-dropzone' + (drag.rootDropTopActive ? ' is-active' : '')} data-tree-root-drop="true">
@@ -770,7 +790,7 @@ function MapLibraryOwner({ selectedId, onSelect }: MapWorkspaceProps) {
                 if (drag.consumeSuppressedClick()) return;
                 if (checkDoubleClick(row.key, event)) {
                   event.stopPropagation();
-                  if (row.kind === 'folder' || row.hasChildren) toggle(row.key);
+                  if (row.kind === 'folder') toggle(row.key);
                   if (!busy) updateRenaming({ row, value: row.name });
                   return;
                 }
@@ -778,12 +798,9 @@ function MapLibraryOwner({ selectedId, onSelect }: MapWorkspaceProps) {
                 treeRef.current?.focus({ preventScroll: true });
                 useWorkspaceStore.getState().setFocusContext('tree');
                 if (row.kind === 'folder') toggle(row.key);
-                else {
-                  if (row.hasChildren) toggle(row.key);
-                  activateMap(row.id);
-                }
+                else activateMap(row.id);
               }}
-              title={row.hasChildren ? title + t('（点击展开/折叠）', ' (Click to expand/collapse)') : title}>{iconNode}<span>{title}</span></button>}
+              title={row.kind === 'folder' && row.hasChildren ? title + t('（点击展开/折叠）', ' (Click to expand/collapse)') : title}>{iconNode}<span>{title}</span></button>}
           {!renaming && <span className="ax-tree-actions">
             <button type="button" aria-label={t('更多操作：', 'More actions: ') + title} onClick={event => { const el = event.currentTarget; setMenu(prev => prev?.anchor.trigger === el ? null : { anchor: anchorAt(el, true), row, mode: 'row' }); }}><MoreHorizontal size={12} /></button>
             <button type="button" aria-label={(row.kind === 'folder' ? t('添加到文件夹：', 'Add to folder: ') : t('添加子项：', 'Add child: ')) + title} onClick={event => { const el = event.currentTarget; setMenu(prev => prev?.anchor.trigger === el ? null : { anchor: anchorAt(el, true), row, mode: 'quickAdd' }); }}><Plus size={12} /></button>

@@ -351,7 +351,7 @@ export function usePointerTreeDrag<R extends PointerTreeDragRow>(params: {
     }
     const targetKey = rowEl.dataset.treeRowKey;
     const targetRow = targetKey ? rowsRef.current.find(r => r.key === targetKey) ?? null : null;
-    if (!targetRow) {
+    if (!targetRow || targetRow.key === source.key) {
       return { target: null, placement: null, rootDrop: null };
     }
     const rect = rowEl.getBoundingClientRect();
@@ -557,10 +557,11 @@ export function usePointerTreeDrag<R extends PointerTreeDragRow>(params: {
 }
 
 /**
- * Tight double-click detector (<= 190ms, <= 6px pointer movement) so clicking a folder/parent
- * to expand and clicking again 250-500ms later to collapse NEVER accidentally triggers inline rename.
+ * Double-click detector (<= 320ms, <= 6px pointer movement) for inline rename.
+ * Disclosure expand/collapse is handled by the chevron button, so a natural
+ * 320ms window feels responsive while still rejecting drags and slow re-clicks.
  */
-export function useFastDoubleClick(thresholdMs = 190) {
+export function useFastDoubleClick(thresholdMs = 320) {
   const lastClickRef = useRef<{ key: string; time: number; x: number; y: number } | null>(null);
 
   const checkDoubleClick = useCallback((key: string, event: ReactMouseEvent): boolean => {

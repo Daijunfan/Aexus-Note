@@ -122,8 +122,10 @@ fn delete(conn: &Connection, sessions: &mut crypto::SessionState, payload: &Valu
         }
         true
     });
-    save_owner(conn, sessions, operation, &note, doc, payload)?;
+    // Delete the attachment row first so save_owner computes accurate has_attachments
+    // and thumbnail_attachment_id from the post-delete table state (same SQLite tx rolls back on error).
     assets::execute(conn, "attachment.delete", payload, unlocked)?;
+    save_owner(conn, sessions, operation, &note, doc, payload)?;
     Ok(record)
 }
 

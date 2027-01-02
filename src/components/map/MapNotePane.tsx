@@ -17,20 +17,22 @@ import { errorText, mapApi, requireEntityToken } from './mapApi';
 import { copyMapText } from './platform';
 import { readEntityConflict } from './conflicts';
 import { bindingId } from './types';
-import type { DetachedNote, MapNode, NoteSummary, Translate } from './types';
+import type { DetachedNote, MapDocument, MapNode, NoteSummary, Translate } from './types';
 
 interface NoteResult {
   id: string; title: string; updatedAt: number; folderId?: string | null; document?: unknown; isLocked?: boolean; isUnlocked?: boolean; isDeleted?: boolean; isRedacted?: boolean;
 }
 interface PendingSave { id: string; detached: boolean; document: unknown; sequence: number }
 interface Props {
+  mapId?: string;
   node: MapNode; notes: NoteSummary[]; revision: number; translate: Translate; masked: boolean;
   onClose: () => void; onOpenNote: (id: string) => void; onDetachedSaved: (note: DetachedNote) => void;
   onNoteSaved: (note: NoteSummary) => void;
+  onPromoteToNote?: (result: { note: NoteSummary; map: MapDocument }) => Promise<void> | void;
   onActionNoteChange?: (note: NoteActionTarget | null) => void;
 }
 const isReadable = (note: NoteResult): boolean => !note.isDeleted && !note.isRedacted && (!note.isLocked || Boolean(note.isUnlocked));
-export function MapNotePane({ node, notes, revision, translate: t, masked, onClose, onOpenNote, onDetachedSaved, onNoteSaved, onActionNoteChange }: Props) {
+export function MapNotePane({ mapId, node, notes, revision, translate: t, masked, onClose, onOpenNote, onDetachedSaved, onNoteSaved, onPromoteToNote, onActionNoteChange }: Props) {
   const store = useMapStoreLease();
   const visibility = useMapVisibility();
   const [verifiedVisibility, setVerifiedVisibility] = useState(-1);
@@ -46,6 +48,7 @@ export function MapNotePane({ node, notes, revision, translate: t, masked, onClo
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [promoting, setPromoting] = useState(false);
   const [saving, setSaving] = useState(false);
   const [recovery, setRecovery] = useState<{ document: unknown } | null>(null);
   const acknowledged = useRef(new Map<string, NoteResult>());
@@ -306,6 +309,35 @@ export function MapNotePane({ node, notes, revision, translate: t, masked, onClo
     } catch (cause) { if (stillCurrent()) setError(errorText(cause)); }
     finally { if (mounted.current && store.current() && visibility === mapVisibility() && currentId.current === id) setBusy(false); }
   };
+  const promoteToNote = async () => {
+    if (!detached || !id || !mapId || !note || blocked || promoting || !onPromoteToNote) return;
+    setPromoting(true);
+    setError(null);
+    try {
+      await flush(true);
+      store.assert();
+      if (visibility !== mapVisibility()) return;
+      const promoted = await mapApi.promoteDetachedToNote({
+        mapId,
+        nodeId: node.id,
+        detachedId: id,
+      });
+      store.assert();
+      if (visibility !== mapVisibility()) return;
+      savedCallback.current.ordinary(promoted.note);
+      await onPromoteToNote(promoted);
+      useWorkspaceStore.getState().refresh();
+      window.dispatchEvent(new CustomEvent('aexus:toast', {
+        detail: { message: t('已转正为正式笔记，标题与附件已完整保留', 'Promoted to Notes with title and attachments preserved') },
+      }));
+    } catch (cause) {
+      if (mounted.current && store.current() && visibility === mapVisibility()) {
+        setError(errorText(cause));
+      }
+    } finally {
+      if (mounted.current && store.current()) setPromoting(false);
+    }
+  };
   const copyRecovery = () => {
     if (!store.current() || visibility !== mapVisibility() || !active || awaiting || blocked) return;
     const draft = recovery?.document ?? pending.current?.document ?? document;
@@ -367,6 +399,13 @@ export function MapNotePane({ node, notes, revision, translate: t, masked, onClo
       {detached ? <StickyNote size={11} /> : <FileText size={11} />}{detached ? t('Map 独立笔记', 'Map-local') : t('笔记库联动', 'Notes-linked')}
     </span><strong>{awaiting || blocked ? t('绑定笔记', 'Bound Note') : formatForDisplay(node.isRedacted && note && isReadable(note) ? (note.title.trim() || t('无标题笔记', 'Untitled Note')) : node.title)}</strong>
       {saving && <span className="map-save-dot" title={t('正在保存', 'Saving')} />}
+      {detached && id && note && !blocked && document != null && onPromoteToNote && (
+        <button type="button" className="map-pill is-accent" disabled={busy || promoting}
+          onClick={() => { void promoteToNote(); }}
+          title={t('将此独立笔记转正为正式笔记库笔记', 'Promote this Map-local note into your Notes library')}>
+          <ArrowUpRight size={12} /><span>{promoting ? t('转正中…', 'Promoting…') : t('转正入笔记库', 'Promote to Notes')}</span>
+        </button>
+      )}
       {!detached && id && <button className="map-icon-button" onClick={() => open(id)} title={t('在 Notes 页面中打开', 'Open in Notes')} aria-label={t('在 Notes 页面中打开', 'Open in Notes')}><ArrowUpRight size={15} /></button>}
       <button className="map-icon-button" onClick={close} aria-label={t('关闭笔记面板', 'Close Note Pane')} title={t('关闭笔记面板 (Esc)', 'Close Note Pane (Esc)')}><X size={14} /></button>
     </header>

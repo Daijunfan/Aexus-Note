@@ -139,7 +139,7 @@ export function referenceRun(target: VisualTarget, displayMode: DisplayMode) {
   });
 }
 
-const pickerKinds = targetKinds.filter(kind => kind !== "pad");
+const pickerKinds = targetKinds;
 
 export function LinkPicker({ noteId, initial, onPick, onClose, onCatalogChange }: {
   noteId: string; initial: unknown; onPick: (run: JsonRecord) => void; onClose: () => void; onCatalogChange?: () => void;
@@ -159,9 +159,9 @@ export function LinkPicker({ noteId, initial, onPick, onClose, onCatalogChange }
     return () => { active = false; window.removeEventListener("aexus:note-visibility-invalidated", clear); };
   }, [noteId, onClose]);
   const needle = query.trim().toLowerCase();
-  const matches = rows?.filter(row => row.kind !== "pad" && (kind === "all" || row.kind === kind || (kind === "map" && row.kind === "mindmap"))
+  const matches = rows?.filter(row => (kind === "all" || row.kind === kind || (kind === "map" && row.kind === "mindmap"))
     && (!needle || row.title.toLowerCase().includes(needle) || formatForDisplay(row.title).toLowerCase().includes(needle)));
-  const create = async (type: "diagram" | "page", studio?: StudioPageKind) => {
+  const create = async (type: "pad" | "diagram" | "map" | "mindmap" | "page", studio?: StudioPageKind) => {
     setBusy(true);
     try {
       await withWorkspaceWriteBarrier(async () => {
@@ -169,9 +169,22 @@ export function LinkPicker({ noteId, initial, onPick, onClose, onCatalogChange }
         const created = studio
           ? await request<{id: string}>("tree.create", { kind: "notion", parent: { kind: "notes", id: noteId }, insertSubpageLink: false,
               ...createStudioPageInit(studio, t("中文", "EN") === "中文"), ...(title ? { title } : {}) })
-          : await request<{id: string}>("canvas.create", { title: title || t("新图表", "New Diagram"),
-              autoBindNewNodes: false, syncEdgesToNoteLinks: false,
-              padKind: "code", diagramType: "flowchart", codeSource: "flowchart LR\n  A --> B" });
+          : type === "pad"
+            ? await request<{id: string}>("canvas.create", {
+                title: title || t("新画板", "New Pad"),
+                autoBindNewNodes: false, syncEdgesToNoteLinks: false,
+              })
+            : type === "diagram"
+              ? await request<{id: string}>("canvas.create", {
+                  title: title || t("新图表", "New Diagram"),
+                  autoBindNewNodes: false, syncEdgesToNoteLinks: false,
+                  padKind: "code", diagramType: "flowchart", codeSource: "flowchart LR\n  A --> B",
+                })
+              : await request<{id: string}>("topology.create", {
+                  title: title || (type === "mindmap" ? t("新思维导图", "New Mind Map") : t("新导图", "New Map")),
+                  mapKind: type === "mindmap" ? "mindmap" : "topology",
+                  nodes: [], edges: [],
+                });
         if (!created.id) throw new Error(t("未返回目标 ID", "Missing target ID"));
         onPick(referenceRun({ kind: type, id: created.id }, mode));
         onCatalogChange?.();
@@ -222,7 +235,16 @@ export function LinkPicker({ noteId, initial, onPick, onClose, onCatalogChange }
       </div>
       <div className="ax-visual-results">
         {error && <span role="alert">{error}</span>}
-        {kind === "diagram" && <button type="button" onClick={() => void create(kind)}><Plus size={16} />{t("新建并插入", "Create and insert")} {labels[kind]}</button>}
+        {(kind === "pad" || kind === "diagram" || kind === "map" || kind === "mindmap") && (
+          <button type="button" onClick={() => void create(kind)}><Plus size={16} />{t("新建并插入", "Create and insert")} {labels[kind]}</button>
+        )}
+        {kind === "all" && (
+          <>
+            <button type="button" onClick={() => void create("pad")}><Plus size={16} />{t("新建并插入画板", "Create and insert Pad")}</button>
+            <button type="button" onClick={() => void create("map")}><Plus size={16} />{t("新建并插入导图", "Create and insert Map")}</button>
+            <button type="button" onClick={() => void create("mindmap")}><Plus size={16} />{t("新建并插入思维导图", "Create and insert Mind Map")}</button>
+          </>
+        )}
         {kind === "page" && STUDIO_PAGE_SPECS.map(spec => <button type="button" key={spec.kind} onClick={() => void create("page", spec.kind)}>
           <Plus size={16} />{t(spec.menuLabelZh, spec.menuLabelEn)}</button>)}
         {matches?.map(row => { const Icon = icons[row.kind]; return <button type="button" key={row.kind + row.id} onClick={() => onPick(referenceRun(row, mode))}>

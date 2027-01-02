@@ -182,6 +182,7 @@ interface RichCellEditorProps {
   readOnly: boolean;
   notes?: readonly NoteReference[];
   beforeFlush?: Set<() => void>;
+  onCompositionSettled?: (committed?: boolean) => void;
   flushHandleRef: { current: (() => void) | null };
   discardOnUnmountRef: { current: boolean };
   boundsElement?: HTMLElement | null;
@@ -265,6 +266,7 @@ function RichCellEditor({
   readOnly,
   notes,
   beforeFlush,
+  onCompositionSettled,
   flushHandleRef,
   discardOnUnmountRef,
   boundsElement,
@@ -275,8 +277,8 @@ function RichCellEditor({
   onOpenEntity,
 }: RichCellEditorProps) {
   const t = useLanguage();
-  const latest = useRef({ runs, readOnly, notes, onCommit, onNavigate, onExit, onOpenNote, onOpenEntity });
-  latest.current = { runs, readOnly, notes, onCommit, onNavigate, onExit, onOpenNote, onOpenEntity };
+  const latest = useRef({ runs, readOnly, notes, onCommit, onNavigate, onExit, onOpenNote, onOpenEntity, onCompositionSettled });
+  latest.current = { runs, readOnly, notes, onCommit, onNavigate, onExit, onOpenNote, onOpenEntity, onCompositionSettled };
 
   const editorRef = useRef<Editor | null>(null);
   const lastEmittedKeyRef = useRef(jsonKey(runs));
@@ -324,23 +326,37 @@ function RichCellEditor({
   }, []);
 
   const flushCell = useCallback(() => {
+    const instance = editorRef.current;
+    if (instance && !instance.isDestroyed && instance.view.composing) return;
+    const wasComposing = composingRef.current || compositionTimer.current !== null;
     if (compositionTimer.current !== null) {
       window.clearTimeout(compositionTimer.current);
       compositionTimer.current = null;
     }
     composingRef.current = false;
-    emitNow(editorRef.current, false);
+    emitNow(instance, false);
+    if (wasComposing) latest.current.onCompositionSettled?.(true);
   }, [emitNow]);
 
   useEffect(() => {
     discardOnUnmountRef.current = false;
+    const guardedFlush = Object.assign(() => flushCell(), {
+      isComposing: () => {
+        const instance = editorRef.current;
+        return Boolean(
+          composingRef.current
+          || compositionTimer.current !== null
+          || (instance && !instance.isDestroyed && instance.view.composing),
+        );
+      },
+    });
     flushHandleRef.current = flushCell;
     const unregister = registerWorkspaceFlush(flushCell, { priority: -6 });
-    beforeFlush?.add(flushCell);
+    beforeFlush?.add(guardedFlush);
     return () => {
       if (flushHandleRef.current === flushCell) flushHandleRef.current = null;
       unregister();
-      beforeFlush?.delete(flushCell);
+      beforeFlush?.delete(guardedFlush);
       if (!discardOnUnmountRef.current) flushCell();
     };
   }, [beforeFlush, discardOnUnmountRef, flushCell, flushHandleRef]);
@@ -575,6 +591,7 @@ function RichCellEditor({
             compositionTimer.current = null;
             if (view.isDestroyed) {
               composingRef.current = false;
+              latest.current.onCompositionSettled?.(false);
               return;
             }
             if (view.composing && retries < 20) {
@@ -584,6 +601,7 @@ function RichCellEditor({
             }
             composingRef.current = false;
             emitNow(editorRef.current, false);
+            latest.current.onCompositionSettled?.(true);
           };
           compositionTimer.current = window.setTimeout(settle, 25);
           return false;
@@ -916,9 +934,10 @@ export interface RichTableEditorProps {
   variant?: "note" | "page";
   notes?: readonly NoteReference[];
   beforeFlush?: Set<() => void>;
+  onCompositionSettled?: (committed?: boolean) => void;
   onOpenNote?: (id: string, subId?: string) => void;
   onOpenEntity?: OpenEntity;
-  onChange: (next: RichTableChange, streaming?: boolean) => void;
+  onChange: (next: RichTableChange, streaming?: boolean, cellKey?: string) => void;
 }
 
 const MIN_COL_WIDTH = 64;
@@ -965,6 +984,7 @@ export function RichTableEditor({
   variant = "note",
   notes,
   beforeFlush,
+  onCompositionSettled,
   onOpenNote,
   onOpenEntity,
   onChange,
@@ -1064,7 +1084,7 @@ export function RichTableEditor({
     if (readOnly && selectedRect) setSelectedRect(null);
   }, [readOnly, active, cellMenu, fillPopover, selectedRect]);
 
-  // Clamp/reset transient UI state whenever external Undo/Redo changes grid dimensions or spans
+  // Clamp active cell to nearest valid anchor whenever external Undo/Redo changes grid dimensions or spans
   useEffect(() => {
     setSelectedRect(prev => {
       if (!prev) return null;
@@ -1076,9 +1096,68 @@ export function RichTableEditor({
       || active.col >= normalized.columns
       || spanLayout.coveredBy.has(cellCoordKey(active.row, active.col))
     )) {
-      setActive(null);
+      if (normalized.rows.length > 0 && normalized.columns > 0) {
+        const clampedRow = Math.max(0, Math.min(active.row, normalized.rows.length - 1));
+        const clampedCol = Math.max(0, Math.min(active.col, normalized.columns - 1));
+        const anchor = spanLayout.coveredBy.get(cellCoordKey(clampedRow, clampedCol)) ?? { row: clampedRow, col: clampedCol };
+        setActive({ row: anchor.row, col: anchor.col, kind: "edge", edge: "end" });
+      } else {
+        setActive(null);
+      }
     }
   }, [active, normalized.rows.length, normalized.columns, spanLayout]);
+
+  const suppressEmitRef = useRef(false);
+  const resizeCleanupRef = useRef<(() => void) | null>(null);
+  useEffect(() => () => {
+    resizeCleanupRef.current?.();
+    resizeCleanupRef.current = null;
+  }, []);
+
+  const syncActiveCellLocally = useCallback(() => {
+    suppressEmitRef.current = true;
+    try { activeFlushRef.current?.(); }
+    finally { suppressEmitRef.current = false; }
+  }, []);
+
+  const commitTable = useCallback((patch: RichTableChange, streaming = false, cellKey?: string) => {
+    const cur = stateRef.current;
+    const nextCols = patch.rows[0]?.length ?? cur.normalized.columns;
+    const nextColors = patch.cellColors ?? cur.colors;
+    const nextSpans = patch.cellSpans ?? cur.spans;
+    const nextColWidths = patch.columnWidths ?? cur.colWidths;
+    const nextRowHeights = patch.rowHeights ?? cur.rowHeights;
+    const nextHasHeader = patch.hasHeaderRow ?? cur.hasHeaderRow;
+    const fullPayload: RichTableChange = {
+      ...patch,
+      hasHeaderRow: nextHasHeader,
+      cellColors: nextColors,
+      cellSpans: nextSpans,
+      columnWidths: nextColWidths,
+      rowHeights: nextRowHeights,
+    };
+    stateRef.current = {
+      normalized: { ...cur.normalized, rows: patch.rows, richRows: patch.richRows, columns: nextCols, hasRichRows: true },
+      colors: nextColors,
+      spans: nextSpans,
+      colWidths: nextColWidths,
+      rowHeights: nextRowHeights,
+      hasHeaderRow: nextHasHeader,
+      layout: buildSpanLayout(patch.rows.length, nextCols, nextSpans),
+    };
+    onChange(fullPayload, streaming, cellKey);
+  }, [onChange]);
+
+  const handleToggleHeaderRow = (nextHeader: boolean) => {
+    if (readOnly) return;
+    syncActiveCellLocally();
+    const s = stateRef.current;
+    commitTable({
+      rows: s.normalized.rows,
+      richRows: s.normalized.richRows,
+      hasHeaderRow: nextHeader,
+    }, false);
+  };
 
   const handleCellCommit = useCallback(
     (row: number, col: number, runs: TableCellRuns, streaming: boolean) => {
@@ -1087,14 +1166,16 @@ export function RichTableEditor({
       if (row < 0 || row >= cur.rows.length || col < 0 || col >= cur.columns) return;
       const next = setTableCell(cur, row, col, runs);
       stateRef.current.normalized = { ...cur, rows: next.rows, richRows: next.richRows, hasRichRows: true };
-      onChange(next, streaming);
+      if (!suppressEmitRef.current) {
+        commitTable(next, streaming, `${row}:${col}`);
+      }
     },
-    [onChange, readOnly],
+    [commitTable, readOnly],
   );
 
   const handleInsertRow = (rowIndex: number, focusCol?: number) => {
     if (readOnly) return;
-    activeFlushRef.current?.();
+    syncActiveCellLocally();
     const s = stateRef.current;
     const idx = Math.max(0, Math.min(s.normalized.rows.length, rowIndex));
     const next = insertTableRowAt(s.normalized, idx);
@@ -1103,7 +1184,7 @@ export function RichTableEditor({
       ? [...s.rowHeights.slice(0, idx), 0, ...s.rowHeights.slice(idx)]
       : undefined;
     setSelectedRect(null);
-    onChange({
+    commitTable({
       ...next,
       ...meta,
       ...(nextHeights ? { rowHeights: nextHeights } : {}),
@@ -1124,7 +1205,7 @@ export function RichTableEditor({
     if (active && active.row === rowIndex) {
       discardOnUnmountRef.current = true;
     } else if (active) {
-      activeFlushRef.current?.();
+      syncActiveCellLocally();
       discardOnUnmountRef.current = true;
     }
     const cur = stateRef.current;
@@ -1133,10 +1214,15 @@ export function RichTableEditor({
       discardOnUnmountRef.current = false;
       return;
     }
-    setActive(null);
+    const nextRowsCount = next.rows.length;
+    const nextColsCount = next.rows[0]?.length ?? cur.normalized.columns;
+    const nextLayout = buildSpanLayout(nextRowsCount, nextColsCount, next.cellSpans);
+    const clampedRow = Math.max(0, Math.min(rowIndex, nextRowsCount - 1));
+    const clampedCol = Math.max(0, Math.min(active?.col ?? 0, nextColsCount - 1));
+    const anchor = nextLayout.coveredBy.get(cellCoordKey(clampedRow, clampedCol)) ?? { row: clampedRow, col: clampedCol };
     setSelectedRect(null);
-    const clearedHeader = rowIndex === 0 && cur.hasHeaderRow;
-    onChange({
+    const clearedHeader = rowIndex === 0 && cur.hasHeaderRow && nextRowsCount <= 1;
+    commitTable({
       rows: next.rows,
       richRows: next.richRows,
       cellColors: next.cellColors,
@@ -1145,11 +1231,12 @@ export function RichTableEditor({
       rowHeights: next.rowHeights ?? [],
       ...(clearedHeader ? { hasHeaderRow: false } : {}),
     }, false);
+    setActive({ row: anchor.row, col: anchor.col, kind: "edge", edge: "end" });
   };
 
   const handleInsertColumn = (colIndex: number) => {
     if (readOnly) return;
-    activeFlushRef.current?.();
+    syncActiveCellLocally();
     const s = stateRef.current;
     const idx = Math.max(0, Math.min(s.normalized.columns, colIndex));
     const next = insertTableColumnAt(s.normalized, idx);
@@ -1158,7 +1245,7 @@ export function RichTableEditor({
       ? [...s.colWidths.slice(0, idx), 160, ...s.colWidths.slice(idx)]
       : undefined;
     setSelectedRect(null);
-    onChange({
+    commitTable({
       ...next,
       ...meta,
       ...(nextWidths ? { columnWidths: nextWidths } : {}),
@@ -1177,7 +1264,7 @@ export function RichTableEditor({
     if (active && active.col === colIndex) {
       discardOnUnmountRef.current = true;
     } else if (active) {
-      activeFlushRef.current?.();
+      syncActiveCellLocally();
       discardOnUnmountRef.current = true;
     }
     const cur = stateRef.current;
@@ -1186,9 +1273,14 @@ export function RichTableEditor({
       discardOnUnmountRef.current = false;
       return;
     }
-    setActive(null);
+    const nextRowsCount = next.rows.length;
+    const nextColsCount = next.rows[0]?.length ?? cur.normalized.columns;
+    const nextLayout = buildSpanLayout(nextRowsCount, nextColsCount, next.cellSpans);
+    const clampedRow = Math.max(0, Math.min(active?.row ?? 0, nextRowsCount - 1));
+    const clampedCol = Math.max(0, Math.min(colIndex, nextColsCount - 1));
+    const anchor = nextLayout.coveredBy.get(cellCoordKey(clampedRow, clampedCol)) ?? { row: clampedRow, col: clampedCol };
     setSelectedRect(null);
-    onChange({
+    commitTable({
       rows: next.rows,
       richRows: next.richRows,
       cellColors: next.cellColors,
@@ -1196,15 +1288,17 @@ export function RichTableEditor({
       columnWidths: next.columnWidths ?? [],
       rowHeights: next.rowHeights ?? [],
     }, false);
+    setActive({ row: anchor.row, col: anchor.col, kind: "edge", edge: "end" });
   };
 
   const handleSplitHorizontal = (rowIndex: number, colIndex: number) => {
     if (readOnly) return;
-    activeFlushRef.current?.();
+    syncActiveCellLocally();
     const s = stateRef.current;
-    const res = splitTableCellHorizontal(s.normalized, rowIndex, colIndex, s.colors, s.spans, s.colWidths);
+    const baseWidths = measureCurrentColWidths();
+    const res = splitTableCellHorizontal(s.normalized, rowIndex, colIndex, s.colors, s.spans, baseWidths);
     setSelectedRect(null);
-    onChange({
+    commitTable({
       rows: res.rows,
       richRows: res.richRows,
       cellColors: res.cellColors,
@@ -1216,11 +1310,11 @@ export function RichTableEditor({
 
   const handleSplitVertical = (rowIndex: number, colIndex: number) => {
     if (readOnly) return;
-    activeFlushRef.current?.();
+    syncActiveCellLocally();
     const s = stateRef.current;
     const res = splitTableCellVertical(s.normalized, rowIndex, colIndex, s.colors, s.spans, s.rowHeights);
     setSelectedRect(null);
-    onChange({
+    commitTable({
       rows: res.rows,
       richRows: res.richRows,
       cellColors: res.cellColors,
@@ -1232,11 +1326,11 @@ export function RichTableEditor({
 
   const handleMergeRect = (rect: TableCellRect) => {
     if (readOnly) return;
-    activeFlushRef.current?.();
+    syncActiveCellLocally();
     const s = stateRef.current;
     const merged = mergeTableCells(s.normalized, rect, s.colors, s.spans, s.colWidths, s.rowHeights);
     setSelectedRect(null);
-    onChange({
+    commitTable({
       rows: merged.rows,
       richRows: merged.richRows,
       cellColors: merged.cellColors,
@@ -1254,9 +1348,10 @@ export function RichTableEditor({
     scope: "cell" | "row" | "col",
     rowIndex: number,
     colIndex: number,
+    streaming = false,
   ) => {
     if (readOnly) return;
-    activeFlushRef.current?.();
+    syncActiveCellLocally();
     const s = stateRef.current;
     const nextColors: TableCellColors = { ...s.colors };
     const applyToKey = (r: number, c: number) => {
@@ -1278,7 +1373,7 @@ export function RichTableEditor({
     } else {
       for (let r = 0; r < s.normalized.rows.length; r += 1) applyToKey(r, colIndex);
     }
-    onChange({ rows: s.normalized.rows, richRows: s.normalized.richRows, cellColors: nextColors }, false);
+    commitTable({ rows: s.normalized.rows, richRows: s.normalized.richRows, cellColors: nextColors }, streaming, streaming ? "fill-preview" : undefined);
   };
 
   const measureCurrentColWidths = (): number[] => {
@@ -1322,6 +1417,7 @@ export function RichTableEditor({
     if (readOnly || event.button !== 0) return;
     event.preventDefault();
     event.stopPropagation();
+    resizeCleanupRef.current?.();
     const startX = event.clientX;
     const baseWidths = measureCurrentColWidths();
     const startWidth = baseWidths[colIndex] ?? 180;
@@ -1334,15 +1430,20 @@ export function RichTableEditor({
       latestWidths[colIndex] = nextWidth;
       setDragColWidths(latestWidths);
     };
-    const onEnd = () => {
+    const cleanup = () => {
       window.removeEventListener("pointermove", onMove, true);
       window.removeEventListener("pointerup", onEnd, true);
       window.removeEventListener("pointercancel", onEnd, true);
+      if (resizeCleanupRef.current === cleanup) resizeCleanupRef.current = null;
+    };
+    const onEnd = () => {
+      cleanup();
       setResizingCol(null);
       setDragColWidths(null);
       const cur = stateRef.current.normalized;
-      onChange({ rows: cur.rows, richRows: cur.richRows, columnWidths: latestWidths }, false);
+      commitTable({ rows: cur.rows, richRows: cur.richRows, columnWidths: latestWidths }, false);
     };
+    resizeCleanupRef.current = cleanup;
     window.addEventListener("pointermove", onMove, true);
     window.addEventListener("pointerup", onEnd, true);
     window.addEventListener("pointercancel", onEnd, true);
@@ -1352,6 +1453,7 @@ export function RichTableEditor({
     if (readOnly || event.button !== 0) return;
     event.preventDefault();
     event.stopPropagation();
+    resizeCleanupRef.current?.();
     const startY = event.clientY;
     const s = stateRef.current;
     const baseHeights = Array.from({ length: s.normalized.rows.length }, (_, idx) => s.rowHeights[idx] ?? 0);
@@ -1367,15 +1469,20 @@ export function RichTableEditor({
       latestHeights[rowIndex] = nextHeight;
       setDragRowHeights(latestHeights);
     };
-    const onEnd = () => {
+    const cleanup = () => {
       window.removeEventListener("pointermove", onMove, true);
       window.removeEventListener("pointerup", onEnd, true);
       window.removeEventListener("pointercancel", onEnd, true);
+      if (resizeCleanupRef.current === cleanup) resizeCleanupRef.current = null;
+    };
+    const onEnd = () => {
+      cleanup();
       setResizingRow(null);
       setDragRowHeights(null);
       const cur = stateRef.current.normalized;
-      onChange({ rows: cur.rows, richRows: cur.richRows, rowHeights: latestHeights }, false);
+      commitTable({ rows: cur.rows, richRows: cur.richRows, rowHeights: latestHeights }, false);
     };
+    resizeCleanupRef.current = cleanup;
     window.addEventListener("pointermove", onMove, true);
     window.addEventListener("pointerup", onEnd, true);
     window.addEventListener("pointercancel", onEnd, true);
@@ -1385,6 +1492,7 @@ export function RichTableEditor({
     if (readOnly || event.button !== 0) return;
     event.preventDefault();
     event.stopPropagation();
+    resizeCleanupRef.current?.();
     const s = stateRef.current;
     const lastCol = s.normalized.columns - 1;
     const lastRow = s.normalized.rows.length - 1;
@@ -1412,17 +1520,22 @@ export function RichTableEditor({
       setDragColWidths(latestWidths);
       setDragRowHeights(latestHeights);
     };
-    const onEnd = () => {
+    const cleanup = () => {
       window.removeEventListener("pointermove", onMove, true);
       window.removeEventListener("pointerup", onEnd, true);
       window.removeEventListener("pointercancel", onEnd, true);
+      if (resizeCleanupRef.current === cleanup) resizeCleanupRef.current = null;
+    };
+    const onEnd = () => {
+      cleanup();
       setResizingCol(null);
       setResizingRow(null);
       setDragColWidths(null);
       setDragRowHeights(null);
       const live = stateRef.current.normalized;
-      onChange({ rows: live.rows, richRows: live.richRows, columnWidths: latestWidths, rowHeights: latestHeights }, false);
+      commitTable({ rows: live.rows, richRows: live.richRows, columnWidths: latestWidths, rowHeights: latestHeights }, false);
     };
+    resizeCleanupRef.current = cleanup;
     window.addEventListener("pointermove", onMove, true);
     window.addEventListener("pointerup", onEnd, true);
     window.addEventListener("pointercancel", onEnd, true);
@@ -1579,7 +1692,7 @@ export function RichTableEditor({
       {
         label: hasHeaderRow ? t("取消表头行", "Disable Header Row") : t("启用表头行", "Enable Header Row"),
         icon: <Table2 size={13} />,
-        onSelect: () => onChange({ rows: normalized.rows, richRows: normalized.richRows, hasHeaderRow: !hasHeaderRow }, false),
+        onSelect: () => handleToggleHeaderRow(!hasHeaderRow),
       },
       { label: t("删除当前行", "Delete Row"), icon: <Trash2 size={13} />, destructive: true, disabled: normalized.rows.length <= 1, onSelect: () => handleRemoveRow(origin.row) },
       { label: t("删除当前列", "Delete Column"), icon: <Trash2 size={13} />, destructive: true, disabled: normalized.columns <= 1, onSelect: () => handleRemoveColumn(origin.col) },
@@ -1604,12 +1717,13 @@ export function RichTableEditor({
         <div className={isNote ? "ax-editor-block-tools" : "ax-simple-table-tools"}>
           {isNote ? (
             <>
-              <button type="button" onClick={() => handleAddRow(0)}><Rows3 size={13} />{t("加行", "Add Row")}</button>
-              <button type="button" onClick={handleAddColumn}><Columns3 size={13} />{t("加列", "Add Col")}</button>
+              <button type="button" onMouseDown={e => e.preventDefault()} onClick={() => handleAddRow(0)}><Rows3 size={13} />{t("加行", "Add Row")}</button>
+              <button type="button" onMouseDown={e => e.preventDefault()} onClick={handleAddColumn}><Columns3 size={13} />{t("加列", "Add Col")}</button>
               <button
                 type="button"
                 aria-pressed={hasHeaderRow}
-                onClick={() => onChange({ rows: normalized.rows, richRows: normalized.richRows, hasHeaderRow: !hasHeaderRow }, false)}
+                onMouseDown={e => e.preventDefault()}
+                onClick={() => handleToggleHeaderRow(!hasHeaderRow)}
               >
                 <Table2 size={13} />{t("表头", "Header")}
               </button>
@@ -1617,8 +1731,9 @@ export function RichTableEditor({
               <button
                 type="button"
                 className="ax-table-fill-trigger"
+                disabled={active === null && selectedRect === null}
                 aria-expanded={fillPopover !== null}
-                title={t("配置单元格、整行或整列底色", "Configure cell, row, or column fill color")}
+                title={active === null && selectedRect === null ? t("请先选中单元格", "Select a cell first") : t("配置单元格、整行或整列底色", "Configure cell, row, or column fill color")}
                 onMouseDown={e => e.preventDefault()}
                 onClick={e => openFillPopover(e.currentTarget)}
               >
@@ -1627,7 +1742,8 @@ export function RichTableEditor({
               </button>
               <button
                 type="button"
-                title={t("将当前单元格按列拆分为左右两格", "Split active cell into 2 columns")}
+                disabled={active === null}
+                title={active === null ? t("请先选中要拆分的单元格", "Select a cell to split") : t("将当前单元格按列拆分为左右两格", "Split active cell into 2 columns")}
                 onMouseDown={e => e.preventDefault()}
                 onClick={() => handleSplitHorizontal(targetRowIdx, targetColIdx)}
               >
@@ -1635,7 +1751,8 @@ export function RichTableEditor({
               </button>
               <button
                 type="button"
-                title={t("将当前单元格按行拆分为上下两格", "Split active cell into 2 rows")}
+                disabled={active === null}
+                title={active === null ? t("请先选中要拆分的单元格", "Select a cell to split") : t("将当前单元格按行拆分为上下两格", "Split active cell into 2 rows")}
                 onMouseDown={e => e.preventDefault()}
                 onClick={() => handleSplitVertical(targetRowIdx, targetColIdx)}
               >
@@ -1655,9 +1772,9 @@ export function RichTableEditor({
               <button
                 type="button"
                 className="is-danger"
-                disabled={normalized.rows.length <= 1}
-                aria-label={t(`删除第 ${targetRowIdx + 1} 行`, `Delete Row ${targetRowIdx + 1}`)}
-                title={t(`删除第 ${targetRowIdx + 1} 行`, `Delete Row ${targetRowIdx + 1}`)}
+                disabled={active === null || normalized.rows.length <= 1}
+                aria-label={active === null ? t("请先选中单元格以删除行", "Select a cell to delete row") : t(`删除第 ${targetRowIdx + 1} 行`, `Delete Row ${targetRowIdx + 1}`)}
+                title={active === null ? t("请先选中单元格以删除行", "Select a cell to delete row") : t(`删除第 ${targetRowIdx + 1} 行`, `Delete Row ${targetRowIdx + 1}`)}
                 onMouseDown={e => e.preventDefault()}
                 onClick={() => handleRemoveRow(targetRowIdx)}
               >
@@ -1666,9 +1783,9 @@ export function RichTableEditor({
               <button
                 type="button"
                 className="is-danger"
-                disabled={normalized.columns <= 1}
-                aria-label={t(`删除第 ${targetColIdx + 1} 列`, `Delete Column ${targetColIdx + 1}`)}
-                title={t(`删除第 ${targetColIdx + 1} 列`, `Delete Column ${targetColIdx + 1}`)}
+                disabled={active === null || normalized.columns <= 1}
+                aria-label={active === null ? t("请先选中单元格以删除列", "Select a cell to delete column") : t(`删除第 ${targetColIdx + 1} 列`, `Delete Column ${targetColIdx + 1}`)}
+                title={active === null ? t("请先选中单元格以删除列", "Select a cell to delete column") : t(`删除第 ${targetColIdx + 1} 列`, `Delete Column ${targetColIdx + 1}`)}
                 onMouseDown={e => e.preventDefault()}
                 onClick={() => handleRemoveColumn(targetColIdx)}
               >
@@ -1677,29 +1794,31 @@ export function RichTableEditor({
             </>
           ) : (
             <>
-              <label className="ax-check-line">
+              <label className="ax-check-line" onMouseDown={e => e.preventDefault()}>
                 <input
                   type="checkbox"
                   checked={hasHeaderRow}
-                  onChange={event => onChange({ rows: normalized.rows, richRows: normalized.richRows, hasHeaderRow: event.target.checked }, false)}
+                  onChange={event => handleToggleHeaderRow(event.target.checked)}
                 />
                 {t("标题行", "Header row")}
               </label>
-              <button type="button" onClick={() => handleAddRow(0)}><Plus size={12} />{t("行", "Row")}</button>
-              <button type="button" onClick={handleAddColumn}><Plus size={12} />{t("列", "Col")}</button>
+              <button type="button" onMouseDown={e => e.preventDefault()} onClick={() => handleAddRow(0)}><Plus size={12} />{t("行", "Row")}</button>
+              <button type="button" onMouseDown={e => e.preventDefault()} onClick={handleAddColumn}><Plus size={12} />{t("列", "Col")}</button>
               <button
                 type="button"
                 className="ax-table-fill-trigger"
+                disabled={active === null && selectedRect === null}
+                title={active === null && selectedRect === null ? t("请先选中单元格", "Select a cell first") : t("配置单元格、整行或整列底色", "Configure cell, row, or column fill color")}
                 onMouseDown={e => e.preventDefault()}
                 onClick={e => openFillPopover(e.currentTarget)}
               >
                 <span className="ax-table-fill-dot" style={{ background: activeBgHex ?? "transparent" }} />
                 {t("底色", "Fill")}
               </button>
-              <button type="button" onMouseDown={e => e.preventDefault()} onClick={() => handleSplitHorizontal(targetRowIdx, targetColIdx)}>
+              <button type="button" disabled={active === null} title={active === null ? t("请先选中单元格", "Select a cell first") : undefined} onMouseDown={e => e.preventDefault()} onClick={() => handleSplitHorizontal(targetRowIdx, targetColIdx)}>
                 <Columns2 size={11} />{t("列拆", "Split C")}
               </button>
-              <button type="button" onMouseDown={e => e.preventDefault()} onClick={() => handleSplitVertical(targetRowIdx, targetColIdx)}>
+              <button type="button" disabled={active === null} title={active === null ? t("请先选中单元格", "Select a cell first") : undefined} onMouseDown={e => e.preventDefault()} onClick={() => handleSplitVertical(targetRowIdx, targetColIdx)}>
                 <Rows2 size={11} />{t("行拆", "Split R")}
               </button>
               {canMergeSelected && selectedRect && (
@@ -1709,8 +1828,8 @@ export function RichTableEditor({
               )}
               <button
                 type="button"
-                disabled={normalized.rows.length <= 1}
-                aria-label={t(`删除第 ${targetRowIdx + 1} 行`, `Delete Row ${targetRowIdx + 1}`)}
+                disabled={active === null || normalized.rows.length <= 1}
+                aria-label={active === null ? t("请先选中单元格以删除行", "Select a cell to delete row") : t(`删除第 ${targetRowIdx + 1} 行`, `Delete Row ${targetRowIdx + 1}`)}
                 onMouseDown={e => e.preventDefault()}
                 onClick={() => handleRemoveRow(targetRowIdx)}
               >
@@ -1718,8 +1837,8 @@ export function RichTableEditor({
               </button>
               <button
                 type="button"
-                disabled={normalized.columns <= 1}
-                aria-label={t(`删除第 ${targetColIdx + 1} 列`, `Delete Column ${targetColIdx + 1}`)}
+                disabled={active === null || normalized.columns <= 1}
+                aria-label={active === null ? t("请先选中单元格以删除列", "Select a cell to delete column") : t(`删除第 ${targetColIdx + 1} 列`, `Delete Column ${targetColIdx + 1}`)}
                 onMouseDown={e => e.preventDefault()}
                 onClick={() => handleRemoveColumn(targetColIdx)}
               >
@@ -1772,7 +1891,16 @@ export function RichTableEditor({
                       `第 ${rowIndex + 1} 行，第 ${colIndex + 1} 列`,
                       `Row ${rowIndex + 1}, Column ${colIndex + 1}`,
                     );
-                    const isBottomRight = endRow === normalized.rows.length - 1 && endCol === normalized.columns - 1;
+                    const isLastRow = endRow === normalized.rows.length - 1;
+                    const isLastCol = endCol === normalized.columns - 1;
+                    const isBottomRight = isLastRow && isLastCol;
+                    const cornerClasses =
+                      (rowIndex === 0 && colIndex === 0 ? " is-top-left" : "")
+                      + (rowIndex === 0 && isLastCol ? " is-top-right" : "")
+                      + (isLastRow && colIndex === 0 ? " is-bottom-left" : "")
+                      + (isBottomRight ? " is-bottom-right" : "")
+                      + (isLastRow ? " is-last-row" : "")
+                      + (isLastCol ? " is-last-col" : "");
                     const cellStyle: CSSProperties = {
                       ...(rowH >= MIN_ROW_HEIGHT && span.rowSpan === 1 ? { height: `${rowH}px` } : {}),
                       ...(cellBgHex ? ({ "--ax-cell-bg": cellBgHex } as CSSProperties) : {}),
@@ -1784,6 +1912,7 @@ export function RichTableEditor({
                         colSpan={span.colSpan > 1 ? span.colSpan : undefined}
                         className={
                           "ax-rich-table-cell"
+                          + cornerClasses
                           + (isActive ? " is-active" : "")
                           + (isMultiSelected ? " is-multi-selected" : "")
                           + (cellBgHex ? " has-cell-bg" : "")
@@ -1821,6 +1950,7 @@ export function RichTableEditor({
                             readOnly={readOnly}
                             notes={notes}
                             beforeFlush={beforeFlush}
+                            onCompositionSettled={onCompositionSettled}
                             flushHandleRef={activeFlushRef}
                             discardOnUnmountRef={discardOnUnmountRef}
                             boundsElement={boundsEl}
@@ -1991,10 +2121,10 @@ export function RichTableEditor({
           initialHex={customBgPicker.initialHex}
           kind="highlight"
           title={t("自定义单元格底色", "Custom Cell Background")}
-          onChange={hex => applyCellFillColor(hex, customBgPicker.scope, customBgPicker.row, customBgPicker.col)}
+          onChange={hex => applyCellFillColor(hex, customBgPicker.scope, customBgPicker.row, customBgPicker.col, true)}
           onCommit={hex => {
             recordColorUsage("highlight", hex);
-            applyCellFillColor(hex, customBgPicker.scope, customBgPicker.row, customBgPicker.col);
+            applyCellFillColor(hex, customBgPicker.scope, customBgPicker.row, customBgPicker.col, false);
           }}
           onReset={() => applyCellFillColor(null, customBgPicker.scope, customBgPicker.row, customBgPicker.col)}
           onClose={() => setCustomBgPicker(null)}

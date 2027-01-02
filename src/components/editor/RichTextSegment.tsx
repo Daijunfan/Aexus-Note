@@ -115,20 +115,23 @@ function clipboardHtml(html: string) {
   const template = document.createElement("template");
   try { template.innerHTML = html; } catch { return null; }
   const blocks = new Set(["P", "DIV", "LI", "UL", "OL", "BLOCKQUOTE", "PRE", "H1", "H2", "H3", "H4", "H5", "H6", "SECTION", "ARTICLE", "TR"]);
-  const skip = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE", "META", "LINK", "HEAD", "TITLE", "IFRAME", "OBJECT", "EMBED", "IMG", "SVG", "MATH", "AUDIO", "VIDEO"]);
+  const skip = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE", "META", "LINK", "HEAD", "TITLE", "IFRAME", "OBJECT", "EMBED", "SVG", "MATH", "AUDIO", "VIDEO"]);
   const traits: Record<string, string> = {
     STRONG: "isBold", B: "isBold", EM: "isItalic", I: "isItalic", U: "isUnderline",
     S: "isStrikethrough", STRIKE: "isStrikethrough", DEL: "isStrikethrough", CODE: "isInlineCode",
   };
   const paragraphs: JsonRecord[] = [];
   let runs: JsonRecord[] = [];
+  let currentStyle = "body";
   let formatted = false, invalid = false, count = 0;
-  const endLine = (force = false) => {
+  const endLine = (force = false, styleOverride?: string) => {
     if (!force && !runs.length) return;
-    paragraphs.push(makeParagraph("body", "", { runs: runs.length ? runs : [makeRun()] }));
+    const style = styleOverride ?? currentStyle;
+    if (style !== "body") formatted = true;
+    paragraphs.push(makeParagraph(style, "", { runs: runs.length ? runs : [makeRun()] }));
     runs = [];
   };
-  const walk = (node: Node, marks: JsonRecord, depth: number, pre: boolean): void => {
+  const walk = (node: Node, marks: JsonRecord, depth: number, pre: boolean, listKind: "bulletList" | "numberedList" | null): void => {
     if (++count > 50_000 || depth > 80) { invalid = true; return; }
     if (node.nodeType === Node.TEXT_NODE) {
       const raw = (node.nodeValue ?? "").replace(/\r\n?/g, "\n").replace(/\uFFFC/g, "");
@@ -148,6 +151,11 @@ function clipboardHtml(html: string) {
     const el = node as Element;
     const tag = el.localName.toUpperCase();
     if (skip.has(tag) || el.hasAttribute("hidden") || el.namespaceURI !== "http://www.w3.org/1999/xhtml") return;
+    if (tag === "IMG") {
+      const alt = el.getAttribute("alt")?.trim();
+      if (alt) { runs.push(makeRun(`[${alt}]`, marks)); formatted = true; }
+      return;
+    }
     if (tag === "BR") { endLine(true); return; }
     if (el.hasAttribute("data-aexus-visual-link")) {
       const run = parseVisualLink(el);
@@ -155,18 +163,27 @@ function clipboardHtml(html: string) {
     }
     const block = blocks.has(tag);
     if (block) endLine();
+    const prevStyle = currentStyle;
+    const nextListKind = tag === "OL" ? "numberedList" : tag === "UL" ? "bulletList" : listKind;
+    if (tag === "H1") currentStyle = "title";
+    else if (tag === "H2") currentStyle = "heading";
+    else if (tag === "H3" || tag === "H4" || tag === "H5" || tag === "H6") currentStyle = "subheading";
+    else if (tag === "BLOCKQUOTE") currentStyle = "blockQuote";
+    else if (tag === "PRE") currentStyle = "monostyled";
+    else if (tag === "LI") currentStyle = nextListKind ?? "bulletList";
     const trait = traits[tag];
     const link = tag === "A" && linkAttributes(el);
     const next = link ? { ...marks, link: link.target, ...(link.subpageKind && { subpageKind: link.subpageKind }) }
       : trait ? { ...marks, [trait]: true } : marks;
     for (const child of el.childNodes) {
-      walk(child, next, depth + 1, pre || tag === "PRE");
+      walk(child, next, depth + 1, pre || tag === "PRE", nextListKind);
       if (invalid) return;
     }
     if (block) endLine();
+    currentStyle = prevStyle;
   };
   for (const child of template.content.childNodes) {
-    walk(child, {}, 0, false);
+    walk(child, {}, 0, false, null);
     if (invalid) return null;
   }
   endLine();
@@ -333,6 +350,28 @@ export function RichTextSegment(props: RichTextSegmentProps) {
         return null;
       }
     }
+    const scrollContainer = instance.view.dom.closest<HTMLElement>(".ax-note-editor-scroll");
+    if (scrollContainer) {
+      const bounds = scrollContainer.getBoundingClientRect();
+      if (rect.bottom <= bounds.top + 4 || rect.top >= bounds.bottom - 4 || rect.right <= bounds.left || rect.left >= bounds.right) {
+        return null;
+      }
+      const clampedLeft = Math.max(bounds.left, rect.left);
+      const clampedRight = Math.min(bounds.right, rect.right);
+      let clampedTop = Math.max(bounds.top, rect.top);
+      const clampedBottom = Math.min(bounds.bottom, rect.bottom);
+      // Prevent SelectionFormatBar (height ~42px + 10px gap) from overflowing above scroll container top & covering FindBar/toolbar.
+      const barClearance = 54;
+      if (clampedTop - bounds.top < barClearance) {
+        clampedTop = clampedBottom + barClearance <= bounds.bottom ? 0 : bounds.top + barClearance;
+      }
+      rect = {
+        left: clampedLeft,
+        right: clampedRight,
+        top: clampedTop,
+        bottom: clampedBottom,
+      };
+    }
     const formats = new Set<InlineFormatAction>();
     if (instance.isActive("bold")) formats.add("bold");
     if (instance.isActive("italic")) formats.add("italic");
@@ -384,8 +423,9 @@ export function RichTextSegment(props: RichTextSegmentProps) {
   const closeTrigger = () => { triggerRef.current = null; setTrigger(null); setAnchor(null); };
   const selectItem = (index: number) => { selectedRef.current = index; setSelected(index); };
   const showTrigger = (next: SmartTrigger, slashCategory: SlashCategory) => {
-    if (slashCategory !== "all" && next.query.trim() && !matchingSlashItems(next.query, slashCategory).length
-        && matchingSlashItems(next.query).length) slashCategory = "all";
+    const lang = t("zh", "en") as "zh" | "en";
+    if (slashCategory !== "all" && next.query.trim() && !matchingSlashItems(next.query, slashCategory, lang).length
+        && matchingSlashItems(next.query, "all", lang).length) slashCategory = "all";
     const menu = { ...next, slashCategory };
     triggerRef.current = menu;
     setTrigger(menu);
@@ -568,6 +608,7 @@ export function RichTextSegment(props: RichTextSegmentProps) {
     StarterKit.configure({
       paragraph: false, heading: false, bulletList: false, orderedList: false, listItem: false, listKeymap: false,
       blockquote: false, codeBlock: false, horizontalRule: false, hardBreak: {}, trailingNode: false, link: false, code: false,
+      undoRedo: false,
     }),
     Code.extend({ excludes: "" }), AexusParagraph, AexusRun, AexusStyle, AexusLink, AexusMath, AexusOpaqueInline, AexusVisualLink, FindHighlights, SyntaxHighlighting,
     AexusInteractions.configure({
@@ -828,7 +869,7 @@ export function RichTextSegment(props: RichTextSegmentProps) {
         }
         let plain = clipboard.getData("text/plain");
         const codeBlock = view.state.selection.$from.parent.attrs.style === "monostyled";
-        const parsed = !plain || (!codeBlock && /data-aexus-visual-link|<(?:a|strong|b|em|i|u|s|strike|del|code)\b/i.test(html)) ? clipboardHtml(html) : null;
+        const parsed = !plain || (!codeBlock && /data-aexus-visual-link|<(?:a|strong|b|em|i|u|s|strike|del|code|h[1-6]|li|blockquote|pre|img)\b/i.test(html)) ? clipboardHtml(html) : null;
         if (!plain) plain = parsed?.plain ?? "";
         if (!plain) {
           if (!html) return false;
@@ -855,7 +896,8 @@ export function RichTextSegment(props: RichTextSegmentProps) {
         const replacingEntireLine = $from.sameParent($to) && $from.parentOffset === 0 && $to.parentOffset === $to.parent.content.size;
         if (!latest.current.markdown || !looksLikeMarkdownOrLaTeX(plain, replacingEntireLine)) {
           // Prefer the system text if layout, hidden nodes or unsupported markup would change it.
-          if (parsed?.formatted && parsed.plain.replace(/\u00a0/g, " ") === plain.replace(/\u00a0/g, " ")) {
+          const normText = (value: string) => value.replace(/\u00a0/g, " ").replace(/\n{2,}/g, "\n").trim();
+          if (parsed?.formatted && normText(parsed.plain) === normText(plain)) {
             const content = paragraphsToTipTap(parsed.paragraphs).content ?? [];
             if (content.length) insertRichParagraphs(instance, content, content.length === 1);
             else insertPlainMultiline(instance, plain);
@@ -899,6 +941,14 @@ export function RichTextSegment(props: RichTextSegmentProps) {
     if (props.suppressSelectionBar || props.readOnly) setSelBar(null);
   }, [props.suppressSelectionBar, props.readOnly]);
   useEffect(() => {
+    if (!editor || editor.isDestroyed) return;
+    const scrollContainer = editor.view.dom.closest<HTMLElement>(".ax-note-editor-scroll");
+    if (!scrollContainer) return;
+    const onScroll = () => syncSelBar(editor);
+    scrollContainer.addEventListener("scroll", onScroll, { passive: true });
+    return () => scrollContainer.removeEventListener("scroll", onScroll);
+  }, [editor]);
+  useEffect(() => {
     const onPointerDown = (event: PointerEvent) => {
       if (event.button !== 0) return;
       if (event.target instanceof Node && (event.target as Element).closest?.(".ax-selection-bar-shell")) return;
@@ -912,20 +962,19 @@ export function RichTextSegment(props: RichTextSegmentProps) {
         syncSelBar(instance);
       }
     };
-    const onScroll = () => {
-      const instance = editorRef.current;
-      if (instance && !instance.isDestroyed && !instance.state.selection.empty && !pointerDownRef.current) {
-        syncSelBar(instance);
-      }
+    const onPointerCancel = () => {
+      pointerDownRef.current = false;
     };
     window.addEventListener("pointerdown", onPointerDown, true);
     window.addEventListener("pointerup", onPointerUp, true);
-    window.addEventListener("scroll", onScroll, true);
+    window.addEventListener("pointercancel", onPointerCancel, true);
+    window.addEventListener("blur", onPointerCancel);
     return () => {
       if (selBarRafRef.current !== null) cancelAnimationFrame(selBarRafRef.current);
       window.removeEventListener("pointerdown", onPointerDown, true);
       window.removeEventListener("pointerup", onPointerUp, true);
-      window.removeEventListener("scroll", onScroll, true);
+      window.removeEventListener("pointercancel", onPointerCancel, true);
+      window.removeEventListener("blur", onPointerCancel);
     };
   }, []);
   useEffect(() => {
@@ -1008,13 +1057,17 @@ export function RichTextSegment(props: RichTextSegmentProps) {
   if (trigger && editor) {
     const target = trigger, query = target.query.trim().toLowerCase();
     if (target.kind === "slash") {
-      for (const item of matchingSlashItems(query, target.slashCategory)) {
+      const lang = t("zh", "en") as "zh" | "en";
+      for (const item of matchingSlashItems(query, target.slashCategory, lang)) {
         items.push({ id: item.key, categoryId: item.categoryId, categoryLabel: t(item.categoryLabel, item.categoryLabelEn),
           title: t(item.label, item.labelEn), shortcut: "/" + item.key, subtitle: t(item.description, item.descriptionEn), icon: item.icon, activate: () => {
           const range = currentTrigger(editor, target);
           closeTrigger();
           if (!range) return;
-          editor.chain().focus().deleteRange(range).run();
+          // Delete slash text without recording a separate undo step so deleting "/cmd" + inserting block is atomic.
+          const tr = editor.state.tr.delete(range.from, range.to).setMeta("addToHistory", false);
+          editor.view.dispatch(tr);
+          editor.commands.focus();
           latest.current.onCommand(item.command, item.value, editor);
         } });
       }
@@ -1240,7 +1293,7 @@ export function RichTextSegment(props: RichTextSegmentProps) {
       rect={selBar.rect}
       extraActions={props.onBindElement && <button type="button" className="ax-selection-bar-btn" title={bindLabel} aria-label={bindLabel}
         onClick={event => bindParagraph(selBar.from, event.currentTarget.getBoundingClientRect())}><Workflow size={14} /></button>}
-      boundsElement={editor.view.dom.closest<HTMLElement>(".ax-note-editor") ?? editor.view.dom}
+      boundsElement={editor.view.dom.closest<HTMLElement>(".ax-note-editor-scroll") ?? editor.view.dom.closest<HTMLElement>(".ax-note-editor") ?? editor.view.dom}
       activeFormats={selBar.formats}
       activeTextColor={selBar.textColor}
       activeHighlightColor={selBar.highlightColor}

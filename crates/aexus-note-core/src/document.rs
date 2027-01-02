@@ -4,7 +4,7 @@ pub(crate) mod rtf;
 mod markdown;
 mod render;
 pub(crate) use markdown::{from_markdown, inline_runs};
-pub(crate) use render::{to_html, to_markdown};
+pub(crate) use render::{escape_markdown_table_cell, to_html, to_markdown};
 
 use crate::util::new_id;
 use crate::{Error, Result};

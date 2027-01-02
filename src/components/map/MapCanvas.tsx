@@ -238,7 +238,7 @@ export const MapCanvas = forwardRef<MapCanvasHandle, MapCanvasProps>(function Ma
       gesture.current = { ...active, moved, current: { x: active.node.x + delta.x / viewportRef.current.zoom, y: active.node.y + delta.y / viewportRef.current.zoom } };
     } else {
       const cursor = screenToWorld(point, viewportRef.current);
-      gesture.current = { ...active, moved, cursor, target: hitTestNode(cursor, propsRef.current.map.nodes, active.node.id)?.id ?? null };
+      gesture.current = { ...active, moved, cursor, target: hitTestNode(cursor, propsRef.current.map.nodes, active.node.id, nodeSizesRef.current)?.id ?? null };
     }
     if (frame.current === null) frame.current = requestAnimationFrame(() => {
       setLiveGesture(gesture.current); frame.current = null;
@@ -323,9 +323,41 @@ export const MapCanvas = forwardRef<MapCanvasHandle, MapCanvasProps>(function Ma
   const scale = viewport.zoom / baseZoom;
   const edgeSpace = useMemo<Viewport>(() => ({ pan: { x: 0, y: 0 }, zoom: baseZoom,
     width: viewport.width, height: viewport.height }), [baseZoom, viewport.width, viewport.height]);
+  const [nodeSizes, setNodeSizes] = useState<ReadonlyMap<string, { width: number; height: number }>>(() => new Map());
+  const nodeSizesRef = useRef<ReadonlyMap<string, { width: number; height: number }>>(nodeSizes);
+  nodeSizesRef.current = nodeSizes;
+  useEffect(() => {
+    const el = canvas.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const measure = () => {
+      const next = new Map<string, { width: number; height: number }>();
+      el.querySelectorAll<HTMLElement>('.map-node[data-node-id]').forEach(nodeEl => {
+        const nid = nodeEl.dataset.nodeId;
+        if (nid && nodeEl.offsetWidth > 0 && nodeEl.offsetHeight > 0) {
+          next.set(nid, { width: nodeEl.offsetWidth, height: nodeEl.offsetHeight });
+        }
+      });
+      setNodeSizes(prev => {
+        if (prev.size === next.size) {
+          let same = true;
+          for (const [k, v] of next) {
+            const p = prev.get(k);
+            if (!p || Math.abs(p.width - v.width) > 1 || Math.abs(p.height - v.height) > 1) { same = false; break; }
+          }
+          if (same) return prev;
+        }
+        return next;
+      });
+    };
+    const observer = new ResizeObserver(measure);
+    el.querySelectorAll<HTMLElement>('.map-node[data-node-id]').forEach(nodeEl => observer.observe(nodeEl));
+    measure();
+    return () => observer.disconnect();
+  }, [map.id, map.nodes]);
+
   const links = useMemo(() => <MapEdgeLayer edges={visibleEdges} nodes={nodesById} viewport={edgeSpace}
-    selection={props.selection} connection={connecting?.moved ? { start: connecting.node, cursor: connecting.cursor } : null} />,
-    [visibleEdges, nodesById, edgeSpace, props.selection, connecting]);
+    selection={props.selection} nodeSizes={nodeSizes} connection={connecting?.moved ? { start: connecting.node, cursor: connecting.cursor } : null} />,
+    [visibleEdges, nodesById, edgeSpace, props.selection, connecting, nodeSizes]);
   const labeledEdges = useMemo(() => map.edges.filter(edge => edge.label || edge.id === editingEdge), [map.edges, editingEdge]);
   const labels = useMemo(() => labeledEdges.map(edge => {
       const source = nodesById.get(edge.sourceNodeId), target = nodesById.get(edge.targetNodeId);
@@ -338,7 +370,7 @@ export const MapCanvas = forwardRef<MapCanvasHandle, MapCanvasProps>(function Ma
   const offset = 'translate(' + viewport.pan.x + 'px, ' + viewport.pan.y + 'px)';
   const projection = scale === 1 ? offset : offset + ' scale(' + scale + ')';
   const selectAt = (point: Point, edit: boolean) => {
-    const edge = hitTestEdge(point, visibleEdges, nodesById, viewportRef.current);
+    const edge = hitTestEdge(point, visibleEdges, nodesById, viewportRef.current, nodeSizes);
     if (edge) {
       props.onSelect({ kind: 'edge', id: edge.id });
       if (edit) props.onEdit({ kind: 'edge', id: edge.id });

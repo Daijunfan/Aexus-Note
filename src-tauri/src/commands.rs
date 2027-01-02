@@ -44,11 +44,61 @@ pub(crate) async fn request(
             "backup.restore" | "database.import" | "security.changePassword" => Some(scope.acquire()?),
             _ => None,
         };
+        let new_master_password = if operation == "security.changePassword" {
+            payload
+                .get("newPassword")
+                .and_then(Value::as_str)
+                .filter(|value| !value.is_empty())
+                .map(|value| zeroize::Zeroizing::new(value.to_owned()))
+        } else {
+            None
+        };
         if permit.is_some() && !is_snapshot {
             app.state::<crate::speech::SpeechState>().cancel_all();
+            app.state::<crate::ai::AiState>().cancel_all();
         }
         let outcome = store.execute(&operation, payload);
+        // Atomically sync enabled OS Keychain/biometric credential while still holding AuthScope.
+        let mut auth_sync_changed = false;
+        let mut auth_settings_disabled = false;
+        if operation == "security.changePassword" && outcome.result.is_ok() {
+            if let Some(auth_guard) = auth.as_ref() {
+                let biometrics_enabled = store
+                    .execute_core("settings.get", serde_json::json!({}))
+                    .ok()
+                    .and_then(|s| s["useBiometricsForLockedNotes"].as_bool())
+                    .unwrap_or(false);
+                if biometrics_enabled {
+                    let sync_result = match new_master_password.as_ref() {
+                        Some(secret) => auth_guard.store_verified(secret.as_str()),
+                        None => Err("New master password was unavailable for credential sync.".to_owned()),
+                    };
+                    if let Err(error) = sync_result {
+                        events::native_error(&app, "native.auth.sync", None, &error);
+                        if let Err(delete_error) = auth_guard.delete() {
+                            events::native_error(&app, "native.auth.disable", None, &delete_error);
+                        }
+                        if let Err(settings_error) = store.execute_core(
+                            "settings.update",
+                            serde_json::json!({"useBiometricsForLockedNotes": false}),
+                        ) {
+                            events::native_error(&app, "settings.update", None, &settings_error);
+                        } else {
+                            auth_settings_disabled = true;
+                        }
+                    }
+                    auth_sync_changed = true;
+                }
+            }
+        }
+        drop(new_master_password);
         drop(auth);
+        if auth_settings_disabled {
+            events::changed(&app, "settings.update", None);
+        }
+        if auth_sync_changed {
+            events::changed(&app, "native.auth.changed", None);
+        }
         if outcome.result.is_ok()
             && matches!(operation.as_str(), "backup.restore" | "database.import")
         {

@@ -25,7 +25,6 @@ import {
   Shield,
   ShieldAlert,
   ShieldCheck,
-  Sparkles,
   Square,
   Terminal,
   TextSelect,
@@ -33,10 +32,12 @@ import {
   Workflow,
   X,
 } from 'lucide-react';
-import { renderMarkdownToHtml } from '../workspace/studioRender';
+import { renderMarkdownToHtml } from '../../utils/studioRender';
 import { useLanguage } from '../common/useLanguage';
 import { isMac, message as errorMessage } from '../common/models';
 import { shortcutLabel } from '../../api/platform';
+import { useWorkspaceStore } from '../../store';
+import { AexusAiCompositeIcon, AiEngineGlyph } from './AiBrandIcon';
 import {
   aiApi,
   BUILT_IN_ENGINES_SEED,
@@ -139,9 +140,19 @@ function applyStreamEventToMessage(msg: AiMessage, event: AiStreamEvent): AiMess
     const finalizedTools = msg.toolCalls?.map(t => (t.status === 'running' ? { ...t, status: 'done' as const } : t));
     return {
       ...msg,
-      content: event.text ? (msg.content || event.text) : msg.content,
+      // Prefer authoritative full text from backend on completion so reconnected sessions never lose the first half.
+      content: event.text ? event.text : msg.content,
       toolCalls: finalizedTools ?? msg.toolCalls,
       status: msg.status === 'cancelled' ? 'cancelled' : 'done',
+    };
+  }
+  if (event.kind === 'cancelled') {
+    const finalizedTools = msg.toolCalls?.map(t => (t.status === 'running' ? { ...t, status: 'error' as const } : t));
+    return {
+      ...msg,
+      content: event.text ? event.text : msg.content,
+      toolCalls: finalizedTools ?? msg.toolCalls,
+      status: 'cancelled',
     };
   }
   if (event.kind === 'error') {
@@ -307,8 +318,10 @@ export function AiSidebar({
   const [retriedErrorIds, setRetriedErrorIds] = useState<Record<string, true>>({});
   const [expandedThinkingIds, setExpandedThinkingIds] = useState<Record<string, boolean>>({});
   const [expandedToolIds, setExpandedToolIds] = useState<Record<string, boolean>>({});
+  const [expandedToolItemIds, setExpandedToolItemIds] = useState<Record<string, boolean>>({});
   const [showScrollToBottom, setShowScrollToBottom] = useState(false);
   const [sendingSessionId, setSendingSessionId] = useState<string | null>(null);
+  const [sidebarWidth, setSidebarWidth] = useState<number>(390);
 
   // Model catalogs & Context preview state
   const [modelCatalogs, setModelCatalogs] = useState<Record<string, AiModelListResponse>>({});
@@ -342,6 +355,10 @@ export function AiSidebar({
   const initializedRef = useRef(false);
   const stickToBottomRef = useRef(true);
   const previewReqIdRef = useRef(0);
+  const bootstrapSeqRef = useRef(0);
+  const entitiesSeqRef = useRef(0);
+  const sessionsSeqRef = useRef(0);
+  const modelsSeqByEngineRef = useRef<Map<string, number>>(new Map());
 
   activeSessionIdRef.current = activeSession?.id ?? null;
   knownMessageIdsRef.current = new Set((activeSession?.messages ?? []).map(m => m.id));
@@ -354,13 +371,17 @@ export function AiSidebar({
     setAttachSelection,
     clearSelection,
   } = useLiveWorkspaceContext({
+    open,
     activeNoteTitle,
     activeNoteFolderId,
     entities,
   });
 
   const refreshEntities = useCallback(() => {
-    void fetchWorkspaceEntities().then(setEntities).catch(() => undefined);
+    const seq = ++entitiesSeqRef.current;
+    void fetchWorkspaceEntities()
+      .then((list) => { if (entitiesSeqRef.current === seq) setEntities(list); })
+      .catch(() => undefined);
   }, []);
 
   useEffect(() => {
@@ -369,8 +390,9 @@ export function AiSidebar({
   }, [open, workspaceRevision, refreshEntities]);
 
   const refreshSessionsList = useCallback(async () => {
+    const seq = ++sessionsSeqRef.current;
     const list = await aiApi.listSessions();
-    setSessions(list);
+    if (sessionsSeqRef.current === seq) setSessions(list);
     return list;
   }, []);
 
@@ -381,24 +403,33 @@ export function AiSidebar({
   }, []);
 
   const loadModelsForEngine = useCallback(async (engineId: string): Promise<AiModelListResponse> => {
+    const seq = (modelsSeqByEngineRef.current.get(engineId) ?? 0) + 1;
+    modelsSeqByEngineRef.current.set(engineId, seq);
     setModelsLoading(true);
     try {
       const result = await aiApi.listModels(engineId);
       const safeResult = result && Array.isArray(result.models) && result.models.length > 0
         ? result
         : getFallbackModelsForEngine(engineId);
-      setModelCatalogs(prev => ({ ...prev, [engineId]: safeResult }));
+      if (modelsSeqByEngineRef.current.get(engineId) === seq) {
+        setModelCatalogs(prev => ({ ...prev, [engineId]: safeResult }));
+      }
       return safeResult;
     } catch {
       const fallback = getFallbackModelsForEngine(engineId);
-      setModelCatalogs(prev => ({ ...prev, [engineId]: fallback }));
+      if (modelsSeqByEngineRef.current.get(engineId) === seq) {
+        setModelCatalogs(prev => ({ ...prev, [engineId]: fallback }));
+      }
       return fallback;
     } finally {
-      setModelsLoading(false);
+      if (modelsSeqByEngineRef.current.get(engineId) === seq) {
+        setModelsLoading(false);
+      }
     }
   }, []);
 
   const bootstrap = useCallback(async () => {
+    const seq = ++bootstrapSeqRef.current;
     setLoading(true);
     setInlineError('');
     try {
@@ -407,6 +438,7 @@ export function AiSidebar({
         aiApi.listPermissions(),
         aiApi.listSessions(),
       ]);
+      if (bootstrapSeqRef.current !== seq) return;
       const finalEngines = engineList.length > 0 ? engineList : BUILT_IN_ENGINES_SEED;
       setEngines(finalEngines);
       setPermissions(permList);
@@ -416,10 +448,12 @@ export function AiSidebar({
       const preferred = sessionList.find(s => s.id === savedId) ?? sessionList[0];
       if (preferred) {
         const detail = await aiApi.getSession(preferred.id);
+        if (bootstrapSeqRef.current !== seq) return;
         setActiveSession(detail);
       } else {
         const defaultEngine = finalEngines.find(e => e.available)?.id ?? finalEngines[0]?.id ?? 'codex';
         const catalog = await loadModelsForEngine(defaultEngine);
+        if (bootstrapSeqRef.current !== seq) return;
         const defaultModel = catalog.defaultModelId || undefined;
         const defaultEffort = resolveDefaultEffort(catalog, defaultModel);
         const created = await aiApi.createSession({
@@ -429,6 +463,7 @@ export function AiSidebar({
           effort: defaultEffort,
           permissionProfileId: DEFAULT_PERMISSION_PROFILE_ID,
         });
+        if (bootstrapSeqRef.current !== seq) return;
         setActiveSession(created);
         setSessions([
           {
@@ -448,11 +483,12 @@ export function AiSidebar({
       }
       initializedRef.current = true;
     } catch (failure) {
+      if (bootstrapSeqRef.current !== seq) return;
       const msg = errorMessage(failure);
       setInlineError(msg);
       onError?.(msg);
     } finally {
-      setLoading(false);
+      if (bootstrapSeqRef.current === seq) setLoading(false);
     }
   }, [isEn, loadModelsForEngine, onError]);
 
@@ -462,10 +498,29 @@ export function AiSidebar({
     }
   }, [open, bootstrap]);
 
+  useEffect(() => {
+    const node = sidebarRef.current;
+    if (!node || typeof ResizeObserver === 'undefined') return;
+    const update = (w: number) => { if (w > 0) setSidebarWidth(Math.round(w)); };
+    update(node.clientWidth);
+    const observer = new ResizeObserver((entries) => {
+      const w = entries[0]?.contentRect.width;
+      if (w) update(w);
+    });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
+
   const activeEngine = useMemo(
     () => engines.find(e => e.id === activeSession?.engineId) ?? engines[0] ?? BUILT_IN_ENGINES_SEED[0],
     [engines, activeSession?.engineId],
   );
+
+  useEffect(() => {
+    if (!activeEngine.id) return;
+    if (!activeSession?.engineId && !initializedRef.current) return;
+    useWorkspaceStore.getState().setAiActiveEngineId(activeEngine.id);
+  }, [activeSession?.engineId, activeEngine.id]);
 
   const resolvedPermission = useMemo(
     () => (activeSession?.permissionProfileId
@@ -600,13 +655,15 @@ export function AiSidebar({
       const eventKey = `${event.sessionId}:${event.messageId}`;
       const isSendInFlight = inFlightSendSessionsRef.current.has(event.sessionId);
 
-      // Buffer early events arriving before ai.session.send ACK: coalesce deltas & dedicate terminal slot so done/error is NEVER dropped!
+      const isTerminal = event.kind === 'done' || event.kind === 'error' || event.kind === 'cancelled';
+
+      // Buffer early events arriving before ai.session.send ACK: coalesce deltas & dedicate terminal slot so done/error/cancelled is NEVER dropped!
       if (
         event.kind !== 'status'
         && event.messageId
         && (
           (isSendInFlight && (!knownMessageIdsRef.current.has(event.messageId) || event.sessionId !== activeSessionIdRef.current))
-          || (event.kind === 'done' && event.sessionId === activeSessionIdRef.current && !knownMessageIdsRef.current.has(event.messageId))
+          || ((event.kind === 'done' || event.kind === 'cancelled') && event.sessionId === activeSessionIdRef.current && !knownMessageIdsRef.current.has(event.messageId))
         )
       ) {
         const entry = pendingStreamBuffersRef.current.get(eventKey) ?? { deltaText: '', thinkingText: '', toolEvents: [] };
@@ -616,7 +673,7 @@ export function AiSidebar({
           entry.thinkingText += event.text ?? '';
         } else if (event.kind === 'tool') {
           entry.toolEvents.push(event);
-        } else if (event.kind === 'done' || event.kind === 'error') {
+        } else if (isTerminal) {
           entry.terminal = event;
         }
         if (event.externalSessionId) entry.externalSessionId = event.externalSessionId;
@@ -627,7 +684,7 @@ export function AiSidebar({
           const oldestKey = pendingStreamBuffersRef.current.keys().next().value;
           if (oldestKey && oldestKey !== eventKey) pendingStreamBuffersRef.current.delete(oldestKey);
         }
-        if (event.kind === 'done' || event.kind === 'error') {
+        if (isTerminal) {
           if (event.sessionId === activeSessionIdRef.current) setStreamStatus('');
           void refreshSessionsList().catch(() => undefined);
         }
@@ -635,7 +692,7 @@ export function AiSidebar({
       }
 
       if (event.sessionId !== activeSessionIdRef.current) {
-        if (event.kind === 'done' || event.kind === 'error') {
+        if (isTerminal) {
           void refreshSessionsList().catch(() => undefined);
         }
         return;
@@ -676,6 +733,16 @@ export function AiSidebar({
             status: 'error',
             createdAt: Date.now(),
           });
+        } else if (!found && event.kind === 'cancelled') {
+          nextMessages.push({
+            id: event.messageId || `cancel-${Date.now()}`,
+            role: 'assistant',
+            content: (event.text ?? '').trim(),
+            engineId: prev.engineId,
+            model: prev.model ?? null,
+            status: 'cancelled',
+            createdAt: Date.now(),
+          });
         }
 
         return {
@@ -687,7 +754,7 @@ export function AiSidebar({
         };
       });
 
-      if (event.kind === 'done' || event.kind === 'error') {
+      if (isTerminal) {
         setStreamStatus('');
         // In-thread assistant error card already shows the error cleanly with a Retry button;
         // do NOT duplicate it in the bottom inline alert banner.
@@ -1526,12 +1593,28 @@ export function AiSidebar({
         t('根据当前页面和选中内容，列出下一步行动清单', 'Generate an action checklist from the current page and selection'),
       ];
     }
+    if (liveContext.section === 'pad') {
+      return [
+        t('审查当前 Pad 画板的节点结构与连线逻辑，指出可优化处', 'Review the current Pad diagram structure and suggest improvements'),
+        t('为当前 Pad 节点流图生成配对的详细笔记大纲与关键元素说明', 'Generate a paired note outline with key element explanations for this Pad'),
+        t('将当前 Pad 核心流程提炼为可执行的里程碑检查清单', 'Distill this Pad workflow into an actionable milestone checklist'),
+      ];
+    }
+    if (liveContext.section === 'map') {
+      return [
+        t('分析当前 Map 知识图谱的拓扑结构，找出孤立节点与缺失关联', 'Analyze this Map topology to spot isolated nodes and missing links'),
+        t('基于当前图谱主题，规划下一批值得补充的知识节点与连线', 'Suggest new knowledge nodes and edges to expand this Map'),
+        t('将当前 Map 知识网络总结为一份结构化综述文档', 'Synthesize this Map into a structured executive summary'),
+      ];
+    }
     return [
-      t('总结当前页面的核心要点与结构', 'Summarize the key points and structure of this page'),
-      t('梳理当前内容中的逻辑漏洞或可补充之处', 'Identify logical gaps or improvements in this page'),
-      t('将当前页面整理成一份精炼的行动提纲', 'Turn this page into a crisp structured outline'),
+      t('把当前笔记拆解为配对 Pad 图解并绑定关键元素', 'Decompose this note into a paired Pad diagram with key element bindings'),
+      t('为当前笔记与关联页构建 Map 知识图谱', 'Build a Topology Map connecting this note and its related pages'),
+      t('提炼当前笔记中的关键事项为内嵌任务数据库', 'Extract key action items from this note into an inline task database'),
     ];
-  }, [liveContext.selectedText, permissionVerdict.allowed, t]);
+  }, [liveContext.section, liveContext.selectedText, permissionVerdict.allowed, t]);
+
+  const compactContextPill = sidebarWidth < 360 || isStreaming;
 
   return (
     <aside
@@ -1548,16 +1631,18 @@ export function AiSidebar({
           <button
             type="button"
             className={`ax-ai-session-trigger ax-ai-popover-trigger${sessionMenuOpen ? ' is-open' : ''}`}
+            disabled={isBusyTurn}
             aria-haspopup="listbox"
             aria-expanded={sessionMenuOpen}
             onClick={() => {
+              if (isBusyTurn) return;
               const next = !sessionMenuOpen;
               closeAllPopovers();
               setSessionMenuOpen(next);
             }}
-            title={t('切换或管理 AI 会话', 'Switch or manage AI sessions')}
+            title={isBusyTurn ? t('正在生成回复，请等待完成或停止后再切换会话', 'Wait or stop generation before switching sessions') : t('切换或管理 AI 会话', 'Switch or manage AI sessions')}
           >
-            <Sparkles size={13.5} className="ax-ai-brand-icon" />
+            <AexusAiCompositeIcon engineId={activeEngine.id} size={18} active className="ax-ai-brand-icon" />
             <span className="ax-ai-session-title">
               {activeSession?.title || t('新对话', 'New Chat')}
             </span>
@@ -1628,7 +1713,10 @@ export function AiSidebar({
                                 </span>
                               </div>
                               <div className="ax-ai-session-row-meta">
-                                <span className="ax-ai-badge">{eng?.name ?? item.engineId}</span>
+                                <span className="ax-ai-badge is-engine">
+                                  <AiEngineGlyph engineId={item.engineId} size={11} />
+                                  <span>{eng?.name ?? item.engineId}</span>
+                                </span>
                                 {item.model && (
                                   <span className="ax-ai-badge is-model">{item.model}</span>
                                 )}
@@ -1709,15 +1797,18 @@ export function AiSidebar({
           <button
             type="button"
             className={`ax-ai-engine-trigger ax-ai-popover-trigger${engineMenuOpen ? ' is-open' : ''}`}
+            disabled={isBusyTurn}
             aria-haspopup="listbox"
             aria-expanded={engineMenuOpen}
             onClick={() => {
+              if (isBusyTurn) return;
               const next = !engineMenuOpen;
               closeAllPopovers();
               setEngineMenuOpen(next);
             }}
-            title={t('切换本地 AI CLI 引擎', 'Switch local AI CLI engine')}
+            title={isBusyTurn ? t('正在生成回复，请等待完成或停止后再切换引擎', 'Wait or stop generation before switching engines') : t('切换本地 AI CLI 引擎', 'Switch local AI CLI engine')}
           >
+            <AiEngineGlyph engineId={activeEngine.id} size={14} className="ax-ai-engine-glyph" />
             <span className={`ax-ai-dot ${activeEngine.available ? 'is-online' : 'is-offline'}`} />
             <span className="ax-ai-engine-name">{activeEngine.name}</span>
             <ChevronDown size={12} className="ax-ai-chevron" />
@@ -1738,10 +1829,13 @@ export function AiSidebar({
                       className={`ax-ai-engine-option${selected ? ' is-selected' : ''}`}
                       onClick={() => void handleSwitchEngine(engine.id)}
                     >
-                      <span className={`ax-ai-dot ${engine.available ? 'is-online' : 'is-offline'}`} />
+                      <span className="ax-ai-engine-option-glyph">
+                        <AiEngineGlyph engineId={engine.id} size={14} />
+                      </span>
                       <div className="ax-ai-engine-option-text">
                         <div className="ax-ai-engine-option-head">
                           <strong>{engine.name}</strong>
+                          <span className={`ax-ai-dot ${engine.available ? 'is-online' : 'is-offline'}`} />
                           <code>{engine.command}</code>
                         </div>
                         <span>{engine.available ? (engine.resolvedPath || engine.description) : t('未检测到 · 点击下方配置路径', 'Not detected · configure path below')}</span>
@@ -1796,13 +1890,15 @@ export function AiSidebar({
       >
         {loading && !activeSession ? (
           <div className="ax-ai-empty">
-            <Sparkles size={22} className="ax-ai-empty-icon" />
+            <div className="ax-ai-empty-emblem is-loading">
+              <AexusAiCompositeIcon engineId={activeEngine.id} size={42} active />
+            </div>
             <p>{t('正在载入 AI 会话与本地引擎…', 'Loading AI sessions & local engines…')}</p>
           </div>
         ) : !activeSession || activeSession.messages.length === 0 ? (
           <div className="ax-ai-empty">
             <div className="ax-ai-empty-emblem">
-              <Sparkles size={20} />
+              <AexusAiCompositeIcon engineId={activeEngine.id} size={42} active />
             </div>
             <h3>{t('Aexus AI 助手', 'Aexus AI Workspace')}</h3>
             <p>
@@ -1905,7 +2001,7 @@ export function AiSidebar({
                     <>
                       <div className="ax-ai-assistant-head">
                         <span className="ax-ai-assistant-engine">
-                          <Sparkles size={11} />
+                          <AiEngineGlyph engineId={msg.engineId || activeEngine.id} size={13} className="ax-ai-assistant-engine-glyph" />
                           <span>{msgEngine || activeEngine.name}</span>
                           {msg.model && <code className="ax-ai-assistant-model-tag">{msg.model}</code>}
                         </span>
@@ -1976,25 +2072,43 @@ export function AiSidebar({
                             )}
                             {isToolsExpanded && (
                               <div className="ax-ai-tool-list" role="list" aria-label={t('工具执行记录', 'Tool activity')}>
-                                {tools.map(tool => (
-                                  <div
-                                    key={tool.id}
-                                    role="listitem"
-                                    className={`ax-ai-tool-row is-${tool.status}`}
-                                    title={tool.input || tool.name}
-                                  >
-                                    <span className="ax-ai-tool-icon" aria-hidden="true">
-                                      {tool.status === 'running'
-                                        ? <Loader2 size={11} className="ax-ai-tool-spinner" />
-                                        : tool.status === 'error'
-                                          ? <AlertCircle size={11} />
-                                          : <Check size={11} />}
-                                    </span>
-                                    <Terminal size={10.5} className="ax-ai-tool-kind" aria-hidden="true" />
-                                    <span className="ax-ai-tool-name">{tool.name}</span>
-                                    {tool.input && <code className="ax-ai-tool-input">{tool.input}</code>}
-                                  </div>
-                                ))}
+                                {tools.map(tool => {
+                                  const toolKey = `${msg.id}:${tool.id}`;
+                                  const hasDetail = Boolean(tool.input || tool.output || tool.error);
+                                  const detailOpen = Boolean(expandedToolItemIds[toolKey]);
+                                  return (
+                                    <div key={tool.id} role="listitem" className={`ax-ai-tool-item is-${tool.status}`}>
+                                      <button
+                                        type="button"
+                                        className={`ax-ai-tool-row is-${tool.status}`}
+                                        aria-expanded={hasDetail ? detailOpen : undefined}
+                                        title={tool.error || tool.output || tool.input || tool.name}
+                                        onClick={() => {
+                                          if (!hasDetail) return;
+                                          setExpandedToolItemIds(prev => ({ ...prev, [toolKey]: !prev[toolKey] }));
+                                        }}
+                                      >
+                                        <span className="ax-ai-tool-icon" aria-hidden="true">
+                                          {tool.status === 'running'
+                                            ? <Loader2 size={11} className="ax-ai-tool-spinner" />
+                                            : tool.status === 'error'
+                                              ? <AlertCircle size={11} />
+                                              : <Check size={11} />}
+                                        </span>
+                                        <Terminal size={10.5} className="ax-ai-tool-kind" aria-hidden="true" />
+                                        <span className="ax-ai-tool-name">{tool.name}</span>
+                                        {tool.input && <code className="ax-ai-tool-input">{tool.input}</code>}
+                                      </button>
+                                      {hasDetail && detailOpen && (
+                                        <div className="ax-ai-tool-detail">
+                                          {tool.input && <pre className="ax-ai-tool-detail-pre">{tool.input}</pre>}
+                                          {tool.output && <pre className="ax-ai-tool-detail-pre">{tool.output}</pre>}
+                                          {tool.error && <pre className="ax-ai-tool-detail-pre is-error">{tool.error}</pre>}
+                                        </div>
+                                      )}
+                                    </div>
+                                  );
+                                })}
                               </div>
                             )}
                           </div>
@@ -2060,6 +2174,7 @@ export function AiSidebar({
         {/* Floating Upward Popovers: Model & Effort Selector / Context Inspector */}
         {modelMenuOpen && (
           <AiModelPopover
+            engineId={activeEngine.id}
             engineName={activeEngine.name}
             catalog={activeModelCatalog}
             loading={modelsLoading}
@@ -2115,7 +2230,7 @@ export function AiSidebar({
             </button>
           ) : (
             <>
-              <div className={`ax-ai-ctx-chip ax-ai-ctx-page-chip${attachPage && liveContext.itemId ? ' is-on' : ' is-off'}`}>
+              <div className={`ax-ai-ctx-chip ax-ai-ctx-page-chip${!liveContext.itemId ? ' is-idle' : attachPage ? ' is-on' : ' is-off'}`}>
                 <button
                   type="button"
                   className="ax-ai-ctx-chip-main ax-ai-popover-trigger"
@@ -2245,7 +2360,7 @@ export function AiSidebar({
               {/* Context Usage Ring Pill */}
               <button
                 type="button"
-                className={`ax-ai-ctx-usage-pill ax-ai-popover-trigger ${contextUsageTone}${contextPopoverOpen ? ' is-open' : ''}`}
+                className={`ax-ai-ctx-usage-pill ax-ai-popover-trigger ${contextUsageTone}${compactContextPill ? ' is-compact' : ''}${contextPopoverOpen ? ' is-open' : ''}`}
                 aria-haspopup="dialog"
                 aria-expanded={contextPopoverOpen}
                 title={t(
@@ -2260,7 +2375,9 @@ export function AiSidebar({
               >
                 <ContextRing percent={contextUsagePct} size={14} />
                 <span className="ax-ai-ctx-usage-text">
-                  {formatTokenCount(displayContextTokens)} / {formatContextWindow(activeContextWindow)} · {contextUsagePctLabel}
+                  {compactContextPill
+                    ? contextUsagePctLabel
+                    : `${formatTokenCount(displayContextTokens)} / ${formatContextWindow(activeContextWindow)} · ${contextUsagePctLabel}`}
                 </span>
               </button>
             </div>

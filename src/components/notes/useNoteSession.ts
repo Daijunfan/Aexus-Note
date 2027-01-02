@@ -7,11 +7,30 @@ import { request, WorkspaceRequestError } from '../../api';
 import type { NoteVisibilityInvalidation } from '../../api';
 import { message, noteRecord } from '../common/models';
 import { linkedPads } from '../editor/visualTargets';
+import { array, readDocument, readSegment, record, text as readText } from '../editor/model';
 import { isEnglishDocument } from '../common/useLanguage';
 import type { NoteRecord } from '../common/models';
 
 export type RecoverAccess = (id: string, credential: DraftRecoveryCredential) => Promise<void> | null;
 interface Draft { originalPads: string[]; document: unknown; version: number; expectedUpdatedAt?: number; protected: boolean; }
+function deriveLiveTitle(document: unknown): string {
+  const decoded = readDocument(document);
+  if (!decoded.valid) return '';
+  for (const entry of decoded.segments) {
+    const seg = readSegment(entry);
+    if (seg.kind !== 'richText') continue;
+    for (const para of array(seg.data.paragraphs)) {
+      const line = array(record(para).runs).map(run => {
+        const r = record(run);
+        const expr = readText(r.latexExpression);
+        return expr ? `$${expr}$` : readText(r.text);
+      }).join('').trim();
+      if (line) return line;
+    }
+  }
+  return '';
+}
+
 function editable(note: NoteRecord) {
   return !note.isDeleted && !note.isRedacted && (!note.isLocked || note.isUnlocked);
 }
@@ -204,6 +223,7 @@ export function useNoteSession(id: string | null, revision: number, onSaved: () 
     const previous = drafts.current.get(noteId);
     if (previous?.protected && !source.isLocked) return;
     drafts.current.set(noteId, { document, originalPads: previous?.originalPads ?? linkedPads(source.document), version: ++editVersion.current, protected: source.isLocked, expectedUpdatedAt: previous?.expectedUpdatedAt ?? acknowledged.current.get(noteId) });
+    useWorkspaceStore.getState().setLiveNoteTitle(noteId, deriveLiveTitle(document));
     startTransition(() => {
       setNote((current) => current?.id === noteId && editable(current) ? { ...current, document } : current);
     });

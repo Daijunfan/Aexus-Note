@@ -54,25 +54,36 @@ fn sidebar_ids_follow_full_ranking_and_preserve_total_before_limit() -> Result<(
 }
 
 #[test]
-fn node_text_remains_searchable_without_adding_a_map_to_the_toolbar() -> Result<()> {
+fn omni_searches_full_body_tags_pages_pads_code_diagrams_and_maps() -> Result<()> {
     let dir = TempDir::new()?;
     let mut store = AexusStore::open(dir.path().join("scope.sqlite"))?;
     let note = store.execute("note.create", json!({"title":"登录指南","text":"先完成认证"}))?;
-    store.execute("note.create", json!({
-        "title":"附录","text":format!("{}认证", "a".repeat(300))
+    let long_note = store.execute("note.create", json!({
+        "title":"附录","text":format!("{}认证", "a".repeat(300)), "tags":["security/oauth"]
     }))?;
-    store.execute("pages.create", json!({"title":"手册","markdown":"认证"}))?;
+    let page = store.execute("pages.create", json!({"title":"手册","markdown":"认证步骤"}))?;
     let xml = r#"<mxfile><diagram id="main" name="Page-1"><mxGraphModel><root>
         <mxCell id="0"/><mxCell id="1" parent="0"/>
         <mxCell id="2" parent="1" vertex="1" value="认证">
           <mxGeometry x="10" y="10" width="120" height="60" as="geometry"/>
         </mxCell></root></mxGraphModel></diagram></mxfile>"#;
-    store.execute("canvas.create", json!({"title":"流程","xmlContent":xml}))?;
+    let pad = store.execute("canvas.create", json!({"title":"流程","xmlContent":xml}))?;
+    let code_pad = store.execute("canvas.create", json!({
+        "title":"架构图",
+        "padKind":"code",
+        "diagramType":"mermaid",
+        "codeSource":"sequenceDiagram\n  Client->>AuthServer: 认证请求"
+    }))?;
     let map = store.execute("topology.create", json!({
         "title":"Login Flow",
         "nodes":[{"id":"source","title":"认证","x":0,"y":0},
                  {"id":"target","title":"欢迎","x":100,"y":0}],
         "edges":[{"id":"link","sourceNodeId":"source","targetNodeId":"target"}]
+    }))?;
+    let mindmap = store.execute("topology.create", json!({
+        "title":"Auth MindMap",
+        "mapKind":"mindmap",
+        "mindmap":{"root":{"id":"r1","title":"根主题","children":[{"id":"c1","title":"分支","notes":"认证细节"}]}}
     }))?;
 
     let deep = store.execute("search", json!({"query":"认证"}))?;
@@ -80,10 +91,27 @@ fn node_text_remains_searchable_without_adding_a_map_to_the_toolbar() -> Result<
         row["kind"] == "topology" && row["id"] == map["id"]
     }));
     let rows = search(&mut store, json!({"query":"  认证  "}))?;
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0]["kind"], "note");
-    assert_eq!(rows[0]["id"], note["id"]);
-    assert_eq!(rows[0]["snippet"], "先完成认证");
+    let ids: Vec<&str> = rows.iter().filter_map(|r| r["id"].as_str()).collect();
+    assert!(ids.contains(&note["id"].as_str().unwrap()));
+    assert!(ids.contains(&long_note["id"].as_str().unwrap()));
+    assert!(ids.contains(&page["id"].as_str().unwrap()));
+    assert!(ids.contains(&pad["id"].as_str().unwrap()));
+    assert!(ids.contains(&code_pad["id"].as_str().unwrap()));
+    assert!(ids.contains(&map["id"].as_str().unwrap()));
+    assert!(ids.contains(&mindmap["id"].as_str().unwrap()));
+
+    let code_hit = rows.iter().find(|r| r["id"] == code_pad["id"]).expect("code pad hit");
+    assert_eq!(code_hit["kind"], "canvas");
+    assert_eq!(code_hit["padKind"], "code");
+    assert_eq!(code_hit["diagramType"], "mermaid");
+
+    let drawio_hit = rows.iter().find(|r| r["id"] == pad["id"]).expect("drawio pad hit");
+    assert_eq!(drawio_hit["padKind"], "drawio");
+
+    // Tag search works in Omni.
+    let tag_hits = search(&mut store, json!({"query":"oauth"}))?;
+    assert_eq!(tag_hits.len(), 1);
+    assert_eq!(tag_hits[0]["id"], long_note["id"]);
 
     let maps = search(&mut store, json!({"query":"oGiN fL", "category":"canvas"}))?;
     assert_eq!(maps.len(), 1);
@@ -145,7 +173,7 @@ fn each_group_filters_before_taking_its_own_catalog_prefix() -> Result<()> {
 }
 
 #[test]
-fn locked_notes_only_match_titles_and_deleted_notes_stay_hidden() -> Result<()> {
+fn locked_notes_never_match_queries_and_deleted_notes_stay_hidden() -> Result<()> {
     let dir = TempDir::new()?;
     let path = dir.path().join("visibility.sqlite");
     let mut store = AexusStore::open(&path)?;
@@ -155,7 +183,7 @@ fn locked_notes_only_match_titles_and_deleted_notes_stay_hidden() -> Result<()> 
     }))?;
     let removed = store.execute("note.create", json!({"title":"Visible removed"}))?;
     store.execute("note.delete", json!({"id":removed["id"]}))?;
-    store.execute("note.create", json!({"title":"Visible elsewhere"}))?;
+    let public = store.execute("note.create", json!({"title":"Visible elsewhere"}))?;
     // Simulate legacy metadata with an uncleared snippet, even after locking.
     let db = Connection::open(&path)?;
     assert_eq!(db.execute(
@@ -164,20 +192,26 @@ fn locked_notes_only_match_titles_and_deleted_notes_stay_hidden() -> Result<()> 
     )?, 1);
     drop(db);
     assert!(search(&mut store, json!({"query":"stale preview"}))?.is_empty());
-    assert_eq!(search(&mut store, json!({"query":"visible"}))?.len(), 2);
+    let visible_hits = search(&mut store, json!({"query":"visible"}))?;
+    assert_eq!(visible_hits.len(), 1);
+    assert_eq!(visible_hits[0]["id"], public["id"]);
+    // Locked note must NOT match by plaintext title inside its folder either (aligned with search.rs).
     let rows = search(&mut store, json!({
         "category":"notes","query":"visible","folderId":folder["id"]
     }))?;
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0]["id"], locked["id"]);
-    assert_eq!(rows[0]["isLocked"], true);
-    assert_eq!(rows[0]["snippet"], "");
-    assert!(!rows[0].to_string().contains("stale preview"));
+    assert!(rows.is_empty());
+    // Empty preview still lists locked note with scrubbed snippet.
+    let preview = search(&mut store, json!({"category":"notes","folderId":folder["id"]}))?;
+    assert_eq!(preview.len(), 1);
+    assert_eq!(preview[0]["id"], locked["id"]);
+    assert_eq!(preview[0]["isLocked"], true);
+    assert_eq!(preview[0]["snippet"], "");
+    assert!(!preview[0].to_string().contains("stale preview"));
     Ok(())
 }
 
 #[test]
-fn attachments_are_separate_and_match_only_filename_or_ocr() -> Result<()> {
+fn attachments_are_included_in_all_and_match_filename_or_ocr() -> Result<()> {
     assert!(
         std::env::var_os("AEXUS_ATTACHMENTS_DIR").is_none_or(|value| value.is_empty()),
         "Run the private attachment fixture without an attachment override",
@@ -192,7 +226,10 @@ fn attachments_are_separate_and_match_only_filename_or_ocr() -> Result<()> {
             "ocrText":if index == 0 { "扫描文字" } else { "" }, "appendToDocument":true
         }))?;
     }
-    assert!(search(&mut store, json!({"query":"扫描文字"}))?.is_empty());
+    let all_ocr = search(&mut store, json!({"query":"扫描文字"}))?;
+    assert_eq!(all_ocr.len(), 1);
+    assert_eq!(all_ocr[0]["kind"], "attachment");
+    assert_eq!(all_ocr[0]["title"], "File-00.bin");
     let files = search(&mut store, json!({"category":"attachments","query":"FILE-"}))?;
     assert_eq!(files.len(), 16);
     for row in files {

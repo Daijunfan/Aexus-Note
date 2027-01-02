@@ -14,6 +14,8 @@ import {
   type DiagramTheme,
 } from './diagramThemes';
 
+let customSvgIdSeq = 0;
+
 function wrapSvg(width: number, height: number, theme: DiagramTheme, body: string): string {
   const p = DIAGRAM_PALETTES[theme];
   const w = Math.ceil(width);
@@ -569,7 +571,9 @@ export function renderXyChartSvg(source: string, theme: DiagramTheme): string | 
   const dataMin = Math.min(0, ...allVals);
   const dataMax = Math.max(...allVals);
   const minVal = yMin !== null && Number.isFinite(yMin) ? yMin : dataMin;
-  const rawMax = yMax !== null && Number.isFinite(yMax) ? yMax : dataMax * 1.12;
+  const rawMax = yMax !== null && Number.isFinite(yMax)
+    ? yMax
+    : (dataMax > 0 ? dataMax * 1.12 : Math.max(0, dataMax * 0.88));
   const span = Math.max(1e-6, rawMax - minVal);
   const maxVal = rawMax;
 
@@ -708,20 +712,33 @@ export function renderPieSvg(source: string, theme: DiagramTheme): string | null
     const frac = it.value / total;
     const sweep = frac * Math.PI * 2;
     const nextAngle = angle + sweep;
-    const largeArc = sweep > Math.PI ? 1 : 0;
-
-    const x1 = cx + outerR * Math.cos(angle);
-    const y1 = cy + outerR * Math.sin(angle);
-    const x2 = cx + outerR * Math.cos(nextAngle);
-    const y2 = cy + outerR * Math.sin(nextAngle);
-    const x3 = cx + innerR * Math.cos(nextAngle);
-    const y3 = cy + innerR * Math.sin(nextAngle);
-    const x4 = cx + innerR * Math.cos(angle);
-    const y4 = cy + innerR * Math.sin(angle);
-
     const color = wedges[idx % wedges.length];
-    const d = `M ${x1.toFixed(2)} ${y1.toFixed(2)} A ${outerR} ${outerR} 0 ${largeArc} 1 ${x2.toFixed(2)} ${y2.toFixed(2)} L ${x3.toFixed(2)} ${y3.toFixed(2)} A ${innerR} ${innerR} 0 ${largeArc} 0 ${x4.toFixed(2)} ${y4.toFixed(2)} Z`;
-    out.push(`<path d="${d}" fill="${color}" stroke="${p.bg}" stroke-width="2.5" stroke-linejoin="round" />`);
+
+    if (items.length === 1 || frac >= 0.9999) {
+      // Single-slice 360° arc collapses when start===end; render two 180° semicircles instead.
+      const d = [
+        `M ${cx} ${(cy - outerR).toFixed(2)}`,
+        `A ${outerR} ${outerR} 0 1 1 ${cx} ${(cy + outerR).toFixed(2)}`,
+        `A ${outerR} ${outerR} 0 1 1 ${cx} ${(cy - outerR).toFixed(2)}`,
+        `M ${cx} ${(cy - innerR).toFixed(2)}`,
+        `A ${innerR} ${innerR} 0 1 0 ${cx} ${(cy + innerR).toFixed(2)}`,
+        `A ${innerR} ${innerR} 0 1 0 ${cx} ${(cy - innerR).toFixed(2)} Z`,
+      ].join(' ');
+      out.push(`<path d="${d}" fill="${color}" fill-rule="evenodd" stroke="${p.bg}" stroke-width="2" />`);
+    } else {
+      const largeArc = sweep > Math.PI ? 1 : 0;
+      const x1 = cx + outerR * Math.cos(angle);
+      const y1 = cy + outerR * Math.sin(angle);
+      const x2 = cx + outerR * Math.cos(nextAngle);
+      const y2 = cy + outerR * Math.sin(nextAngle);
+      const x3 = cx + innerR * Math.cos(nextAngle);
+      const y3 = cy + innerR * Math.sin(nextAngle);
+      const x4 = cx + innerR * Math.cos(angle);
+      const y4 = cy + innerR * Math.sin(angle);
+
+      const d = `M ${x1.toFixed(2)} ${y1.toFixed(2)} A ${outerR} ${outerR} 0 ${largeArc} 1 ${x2.toFixed(2)} ${y2.toFixed(2)} L ${x3.toFixed(2)} ${y3.toFixed(2)} A ${innerR} ${innerR} 0 ${largeArc} 0 ${x4.toFixed(2)} ${y4.toFixed(2)} Z`;
+      out.push(`<path d="${d}" fill="${color}" stroke="${p.bg}" stroke-width="2.5" stroke-linejoin="round" />`);
+    }
 
     // Crisp percentage callout on sufficiently wide slices
     if (frac >= 0.075) {
@@ -896,7 +913,7 @@ export function renderPacketSvg(source: string, theme: DiagramTheme): string | n
 
   const p = DIAGRAM_PALETTES[theme];
   const bitsPerRow = 32;
-  const maxBit = Math.max(...fields.map(f => f.end));
+  const maxBit = Math.min(4096, Math.max(...fields.map(f => f.end)));
   const rowCount = Math.floor(maxBit / bitsPerRow) + 1;
   const bitW = 24;
   const rowH = 54;
@@ -931,21 +948,24 @@ export function renderPacketSvg(source: string, theme: DiagramTheme): string | n
     out.push(`<text x="${padLeft - 14}" y="${(ry + rowH / 2).toFixed(1)}" text-anchor="end" dominant-baseline="central" font-size="11" font-family='${DIAGRAM_MONO_FAMILY}' fill="${p.muted}">${hex}</text>`);
   }
 
-  // Render fields (split cleanly if a field spans across 32-bit row boundaries)
+  // Render fields (split cleanly if a field spans across 32-bit row boundaries; clamp to [0, 4096] to avoid freezing WebView)
   fields.forEach((f, idx) => {
+    if (f.start > 4096) return;
+    const clampedStart = Math.max(0, f.start);
+    const clampedEnd = Math.min(4096, Math.max(clampedStart, f.end));
     const tint = p.surfaces[idx % p.surfaces.length];
     const stroke = p.strokes[idx % p.strokes.length];
-    let cur = f.start;
-    while (cur <= f.end) {
+    let cur = clampedStart;
+    while (cur <= clampedEnd) {
       const row = Math.floor(cur / bitsPerRow);
       const colStart = cur % bitsPerRow;
-      const rowEndBit = Math.min(f.end, (row + 1) * bitsPerRow - 1);
+      const rowEndBit = Math.min(clampedEnd, (row + 1) * bitsPerRow - 1);
       const colSpan = rowEndBit - cur + 1;
       const x = padLeft + colStart * bitW + 1.5;
       const y = gridTop + row * rowH + 2;
       const w = colSpan * bitW - 3;
       const h = rowH - 4;
-      const bitLen = f.end - f.start + 1;
+      const bitLen = clampedEnd - clampedStart + 1;
       out.push(`<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${w.toFixed(1)}" height="${h}" rx="6" fill="${tint}" stroke="${stroke}" stroke-opacity="${theme === 'paper' ? 0.85 : 0.55}" stroke-width="1.2" />`);
       if (w >= 48) {
         out.push(`<text x="${(x + w / 2).toFixed(1)}" y="${(y + h / 2 - 4).toFixed(1)}" text-anchor="middle" dominant-baseline="central" font-size="${w < 84 ? 11.5 : 13}" font-weight="600" fill="${p.ink}">${escapeSvgText(f.label)}</text>`);
@@ -1015,14 +1035,15 @@ export function renderQuadrantSvg(source: string, theme: DiagramTheme): string |
   }
 
   // 4 soft quadrant panels clipped cleanly inside the rounded rx=12 frame
-  out.push(`<defs><clipPath id="quad-frame-clip"><rect x="${padLeft}" y="${padTop}" width="${sizeW}" height="${sizeH}" rx="12" /></clipPath></defs>`);
+  const quadClipId = `quad-frame-clip-${++customSvgIdSeq}`;
+  out.push(`<defs><clipPath id="${quadClipId}"><rect x="${padLeft}" y="${padTop}" width="${sizeW}" height="${sizeH}" rx="12" /></clipPath></defs>`);
   const qRects = [
     { q: 2, x: padLeft, y: padTop, tint: p.surfaces[1], accent: p.series[1], align: 'start', tx: padLeft + 16, ty: padTop + 24 },
     { q: 1, x: padLeft + halfW, y: padTop, tint: p.surfaces[0], accent: p.series[0], align: 'end', tx: padLeft + sizeW - 16, ty: padTop + 24 },
     { q: 3, x: padLeft, y: padTop + halfH, tint: p.surfaces[4], accent: p.muted, align: 'start', tx: padLeft + 16, ty: padTop + sizeH - 18 },
     { q: 4, x: padLeft + halfW, y: padTop + halfH, tint: p.surfaces[2], accent: p.series[2], align: 'end', tx: padLeft + sizeW - 16, ty: padTop + sizeH - 18 },
   ];
-  out.push(`<g clip-path="url(#quad-frame-clip)">`);
+  out.push(`<g clip-path="url(#${quadClipId})">`);
   for (const qr of qRects) {
     out.push(`<rect x="${qr.x}" y="${qr.y}" width="${halfW}" height="${halfH}" fill="${qr.tint}" fill-opacity="${theme === 'dark' ? 0.42 : 0.65}" />`);
     const qLabel = quads[qr.q - 1];
@@ -1416,11 +1437,14 @@ export function renderSequenceDiagramSvg(source: string, theme: DiagramTheme): s
   }
 
   const out: string[] = [];
+  const seqPrefix = `seq-${++customSvgIdSeq}`;
+  const seqArrowSolidId = `${seqPrefix}-arrow-solid`;
+  const seqArrowOpenId = `${seqPrefix}-arrow-open`;
   out.push(`<defs>
-    <marker id="seq-arrow-solid" viewBox="0 0 10 10" refX="8.8" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto-start-reverse">
+    <marker id="${seqArrowSolidId}" viewBox="0 0 10 10" refX="8.8" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto-start-reverse">
       <path d="M 1 1.6 L 9 5 L 1 8.4 z" fill="${p.line}" />
     </marker>
-    <marker id="seq-arrow-open" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto-start-reverse">
+    <marker id="${seqArrowOpenId}" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto-start-reverse">
       <path d="M 1.5 1.5 L 8.5 5 L 1.5 8.5" fill="none" stroke="${p.line}" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" />
     </marker>
   </defs>`);
@@ -1430,6 +1454,7 @@ export function renderSequenceDiagramSvg(source: string, theme: DiagramTheme): s
   }
 
   const frameColors: Record<string, number> = { alt: 1, opt: 0, loop: 3, par: 4, critical: 2, break: 2 };
+  const frameLabelLayer: string[] = [];
   for (const f of allFrames) {
     const minIdx = Number.isFinite(f.minP) ? f.minP : 0;
     const maxIdx = Number.isFinite(f.maxP) ? f.maxP : participants.length - 1;
@@ -1446,15 +1471,15 @@ export function renderSequenceDiagramSvg(source: string, theme: DiagramTheme): s
 
     const kwText = f.keyword.toUpperCase();
     const kwW = Math.max(44, measureTextWidth(kwText, 10.5, 700, true) + 18);
-    out.push(`<path d="M ${fx.toFixed(1)} ${(f.startY + 10).toFixed(1)} Q ${fx.toFixed(1)} ${f.startY.toFixed(1)} ${(fx + 10).toFixed(1)} ${f.startY.toFixed(1)} L ${(fx + kwW).toFixed(1)} ${f.startY.toFixed(1)} L ${(fx + kwW).toFixed(1)} ${(f.startY + 14).toFixed(1)} L ${(fx + kwW - 8).toFixed(1)} ${(f.startY + 23).toFixed(1)} L ${fx.toFixed(1)} ${(f.startY + 23).toFixed(1)} Z" fill="${fAccent}" />`);
-    out.push(`<text x="${(fx + kwW / 2 - 2).toFixed(1)}" y="${(f.startY + 11.5).toFixed(1)}" text-anchor="middle" dominant-baseline="central" font-family='${DIAGRAM_MONO_FAMILY}' font-size="10.5" font-weight="700" fill="#FFFFFF">${escapeSvgText(kwText)}</text>`);
+    frameLabelLayer.push(`<path d="M ${fx.toFixed(1)} ${(f.startY + 10).toFixed(1)} Q ${fx.toFixed(1)} ${f.startY.toFixed(1)} ${(fx + 10).toFixed(1)} ${f.startY.toFixed(1)} L ${(fx + kwW).toFixed(1)} ${f.startY.toFixed(1)} L ${(fx + kwW).toFixed(1)} ${(f.startY + 14).toFixed(1)} L ${(fx + kwW - 8).toFixed(1)} ${(f.startY + 23).toFixed(1)} L ${fx.toFixed(1)} ${(f.startY + 23).toFixed(1)} Z" fill="${fAccent}" />`);
+    frameLabelLayer.push(`<text x="${(fx + kwW / 2 - 2).toFixed(1)}" y="${(f.startY + 11.5).toFixed(1)}" text-anchor="middle" dominant-baseline="central" font-family='${DIAGRAM_MONO_FAMILY}' font-size="10.5" font-weight="700" fill="#FFFFFF">${escapeSvgText(kwText)}</text>`);
 
     if (f.label) {
       const condText = `[${f.label}]`;
       const condW = measureTextWidth(condText, 11.5, 600) + 16;
       const condX = fx + kwW + 10;
-      out.push(`<rect x="${condX.toFixed(1)}" y="${(f.startY + 3.5).toFixed(1)}" width="${condW.toFixed(1)}" height="20" rx="10" fill="${p.card}" stroke="${fStroke}" stroke-opacity="0.38" stroke-width="1" />`);
-      out.push(`<text x="${(condX + condW / 2).toFixed(1)}" y="${(f.startY + 13.5).toFixed(1)}" text-anchor="middle" dominant-baseline="central" font-size="11.5" font-weight="600" fill="${p.ink}">${escapeSvgText(condText)}</text>`);
+      frameLabelLayer.push(`<rect x="${condX.toFixed(1)}" y="${(f.startY + 3.5).toFixed(1)}" width="${condW.toFixed(1)}" height="20" rx="10" fill="${p.card}" stroke="${fStroke}" stroke-opacity="0.38" stroke-width="1" />`);
+      frameLabelLayer.push(`<text x="${(condX + condW / 2).toFixed(1)}" y="${(f.startY + 13.5).toFixed(1)}" text-anchor="middle" dominant-baseline="central" font-size="11.5" font-weight="600" fill="${p.ink}">${escapeSvgText(condText)}</text>`);
     }
 
     for (const div of f.dividers) {
@@ -1462,8 +1487,8 @@ export function renderSequenceDiagramSvg(source: string, theme: DiagramTheme): s
       const divLabel = div.label ? `[${div.label}]` : div.keyword.toUpperCase();
       const dw = measureTextWidth(divLabel, 11.5, 600) + 16;
       const dx = fx + 12;
-      out.push(`<rect x="${dx.toFixed(1)}" y="${(div.y + 6).toFixed(1)}" width="${dw.toFixed(1)}" height="20" rx="10" fill="${p.card}" stroke="${fStroke}" stroke-opacity="0.38" stroke-width="1" />`);
-      out.push(`<text x="${(dx + dw / 2).toFixed(1)}" y="${(div.y + 16).toFixed(1)}" text-anchor="middle" dominant-baseline="central" font-size="11.5" font-weight="600" fill="${p.ink}">${escapeSvgText(divLabel)}</text>`);
+      frameLabelLayer.push(`<rect x="${dx.toFixed(1)}" y="${(div.y + 6).toFixed(1)}" width="${dw.toFixed(1)}" height="20" rx="10" fill="${p.card}" stroke="${fStroke}" stroke-opacity="0.38" stroke-width="1" />`);
+      frameLabelLayer.push(`<text x="${(dx + dw / 2).toFixed(1)}" y="${(div.y + 16).toFixed(1)}" text-anchor="middle" dominant-baseline="central" font-size="11.5" font-weight="600" fill="${p.ink}">${escapeSvgText(divLabel)}</text>`);
     }
   }
 
@@ -1477,6 +1502,7 @@ export function renderSequenceDiagramSvg(source: string, theme: DiagramTheme): s
     const ci = pt.colorIdx % p.surfaces.length;
     out.push(`<rect x="${(pt.x - 5).toFixed(1)}" y="${bar.y1.toFixed(1)}" width="10" height="${Math.max(14, bar.y2 - bar.y1).toFixed(1)}" rx="3" fill="${p.surfaces[ci]}" stroke="${p.strokes[ci]}" stroke-width="1.2" />`);
   }
+  out.push(...frameLabelLayer);
 
   const drawParticipantHeader = (pt: SeqParticipant, yTop: number, isFooter: boolean) => {
     const ci = pt.colorIdx % p.surfaces.length;
@@ -1497,7 +1523,7 @@ export function renderSequenceDiagramSvg(source: string, theme: DiagramTheme): s
     } else {
       const cy = isFooter ? yTop : yTop + (headerH - cardH) / 2;
       const rx = pt.x - pt.width / 2;
-      const clipId = `seq-p-${pt.colorIdx}-${isFooter ? 'f' : 'h'}`;
+      const clipId = `${seqPrefix}-p-${pt.colorIdx}-${isFooter ? 'f' : 'h'}`;
       out.push(`<defs><clipPath id="${clipId}"><rect x="${rx.toFixed(1)}" y="${cy.toFixed(1)}" width="${pt.width.toFixed(1)}" height="${cardH}" rx="9" /></clipPath></defs>`);
       out.push(`<rect x="${rx.toFixed(1)}" y="${cy.toFixed(1)}" width="${pt.width.toFixed(1)}" height="${cardH}" rx="9" fill="${fill}" stroke="${stroke}" stroke-width="1.35" />`);
       out.push(`<rect x="${rx.toFixed(1)}" y="${cy.toFixed(1)}" width="${pt.width.toFixed(1)}" height="3.5" fill="${accent}" clip-path="url(#${clipId})" />`);
@@ -1544,9 +1570,9 @@ export function renderSequenceDiagramSvg(source: string, theme: DiagramTheme): s
 
     const dashAttr = item.dashed ? 'stroke-dasharray="5 4"' : '';
     const markerAttr = item.arrowKind === 'open' || item.arrowKind === 'async'
-      ? 'marker-end="url(#seq-arrow-open)"'
+      ? `marker-end="url(#${seqArrowOpenId})"`
       : item.arrowKind === 'solid'
-        ? 'marker-end="url(#seq-arrow-solid)"'
+        ? `marker-end="url(#${seqArrowSolidId})"`
         : '';
 
     if (fromP === toP) {
@@ -1555,9 +1581,15 @@ export function renderSequenceDiagramSvg(source: string, theme: DiagramTheme): s
       const loopH = 26;
       const y0 = item.y;
       out.push(`<path d="M ${x0.toFixed(1)} ${y0.toFixed(1)} L ${(x0 + loopW - 8).toFixed(1)} ${y0.toFixed(1)} Q ${(x0 + loopW).toFixed(1)} ${y0.toFixed(1)} ${(x0 + loopW).toFixed(1)} ${(y0 + 8).toFixed(1)} L ${(x0 + loopW).toFixed(1)} ${(y0 + loopH - 8).toFixed(1)} Q ${(x0 + loopW).toFixed(1)} ${(y0 + loopH).toFixed(1)} ${(x0 + loopW - 8).toFixed(1)} ${(y0 + loopH).toFixed(1)} L ${(x0 + 2).toFixed(1)} ${(y0 + loopH).toFixed(1)}" fill="none" stroke="${p.line}" stroke-width="1.55" ${dashAttr} ${markerAttr} />`);
-      const lw = measureTextWidth(item.text, 12.5, 500) + 12;
-      out.push(`<rect x="${(x0 + loopW + 6).toFixed(1)}" y="${(y0 + loopH / 2 - 10).toFixed(1)}" width="${lw.toFixed(1)}" height="20" rx="5" fill="${p.bg}" fill-opacity="0.92" />`);
-      out.push(`<text x="${(x0 + loopW + 12).toFixed(1)}" y="${(y0 + loopH / 2).toFixed(1)}" text-anchor="start" dominant-baseline="central" font-size="12.5" font-weight="500" fill="${p.ink}">${escapeSvgText(item.text)}</text>`);
+      const badgePad = item.num !== undefined ? 24 : 0;
+      const lw = measureTextWidth(item.text, 12.5, 500) + 12 + badgePad;
+      const labelStartX = x0 + loopW + 6;
+      out.push(`<rect x="${labelStartX.toFixed(1)}" y="${(y0 + loopH / 2 - 10).toFixed(1)}" width="${lw.toFixed(1)}" height="20" rx="5" fill="${p.bg}" fill-opacity="0.92" />`);
+      if (item.num !== undefined) {
+        out.push(`<circle cx="${(labelStartX + 12).toFixed(1)}" cy="${(y0 + loopH / 2).toFixed(1)}" r="8.5" fill="${p.series[0]}" />`);
+        out.push(`<text x="${(labelStartX + 12).toFixed(1)}" y="${(y0 + loopH / 2).toFixed(1)}" text-anchor="middle" dominant-baseline="central" font-family='${DIAGRAM_MONO_FAMILY}' font-size="9.5" font-weight="700" fill="#FFFFFF">${item.num}</text>`);
+      }
+      out.push(`<text x="${(labelStartX + 6 + badgePad).toFixed(1)}" y="${(y0 + loopH / 2).toFixed(1)}" text-anchor="start" dominant-baseline="central" font-size="12.5" font-weight="500" fill="${p.ink}">${escapeSvgText(item.text)}</text>`);
       continue;
     }
 
@@ -1846,8 +1878,9 @@ export function renderArchitectureSvg(source: string, theme: DiagramTheme): stri
   const totalH = maxBoundY - minBoundY + 68;
 
   const out: string[] = [];
+  const archArrowId = `arch-arrow-${++customSvgIdSeq}`;
   out.push(`<defs>
-    <marker id="arch-arrow" viewBox="0 0 10 10" refX="8.6" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto-start-reverse">
+    <marker id="${archArrowId}" viewBox="0 0 10 10" refX="8.6" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto-start-reverse">
       <path d="M 1.2 1.6 L 8.8 5 L 1.2 8.4 z" fill="${p.line}" />
     </marker>
   </defs>`);
@@ -1881,8 +1914,8 @@ export function renderArchitectureSvg(source: string, theme: DiagramTheme): stri
     if (!fn || !tn) continue;
     const [sx, sy] = portOf(fn, e.fromSide);
     const [ex, ey] = portOf(tn, e.toSide);
-    const endMarker = e.arrowRight && tn.kind !== 'junction' ? 'marker-end="url(#arch-arrow)"' : '';
-    const startMarker = e.arrowLeft && fn.kind !== 'junction' ? 'marker-start="url(#arch-arrow)"' : '';
+    const endMarker = e.arrowRight && tn.kind !== 'junction' ? `marker-end="url(#${archArrowId})"` : '';
+    const startMarker = e.arrowLeft && fn.kind !== 'junction' ? `marker-start="url(#${archArrowId})"` : '';
     let pathD = '';
     if (Math.abs(sx - ex) < 1.5 || Math.abs(sy - ey) < 1.5) {
       pathD = `M ${sx.toFixed(1)} ${sy.toFixed(1)} L ${ex.toFixed(1)} ${ey.toFixed(1)}`;
@@ -2090,8 +2123,9 @@ export function renderC4DiagramSvg(source: string, theme: DiagramTheme): string 
   const totalH = padTop + rows * cardH + Math.max(0, rows - 1) * gapY + padBottom;
 
   const out: string[] = [];
+  const c4ArrowId = `c4-arrow-${++customSvgIdSeq}`;
   out.push(`<defs>
-    <marker id="c4-arrow" viewBox="0 0 10 10" refX="8.6" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto-start-reverse">
+    <marker id="${c4ArrowId}" viewBox="0 0 10 10" refX="8.6" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto-start-reverse">
       <path d="M 1.2 1.6 L 8.8 5 L 1.2 8.4 z" fill="${p.line}" />
     </marker>
   </defs>`);
@@ -2119,7 +2153,7 @@ export function renderC4DiagramSvg(source: string, theme: DiagramTheme): string 
     const pathD = Math.abs(sx - ex) < 1.5 || Math.abs(sy - ey) < 1.5
       ? `M ${sx.toFixed(1)} ${sy.toFixed(1)} L ${ex.toFixed(1)} ${ey.toFixed(1)}`
       : `M ${sx.toFixed(1)} ${sy.toFixed(1)} C ${((sx + ex) / 2).toFixed(1)} ${sy.toFixed(1)}, ${((sx + ex) / 2).toFixed(1)} ${ey.toFixed(1)}, ${ex.toFixed(1)} ${ey.toFixed(1)}`;
-    out.push(`<path d="${pathD}" fill="none" stroke="${p.line}" stroke-width="1.6" ${rel.bi ? 'marker-start="url(#c4-arrow)"' : ''} marker-end="url(#c4-arrow)" />`);
+    out.push(`<path d="${pathD}" fill="none" stroke="${p.line}" stroke-width="1.6" ${rel.bi ? `marker-start="url(#${c4ArrowId})"` : ''} marker-end="url(#${c4ArrowId})" />`);
 
     const labelText = rel.tech ? `${rel.label} [${rel.tech}]` : rel.label;
     if (labelText) {
@@ -2150,7 +2184,7 @@ export function renderC4DiagramSvg(source: string, theme: DiagramTheme): string 
     const surface = p.surfaces[ci];
     const x = n.x - n.w / 2;
     const y = n.y - n.h / 2;
-    const clipId = `c4-card-${idx}`;
+    const clipId = `${c4ArrowId}-card-${idx}`;
 
     out.push(`<defs><clipPath id="${clipId}"><rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${n.w}" height="${n.h}" rx="12" /></clipPath></defs>`);
     out.push(`<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${n.w}" height="${n.h}" rx="12" fill="${surface}" stroke="${stroke}" stroke-width="1.4" />`);

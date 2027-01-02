@@ -48,17 +48,23 @@ pub(super) fn pair(conn: &Connection, p: &Value) -> Result<Value> {
                 && conn.query_row("SELECT is_deleted FROM notes WHERE id=?1", [previous], |r| {
                     r.get::<_, bool>(0)
                 })?;
+            let active_count: i64 = conn.query_row(
+                "SELECT count(*) FROM pad_element_bindings WHERE diagram_id=?1 AND deleted_at IS NULL",
+                [id],
+                |r| r.get(0),
+            )?;
             if replacing_trashed || util::bool_or(p, "clearBindings", false) {
-                cleared = conn.execute("DELETE FROM pad_element_bindings WHERE diagram_id=?1", [id])?;
+                conn.execute("DELETE FROM pad_element_bindings WHERE diagram_id=?1", [id])?;
+                cleared = active_count as usize;
             } else {
-                let count: i64 = conn.query_row(
-                    "SELECT count(*) FROM pad_element_bindings WHERE diagram_id=?1",
-                    [id],
-                    |r| r.get(0),
-                )?;
-                if count > 0 {
-                    return Err(Error::Message(format!("PAD_PAIR_HAS_BINDINGS:{count}")));
+                if active_count > 0 {
+                    return Err(Error::Message(format!("PAD_PAIR_HAS_BINDINGS:{active_count}")));
                 }
+                // Discard stale soft-deleted bindings before changing the paired note owner.
+                conn.execute(
+                    "DELETE FROM pad_element_bindings WHERE diagram_id=?1 AND deleted_at IS NOT NULL",
+                    [id],
+                )?;
             }
         }
         conn.execute("UPDATE drawio_diagrams SET paired_note_id=?2,updated_at=?3,auto_bind_new_nodes=0,sync_edges_to_links=0 WHERE id=?1",
@@ -82,11 +88,56 @@ pub(super) fn by_note(conn: &Connection, p: &Value) -> Result<Value> {
     ).optional()?.unwrap_or(Value::Null))
 }
 
+/// Soft-delete recovery window (10 minutes) so `Cmd+Z` after 300ms autosave
+/// automatically restores deleted cell bindings without data loss.
+const SOFT_DELETE_RETENTION_SECONDS: f64 = 600.0;
+
 pub(super) fn prune(conn: &Connection, diagram: &str, shapes: &Value) -> Result<()> {
+    prune_at(conn, diagram, shapes, util::now())
+}
+
+pub(super) fn prune_at(conn: &Connection, diagram: &str, shapes: &Value, now: f64) -> Result<()> {
+    let shapes_json = serde_json::to_string(shapes)?;
+    // 1. Revive soft-deleted bindings whose (page_id, cell_id) reappeared (e.g. via Cmd+Z),
+    //    only when they still belong to the diagram's currently paired note.
     conn.execute(
-        "DELETE FROM pad_element_bindings WHERE diagram_id=?1 AND (page_id,cell_id) NOT IN
-         (SELECT json_extract(value,'$.pageId'),json_extract(value,'$.cellId') FROM json_each(?2))",
-        params![diagram, serde_json::to_string(shapes)?],
+        "UPDATE pad_element_bindings
+         SET deleted_at = NULL,
+             updated_at = max(updated_at + 0.000001, ?3)
+         WHERE diagram_id = ?1
+           AND deleted_at IS NOT NULL
+           AND (page_id, cell_id) IN (
+               SELECT json_extract(value, '$.pageId'), json_extract(value, '$.cellId')
+               FROM json_each(?2)
+           )
+           AND EXISTS (
+               SELECT 1 FROM drawio_diagrams d
+               WHERE d.id = pad_element_bindings.diagram_id
+                 AND d.paired_note_id IS NOT NULL
+                 AND upper(d.paired_note_id) = upper(pad_element_bindings.note_id)
+           )",
+        params![diagram, shapes_json, now],
+    )?;
+    // 2. Soft-delete active bindings whose cells disappeared from the saved XML.
+    conn.execute(
+        "UPDATE pad_element_bindings
+         SET deleted_at = ?3
+         WHERE diagram_id = ?1
+           AND deleted_at IS NULL
+           AND (page_id, cell_id) NOT IN (
+               SELECT json_extract(value, '$.pageId'), json_extract(value, '$.cellId')
+               FROM json_each(?2)
+           )",
+        params![diagram, shapes_json, now],
+    )?;
+    // 3. Physically purge stale soft-deleted bindings older than the 10-minute window.
+    let cutoff = now - SOFT_DELETE_RETENTION_SECONDS;
+    conn.execute(
+        "DELETE FROM pad_element_bindings
+         WHERE diagram_id = ?1
+           AND deleted_at IS NOT NULL
+           AND deleted_at < ?2",
+        params![diagram, cutoff],
     )?;
     Ok(())
 }
@@ -170,7 +221,8 @@ fn query_bindings(
           b.element_label,b.updated_at,n.is_locked
          FROM pad_element_bindings b JOIN drawio_diagrams d ON d.id=b.diagram_id
          JOIN notes n ON n.id=b.note_id AND n.is_deleted=0 LEFT JOIN drawio_diagrams s ON s.id=b.sub_diagram_id
-         WHERE (?1 IS NULL OR b.diagram_id=?1) AND (?2 IS NULL OR upper(b.note_id)=upper(?2))
+         WHERE b.deleted_at IS NULL
+           AND (?1 IS NULL OR b.diagram_id=?1) AND (?2 IS NULL OR upper(b.note_id)=upper(?2))
            AND (?3 IS NULL OR b.element_id=?3) AND (?4 IS NULL OR b.id=?4)
          ORDER BY b.note_id,b.created_at,b.id"
     )?;
@@ -265,11 +317,11 @@ pub(super) fn set(conn: &Connection, sessions: &mut crypto::SessionState, p: &Va
     };
     let id: String = conn.query_row(
         "INSERT INTO pad_element_bindings(id,diagram_id,page_id,cell_id,cell_label,sub_diagram_id,
-           note_id,element_kind,element_id,element_label,created_at,updated_at)
-         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?11)
+           note_id,element_kind,element_id,element_label,created_at,updated_at,deleted_at)
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?11,NULL)
          ON CONFLICT(diagram_id,page_id,cell_id) DO UPDATE SET cell_label=excluded.cell_label,
            sub_diagram_id=excluded.sub_diagram_id,note_id=excluded.note_id,element_kind=excluded.element_kind,
-           element_id=excluded.element_id,element_label=excluded.element_label,
+           element_id=excluded.element_id,element_label=excluded.element_label,deleted_at=NULL,
            updated_at=max(excluded.updated_at,pad_element_bindings.updated_at+0.000001)
          RETURNING id",
         params![
@@ -306,4 +358,75 @@ pub(super) fn delete(conn: &Connection, p: &Value) -> Result<Value> {
         )?
     };
     Ok(json!({"deleted":count!=0}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::database;
+
+    #[test]
+    fn prune_at_soft_deletes_revives_within_window_and_purges_after_ttl() -> Result<()> {
+        let conn = database::open(std::path::Path::new(":memory:"))?;
+        let folder_id = notes::default_folder(&conn)?;
+        let now = 10_000.0;
+        let note_id = "NOTE-1";
+        let diagram_id = "DIAG-1";
+        conn.execute(
+            "INSERT INTO notes(id,folder_id,title,snippet,document_json,plain_text,is_pinned,is_locked,is_quick_note,is_deleted,created_at,updated_at,tags_json,has_checklist,has_attachments,has_tables,has_sketches,has_links,has_math,word_count,character_count)
+             VALUES(?1,?2,'T','','{\"schemaVersion\":1,\"segments\":[]}','',0,0,0,0,?3,?3,'[]',0,0,0,0,0,0,0,0)",
+            params![note_id, folder_id, now],
+        )?;
+        conn.execute(
+            "INSERT INTO drawio_diagrams(id,title,xml_content,created_at,updated_at,paired_note_id)
+             VALUES(?1,'Pad','',?2,?2,?3)",
+            params![diagram_id, now, note_id],
+        )?;
+        conn.execute(
+            "INSERT INTO pad_element_bindings(id,diagram_id,page_id,cell_id,cell_label,note_id,element_kind,element_id,element_label,created_at,updated_at,deleted_at)
+             VALUES('BIND-1',?1,'page-1','cell_1','Node 1',?2,'text','ELEM-1','Heading 1',?3,?3,NULL)",
+            params![diagram_id, note_id, now],
+        )?;
+
+        let with_cell = json!([{"pageId": "page-1", "cellId": "cell_1"}]);
+        let without_cell = json!([{"pageId": "page-1", "cellId": "cell_other"}]);
+
+        // Delete cell_1 at t=10_000 -> soft-deleted (not physically removed).
+        prune_at(&conn, diagram_id, &without_cell, 10_000.0)?;
+        let deleted_at: Option<f64> = conn.query_row(
+            "SELECT deleted_at FROM pad_element_bindings WHERE id='BIND-1'",
+            [],
+            |r| r.get(0),
+        )?;
+        assert_eq!(deleted_at, Some(10_000.0));
+
+        // Another edit at t=10_599 (within 600s) keeps original deleted_at without purging.
+        prune_at(&conn, diagram_id, &without_cell, 10_599.0)?;
+        let deleted_at: Option<f64> = conn.query_row(
+            "SELECT deleted_at FROM pad_element_bindings WHERE id='BIND-1'",
+            [],
+            |r| r.get(0),
+        )?;
+        assert_eq!(deleted_at, Some(10_000.0));
+
+        // Cmd+Z restores cell_1 at t=10_599.5 -> deleted_at cleared back to NULL!
+        prune_at(&conn, diagram_id, &with_cell, 10_599.5)?;
+        let deleted_at: Option<f64> = conn.query_row(
+            "SELECT deleted_at FROM pad_element_bindings WHERE id='BIND-1'",
+            [],
+            |r| r.get(0),
+        )?;
+        assert_eq!(deleted_at, None);
+
+        // Delete again at t=20_000 and prune at t=20_601 (> 600s) -> physically deleted!
+        prune_at(&conn, diagram_id, &without_cell, 20_000.0)?;
+        prune_at(&conn, diagram_id, &without_cell, 20_601.0)?;
+        let remaining: i64 = conn.query_row(
+            "SELECT count(*) FROM pad_element_bindings WHERE id='BIND-1'",
+            [],
+            |r| r.get(0),
+        )?;
+        assert_eq!(remaining, 0);
+        Ok(())
+    }
 }

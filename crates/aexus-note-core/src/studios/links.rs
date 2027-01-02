@@ -12,7 +12,8 @@ fn kind(raw:&str)->Result<&'static str>{
         "item"|"workspaceitem"|"workspace_item"=>Ok("workspaceItem"),
         "mindmap"|"mind_map"|"xmind"=>Ok("mindMap"),
         "mindmapnode"|"mind_map_node"|"topic"=>Ok("mindMapNode"),
-        "drawio"|"drawiodiagram"|"drawio_diagram"|"diagram"|"canvas"=>Ok("drawioDiagram"),
+        "topology"|"topologymap"|"topology_map"|"map"=>Ok("topologyMap"),
+        "drawio"|"drawiodiagram"|"drawio_diagram"|"diagram"|"canvas"|"pad"=>Ok("drawioDiagram"),
         _=>Err(Error::Message(format!("Invalid cross-link entity kind: {raw}")))
     }
 }
@@ -87,7 +88,7 @@ fn list(conn:&Connection,p:&Value)->Result<Value>{
     Ok(json!(rows))
 }
 
-pub(super) fn delete_entity(conn:&Connection,entity_kind:&str,id:&str)->Result<()>{
+pub(crate) fn delete_entity(conn:&Connection,entity_kind:&str,id:&str)->Result<()>{
     let normalized = identifier(id);
     conn.execute("DELETE FROM entity_cross_links
         WHERE (source_kind=?1 AND (upper(source_id)=upper(?2) OR upper(source_id)=upper(?3)))

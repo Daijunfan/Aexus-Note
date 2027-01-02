@@ -4,7 +4,7 @@ import { assertWorkspaceGeneration, workspaceGeneration } from './lifecycle';
 import { writeClipboardText } from '../common/clipboard';
 import { save as saveDialog } from '@tauri-apps/plugin-dialog';
 import { writeTextFile } from '@tauri-apps/plugin-fs';
-import { ArrowUpDown, Check, Copy, Download, FolderTree, ListFilter, PanelsTopLeft, MoreHorizontal, Plus, Search, Settings2, Sigma, Sparkles, Trash2, X } from 'lucide-react';
+import { ArrowUpDown, Check, Copy, Download, FolderTree, LayoutTemplate, ListFilter, PanelsTopLeft, MoreHorizontal, Plus, Search, Settings2, Sigma, Trash2, X } from 'lucide-react';
 import type { DatabaseConfig, FilterGroup, FilterRule, WorkspaceDatabase } from './domain';
 import { activeFilterCount, activeView, emptyFilter, emptyGroup, newId } from './domain';
 import { fieldOptions, priorityName, stageName } from './query';
@@ -162,7 +162,7 @@ export function QueryControls({ database, config, query: initialQuery, onQuery, 
       <Popover width={268} title={t('数据库工具', 'Database Tools')} className="ax-control-pill ax-db-more" label={<><MoreHorizontal size={12} />{!compact && t('工具', 'Tools')}</>}>
         {close => <><span className="ax-menu-heading">{t('结构与自动化', 'Schema & Automation')}</span>
           <MenuRow icon={Settings2} onClick={() => { close(); openSchema('properties'); }}>{t('属性、公式与关联', 'Properties, Formulas & Relations')}</MenuRow>
-          <MenuRow icon={Sparkles} onClick={() => { close(); openSchema('templates'); }}>{t('行模板', 'Row Templates')}</MenuRow>
+          <MenuRow icon={LayoutTemplate} onClick={() => { close(); openSchema('templates'); }}>{t('行模板', 'Row Templates')}</MenuRow>
           <Popover className="ax-menu-row" width={280} label={<><Sigma size={14} />{t('列底汇总', 'Column Summaries')}</>}>{summaryEditor}</Popover>
           <MenuRow icon={Check} selected={config.wrapTableCells} onClick={() => save({ wrapTableCells: !config.wrapTableCells })}>{t('表格单元格换行', 'Wrap Table Cells')}</MenuRow>
           <div className="ax-menu-divider" />

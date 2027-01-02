@@ -106,6 +106,8 @@ export interface AiToolCallEntry {
   id: string;
   name: string;
   input?: string | null;
+  output?: string | null;
+  error?: string | null;
   status: 'running' | 'done' | 'error';
 }
 
@@ -161,7 +163,7 @@ export interface AiSendResponse {
 export interface AiStreamEvent {
   sessionId: string;
   messageId: string;
-  kind: 'delta' | 'thinking' | 'tool' | 'status' | 'done' | 'error';
+  kind: 'delta' | 'thinking' | 'tool' | 'status' | 'done' | 'error' | 'cancelled';
   text?: string;
   error?: string;
   toolId?: string;

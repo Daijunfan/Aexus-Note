@@ -153,10 +153,11 @@ export function NotePane({ mainScene = false, library, active = true, note, sele
     {saveError && <div><ErrorState error={saveError} onRetry={saveConflict ? undefined : onRetrySave} /><div className="ax-draft-recovery">{!note.isLocked && <button type="button" className="ax-button" onClick={onSaveDraftAsNew}>{t('保存草稿为新笔记', 'Save Draft as a New Note')}</button>}<button type="button" className="ax-button" onClick={onDiscardDraft}>{t('重新载入已保存版本…', 'Reload Saved Version…')}</button></div></div>}
     <div className="ax-note-editor-scroll">
       {mainScene && <NoteTimestamp note={note} folder={folders.get(note.folderId)} zoomScale={preferences.zoomScale} onError={onError}
-        bindings={mapLinks.data} pairedPad={pair.data} onOpen={onOpen}
-        onPair={note.isDeleted || pair.loading || pair.error ? undefined : anchor => setPicker({ noteId: note.id, anchor })} />}
+        bindings={mapLinks.data} pairedPad={pair.data} onOpen={onOpen} onChanged={onChanged}
+        onPair={note.isDeleted || pair.loading || pair.error ? undefined : anchor => setPicker({ noteId: note.id, anchor })}
+        onReplacePair={note.isDeleted || pair.loading || pair.error ? undefined : anchor => setPicker({ noteId: note.id, anchor, replacePair: true })} />}
       {picker?.noteId === note.id && active && !note.isDeleted && <PadLinkPicker
-        key={`${note.id}:${picker.element?.elementKind ?? 'pair'}:${picker.element?.elementId ?? ''}`} target={picker} note={note}
+        key={`${note.id}:${picker.replacePair ? 'replace' : (picker.element?.elementKind ?? 'pair')}:${picker.element?.elementId ?? ''}`} target={picker} note={note}
         pairedPad={pair.data} onChanged={onChanged} onClose={() => setPicker(null)} onOpen={onOpen} />}
       <NoteEditor noteId={note.id} pairedPad={pair.data} elementBindings={bindings.data ?? undefined}
         onBindElement={(element, anchor) => setPicker({ noteId: note.id, element, anchor })}

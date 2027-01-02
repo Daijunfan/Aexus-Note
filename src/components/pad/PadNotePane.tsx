@@ -24,6 +24,7 @@ import { padVersion } from './padVersion';
 import { isPadConflict } from './padErrors';
 import { errorMessage, isPrivateNote, record, stringValue } from './types';
 import type { PadNoteSummary, Translate } from './types';
+import type { OpenEntity, PadElement, PadElementBinding, PairedPad } from '../../types/cross-links';
 
 function taskCategory(value: unknown): TaskCategoryReference | null {
   const category = record(value);
@@ -47,8 +48,16 @@ interface Props {
   onError: (reason: unknown) => void;
   onSelectNote: (id: string, detached: boolean) => void;
   inlineVisible?: boolean;
+  active?: boolean;
   onActionNoteChange?: (note: NoteActionTarget | null) => void;
   renderFloating?: (body: ReactNode, title: string) => ReactNode;
+  pairedPad?: PairedPad | null;
+  elementBindings?: readonly PadElementBinding[];
+  onBindElement?: (element: PadElement, anchor: DOMRect) => void;
+  onUnbindElement?: (binding: PadElementBinding) => void;
+  onOpenPadCell?: (binding: PadElementBinding) => void;
+  onOpenEntity?: OpenEntity;
+  scrollTargetId?: string;
 }
 
 interface RetainedDraft {
@@ -90,9 +99,9 @@ function PadNoteOwner(props: Props) {
   return <PadNoteSession key={generation} {...props} retained={retained} resetSession={resetSession} sessionFlush={sessionFlush}/>;
 }
 
-function PadNoteSession({ noteId, detached, revision, summary, t, availableNotes, onClose, onOpenNote, onOpenNoteInNotes = onOpenNote, onSelectTag, onSaved, onError, onSelectNote, inlineVisible = true, onActionNoteChange, renderFloating, retained, resetSession, sessionFlush }: SessionProps) {
+function PadNoteSession({ noteId, detached, revision, summary, t, availableNotes, onClose, onOpenNote, onOpenNoteInNotes = onOpenNote, onSelectTag, onSaved, onError, onSelectNote, inlineVisible = true, active = true, onActionNoteChange, renderFloating, pairedPad, elementBindings, onBindElement, onUnbindElement, onOpenPadCell, onOpenEntity, scrollTargetId, retained, resetSession, sessionFlush }: SessionProps) {
   const storeVersion = useRef(padStoreVersion()).current;
-  const settings = useResource<unknown>('settings.get', {}, revision);
+  const settings = useResource<unknown>('settings.get', {}, revision, active, active);
   const preferences = readPreferences(settings.data);
   const [note, setNote] = useState<PadNoteSummary | null>(null);
   const [checkedRevision, setCheckedRevision] = useState(-1);
@@ -244,6 +253,7 @@ function PadNoteSession({ noteId, detached, revision, summary, t, availableNotes
   }, [current, retire, revision]);
 
   useEffect(() => {
+    if (!active) return;
     const sequence = ++readSequence.current;
     void getNote().then((value) => {
       if (sequence === readSequence.current) acceptRead(value);
@@ -251,7 +261,7 @@ function PadNoteSession({ noteId, detached, revision, summary, t, availableNotes
       if (sequence === readSequence.current && current()) { setCheckedRevision(-1); reportError(reason); }
     });
     return () => { readSequence.current += 1; };
-  }, [acceptRead, current, getNote, reportError]);
+  }, [active, acceptRead, current, getNote, reportError]);
 
   const privateNote = note ? isPrivateNote(note) || note.document == null : false;
   const summaryPrivate = summary?.isDeleted === true || (summary?.isRedacted === true && !note?.isUnlocked);
@@ -264,7 +274,7 @@ function PadNoteSession({ noteId, detached, revision, summary, t, availableNotes
   const actionNote = inlineVisible && !detached && current() && !checking && !summary?.isDeleted
     && note && !note.isDeleted && (!hidden || note.isLocked) ? note : null;
   useNoteActionTarget(actionNote, onActionNoteChange);
-  const categories = useResource<unknown[]>('task.category.list', {}, revision, !hidden && !retained.current);
+  const categories = useResource<unknown[]>('task.category.list', {}, revision, active && !hidden && !retained.current, active);
   const taskCategories = useMemo(() => (categories.data ?? []).map(taskCategory)
     .filter((value): value is TaskCategoryReference => value !== null), [categories.data]);
   const noteOptions = useMemo(() => availableNotes.map(({ id, title }) => ({ id, title })), [availableNotes]);
@@ -365,7 +375,14 @@ function PadNoteSession({ noteId, detached, revision, summary, t, availableNotes
       <button type="button" onClick={categories.reload}><RefreshCw size={12}/>{t('重试加载任务分类', 'Retry loading task categories')}</button>
     </div>}
     {readable && !retained.current && <div className="pad-note-editor-region" style={{ visibility: hidden ? 'hidden' : 'visible', height: hidden ? 0 : undefined }} inert={hidden} aria-hidden={hidden}>
-      <NoteEditor noteId={noteId} document={note.document} className="pad-bound-editor" fontSize={preferences.defaultFontSize} zoom={preferences.zoomScale} enableMarkdownShortcuts={preferences.enableMarkdownShortcuts} enableMathNotes={preferences.enableMathNotes} sortCheckedItemsToBottom={preferences.sortCheckedItemsToBottom} availableNotes={noteOptions}
+      <NoteEditor noteId={noteId} document={note.document} revision={revision} className="pad-bound-editor" fontSize={preferences.defaultFontSize} zoom={preferences.zoomScale} enableMarkdownShortcuts={preferences.enableMarkdownShortcuts} enableMathNotes={preferences.enableMathNotes} sortCheckedItemsToBottom={preferences.sortCheckedItemsToBottom} availableNotes={noteOptions}
+        pairedPad={detached ? undefined : pairedPad}
+        elementBindings={detached ? undefined : elementBindings}
+        onBindElement={detached ? undefined : onBindElement}
+        onUnbindElement={detached ? undefined : onUnbindElement}
+        onOpenPadCell={detached ? undefined : onOpenPadCell}
+        onOpenEntity={onOpenEntity}
+        scrollTargetId={scrollTargetId}
         taskCategories={taskCategories}
         onCreateTaskCategory={async (name, icon, colorHex) => {
           // The editor already owns the workspace barrier. Only refresh the

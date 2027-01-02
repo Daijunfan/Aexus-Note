@@ -25,6 +25,7 @@ export interface BlockSegmentProps extends PadElementActions {
   segments?: unknown[];
   notes?: readonly NoteReference[];
   beforeFlush?: Set<() => void>;
+  onCompositionSettled?: (committed?: boolean) => void;
   autoFocusBlock?: boolean;
   onAutoFocusConsumed?: () => void;
   onOpenEntity?: OpenEntity;
@@ -35,7 +36,7 @@ export interface BlockSegmentProps extends PadElementActions {
   onAutoTranscribe: (segmentId: string, attachmentId: string, file: File) => void;
   onAutoConsumed: (segmentId: string, requestId: string) => void;
   readOnly: boolean;
-  onChange: (patch: JsonRecord, streaming?: boolean) => void;
+  onChange: (patch: JsonRecord, streaming?: boolean, groupSuffix?: string) => void;
   onReplace: (segment: unknown) => void;
   onError: (message: string) => void;
   onCreateAttachment?: NoteEditorProps["onCreateAttachment"];
@@ -62,12 +63,17 @@ function useAttachment(id: string, resolve: NoteEditorProps["resolveAttachment"]
   const [source, setSource] = useState<AttachmentReference | null>(null);
   const [loading, setLoading] = useState(false);
   const [failure, setFailure] = useState("");
+  const resolveRef = useRef(resolve);
+  resolveRef.current = resolve;
+  const onErrorRef = useRef(onError);
+  onErrorRef.current = onError;
+  const hasResolve = Boolean(resolve);
   useEffect(() => {
     let active = true;
     setSource(null); setFailure("");
-    if (!id || !resolve) { setLoading(false); return; }
+    if (!id || !resolveRef.current) { setLoading(false); return; }
     setLoading(true);
-    resolve(id).then(value => {
+    resolveRef.current(id).then(value => {
       if (!active) return;
       if (!value || (value.id !== undefined && value.id.toLowerCase() !== id.toLowerCase())) {
         setFailure(editorText("附件不可用", "Attachment Unavailable"));
@@ -78,10 +84,10 @@ function useAttachment(id: string, resolve: NoteEditorProps["resolveAttachment"]
       .catch(error => {
         if (!active) return;
         const message = error instanceof Error ? error.message : editorText("无法读取附件", "Unable to load the attachment");
-        setFailure(message); onError(message);
+        setFailure(message); onErrorRef.current(message);
       }).finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [id, resolve, onError]);
+  }, [id, hasResolve]);
   return { source: source?.id === id ? source : null, loading, failure };
 }
 
@@ -300,7 +306,7 @@ function MediaBlock(props: BlockSegmentProps) {
   return <div className={"ax-editor-attachment-outer" + (isImage ? " is-image-outer" : "")}>
     <div
       ref={cardRef}
-      className={"ax-editor-attachment" + (isImage ? " is-image" : "") + (small && !activeWidth ? " is-small" : "") + (dragWidth !== null ? " is-resizing" : "")}
+      className={"ax-editor-attachment" + (isImage ? " is-image" : "") + (isImage && visibleWidth > 0 && visibleWidth <= 176 ? " is-narrow-image" : "") + (small && !activeWidth ? " is-small" : "") + (dragWidth !== null ? " is-resizing" : "")}
       style={isImage && activeWidth ? { width: visibleWidth } : undefined}
       onContextMenu={props.onBlockContextMenu}
     >
@@ -349,7 +355,7 @@ function MediaBlock(props: BlockSegmentProps) {
         {isImage && !props.readOnly && <>
           {dragWidth === null && savedWidth !== null && <button type="button" className="ax-image-reset" title={reset} aria-label={reset}
             onClick={() => commitWidth(null)}><RotateCcw size={14} /></button>}
-          <button type="button" title={shrink} aria-label={shrink} disabled={visibleWidth <= IMAGE_MIN_WIDTH}
+          <button type="button" title={shrink} aria-label={shrink} disabled={visibleWidth > 0 && visibleWidth <= IMAGE_MIN_WIDTH}
             onClick={() => commitWidth(IMAGE_MIN_WIDTH)}><Minimize2 size={14} /></button>
           <button type="button" title={expand} aria-label={expand} disabled={visibleWidth >= maxWidth}
             onClick={() => commitWidth(maxWidth)}><Maximize2 size={14} /></button>
@@ -374,16 +380,22 @@ function MediaBlock(props: BlockSegmentProps) {
   </div>;
 }
 
-function LatexBlock({ data, readOnly, onChange, onDelete, onError }: {
-  data: JsonRecord; readOnly: boolean; onChange: (patch: JsonRecord, streaming?: boolean) => void; onDelete: () => void; onError: (message: string) => void;
+function LatexBlock({ data, readOnly, autoFocusBlock, onAutoFocusConsumed, onChange, onDelete, onError }: {
+  data: JsonRecord; readOnly: boolean; autoFocusBlock?: boolean; onAutoFocusConsumed?: () => void; onChange: (patch: JsonRecord, streaming?: boolean) => void; onDelete: () => void; onError: (message: string) => void;
 }) {
   const t = useLanguage();
   const expression = text(data.expression);
-  const [editing, setEditing] = useState(() => !expression.trim() && !readOnly);
+  const [editing, setEditing] = useState(() => Boolean(autoFocusBlock) && !readOnly);
   const [copied, setCopied] = useState(false);
-  const input = useRef<HTMLTextAreaElement>(null), preview = useRef<HTMLButtonElement>(null);
+  const input = useRef<HTMLTextAreaElement>(null), preview = useRef<HTMLDivElement>(null);
   const copyTimer = useRef<number>(undefined);
   const expanded = editing && !readOnly;
+  useEffect(() => {
+    if (autoFocusBlock && !readOnly) {
+      setEditing(true);
+      onAutoFocusConsumed?.();
+    }
+  }, [autoFocusBlock, readOnly, onAutoFocusConsumed]);
   useLayoutEffect(() => { if (expanded) input.current?.focus(); }, [expanded]);
   useEffect(() => () => window.clearTimeout(copyTimer.current), []);
   const toggle = () => {
@@ -405,9 +417,24 @@ function LatexBlock({ data, readOnly, onChange, onDelete, onError }: {
     )}</span>;
   return <div className="ax-editor-latex-block" data-editing={expanded}>
     <div className="ax-editor-latex-preview">
-      {readOnly ? <div className="ax-editor-display-math">{rendered}</div> :
-        <button ref={preview} type="button" className="ax-editor-display-math" aria-label={t("切换公式编辑", "Toggle equation editing")}
-          aria-expanded={expanded} onClick={toggle}>{rendered}</button>}
+      {readOnly ? <div className="ax-editor-display-math" style={{ overflowX: "auto", maxWidth: "100%" }}>{rendered}</div> :
+        <div
+          ref={preview}
+          role="button"
+          tabIndex={0}
+          className="ax-editor-display-math"
+          style={{ overflowX: "auto", maxWidth: "100%" }}
+          aria-label={t("双击编辑公式", "Double-click to edit equation")}
+          aria-expanded={expanded}
+          onClick={() => { if (!expression.trim()) toggle(); }}
+          onDoubleClick={toggle}
+          onKeyDown={event => {
+            if (event.key === "Enter" || event.key === " ") {
+              event.preventDefault();
+              toggle();
+            }
+          }}
+        >{rendered}</div>}
       <div className="ax-editor-latex-actions" data-copied={copied}>
         {!readOnly && <button type="button" className="ax-editor-edit-tex" aria-expanded={expanded} onClick={toggle}>
           {expanded ? <Check size={11} /> : <SlidersHorizontal size={11} />}{expanded ? t("完成", "Done") : t("编辑公式", "Edit TeX")}
@@ -446,11 +473,11 @@ export function BlockSegment(props: BlockSegmentProps) {
     case "visualLink": return <VisualLink value={data} change={props.readOnly ? undefined : displayMode => props.onChange({ displayMode })} />;
     case "toggle": case "callout": case "columns": case "toc":
     case "noteBlocks": return <Suspense><NoteBlocks {...props} /></Suspense>;
-    case "table": return <TableBlock data={tableData(data)} readOnly={props.readOnly} notes={props.notes} beforeFlush={props.beforeFlush} onOpenNote={props.onOpenNote} onOpenEntity={props.onOpenEntity} onChange={(value, streaming) => props.onChange({ data: value }, streaming)} />;
+    case "table": return <TableBlock data={tableData(data)} readOnly={props.readOnly} notes={props.notes} beforeFlush={props.beforeFlush} onCompositionSettled={props.onCompositionSettled} onOpenNote={props.onOpenNote} onOpenEntity={props.onOpenEntity} onChange={(value, streaming, groupSuffix) => props.onChange({ data: value }, streaming, groupSuffix)} />;
     case "sketch": return <SketchBlock data={record(data.sketchData)} readOnly={props.readOnly} onChange={(value, streaming) => props.onChange({ sketchData: value }, streaming)} />;
     case "attachment": case "audio": return <MediaBlock {...props} />;
     case "divider": return <hr className="ax-editor-divider" />;
-    case "latex": return <LatexBlock data={data} readOnly={props.readOnly} onChange={props.onChange} onDelete={() => props.onReplace(null)} onError={props.onError} />;
+    case "latex": return <LatexBlock data={data} readOnly={props.readOnly} autoFocusBlock={props.autoFocusBlock} onAutoFocusConsumed={props.onAutoFocusConsumed} onChange={props.onChange} onDelete={() => props.onReplace(null)} onError={props.onError} />;
     case "bookmark": {
       const url = safeURL(data.url), entity = entityLinkDestination(url);
       return <div className="ax-editor-bookmark-block">
@@ -472,7 +499,7 @@ export function BlockSegment(props: BlockSegmentProps) {
     }
     case "database": case "drawioDiagram": {
       const id = text(data[kind === "database" ? "databaseId" : "diagramId"]);
-      const supplied = props.renderEmbed?.({ kind, id, segment: props.segment, readOnly: props.readOnly || kind === "drawioDiagram", onChange: props.onReplace });
+      const supplied = props.renderEmbed?.({ kind, id, segment: props.segment, readOnly: props.readOnly, onChange: props.onReplace });
       if (supplied !== undefined && supplied !== null) return <div className="ax-editor-live-embed">{supplied}</div>;
       if (kind === "database") return <div className="ax-editor-live-embed"><Suspense>
         <DatabaseEmbed databaseId={id} readOnly={props.readOnly} onOpenNote={props.onOpenNote}

@@ -113,6 +113,7 @@ pub(crate) async fn disable_native_auth(app: AppHandle) -> Result<DisableNativeA
         let scope = app.state::<AuthScope>();
         let auth = scope.acquire()?;
         interactive_allowed(&app)?;
+        store.require_current()?;
         // Disable the policy first, so a failed OS deletion cannot leave unlock enabled.
         store.execute_core("settings.update", json!({
             "useBiometricsForLockedNotes": false,

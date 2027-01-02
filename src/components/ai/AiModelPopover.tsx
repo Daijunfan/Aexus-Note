@@ -1,10 +1,12 @@
 import { useMemo, useState } from 'react';
-import { Brain, Check, Cpu, Search, Sparkles } from 'lucide-react';
+import { Brain, Check, Cpu, Search } from 'lucide-react';
 import { useLanguage } from '../common/useLanguage';
+import { AiEngineGlyph } from './AiBrandIcon';
 import { formatContextWindow } from './aiApi';
 import type { AiModelListResponse } from './aiTypes';
 
 interface Props {
+  engineId?: string;
   engineName: string;
   catalog: AiModelListResponse | null;
   loading: boolean;
@@ -39,6 +41,7 @@ export function formatEffortLabel(level: string): string {
 }
 
 export function AiModelPopover({
+  engineId,
   engineName,
   catalog,
   loading,
@@ -53,6 +56,7 @@ export function AiModelPopover({
   const [query, setQuery] = useState('');
   const [customDraft, setCustomDraft] = useState('');
   const [customError, setCustomError] = useState('');
+  const [highlightIdx, setHighlightIdx] = useState(0);
 
   const models = catalog?.models ?? [];
   const filteredModels = useMemo(() => {
@@ -96,7 +100,27 @@ export function AiModelPopover({
         <Search size={12.5} />
         <input
           value={query}
-          onChange={(event) => setQuery(event.target.value)}
+          onChange={(event) => {
+            setQuery(event.target.value);
+            setHighlightIdx(0);
+          }}
+          onKeyDown={(event) => {
+            if (filteredModels.length === 0) return;
+            if (event.key === 'ArrowDown') {
+              event.preventDefault();
+              setHighlightIdx(i => Math.min(filteredModels.length - 1, i + 1));
+            } else if (event.key === 'ArrowUp') {
+              event.preventDefault();
+              setHighlightIdx(i => Math.max(0, i - 1));
+            } else if (event.key === 'Enter') {
+              event.preventDefault();
+              const target = filteredModels[highlightIdx] ?? filteredModels[0];
+              if (target) {
+                onSelectModel(target.id);
+                onClose();
+              }
+            }
+          }}
           placeholder={t(`搜索 ${engineName} 模型…`, `Search ${engineName} models…`)}
           aria-label={t('搜索模型', 'Search models')}
           autoFocus
@@ -140,7 +164,7 @@ export function AiModelPopover({
       {/* Active Custom Model Banner (when using a manual ID not in preset list) */}
       {isCustomActive && (
         <div className="ax-ai-custom-active-row">
-          <Sparkles size={12} />
+          <AiEngineGlyph engineId={engineId} size={13} />
           <div className="ax-ai-custom-active-text">
             <span>{t('当前自定义模型', 'Active Custom Model')}</span>
             <code>{activeModelId}</code>
@@ -158,15 +182,17 @@ export function AiModelPopover({
             {t('未找到匹配模型，可在下方直接输入模型 ID', 'No matching models — enter any custom ID below')}
           </div>
         ) : (
-          filteredModels.map(model => {
+          filteredModels.map((model, index) => {
             const selected = model.id === activeModelId;
+            const highlighted = index === highlightIdx;
             return (
               <button
                 key={model.id}
                 type="button"
                 role="option"
                 aria-selected={selected}
-                className={`ax-ai-model-option${selected ? ' is-selected' : ''}`}
+                className={`ax-ai-model-option${selected ? ' is-selected' : ''}${highlighted ? ' is-highlighted' : ''}`}
+                onPointerMove={() => setHighlightIdx(index)}
                 onClick={() => {
                   onSelectModel(model.id);
                   onClose();

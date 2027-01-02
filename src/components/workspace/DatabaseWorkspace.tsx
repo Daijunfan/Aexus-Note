@@ -68,14 +68,21 @@ export function DatabaseWorkspace({ id, compact = false, readOnly = false, onOpe
     setEditingTitle(false);
     const trimmed = state.title.trim() || t('无标题数据库', 'Untitled Database');
     if (trimmed !== state.database.title) {
-      void state.onDatabase({ ...state.database, title: trimmed }).catch(state.onError);
+      const previousTitle = state.database.title;
+      void state.onDatabase({ ...state.database, title: trimmed }).catch(err => {
+        setTitle(previousTitle);
+        state.onError(err);
+      });
     }
   };
   useEffect(() => {
     if (!editingTitle || readOnly) return;
-    return registerWorkspaceFlush(() => { commitTitleRename(); }, { priority: -5 });
+    return registerWorkspaceFlush(() => { if (!imeComposingRef.current) commitTitleRename(); }, { priority: -5 });
   }, [editingTitle, readOnly]);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const imeComposingRef = useRef(false);
+  const isIme = (event: { nativeEvent?: { isComposing?: boolean }; keyCode?: number }) =>
+    imeComposingRef.current || Boolean(event.nativeEvent?.isComposing) || event.keyCode === 229;
   const location = useNavigationHandoff().database;
   useEffect(() => { setPreviewConfig(null); }, [id]);
   useEffect(() => {
@@ -104,8 +111,16 @@ export function DatabaseWorkspace({ id, compact = false, readOnly = false, onOpe
   const config = readOnly && previewConfig ? previewConfig : database.advancedConfig;
   const current = activeView(config);
   const saveConfig = (next: typeof config) => {
-    if (readOnly) { setPreviewConfig(next); void data.preview(next).catch(onError); }
-    else void data.onConfig(next).catch(onError);
+    if (readOnly) {
+      const prev = previewConfig;
+      setPreviewConfig(next);
+      void data.preview(next).catch(err => {
+        setPreviewConfig(prev);
+        onError(err);
+      });
+    } else {
+      void data.onConfig(next).catch(onError);
+    }
   };
   const create = async (values: Partial<WorkspaceItem>, template?: RowTemplate | null) => {
     const selected = template === undefined ? config.templates.find(value => value.id === config.defaultTemplateId) : template;
@@ -159,8 +174,10 @@ export function DatabaseWorkspace({ id, compact = false, readOnly = false, onOpe
             onClick={() => { void data.onDatabase({ ...database, colorHex: color }).catch(onError); }}>{database.colorHex?.toLowerCase() === color.toLowerCase() && <Check size={11} color="#fff" />}</button>)}</div></div>
       </Popover>
       {editingTitle && !readOnly ? <input className="ax-database-title-input" autoFocus value={title} onChange={event => setTitle(event.target.value)}
-        onBlur={commitTitleRename}
-        onKeyDown={event => { if (event.nativeEvent.isComposing || event.keyCode === 229) return; if (event.key === 'Enter') event.currentTarget.blur();
+        onCompositionStart={() => { imeComposingRef.current = true; }}
+        onCompositionEnd={() => { imeComposingRef.current = false; }}
+        onBlur={() => { if (!imeComposingRef.current) commitTitleRename(); }}
+        onKeyDown={event => { if (isIme(event)) return; if (event.key === 'Enter') event.currentTarget.blur();
           if (event.key === 'Escape') { titleDraftRef.current = { ...titleDraftRef.current, editing: false }; titleCanceledRef.current = true; setTitle(database.title); setEditingTitle(false); } }} />
         : <button className="ax-database-title" title={t('重命名数据库', 'Rename database')} onClick={startTitleRename}>{database.title || t('无标题数据库', 'Untitled Database')}</button>}
       <span className="ax-count-badge">{compact || data.items.length === data.allItems.length ? data.allItems.length : data.items.length + '/' + data.allItems.length}</span><span className="ax-header-spacer" />
@@ -200,10 +217,12 @@ export function DatabaseWorkspace({ id, compact = false, readOnly = false, onOpe
           <MenuRow icon={Copy} onClick={() => { duplicateView(tab); close(); }}>{t('复制视图', 'Duplicate View')}</MenuRow><div className="ax-menu-divider" />
           {viewTypes.map(type => <MenuRow key={type} icon={viewIcons[type]} selected={tab.viewType === type} onClick={() => {
             const selected = selectView(config, tab.id);
+            const defaultNames = new Set(['', 'Table', 'Board', 'List', 'Gallery', 'Calendar', 'Timeline', '表格', '看板', '列表', '画廊', '日历', '时间轴', viewName(tab.viewType), tabLabel(tab)]);
+            const nextName = defaultNames.has(tab.name.trim()) ? viewName(type) : tab.name;
             saveConfig({
               ...selected,
               activeViewType: type,
-              viewTabs: selected.viewTabs.map(entry => entry.id === tab.id ? { ...entry, viewType: type } : entry),
+              viewTabs: selected.viewTabs.map(entry => entry.id === tab.id ? { ...entry, viewType: type, name: nextName } : entry),
             });
             close();
           }}>{viewName(type)}</MenuRow>)}
@@ -213,11 +232,13 @@ export function DatabaseWorkspace({ id, compact = false, readOnly = false, onOpe
       {!readOnly && <Popover className="ax-add-view" width={280} title={t('新建自定义数据库视图', 'Create a new custom database view')}
         label={<><Plus size={12} strokeWidth={2.8} />{t('视图', 'View')}</>}
         onOpenChange={open => { if (open) { setNewTabName(''); setNewTabType('timeline'); } }}>
-        {close => <form className="ax-control-popover ax-add-view-menu" onSubmit={event => { event.preventDefault(); addView(newTabType); close(); }}>
+        {close => <form className="ax-control-popover ax-add-view-menu" onSubmit={event => { event.preventDefault(); if (imeComposingRef.current) return; addView(newTabType); close(); }}>
           <strong>{t('新建自定义数据库视图', 'New Saved Database View')}</strong>
           <input autoFocus placeholder={t('视图名称（如 迭代时间轴）', 'View Name (e.g. Sprint Timeline)')}
             aria-label={t('视图名称', 'View Name')} value={newTabName} onChange={event => setNewTabName(event.target.value)}
-            onKeyDown={event => { if (event.key === 'Enter' && (event.nativeEvent.isComposing || event.keyCode === 229)) event.preventDefault(); }} />
+            onCompositionStart={() => { imeComposingRef.current = true; }}
+            onCompositionEnd={() => { imeComposingRef.current = false; }}
+            onKeyDown={event => { if (event.key === 'Enter' && isIme(event)) event.preventDefault(); }} />
           <div className="ax-control-line">{t('布局', 'Layout')}<Select value={newTabType} label={t('布局', 'Layout')}
             options={viewTypes.map(value => ({ value, label: viewName(value) }))} onChange={value => setNewTabType(value as ViewType)} /></div>
           <button type="submit" className="ax-primary-button">{t('创建视图', 'Create View')}</button>
@@ -251,13 +272,16 @@ export function DatabaseWorkspace({ id, compact = false, readOnly = false, onOpe
       }}><Check size={13} />{t('保存', 'Save')}</button></>}>
       <form onSubmit={event => {
         event.preventDefault();
+        if (imeComposingRef.current) return;
         saveConfig({ ...config, viewTabs: config.viewTabs.map(tab => tab.id === renaming.id ? { ...tab, name: tabName.trim() || viewName(tab.viewType) } : tab) });
         setRenaming(null);
       }}><input autoFocus value={tabName} aria-label={t('视图名称', 'View name')} onChange={event => setTabName(event.target.value)}
-        onKeyDown={event => { if (event.key === 'Enter' && (event.nativeEvent.isComposing || event.keyCode === 229)) event.preventDefault(); }} /></form>
+        onCompositionStart={() => { imeComposingRef.current = true; }}
+        onCompositionEnd={() => { imeComposingRef.current = false; }}
+        onKeyDown={event => { if (event.key === 'Enter' && isIme(event)) event.preventDefault(); }} /></form>
     </Modal>}
     {!readOnly && confirmDelete && onDeleteDatabase && <Modal title={t('删除数据库？', 'Delete Database?')} onClose={() => setConfirmDelete(false)} footer={<>
-      <button className="ax-secondary-button" onClick={() => setConfirmDelete(false)}>{t('取消', 'Cancel')}</button>
+      <button data-autofocus className="ax-secondary-button" onClick={() => setConfirmDelete(false)}>{t('取消', 'Cancel')}</button>
       <button className="ax-danger-button" onClick={() => { setConfirmDelete(false); onDeleteDatabase(database.id, data.hasFailedWrite); }}>{data.hasFailedWrite ? t('丢弃更改并删除', 'Discard & Delete') : t('删除', 'Delete')}</button></>}>
       <p>{t('此数据库中的所有记录也会被删除。', 'All records in this database will also be deleted.')}</p><strong>{database.title}</strong>
     </Modal>}

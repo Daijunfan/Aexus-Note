@@ -435,7 +435,14 @@ function addLabelBackdrops(svg: SVGSVGElement, background: string, borderColor: 
     : type === 'sankey' ? '.node-labels text' : 'text.loopText, text.sectionTitle, text.messageText');
   const padX = type === 'c4' ? 4 : type === 'sankey' ? 7 : 5;
   const padY = type === 'c4' ? 2 : 3;
-  const measured = Array.from(labels, text => ({ text, box: text.getBBox() }));
+  const measured: { text: SVGTextElement; box: DOMRect }[] = [];
+  for (const text of Array.from(labels)) {
+    try {
+      measured.push({ text, box: text.getBBox() });
+    } catch {
+      // Skip hidden or non-rendered SVG text elements
+    }
+  }
   for (const { text, box } of measured) {
     if (!box.width || (lifelines && !lifelines.some(x => x >= box.x - padX && x <= box.x + box.width + padX))) continue;
     const plate = document.createElementNS(svg.namespaceURI, 'rect');
@@ -1064,7 +1071,13 @@ function finishArtwork(svg: SVGSVGElement, type: string | null, theme: DiagramTh
     set('text.titleText', { 'font-weight': '700', 'font-size': '17px' });
     set('text.sectionTitle', { 'font-weight': '700', 'font-size': '13px' });
     svg.querySelectorAll<SVGRectElement>('rect.milestone').forEach(rect => {
-      const { x, y, width, height } = rect.getBBox();
+      let bbox: DOMRect;
+      try {
+        bbox = rect.getBBox();
+      } catch {
+        return;
+      }
+      const { x, y, width, height } = bbox;
       const cx = x + width / 2, cy = y + height / 2;
       rect.removeAttribute('transform-origin');
       rect.setAttribute('transform', `rotate(45 ${cx} ${cy})`);
@@ -1101,12 +1114,16 @@ function finishArtwork(svg: SVGSVGElement, type: string | null, theme: DiagramTh
     const title = svg.querySelector<SVGTextElement>(':scope > text');
     if (title) {
       title.remove();
-      const box = svg.getBBox();
-      title.setAttribute('text-anchor', 'middle');
-      title.setAttribute('x', String(box.x + box.width / 2));
-      title.setAttribute('font-weight', '700');
-      title.setAttribute('font-size', '16px');
-      title.setAttribute('y', String(box.y - 24));
+      try {
+        const box = svg.getBBox();
+        title.setAttribute('text-anchor', 'middle');
+        title.setAttribute('x', String(box.x + box.width / 2));
+        title.setAttribute('font-weight', '700');
+        title.setAttribute('font-size', '16px');
+        title.setAttribute('y', String(box.y - 24));
+      } catch {
+        // Fallback: keep title attributes as-is if getBBox fails
+      }
       svg.append(title);
     }
   }
@@ -1128,7 +1145,14 @@ function computeTrueSvgBounds(svg: SVGSVGElement, type: string | null) {
   };
 
   const rootCtm = svg.getScreenCTM();
-  const invRoot = rootCtm ? rootCtm.inverse() : null;
+  let invRoot: DOMMatrix | null = null;
+  if (rootCtm) {
+    try {
+      invRoot = rootCtm.inverse();
+    } catch {
+      invRoot = null;
+    }
+  }
   if (invRoot) {
     const pt = svg.createSVGPoint();
     const candidates = svg.querySelectorAll<SVGGraphicsElement>(
@@ -1361,7 +1385,37 @@ export function renderDiagram(code: string, rawTheme: DiagramTheme | 'default' |
     if (customSvg) return active() ? customSvg : null;
 
     // 5. Mermaid core engine with publication-grade palette & SVG post-processing
-    const renderSource = wrapLongFlowchartPaths(effectiveCode);
+    let renderSource = wrapLongFlowchartPaths(effectiveCode);
+    const sankeyTokenMap = new Map<string, string>();
+    const sankeyReverseMap = new Map<string, string>();
+    if (/^\s*sankey(?:-beta)?\b/im.test(renderSource)) {
+      let tokenIdx = 0;
+      const mapLabel = (rawField: string) => {
+        const trimmed = rawField.trim();
+        const unquoted = trimmed.startsWith('"') && trimmed.endsWith('"')
+          ? trimmed.slice(1, -1).replace(/""/g, '"')
+          : trimmed;
+        if (!unquoted || !/[^\x20-\x7E]/.test(unquoted)) return trimmed;
+        let token = sankeyTokenMap.get(unquoted);
+        if (!token) {
+          token = `SNK_NODE_${tokenIdx++}`;
+          sankeyTokenMap.set(unquoted, token);
+          sankeyReverseMap.set(token, unquoted);
+        }
+        return token;
+      };
+      renderSource = renderSource.split('\n').map((line, idx) => {
+        if (idx === 0) return line;
+        const trimmed = line.trim();
+        if (!trimmed || trimmed.startsWith('%%') || !trimmed.includes(',')) return line;
+        const parts = line.split(',');
+        if (parts.length < 3) return line;
+        const val = parts.pop()!;
+        const target = parts.pop()!;
+        const source = parts.join(',');
+        return `${mapLabel(source)},${mapLabel(target)},${val.trim()}`;
+      }).join('\n');
+    }
     const mermaid = (await import('mermaid')).default;
     if (!active()) return null;
     const host = document.createElement('div');
@@ -1371,7 +1425,20 @@ export function renderDiagram(code: string, rawTheme: DiagramTheme | 'default' |
       const config = configuration(theme, renderSource);
       mermaid.initialize(config);
       const { svg } = await mermaid.render(id, renderSource, host);
-      return active() ? normalize(svg, host, config.themeVariables, theme) : null;
+      let normalized = normalize(svg, host, config.themeVariables, theme);
+      if (sankeyReverseMap.size > 0) {
+        const doc = new DOMParser().parseFromString(normalized, 'image/svg+xml');
+        const svgEl = doc.querySelector('svg');
+        if (svgEl && !doc.querySelector('parsererror')) {
+          svgEl.querySelectorAll('text, tspan').forEach(node => {
+            const txt = (node.textContent ?? '').trim();
+            const original = sankeyReverseMap.get(txt);
+            if (original) node.textContent = original;
+          });
+          normalized = new XMLSerializer().serializeToString(svgEl);
+        }
+      }
+      return active() ? normalized : null;
     } finally {
       host.remove();
       document.getElementById('d' + id)?.remove();

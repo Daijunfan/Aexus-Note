@@ -92,7 +92,7 @@ pub(crate) fn to_markdown(document: &Value) -> Result<String> {
     Ok(output.join("\n"))
 }
 
-fn escape_markdown_table_cell(rendered: &str) -> String {
+pub(crate) fn escape_markdown_table_cell(rendered: &str) -> String {
     let normalized = rendered.replace("\r\n", "\n").replace('\r', "\n");
     let mut output = String::with_capacity(normalized.len());
     for ch in normalized.chars() {

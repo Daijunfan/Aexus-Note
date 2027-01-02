@@ -8,7 +8,7 @@ interface Props { status: NativeAuthStatus | null; error: string | null; loading
 export function NativeAuthControl({ status, error, loading, onReload, onBeforeMutation }: Props) {
   const t = useLanguage();
   const [enroll, setEnroll] = useState(false), [busy, setBusy] = useState(false), [cleanupPending, setCleanupPending] = useState(false), [failure, setFailure] = useState('');
-  const method = status?.method === 'touchId' ? 'Touch ID' : status?.method === 'windowsHello' ? 'Windows Hello' : t('系统认证', 'System Authentication');
+  const method = status?.method === 'touchId' ? t('触控 ID', 'Touch ID') : status?.method === 'windowsHello' ? 'Windows Hello' : t('系统认证', 'System Authentication');
   const changed = async () => { window.dispatchEvent(new Event('aexus:settings-changed')); window.dispatchEvent(new Event('aexus:auth-changed')); await onReload(); };
   const disable = async () => {
     setBusy(true); setFailure('');

@@ -4,6 +4,7 @@ import { formatForDisplay } from '../common/formulaDisplay';
 import { MapNoteSymbol } from './MapSymbols';
 import type { PointerEvent as ReactPointerEvent } from 'react';
 import { arrowPath, bezierPath, edgeGeometry, worldToScreen } from './geometry';
+import type { NodeSize } from './geometry';
 import { canRenameNode } from './types';
 import type { MapEdge, MapNode, NoteSummary, Point, Selection, Translate, Viewport } from './types';
 
@@ -77,11 +78,13 @@ export const MapNodeCard = memo(function MapNodeCard(props: NodeCardProps) {
 interface EdgeLayerProps {
   edges: readonly MapEdge[]; nodes: ReadonlyMap<string, MapNode>; viewport: Viewport; selection: Selection;
   connection: { start: Point; cursor: Point } | null;
+  nodeSizes?: ReadonlyMap<string, NodeSize>;
 }
-const MapEdgePath = memo(function MapEdgePath({ edge, source, target, viewport, selected }: {
+const MapEdgePath = memo(function MapEdgePath({ edge, source, target, viewport, selected, startSize, endSize }: {
   edge: MapEdge; source: MapNode; target: MapNode; viewport: Viewport; selected: boolean;
+  startSize?: NodeSize; endSize?: NodeSize;
 }) {
-    const curve = edgeGeometry(worldToScreen(source, viewport), worldToScreen(target, viewport), viewport.zoom);
+    const curve = edgeGeometry(worldToScreen(source, viewport), worldToScreen(target, viewport), viewport.zoom, true, startSize, endSize);
     if (Math.hypot(curve.end.x - curve.start.x, curve.end.y - curve.start.y) <= 6) return null;
     const color = selected ? 'var(--map-accent-ink)' : edge.colorHex || 'var(--map-edge)';
     return <g>
@@ -91,14 +94,15 @@ const MapEdgePath = memo(function MapEdgePath({ edge, source, target, viewport, 
       {edge.arrowStyle === 'bidirectional' && <path d={arrowPath(curve.start, curve.control1, viewport.zoom)} fill={color} />}
     </g>;
 });
-export function MapEdgeLayer({ edges, nodes, viewport, selection, connection }: EdgeLayerProps) {
+export function MapEdgeLayer({ edges, nodes, viewport, selection, connection, nodeSizes }: EdgeLayerProps) {
   const preview = connection ? edgeGeometry(worldToScreen(connection.start, viewport),
     worldToScreen(connection.cursor, viewport), viewport.zoom, false) : null;
   const paths = useMemo(() => edges.map(edge => {
     const source = nodes.get(edge.sourceNodeId), target = nodes.get(edge.targetNodeId);
     return source && target ? <MapEdgePath key={edge.id} edge={edge} source={source} target={target}
+      startSize={nodeSizes?.get(source.id)} endSize={nodeSizes?.get(target.id)}
       viewport={viewport} selected={selection?.kind === 'edge' && selection.id === edge.id} /> : null;
-  }), [edges, nodes, viewport, selection]);
+  }), [edges, nodes, viewport, selection, nodeSizes]);
   return <svg className="map-edges" aria-hidden="true">
     {paths}
     {preview && Math.hypot(preview.end.x - preview.start.x, preview.end.y - preview.start.y) > 6 && <g>

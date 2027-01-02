@@ -136,7 +136,12 @@ function Preview({ row, owns, canAct, close }: { row: AttachmentRow; owns: Guard
     {error ? <ErrorState error={error} /> : !source ? <LoadingState />
       : source.mimeType.startsWith('image/') ? <img className="ax-attachment-full-image" src={source.url} alt={source.name} />
       : source.mimeType.startsWith('audio/') ? <audio controls src={source.url} />
-      : source.mimeType === 'application/pdf' ? <iframe title={source.name} src={source.url} sandbox="" className="ax-attachment-pdf" />
+      : source.mimeType === 'application/pdf' ? (() => {
+        const safePdfUrl = /^(blob:|data:application\/pdf|asset:|https?:\/\/(?:localhost|127\.0\.0\.1)|\/)/i.test(source.url) ? source.url : null;
+        return safePdfUrl
+          ? <iframe title={source.name} src={safePdfUrl} className="ax-attachment-pdf" />
+          : <div className="ax-file-preview"><AttachmentIcon row={row} size={72} /><strong>{source.name}</strong><span>{sizeLabel(row.byteSize)}</span></div>;
+      })()
       : <div className="ax-file-preview"><AttachmentIcon row={row} size={72} /><strong>{source.name}</strong><span>{sizeLabel(row.byteSize)}</span></div>}
   </Dialog>;
 }

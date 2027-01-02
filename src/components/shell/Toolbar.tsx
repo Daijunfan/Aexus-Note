@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
-import { ArrowLeft, ArrowRight, Redo2, CircleEllipsis, CircleX, ListChecks, Plus, Search, Sparkles, SquarePen, Table2, Paperclip, Link, PenTool, Mic, Sigma, Minus, List, Columns3, Workflow, Undo2 } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Redo2, CircleEllipsis, CircleX, ListChecks, Plus, Search, SquarePen, Table2, Paperclip, Link, PenTool, Mic, Sigma, Minus, List, Columns3, Workflow, Undo2 } from 'lucide-react';
+import { AexusAiCompositeIcon } from '../ai/AiBrandIcon';
 import { SidebarLeftSymbol } from '../sidebar/ui';
 import { IconButton } from '../common/IconButton';
 import { Dropdown } from '../common/Dropdown';
@@ -10,9 +11,11 @@ import { isMac, modifierLabel } from '../common/models';
 import { useLanguage } from '../common/useLanguage';
 import { formatForDisplay } from '../common/formulaDisplay';
 import type { EditorCommandName, FormatAnchor } from '../editor/types';
+import type { WorkspaceSection } from '../../types';
 
 interface Props {
-  sidebarVisible: boolean; inspectorVisible: boolean; aiSidebarOpen?: boolean; canEdit: boolean; showEditorTools: boolean; canGoBack: boolean; canGoForward: boolean;
+  activeSection?: WorkspaceSection;
+  sidebarVisible: boolean; inspectorVisible: boolean; aiSidebarOpen?: boolean; aiActiveEngineId?: string; canEdit: boolean; showEditorTools: boolean; canGoBack: boolean; canGoForward: boolean;
   onForward: () => void; onEditHistory: (id: 'edit.undo' | 'edit.redo') => void;
   onCompileToPad: () => void;
   showInspectorToggle?: boolean; showNewNote: boolean; zoomScale?: number; searchOpen?: boolean;
@@ -24,7 +27,7 @@ interface Props {
 type SearchSize = 'full' | 'compact' | 'minimal';
 
 export function Toolbar({
-  sidebarVisible, inspectorVisible, aiSidebarOpen = false, canEdit, showEditorTools, canGoBack, canGoForward,
+  activeSection = 'notes', sidebarVisible, inspectorVisible, aiSidebarOpen = false, aiActiveEngineId, canEdit, showEditorTools, canGoBack, canGoForward,
   onCompileToPad, showInspectorToggle = showEditorTools, showNewNote, zoomScale = 1, searchOpen = false, searchQuery, searchCount, onClearSearch, nodeFlowLabel,
   onSidebar, onInspector, onToggleAiSidebar, onBack, onForward, onEditHistory, onNew, onSearch, onEditorCommand, moreItems,
 }: Props) {
@@ -113,7 +116,7 @@ export function Toolbar({
       </div>
     </div>
     <div ref={actions} className="ax-toolbar-actions">
-      {showNewNote && <IconButton label={t('新建笔记', 'New Note') + ' (' + modifier + 'N)'} onClick={onNew}><SquarePen size={16.5} strokeWidth={1.5} /></IconButton>}
+      {showNewNote && <IconButton label={(activeSection === 'pad' ? t('新建画板', 'New Pad') : activeSection === 'map' ? t('新建图谱', 'New Map') : t('新建笔记', 'New Note')) + ' (' + modifier + 'N)'} onClick={onNew}><SquarePen size={16.5} strokeWidth={1.5} /></IconButton>}
       {showEditorTools && <>
         <IconButton className="ax-toolbar-format" label={t('文本样式与颜色 (Aa)', 'Typography & Color (Aa)')} disabled={!canEdit}
           active={formatOpen} aria-haspopup="dialog" aria-expanded={formatOpen} preserveSelection
@@ -126,10 +129,10 @@ export function Toolbar({
           help={t('插入待办、数据库、表格、附件、链接、手绘、语音、公式或编译为画板', 'Insert checklist, database, table, attachment, link, sketch, audio, math, or compile to Pad')}
           minWidth={288} maxWidth={340} maxHeight={640} resignFirstResponderOnOpen={false} />
       </>}
-      {showInspectorToggle && <IconButton className="ax-toolbar-inspector" label={t('切换右侧检查器', 'Toggle Inspector') + ' (' + shortcutLabel('I', { alt: true }) + ')'}
+      {showInspectorToggle && <IconButton className="ax-toolbar-inspector" label={(activeSection === 'pad' ? t('切换笔记分屏', 'Toggle Split Note Pane') : t('切换右侧检查器', 'Toggle Inspector')) + ' (' + shortcutLabel('I', { alt: true }) + ')'}
         active={inspectorVisible} onClick={onInspector}><SidebarLeftSymbol size={17} strokeWidth={inspectorVisible ? 1.85 : 1.5} /></IconButton>}
       {onToggleAiSidebar && <IconButton className="ax-toolbar-ai" label={(aiSidebarOpen ? t('收起 AI 边栏', 'Hide AI Sidebar') : t('打开 AI 边栏', 'Open AI Sidebar')) + ' (' + shortcutLabel('J') + ')'}
-        active={aiSidebarOpen} onClick={onToggleAiSidebar}><Sparkles size={16.5} strokeWidth={aiSidebarOpen ? 1.9 : 1.55} /></IconButton>}
+        active={aiSidebarOpen} onClick={onToggleAiSidebar}><AexusAiCompositeIcon engineId={aiActiveEngineId} size={18.5} active={aiSidebarOpen} /></IconButton>}
       <Dropdown className="ax-toolbar-more" label={t('更多操作', 'More Actions')} trigger={<CircleEllipsis size={17.5} strokeWidth={1.5} />}
         help={t('更多操作（模板、画廊、专注模式、锁定、导出、删除）', 'More Actions (Templates, Gallery, Focus, Lock, Export, Delete)')} items={moreItems} minWidth={288} maxWidth={340} maxHeight={780} resignFirstResponderOnOpen />
     </div>

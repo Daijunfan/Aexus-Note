@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
-import { CircleCheck, CircleEllipsis, File, FileImage, Trash2, Undo2 } from 'lucide-react';
+import { CircleCheck, CircleEllipsis, File, FileImage, LockKeyhole, Trash2, Undo2, X } from 'lucide-react';
 import { request } from '../../api';
 import { ConfirmDialog } from '../common/Dialog';
 import { EmptyState, ErrorState, LoadingState } from '../common/ResourceState';
@@ -16,6 +16,7 @@ interface Ref { id: string; kind: Kind }
 interface TreeItem extends Ref { title: string }
 interface DeletedEntry extends TreeItem {
   icon: string; updatedAt: number; folderId: string;
+  isLocked?: boolean;
   originalParent?: Ref | null; parent?: Ref | null;
 }
 interface Props {
@@ -42,6 +43,7 @@ function stillDeleted(selection: Deletion, entries: DeletedEntry[]): boolean {
 }
 
 function TrashSymbol({ entry }: { entry: DeletedEntry }) {
+  if (entry.isLocked) return <LockKeyhole size={15} />;
   if (entry.kind === 'notion') {
     if (entry.icon && !entry.icon.includes('.') && !entry.icon.includes(':') && /[^\x00-\x7F]/.test(entry.icon)) return <>{entry.icon}</>;
     return entry.icon === 'doc.richtext' ? <FileImage size={15} /> : <File size={15} />;
@@ -88,6 +90,11 @@ function TrashSession({ revision, kind = null, onChanged, onOpen, onBeforeMutati
   }, [active.data, data]);
   const unavailable = busy || loading || !!loadError;
   const stale = t('最近删除中的项目已更改，请重新选择。', 'Recently Deleted has changed. Select the items again.');
+  useEffect(() => {
+    if (!restored) return;
+    const timer = window.setTimeout(() => setRestored(null), 6000);
+    return () => window.clearTimeout(timer);
+  }, [restored]);
   useEffect(() => {
     if (confirm && !busy && !loading && (loadError || !data || !stillDeleted(confirm, data))) {
       setConfirm(null);
@@ -163,6 +170,9 @@ function TrashSession({ revision, kind = null, onChanged, onOpen, onBeforeMutati
       <button type="button" onClick={() => onOpen(restored.id, restored.kind)}>
         {restored.kind === 'notes' ? t('打开笔记', 'Open Note') : t('打开页面', 'Open Page')}
       </button>
+      <button type="button" className="ax-restored-dismiss" aria-label={t('关闭提示', 'Dismiss')} onClick={() => setRestored(null)}>
+        <X size={13} aria-hidden="true" />
+      </button>
     </div>}
     {error && <ErrorState error={error} />}
     {loadError ? <ErrorState error={loadError} onRetry={reload} /> : loading && !data ? <LoadingState /> : rows.length === 0
@@ -184,14 +194,14 @@ function TrashSession({ revision, kind = null, onChanged, onOpen, onBeforeMutati
                 <span className="ax-trash-symbol" aria-hidden="true"><TrashSymbol entry={row} /></span>
                 <div title={[name, location, timestamp].filter(Boolean).join('\n')}>
                   <strong>{name}</strong>
-                  {location && <small>{location}</small>}
+                  {(location || timestamp) && <small>{[location, timestamp].filter(Boolean).join(' · ')}</small>}
                 </div>
                 <button type="button" className="ax-trash-restore" disabled={unavailable} onClick={() => void restore(row)}
                   aria-label={restoreLabel} title={restoreLabel}>
                   <Undo2 size={15} aria-hidden="true" />{t('恢复', 'Restore')}
                 </button>
                 <Dropdown className="ax-trash-actions" align="end" minWidth={168} maxWidth={210} disabled={unavailable}
-                  label={t('页面操作：', 'Page Actions: ') + name} trigger={<CircleEllipsis size={15} strokeWidth={1.75} aria-hidden="true" />}
+                  label={(row.kind === 'notes' ? t('笔记操作：', 'Note Actions: ') : t('页面操作：', 'Page Actions: ')) + name} trigger={<CircleEllipsis size={15} strokeWidth={1.75} aria-hidden="true" />}
                   items={[{ id: 'purge', label: t('永久删除…', 'Delete Permanently…'), danger: true,
                     icon: <Trash2 size={14} aria-hidden="true" />, onSelect: () => setConfirm({ row }) }]} />
               </article>;
@@ -200,7 +210,9 @@ function TrashSession({ revision, kind = null, onChanged, onOpen, onBeforeMutati
         })}
       </div>}
     {confirm && <ConfirmDialog
-      title={single ? t('永久删除页面？', 'Delete Page Permanently?') : scope === 'notes' ? t('清空已删除的笔记？', 'Empty Deleted Notes?')
+      title={single
+        ? (single.kind === 'notes' ? t('永久删除笔记？', 'Delete Note Permanently?') : t('永久删除页面？', 'Delete Page Permanently?'))
+        : scope === 'notes' ? t('清空已删除的笔记？', 'Empty Deleted Notes?')
         : scope === 'notion' ? t('清空已删除的页面？', 'Empty Deleted Pages?') : t('清空最近删除？', 'Empty Recently Deleted?')}
       description={single ? t(`将永久删除“${displayTitle(single)}”。`, `"${displayTitle(single)}" will be permanently deleted.`)
         : scope === 'notes' ? t('将永久删除最近删除中的所有笔记，此操作无法撤销。', 'All deleted Notes in Recently Deleted will be permanently removed.')

@@ -35,21 +35,21 @@ export function PadCanvasLinks({ controller, diagram, catalog, open, onClose, t 
     if (!placing || !current()) return;
     const title = Array.from(formatForDisplay(placing.title.trim()) || t('未命名', 'Untitled'));
     const short = title.length > 20 ? title.slice(0, 19).join('') + '…' : title.join('');
-    const card = { aexusLinkTarget: placing.id, title: short, subtitle: typeLabel(placing, t), width: 204, height: 60 };
+    const card = {
+      aexusLinkTarget: placing.id,
+      title: short,
+      subtitle: typeLabel(placing, t),
+      width: 204,
+      height: 60,
+      style: 'rounded=1;arcSize=18;whiteSpace=wrap;html=1;align=center;verticalAlign=middle;fillColor=#EFF6FF;strokeColor=#8AB6EB;fontColor=#174F93;strokeWidth=1.5;fontSize=13;spacing=6;',
+    };
     await withWorkspaceWriteBarrier(async () => {
       if (!current()) return;
+      // Insert sub-diagram card directly with explicit geometry/style without calling mountDiagram(), preserving full Undo history.
       const count = await controller.run('insertNotesOnCanvas', [[card], [], { x, y }]);
       if (count !== 1) throw new Error(t('插入子图失败。', 'Could not place sub-diagram.'));
       if (!current()) return;
-      // The isolated engine hardcodes its initial geometry. Reproject the
-      // normalized XML once, keeping the generated cell and page IDs.
-      const snapshot = await controller.run('flushSnapshotNow', [true]);
-      if (!current()) return;
-      const cellId = controller.getSnapshot().selection.cellId;
-      await controller.receiveSnapshot(snapshot);
-      if (!current()) return;
-      await controller.mountDiagram();
-      if (cellId && controller.getSnapshot().diagram?.id === diagram.id) await controller.locate(diagram.id, { pageId, cellId });
+      await controller.flush();
     });
   };
 

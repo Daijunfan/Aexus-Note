@@ -192,13 +192,23 @@ export function paragraphToHtml(paragraph: unknown): string {
   const style = text(p.style, "body");
   const runsHtml = array(p.runs).map(runVal => {
     const r = record(runVal);
-    let out = escapeHtml(displayRunText(r));
+    const expr = text(r.latexExpression);
+    let out = expr ? escapeHtml("$" + expr + "$") : escapeHtml(displayRunText(r));
     if (!out) return "";
     if (r.isInlineCode) out = `<code>${out}</code>`;
     if (r.isBold) out = `<strong>${out}</strong>`;
     if (r.isItalic) out = `<em>${out}</em>`;
     if (r.isUnderline) out = `<u>${out}</u>`;
     if (r.isStrikethrough) out = `<s>${out}</s>`;
+    const colorHex = text(r.textColorHex);
+    const highlightHex = text(r.highlightHex);
+    if (colorHex || highlightHex) {
+      const css = [
+        colorHex ? `color:${escapeHtml(colorHex)}` : "",
+        highlightHex ? `background-color:${escapeHtml(highlightHex)}` : "",
+      ].filter(Boolean).join(";");
+      out = `<span style="${css}">${out}</span>`;
+    }
     if (isRecord(r.visualLink)) out = '<span data-aexus-visual-link="' + escapeHtml(JSON.stringify(r.visualLink)) + '">' + out + '</span>';
     const href = inlineLinkHref(r.link);
     const kind = r.subpageKind === "notes" || r.subpageKind === "notion" ? ' data-subpage-kind="' + r.subpageKind + '"' : "";
@@ -209,6 +219,8 @@ export function paragraphToHtml(paragraph: unknown): string {
   if (style === "subheading") return `<h3>${runsHtml}</h3>`;
   if (style === "blockQuote") return `<blockquote>${runsHtml}</blockquote>`;
   if (style === "monostyled") return `<pre><code>${runsHtml}</code></pre>`;
+  if (style === "bulletList" || style === "dashedList") return `<ul><li>${runsHtml}</li></ul>`;
+  if (style === "numberedList") return `<ol><li>${runsHtml}</li></ol>`;
   if (style === "checklist") return `<p>${p.isChecked ? "[x] " : "[ ] "}${runsHtml}</p>`;
   return `<p>${runsHtml}</p>`;
 }
@@ -281,6 +293,42 @@ export function serializeNoteSegmentsForClipboard(
       if (url) {
         plainParts.push(title ? `${title} (${url})` : url);
         htmlParts.push(`<p><a href="${escapeHtml(url)}">${escapeHtml(title || url)}</a></p>`);
+      }
+    } else if (kind === "audio") {
+      const transcript = text(data.transcript).trim();
+      const label = transcript ? `[Audio] ${transcript}` : "[Audio]";
+      plainParts.push(label);
+      htmlParts.push(`<p>${escapeHtml(label)}</p>`);
+    } else if (kind === "sketch") {
+      plainParts.push("[Sketch]");
+      htmlParts.push("<p>[Sketch]</p>");
+    } else if (kind === "visualLink") {
+      const targetKind = text(data.targetKind, "link");
+      const targetId = text(data.targetId);
+      const label = text(data.title) || targetKind;
+      plainParts.push(label);
+      htmlParts.push(`<p><span data-aexus-visual-link="${escapeHtml(JSON.stringify(data))}">${escapeHtml(label || targetId)}</span></p>`);
+    } else if (kind === "noteBlocks" || kind === "toggle" || kind === "callout" || kind === "columns" || kind === "toc") {
+      const collectBlockTexts = (blocks: unknown[]): string[] => {
+        const out: string[] = [];
+        for (const item of blocks) {
+          const b = record(item);
+          const content = text(b.text);
+          if (content) out.push(content);
+          if (Array.isArray(b.children)) out.push(...collectBlockTexts(b.children));
+          if (Array.isArray(b.columns)) {
+            for (const col of b.columns) {
+              const c = record(col);
+              if (Array.isArray(c.blocks)) out.push(...collectBlockTexts(c.blocks));
+            }
+          }
+        }
+        return out;
+      };
+      const blockLines = collectBlockTexts(array(data.blocks));
+      if (blockLines.length) {
+        plainParts.push(blockLines.join("\n"));
+        htmlParts.push(...blockLines.map(line => `<p>${escapeHtml(line)}</p>`));
       }
     }
   }

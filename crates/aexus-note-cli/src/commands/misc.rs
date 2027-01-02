@@ -32,8 +32,13 @@ fn search(rest:&[String],session:&mut Session)->Result<Output>{
     let options=Options::parse(rest,&["scope","folder","limit"],&[],&[])?;
     let query=options.required(0,"search query")?;
     if query.trim().is_empty(){return Err(CliError::usage("Search query cannot be empty."));}
-    let scope=options.value("scope").unwrap_or("all").to_lowercase();
-    if !matches!(scope.as_str(),"all"|"notes"|"attachments"|"workspace"|"mindmap"|"drawio"|"topology"){return Err(CliError::usage("Unknown search scope."));}
+    let raw_scope=options.value("scope").unwrap_or("all").to_lowercase();
+    let scope = match raw_scope.as_str() {
+        "map" => "topology",
+        "pad" => "drawio",
+        other => other,
+    };
+    if !matches!(scope,"all"|"notes"|"attachments"|"workspace"|"mindmap"|"drawio"|"topology"){return Err(CliError::usage("Unknown search scope."));}
     let limit=options.value("limit").map(|value|value.parse::<usize>().map_err(|_|CliError::usage("--limit expects a nonnegative integer."))).transpose()?.unwrap_or(50);
     let folder=options.value("folder").map(|folder|crate::args::validate_uuid(folder,"folder")).transpose()?;
     let response=session.request("search",json!({"query":query,"folderId":folder,"limit":limit,"scope":scope}))?;

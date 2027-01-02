@@ -53,7 +53,7 @@ pub(super) fn search(response:Value,query:&str,scope:&str,limit:usize,session:&m
             "blockPageBlock"=>"blockPageBlock","item"|"workspaceItem"=>"workspaceItem",
             "mindmap"|"mindMap"=>"mindmap",
             "canvas" if result["canvasKind"]=="mindmap"||result["entityKind"]=="mindMap"=>"mindmap",
-            "canvas"|"drawio"|"diagram"=>"drawio","topology" if scope=="topology"=>"topology",_=>continue,
+            "canvas"|"drawio"|"diagram"=>"drawio","topology"=>"topology",_=>continue,
         };
         let matches=match scope{
             "notes"=>hit_scope=="note","attachments"=>hit_scope=="attachment",

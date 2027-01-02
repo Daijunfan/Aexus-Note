@@ -8,7 +8,7 @@ import { ListDate, ListQuickAdd, StagePicker } from './ListQuickAdd';
 import { ComputedCell } from './ComputedCell';
 import { formatDueDate, startOfDay } from './dates';
 import { stageName } from './query';
-import { IconButton, t } from './ui';
+import { IconButton, Modal, t } from './ui';
 import { GroupCreator, GroupHeader } from './TableView';
 import './listParity.css';
 
@@ -17,7 +17,9 @@ export function ListView(props: DatabaseViewProps & { searching?: boolean }) {
   const columns = [...database.columns].sort((a, b) => a.sortOrder - b.sortOrder);
   const tint = database.colorHex.toUpperCase() === '#007AFF' ? 'var(--ws-accent)' : database.colorHex;
   const [selected, setSelected] = useState<string | null>(null), [editing, setEditing] = useState<string | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<WorkspaceItem | null>(null);
   const editTitle = useRef('');
+  const editComposingRef = useRef(false);
   const [completedOpen, setCompletedOpen] = useState(true), [expanded, setExpanded] = useState<string[]>([]);
   const root = useRef<HTMLDivElement>(null);
   const editSession = useRef<string | null>(null);
@@ -33,7 +35,7 @@ export function ListView(props: DatabaseViewProps & { searching?: boolean }) {
   commitEditRef.current = commitEdit;
   useEffect(() => {
     if (!editing || readOnly) return;
-    return registerWorkspaceFlush(() => { commitEditRef.current(); }, { priority: -5 });
+    return registerWorkspaceFlush(() => { if (!editComposingRef.current) commitEditRef.current(); }, { priority: -5 });
   }, [editing, readOnly]);
   const beginEdit = (item: WorkspaceItem) => { if (editing && editing !== item.id) commitEdit(); setSelected(item.id); editTitle.current = item.title; editSession.current = item.id; setEditing(item.id); };
   const groups = props.groups ?? [];
@@ -49,7 +51,7 @@ export function ListView(props: DatabaseViewProps & { searching?: boolean }) {
       if (next) { setSelected(next.id); root.current?.querySelector<HTMLElement>('[data-item-id="' + CSS.escape(next.id) + '"]')?.scrollIntoView({ block: 'nearest' }); }
     } else if (!readOnly && event.key === ' ' && item) { event.preventDefault(); void onSave({ ...item, isCompleted: !item.isCompleted }).catch(onError); }
     else if (!readOnly && event.key === 'Enter' && item) { event.preventDefault(); if (props.compact || advanced) onOpen(item); else beginEdit(item); }
-    else if (!readOnly && (event.key === 'Backspace' || event.key === 'Delete') && item) { event.preventDefault(); setSelected(visible[current + 1]?.id ?? visible[current - 1]?.id ?? null); void onDelete(item.id).catch(onError); }
+    else if (!readOnly && (event.key === 'Backspace' || event.key === 'Delete') && item) { event.preventDefault(); setPendingDelete(item); }
     else if (event.key === 'Escape') { event.preventDefault(); setSelected(null); }
   };
   const renderRow = (item: WorkspaceItem) => {
@@ -77,9 +79,12 @@ export function ListView(props: DatabaseViewProps & { searching?: boolean }) {
         onClick={event => { event.stopPropagation(); if (!readOnly) void onSave({ ...item, isCompleted: !item.isCompleted }).catch(onError); }}>{item.isCompleted && <Check size={props.compact ? 11 : 12} strokeWidth={3.3} />}</button>
         <div className="ax-list-copy"><div className="ax-list-title">
           {!advanced && item.priority > 0 && <span style={{ color: priorityColors[item.priority] }}>{'!'.repeat(item.priority)}</span>}
-          {!readOnly && editing === item.id ? <input autoFocus defaultValue={editTitle.current} onChange={event => { editTitle.current = event.currentTarget.value; }} onBlur={commitEdit}
+          {!readOnly && editing === item.id ? <input autoFocus defaultValue={editTitle.current} onChange={event => { editTitle.current = event.currentTarget.value; }}
+            onCompositionStart={event => { editComposingRef.current = true; event.currentTarget.dataset.imeComposing = '1'; }}
+            onCompositionEnd={event => { editComposingRef.current = false; delete event.currentTarget.dataset.imeComposing; }}
+            onBlur={event => { if (!editComposingRef.current && !event.currentTarget.dataset.imeComposing) commitEdit(); }}
             onClick={event => event.stopPropagation()} onKeyDown={event => {
-              if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+              if (event.currentTarget.dataset.imeComposing || event.nativeEvent.isComposing || event.keyCode === 229) return;
               if (event.key === 'Enter') { event.preventDefault(); commitEdit(); root.current?.focus(); }
               if (event.key === 'Escape') { event.preventDefault(); editSession.current = null; setEditing(null); root.current?.focus(); }
             }} /> : <button disabled={readOnly} onClick={event => { event.stopPropagation(); if (readOnly) return; if (advanced || props.compact) onOpen(item);
@@ -107,7 +112,7 @@ export function ListView(props: DatabaseViewProps & { searching?: boolean }) {
           <IconButton icon={Flag} label={t('标旗', 'Flag')} active={item.isFlagged} className={item.isFlagged ? 'is-flagged' : ''} onClick={() => void onSave({ ...item, isFlagged: !item.isFlagged }).catch(onError)} />
           <IconButton icon={ListChecks} label={t('子任务', 'Subtasks')} active={open} onClick={() => setExpanded(open ? expanded.filter(id => id !== item.id) : [...expanded, item.id])} />
           <IconButton icon={Info} label={t('详情', 'Details')} onClick={() => onOpen(item)} />
-          <IconButton icon={Trash2} label={t('删除', 'Delete')} onClick={() => void onDelete(item.id).catch(onError)} />
+          <IconButton icon={Trash2} label={t('删除', 'Delete')} onClick={() => setPendingDelete(item)} />
         </div>}
       </div>{open && <SubtaskDrawer item={item} readOnly={readOnly} onSave={onSave} onError={onError} />}
     </div>;
@@ -128,18 +133,34 @@ export function ListView(props: DatabaseViewProps & { searching?: boolean }) {
         <i className="ax-color-dot" style={{ background: '#34C759' }} /><strong>{t('已完成', 'Completed')}</strong><span>{items.filter(item => item.isCompleted).length}</span></button>
         {completedOpen && items.filter(item => item.isCompleted).map(renderRow)}</>}
     </>}</div>
+    {!readOnly && pendingDelete && <Modal title={t('删除这条记录？', 'Delete this record?')} onClose={() => setPendingDelete(null)} footer={<>
+      <button data-autofocus className="ax-secondary-button" onClick={() => setPendingDelete(null)}>{t('取消', 'Cancel')}</button>
+      <button className="ax-danger-button" onClick={() => {
+        const target = pendingDelete;
+        const idx = visible.findIndex(entry => entry.id === target.id);
+        const fallbackSelected = visible[idx + 1]?.id ?? visible[idx - 1]?.id ?? null;
+        setPendingDelete(null);
+        void onDelete(target.id).then(() => {
+          setSelected(prev => (prev === target.id ? fallbackSelected : prev));
+        }, onError);
+      }}>{t('删除', 'Delete')}</button></>}>
+      <p>{pendingDelete.title || t('无标题', 'Untitled')}</p>
+    </Modal>}
   </div>;
 }
 function SubtaskDrawer({ item, readOnly = false, onSave, onError }: { item: WorkspaceItem; readOnly?: boolean; onSave: DatabaseViewProps['onSave']; onError: DatabaseViewProps['onError'] }) {
   const [title, setTitle] = useState('');
+  const imeComposing = useRef(false);
   return <div className="ax-list-subtasks" onClick={event => event.stopPropagation()}>{item.subtasks.map(task => <div className="ax-control-line" key={task.id}>
     <button disabled={readOnly} className="ax-completion" onClick={() => { if (!readOnly) void onSave({ ...item, subtasks: item.subtasks.map(value => value.id === task.id ? { ...value, isCompleted: !value.isCompleted } : value) }).catch(onError); }}>
       {task.isCompleted ? <CheckCircle2 size={14} /> : <Circle size={14} />}</button><span className={task.isCompleted ? 'is-completed' : ''}>{task.title}</span>
     {!readOnly && <IconButton icon={X} label={t('删除子任务', 'Delete subtask')} onClick={() => void onSave({ ...item, subtasks: item.subtasks.filter(value => value.id !== task.id) }).catch(onError)} />}</div>)}
-    {!readOnly && <form className="ax-control-line" onSubmit={event => { event.preventDefault(); if (!title.trim()) return;
+    {!readOnly && <form className="ax-control-line" onSubmit={event => { event.preventDefault(); if (imeComposing.current || !title.trim()) return;
       void onSave({ ...item, subtasks: [...item.subtasks, { id: newId(), title: title.trim(), isCompleted: false, sortOrder: item.subtasks.length }] }).then(() => setTitle('')).catch(onError);
     }}><Plus size={12} /><input value={title} onChange={event => setTitle(event.target.value)}
-      onKeyDown={event => { if (event.key === 'Enter' && (event.nativeEvent.isComposing || event.keyCode === 229)) event.preventDefault(); }}
+      onCompositionStart={() => { imeComposing.current = true; }}
+      onCompositionEnd={() => { imeComposing.current = false; }}
+      onKeyDown={event => { if (event.key === 'Enter' && (imeComposing.current || event.nativeEvent.isComposing || event.keyCode === 229)) event.preventDefault(); }}
       placeholder={t('新建子任务…', 'New subtask…')} /></form>}
   </div>;
 }

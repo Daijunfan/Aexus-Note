@@ -462,17 +462,9 @@ else if (!mxM365Redirect)
                                         // statics, then mermaid). Loading
                                         // js/elk/drawio-elk.min.js again would re-run its
                                         // footer (var ElkLayout = ELK.ElkLayout) and swap
-                                        // in a bare class without the statics, breaking
-                                        // Arrange > Layout with "ElkLayout.runWithDialog
-                                        // is not a function" [jgraph/drawio-desktop#2471].
-                                        // Only PlantUML is not in extensions.min.js; it
-                                        // is preloaded here and EditorUi.loadPlantUml
-                                        // skips its own load once mxPlantUmlToDrawio is
-                                        // defined.
-                                        mxscript('js/plantuml/drawio-plantuml.min.js', function()
-                                        {
-                                            mxscript('js/PostConfig.js');
-                                        });
+                                        // Load PostConfig.js immediately; load PlantUML asynchronously in background with fallback so it never blocks canvas startup.
+                                        mxscript('js/PostConfig.js');
+                                        mxscript('js/plantuml/drawio-plantuml.min.js', function() {}, null, null, true, function() {});
                                     });
                                 });
                             });
@@ -481,16 +473,16 @@ else if (!mxM365Redirect)
                 }
                 else if (!supportedDomain)
                 {
-                    // Aexus Notes Native WKWebView: App.main() automatically loads shapes-14-6-5.min.js,
-                    // stencils.min.js, and extensions.min.js when !EditorUi.isElectronApp.
-                    // Preload PlantUML + PostConfig.js BEFORE firing App.main() so zero scripts double-load!
-                    mxscript('js/plantuml/drawio-plantuml.min.js', function()
+                    // Aexus Notes Native WKWebView: load PostConfig.js immediately and lazy-load PlantUML asynchronously with onError fallback.
+                    mxscript('js/PostConfig.js', function()
                     {
-                        mxscript('js/PostConfig.js', function()
-                        {
-                            mxScriptsLoaded = true;
-                            checkAllLoaded();
-                        });
+                        mxScriptsLoaded = true;
+                        checkAllLoaded();
+                        mxscript('js/plantuml/drawio-plantuml.min.js', function() {}, null, null, true, function() {});
+                    }, null, null, true, function()
+                    {
+                        mxScriptsLoaded = true;
+                        checkAllLoaded();
                     });
                     return;
                 }

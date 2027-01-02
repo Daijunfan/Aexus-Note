@@ -411,8 +411,6 @@ fn view_menu(app: &AppHandle, english: bool) -> tauri::Result<Submenu<tauri::Wry
         ("view.attachments", "附件中心", "Show Attachments Browser", Some("CmdOrCtrl+3")),
         ("", "", "", None),
         ("view.pages", "页面与数据库", "Pages & Databases", Some("CmdOrCtrl+7")),
-        ("view.pad", "画板", "Pad", Some("CmdOrCtrl+5")),
-        ("view.map", "Map · 笔记拓扑", "Map · Note Topology", Some("CmdOrCtrl+4")),
         ("", "", "", None),
         ("view.zoomIn", "放大", "Zoom In", Some("CmdOrCtrl+=")),
         ("view.zoomOut", "缩小", "Zoom Out", Some("CmdOrCtrl+-")),
@@ -423,6 +421,7 @@ fn view_menu(app: &AppHandle, english: bool) -> tauri::Result<Submenu<tauri::Wry
         ("", "", "", None),
         ("view.sidebar", "切换侧边栏", "Toggle Sidebar", Some("CmdOrCtrl+Alt+S")),
         ("view.inspector", "显示右侧检查器", "Show Inspector", Some("CmdOrCtrl+Alt+I")),
+        ("view.ai", "切换 AI 助手", "Toggle AI Assistant", Some("CmdOrCtrl+J")),
         ("view.focus", "进入专注模式", "Enter Focus Mode", Some("CmdOrCtrl+Alt+D")),
         ("", "", "", None),
     ])?;
@@ -432,14 +431,18 @@ fn view_menu(app: &AppHandle, english: bool) -> tauri::Result<Submenu<tauri::Wry
         ("view.language.en", "English", "English", None),
     ])?)?;
     let notes_key = if cfg!(target_os = "macos") { "Ctrl+1" } else { "Ctrl+Alt+1" };
-    let tags_key = if cfg!(target_os = "macos") { "Ctrl+3" } else { "Ctrl+Alt+3" };
+    let pad_key = if cfg!(target_os = "macos") { "Ctrl+2" } else { "Ctrl+Alt+2" };
+    let map_key = if cfg!(target_os = "macos") { "Ctrl+3" } else { "Ctrl+Alt+3" };
     let attachments_key = if cfg!(target_os = "macos") { "Ctrl+4" } else { "Ctrl+Alt+4" };
+    let tags_key = if cfg!(target_os = "macos") { "Ctrl+5" } else { "Ctrl+Alt+5" };
     let trash_key = if cfg!(target_os = "macos") { "Ctrl+6" } else { "Ctrl+Alt+6" };
     append(app, &menu, english, &[
         ("", "", "", None),
         ("view.notes", "Notes · 笔记与页面", "Notes & Pages", Some(notes_key)),
-        ("view.tags", "标签与智能文件夹", "Tags & Smart Folders", Some(tags_key)),
+        ("view.pad", "Pad · 画板", "Pad · Canvas", Some(pad_key)),
+        ("view.map", "Map · 笔记拓扑与脑图", "Map · Topology & Mind Map", Some(map_key)),
         ("view.sidebarAttachments", "附件中心", "Attachments", Some(attachments_key)),
+        ("view.tags", "标签与智能文件夹", "Tags & Smart Folders", Some(tags_key)),
         ("view.trash", "最近删除", "Recently Deleted", Some(trash_key)),
     ])?;
     Ok(menu)
@@ -591,7 +594,7 @@ fn is_global_command(id: &str) -> bool {
             | "edit.link" | "edit.searchNotes" | "edit.searchEverything"
             | "view.list" | "view.gallery" | "view.attachments" | "view.sidebarAttachments"
             | "view.pages" | "view.pad" | "view.map" | "view.notes" | "view.tags" | "view.trash"
-            | "view.language.system" | "view.language.zhHans" | "view.language.en"
+            | "view.ai" | "view.language.system" | "view.language.zhHans" | "view.language.en"
     )
 }
 
@@ -606,6 +609,22 @@ pub(crate) fn dispatch_menu_command(app: AppHandle, window: WebviewWindow, id: S
 
 pub(crate) fn on_menu_event(app: &AppHandle, event: MenuEvent) {
     handle_menu_command(app, event.id().as_ref());
+}
+
+/// Maps native menu commands that share `Cmd/Ctrl+1..3` accelerators with the standalone
+/// Settings window tabs (plus explicit `settings.tab.*` commands) to tab indices `0..=3`.
+///
+/// `view.map` is bound to `Ctrl+3` (macOS) / `Ctrl+Alt+3` and MUST NOT be mapped here so it
+/// routes to the main workspace; `Cmd/Ctrl+4` has no conflicting native menu item and reaches
+/// `SettingsPanel`'s keydown listener directly (and `settings.tab.3` works via menu/IPC).
+fn settings_tab_for_menu_id(id: &str) -> Option<u8> {
+    match id {
+        "view.list" | "settings.tab.0" => Some(0),
+        "view.gallery" | "settings.tab.1" => Some(1),
+        "view.attachments" | "settings.tab.2" => Some(2),
+        "settings.tab.3" => Some(3),
+        _ => None,
+    }
 }
 
 fn handle_menu_command(app: &AppHandle, id: &str) {
@@ -637,13 +656,8 @@ fn handle_menu_command(app: &AppHandle, id: &str) {
                 }
                 return;
             }
-            "view.list" | "view.gallery" | "view.attachments" | "view.map" => {
-                let tab = match id {
-                    "view.list" => 0,
-                    "view.gallery" => 1,
-                    "view.attachments" => 2,
-                    _ => 3,
-                };
+            _ if settings_tab_for_menu_id(id).is_some() => {
+                let tab = settings_tab_for_menu_id(id).unwrap_or(0);
                 if let Err(error) = settings.emit("aexus://settings-tab", tab) {
                     eprintln!("Unable to deliver Settings command {id}: {error}");
                 }
@@ -720,7 +734,22 @@ fn handle_menu_command(app: &AppHandle, id: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_global_command, EditorMenuContext};
+    use super::{is_global_command, settings_tab_for_menu_id, EditorMenuContext};
+
+    #[test]
+    fn settings_window_tab_routing_does_not_hijack_view_map() {
+        assert_eq!(settings_tab_for_menu_id("view.list"), Some(0));
+        assert_eq!(settings_tab_for_menu_id("view.gallery"), Some(1));
+        assert_eq!(settings_tab_for_menu_id("view.attachments"), Some(2));
+        assert_eq!(settings_tab_for_menu_id("settings.tab.0"), Some(0));
+        assert_eq!(settings_tab_for_menu_id("settings.tab.1"), Some(1));
+        assert_eq!(settings_tab_for_menu_id("settings.tab.2"), Some(2));
+        assert_eq!(settings_tab_for_menu_id("settings.tab.3"), Some(3));
+        // `view.map` is Ctrl+3 and `view.pad` is Ctrl+2; neither may hijack Settings tabs.
+        assert_eq!(settings_tab_for_menu_id("view.map"), None);
+        assert_eq!(settings_tab_for_menu_id("view.pad"), None);
+        assert_eq!(settings_tab_for_menu_id("view.sidebarAttachments"), None);
+    }
 
     #[test]
     fn menu_distinguishes_editable_notes_and_the_pad_canvas() {
@@ -752,7 +781,7 @@ mod tests {
             "help.shortcuts", "help.loadShowcase", "edit.link", "edit.searchNotes",
             "edit.searchEverything", "view.list", "view.gallery", "view.attachments",
             "view.sidebarAttachments", "view.pages", "view.pad", "view.map",
-            "view.notes", "view.tags", "view.trash", "view.language.system",
+            "view.notes", "view.tags", "view.trash", "view.ai", "view.language.system",
             "view.language.zhHans", "view.language.en",
         ] {
             assert!(is_global_command(id), "expected {id} to be global");

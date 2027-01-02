@@ -67,14 +67,37 @@ window.ICON_SERVICE_PATH = null;
       .replace(/"/g, '&quot;');
   }
 
+  // Safe HTML parser using DOMParser + tag/attribute whitelist (never executes scripts or inline handlers via live innerHTML).
+  var SAFE_HTML_DROP_TAGS = { SCRIPT: 1, IFRAME: 1, OBJECT: 1, EMBED: 1, STYLE: 1, LINK: 1, META: 1, BASE: 1, FORM: 1 };
+  function parseSafeHtmlBody(rawHtml) {
+    var doc = new DOMParser().parseFromString(String(rawHtml || ''), 'text/html');
+    var body = doc.body || doc.createElement('body');
+    var nodes = body.querySelectorAll('*');
+    for (var i = nodes.length - 1; i >= 0; i--) {
+      var el = nodes[i];
+      if (SAFE_HTML_DROP_TAGS[String(el.tagName || '').toUpperCase()]) {
+        if (el.parentNode) el.parentNode.removeChild(el);
+        continue;
+      }
+      var attrs = Array.prototype.slice.call(el.attributes || []);
+      for (var j = 0; j < attrs.length; j++) {
+        var aname = String(attrs[j].name || '').toLowerCase();
+        var aval = String(attrs[j].value || '').trim();
+        if (aname.indexOf('on') === 0 || ((aname === 'href' || aname === 'src' || aname === 'xlink:href') && /^(?:javascript|vbscript|data):/i.test(aval))) {
+          el.removeAttribute(attrs[j].name);
+        }
+      }
+    }
+    return body;
+  }
+
   // Extracts ONLY the primary title portion of a cell label, stripping projected Spec/LaTeX blocks
   // ([data-aexus-spec="1"] or legacy <hr.../>$$...$$) while keeping normal multi-line labels intact.
   function extractPrimaryNoteTitle(raw) {
     if (!raw) return '';
     var str = String(raw);
     if (str.indexOf('data-aexus-spec') !== -1) {
-      var tmp = document.createElement('div');
-      tmp.innerHTML = str;
+      var tmp = parseSafeHtmlBody(str);
       var specs = tmp.querySelectorAll('[data-aexus-spec="1"]');
       for (var i = 0; i < specs.length; i++) {
         if (specs[i].parentNode) specs[i].parentNode.removeChild(specs[i]);
@@ -96,8 +119,7 @@ window.ICON_SERVICE_PATH = null;
     var headHtml = raw;
 
     if (raw.indexOf('data-aexus-spec') !== -1) {
-      var holder = document.createElement('div');
-      holder.innerHTML = raw;
+      var holder = parseSafeHtmlBody(raw);
       var specNodes = holder.querySelectorAll('[data-aexus-spec="1"]');
       var specParts = [];
       for (var i = 0; i < specNodes.length; i++) {
@@ -121,8 +143,7 @@ window.ICON_SERVICE_PATH = null;
     } else if (trimmedHead.indexOf('<') === -1) {
       rebuiltHead = escapeHtml(newPlainTitle);
     } else {
-      var dom = document.createElement('div');
-      dom.innerHTML = trimmedHead;
+      var dom = parseSafeHtmlBody(trimmedHead);
       var hasBlockBreak = dom.querySelector('br, hr, div, p, ul, ol, table') != null;
       if (!hasBlockBreak && dom.childNodes.length === 1 && dom.firstChild.nodeType === 1) {
         var leaf = dom.firstChild;
@@ -257,6 +278,37 @@ window.ICON_SERVICE_PATH = null;
     if (!cell || !cell.value || !mxUtils.isNode(cell.value)) return null;
     var val = cell.value.getAttribute('aexusNoteId');
     return val && val.trim().length > 0 ? val.trim().toUpperCase() : null;
+  }
+
+  function getCellLinkTarget(cell) {
+    if (!cell || !cell.value || !mxUtils.isNode(cell.value)) return null;
+    var val = cell.value.getAttribute('aexusLinkTarget');
+    return val && val.trim().length > 0 ? val.trim() : null;
+  }
+
+  function createSubDiagramBadgeUri(isDark) {
+    var fill = isDark ? '#1E3A5F' : '#EFF6FF';
+    var stroke = isDark ? '#60A5FA' : '#3B82F6';
+    var fg = isDark ? '#BFDBFE' : '#1D4ED8';
+    var svg = '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 20 20">'
+      + '<rect x="1" y="1" width="18" height="18" rx="6" fill="' + fill + '" stroke="' + stroke + '" stroke-width="1.3"/>'
+      + '<path d="M6.5 13.5L13.5 6.5M8.2 6.5H13.5V11.8" fill="none" stroke="' + fg + '" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>'
+      + '</svg>';
+    return { url: 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg), width: 20, height: 20 };
+  }
+
+  function createElementBindingBadgeUri(elementKind, isDark) {
+    var fill = isDark ? '#422006' : '#FEF3C7';
+    var stroke = isDark ? '#F59E0B' : '#D97706';
+    var fg = isDark ? '#FDE68A' : '#B45309';
+    var glyph = elementKind === 'image'
+      ? '<rect x="5" y="5.5" width="10" height="9" rx="1.6" fill="none" stroke="' + fg + '" stroke-width="1.4"/><circle cx="8" cy="8.5" r="1.1" fill="' + fg + '"/><path d="M5.6 13.2L8.6 10.4L11 12.6L12.6 11.2L14.4 13.2" fill="none" stroke="' + fg + '" stroke-width="1.2" stroke-linecap="round"/>'
+      : '<path d="M6 7h8M6 10h8M6 13h5" fill="none" stroke="' + fg + '" stroke-width="1.5" stroke-linecap="round"/>';
+    var svg = '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 20 20">'
+      + '<rect x="1" y="1" width="18" height="18" rx="6" fill="' + fill + '" stroke="' + stroke + '" stroke-width="1.3"/>'
+      + glyph
+      + '</svg>';
+    return { url: 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg), width: 20, height: 20 };
   }
 
   function getCellRawLabel(graph, cell) {
@@ -1272,6 +1324,7 @@ window.ICON_SERVICE_PATH = null;
         }
       }
       this._pendingCreatedNoteIds = {};
+      this.elementBindingsMap = {};
       var initialRedactedIds = [];
       if (Array.isArray(options.metadataOverlays)) {
         this._hasMetadataSnapshot = true;
@@ -2261,6 +2314,24 @@ window.ICON_SERVICE_PATH = null;
         var cell = evt.getProperty('cell');
         if (!cell) return;
 
+        // Sub-diagram link node: consume default text editing and jump directly to target diagram!
+        var linkTarget = getCellLinkTarget(cell);
+        if (linkTarget) {
+          evt.consume();
+          if (mouseEvt) mxEvent.consume(mouseEvt);
+          if (graph.isEditing() && !self.isComposing()) graph.stopEditing(false);
+          graph.setSelectionCell(cell);
+          var linkPageMeta = self._currentPageMeta();
+          postMessageToNative('openCanvasLink', {
+            diagramId: self.diagramId,
+            pageId: linkPageMeta.pageId,
+            cellId: cell.id,
+            aexusLinkTarget: linkTarget,
+            shapeLabel: getCellEffectivePlainTitle(graph, cell)
+          });
+          return;
+        }
+
         var resolved = self._resolveBoundCellForInteraction(cell);
         if (!resolved) return;
 
@@ -2432,6 +2503,7 @@ window.ICON_SERVICE_PATH = null;
           arrange: arrange,
           cellId: null,
           noteId: null,
+          aexusLinkTarget: null,
           hasLiveBoundNote: false,
           plainTitle: '',
           pageId: pageMeta.pageId,
@@ -2445,6 +2517,7 @@ window.ICON_SERVICE_PATH = null;
       }
       var primary = cells[0];
       var nid = getCellNoteId(primary);
+      var linkTarget = getCellLinkTarget(primary);
       var hasLiveBound = Boolean(nid && this._hasLiveBoundNote(nid));
       var st = graph.getCellStyle(primary) || {};
       var fillHex = (typeof st.fillColor === 'string' && st.fillColor !== 'none') ? st.fillColor : '#FFFFFF';
@@ -2464,6 +2537,7 @@ window.ICON_SERVICE_PATH = null;
         arrange: arrange,
         cellId: primary.id,
         noteId: nid,
+        aexusLinkTarget: linkTarget,
         hasLiveBoundNote: hasLiveBound,
         plainTitle: getCellEffectivePlainTitle(graph, primary),
         pageId: pageMeta.pageId,
@@ -2613,18 +2687,75 @@ window.ICON_SERVICE_PATH = null;
         if (!target || !graph.getModel().isVertex(target)) return;
 
         menu.addSeparator();
+        var linkTarget = getCellLinkTarget(target);
         var noteId = getCellNoteId(target);
         var hasLiveBoundNote = self._hasLiveBoundNote(noteId);
         var shapeTitle = getCellEffectivePlainTitle(graph, target);
         var pageMeta = self._currentPageMeta();
+        var elemBinding = self.elementBindingsMap
+          ? (self.elementBindingsMap[pageMeta.pageId + ':' + target.id] || self.elementBindingsMap[target.id] || null)
+          : null;
 
         // Route both menus through the same picker and confirmation in Pad.
         var requestBinding = function (unbind) {
           postMessageToNative(unbind ? 'requestUnbindNoteForCell' : 'requestPickExistingNoteForCell', {
             diagramId: self.diagramId, pageId: pageMeta.pageId, cellId: target.id,
-            noteId: noteId, plainTitle: shapeTitle
+            noteId: noteId, aexusLinkTarget: linkTarget, plainTitle: shapeTitle
           });
         };
+
+        if (linkTarget) {
+          menu.addItem(L('打开子图 (双击)', 'Open Sub-Diagram (Double-Click)'), null, function () {
+            postMessageToNative('openCanvasLink', {
+              diagramId: self.diagramId,
+              pageId: pageMeta.pageId,
+              cellId: target.id,
+              aexusLinkTarget: linkTarget,
+              shapeLabel: shapeTitle
+            });
+          });
+          menu.addItem(L('编辑文字 (F2)', 'Edit Text (F2)'), null, function () {
+            self.editCellLabel(target.id);
+          });
+          menu.addItem(L('解除子图链接', 'Unlink Sub-Diagram'), null, function () {
+            var model = graph.getModel();
+            if (target.value && mxUtils.isNode(target.value)) {
+              model.beginUpdate();
+              try {
+                var cloned = target.value.cloneNode(true);
+                cloned.removeAttribute('aexusLinkTarget');
+                model.setValue(target, cloned);
+              } finally {
+                model.endUpdate();
+              }
+              self.refreshAllCellOverlays();
+              self._emitSelectionState();
+              self.scheduleSnapshotSync(true);
+            }
+          });
+          return;
+        }
+
+        if (elemBinding) {
+          menu.addItem(L('定位到笔记元素', 'Jump to Note Element'), null, function () {
+            postMessageToNative('openElementBinding', {
+              diagramId: self.diagramId,
+              pageId: pageMeta.pageId,
+              cellId: target.id,
+              elementId: elemBinding.elementId
+            });
+          });
+          menu.addItem(L('更换绑定元素…', 'Rebind Note Element…'), null, function () {
+            requestBinding(false);
+          });
+          menu.addItem(L('解除元素绑定', 'Unbind Element'), null, function () {
+            requestBinding(true);
+          });
+          menu.addItem(L('编辑文字 (F2)', 'Edit Text (F2)'), null, function () {
+            self.editCellLabel(target.id);
+          });
+          return;
+        }
 
         if (hasLiveBoundNote) {
           menu.addItem(L('打开关联笔记 (双击)', 'Open Bound Note (Double-Click)'), null, function () {
@@ -2686,17 +2817,49 @@ window.ICON_SERVICE_PATH = null;
     // -----------------------------------------------------------------------
     // 5.4 Live SVG Badges on All Bound Vertices (mxCellOverlay)
     // -----------------------------------------------------------------------
+    syncElementBindings: function (bindingsArray) {
+      var nextBindings = {};
+      if (Array.isArray(bindingsArray)) {
+        for (var i = 0; i < bindingsArray.length; i++) {
+          var b = bindingsArray[i];
+          if (!b || !b.cellId) continue;
+          if (b.pageId) {
+            nextBindings[String(b.pageId) + ':' + String(b.cellId)] = b;
+          } else {
+            nextBindings[String(b.cellId)] = b;
+          }
+        }
+      }
+      this.elementBindingsMap = nextBindings;
+      this.refreshAllCellOverlays();
+    },
+
     syncNoteMetadataOverlays: function (metadataArray, heatmapMode) {
       if (typeof heatmapMode === 'boolean') {
         this.heatmapMode = heatmapMode;
       }
       var nextMap = {};
+      var nextElemBindings = null;
       var redactedIds = [];
       if (Array.isArray(metadataArray)) {
         this._hasMetadataSnapshot = true;
         for (var i = 0; i < metadataArray.length; i++) {
           var item = metadataArray[i];
-          if (item && item.noteId) {
+          if (!item) continue;
+          if (item._kind === 'elementBinding' && item.cellId) {
+            if (!nextElemBindings) nextElemBindings = {};
+            if (item.pageId) {
+              nextElemBindings[String(item.pageId) + ':' + String(item.cellId)] = item;
+            } else {
+              nextElemBindings[String(item.cellId)] = item;
+            }
+            continue;
+          }
+          if (item._kind === 'elementBindingsClear') {
+            nextElemBindings = {};
+            continue;
+          }
+          if (item.noteId) {
             var normKey = String(item.noteId).trim().toUpperCase();
             nextMap[normKey] = item;
             if (this._pendingCreatedNoteIds) {
@@ -2707,6 +2870,9 @@ window.ICON_SERVICE_PATH = null;
             }
           }
         }
+      }
+      if (nextElemBindings !== null) {
+        this.elementBindingsMap = nextElemBindings;
       }
       this.noteMetadataMap = nextMap;
       if (redactedIds.length > 0) {
@@ -2746,6 +2912,74 @@ window.ICON_SERVICE_PATH = null;
         }
 
         if (!this._isCellAttachedToRoot(cell)) continue;
+        var curPageMeta = this._currentPageMeta();
+        var linkTarget = getCellLinkTarget(cell);
+        if (linkTarget) {
+          var linkBadge = createSubDiagramBadgeUri(isDark);
+          var linkOverlay = new mxCellOverlay(
+            new mxImage(linkBadge.url, linkBadge.width, linkBadge.height),
+            L('打开子图（双击跳转）', 'Open Sub-Diagram (Double-Click)'),
+            mxConstants.ALIGN_RIGHT,
+            mxConstants.ALIGN_TOP,
+            new mxPoint(-10, -2),
+            'pointer'
+          );
+          linkOverlay._isAexusNoteOverlay = true;
+          (function (cId, targetId) {
+            linkOverlay.addListener(mxEvent.CLICK, function (_sender, evt) {
+              var me = evt.getProperty('event');
+              if (me) mxEvent.consume(me);
+              var targetCell = model.getCell(cId);
+              if (targetCell) graph.setSelectionCell(targetCell);
+              var pgMeta = self._currentPageMeta();
+              postMessageToNative('openCanvasLink', {
+                diagramId: self.diagramId,
+                pageId: pgMeta.pageId,
+                cellId: cId,
+                aexusLinkTarget: targetId,
+                shapeLabel: targetCell ? getCellEffectivePlainTitle(graph, targetCell) : ''
+              });
+            });
+          })(cell.id, linkTarget);
+          graph.addCellOverlay(cell, linkOverlay);
+          continue;
+        }
+
+        var elemBinding = this.elementBindingsMap
+          ? (this.elementBindingsMap[curPageMeta.pageId + ':' + cell.id] || this.elementBindingsMap[cell.id] || null)
+          : null;
+        if (elemBinding) {
+          var elemBadge = createElementBindingBadgeUri(elemBinding.elementKind, isDark);
+          var elemTip = (elemBinding.previewText ? (String(elemBinding.previewText) + ' · ') : '')
+            + L('点击定位到笔记元素', 'Click to jump to bound note element');
+          var elemOverlay = new mxCellOverlay(
+            new mxImage(elemBadge.url, elemBadge.width, elemBadge.height),
+            elemTip,
+            mxConstants.ALIGN_RIGHT,
+            mxConstants.ALIGN_TOP,
+            new mxPoint(-10, -2),
+            'pointer'
+          );
+          elemOverlay._isAexusNoteOverlay = true;
+          (function (cId, elId) {
+            elemOverlay.addListener(mxEvent.CLICK, function (_sender, evt) {
+              var me = evt.getProperty('event');
+              if (me) mxEvent.consume(me);
+              var targetCell = model.getCell(cId);
+              if (targetCell) graph.setSelectionCell(targetCell);
+              var pgMeta = self._currentPageMeta();
+              postMessageToNative('openElementBinding', {
+                diagramId: self.diagramId,
+                pageId: pgMeta.pageId,
+                cellId: cId,
+                elementId: elId
+              });
+            });
+          })(cell.id, elemBinding.elementId);
+          graph.addCellOverlay(cell, elemOverlay);
+          continue;
+        }
+
         var nid = getCellNoteId(cell);
         if (!nid) continue;
 
@@ -3365,18 +3599,23 @@ window.ICON_SERVICE_PATH = null;
         }
       }
 
-      var hasProjectedSecretMarkup = function (raw) {
-        return !!raw && (raw.indexOf('data-aexus-spec') !== -1 || /<hr\b[^>]*>\s*\$\$/i.test(raw));
-      };
+      var REDACTED_LABEL = '<b>Locked Note</b>';
 
       return this._walkAndMutateAllPagesAndHistory({
         mutateCell: function (cell, isCurrentPage) {
           var nid = getCellNoteId(cell);
           if (!nid || !targetSet[nid]) return false;
           var raw = getCellRawLabel(graph, cell);
-          if (!hasProjectedSecretMarkup(raw)) return false;
-          var primary = extractPrimaryNoteTitle(raw) || 'Locked Note';
-          stampCellNoteIdSilently(cell, nid, '<b>' + escapeHtml(primary) + '</b>');
+          var hasSensitiveAttrs = Boolean(
+            cell.value && typeof cell.value === 'object' && cell.value.nodeType === 1 &&
+            (cell.value.hasAttribute('aexusNoteTitle') || cell.value.hasAttribute('tooltip'))
+          );
+          if (raw === REDACTED_LABEL && !hasSensitiveAttrs) return false;
+          stampCellNoteIdSilently(cell, nid, REDACTED_LABEL);
+          if (cell.value && typeof cell.value === 'object' && cell.value.nodeType === 1 && typeof cell.value.removeAttribute === 'function') {
+            cell.value.removeAttribute('aexusNoteTitle');
+            cell.value.removeAttribute('tooltip');
+          }
           if (isCurrentPage) {
             graph.view.invalidate(cell, false, false);
           }
@@ -3403,20 +3642,21 @@ window.ICON_SERVICE_PATH = null;
           var scrubUndoValue = function (val) {
             if (!val) return val;
             if (typeof val === 'string') {
-              if (!hasProjectedSecretMarkup(val)) return val;
+              if (val === REDACTED_LABEL) return val;
               delta++;
-              var pTitle = extractPrimaryNoteTitle(val) || 'Locked Note';
-              return '<b>' + escapeHtml(pTitle) + '</b>';
+              return REDACTED_LABEL;
             }
             if (typeof val === 'object' && val.nodeType === 1 && typeof val.getAttribute === 'function') {
               var vNid = helpers.extractElementNoteId(val);
               if (vNid && !targetSet[vNid]) return val;
               var vLbl = val.getAttribute('label') || '';
-              if (!hasProjectedSecretMarkup(vLbl)) return val;
+              var hasMeta = val.hasAttribute('aexusNoteTitle') || val.hasAttribute('tooltip');
+              if (vLbl === REDACTED_LABEL && !hasMeta) return val;
               delta++;
-              var cTitle = extractPrimaryNoteTitle(vLbl) || 'Locked Note';
               var cloned = val.cloneNode(true);
-              cloned.setAttribute('label', '<b>' + escapeHtml(cTitle) + '</b>');
+              cloned.setAttribute('label', REDACTED_LABEL);
+              cloned.removeAttribute('aexusNoteTitle');
+              cloned.removeAttribute('tooltip');
               return cloned;
             }
             return val;
@@ -3642,11 +3882,14 @@ window.ICON_SERVICE_PATH = null;
       try {
         for (var i = 0; i < notesList.length; i++) {
           var n = notesList[i];
-          var nid = String(n.noteId).toUpperCase();
+          var linkTarget = n.aexusLinkTarget ? String(n.aexusLinkTarget) : '';
+          var nid = !linkTarget && n.noteId ? String(n.noteId).toUpperCase() : '';
           var col = i % cols;
           var row = Math.floor(i / cols);
-          var x = baseX + col * 260;
-          var y = baseY + row * 124;
+          var w = (typeof n.width === 'number' && n.width > 0) ? n.width : 216;
+          var h = (typeof n.height === 'number' && n.height > 0) ? n.height : 82;
+          var x = baseX + col * (w + 44);
+          var y = baseY + row * (h + 42);
           var sw = palette[i % palette.length];
 
           var doc = mxUtils.createXmlDocument();
@@ -3656,15 +3899,20 @@ window.ICON_SERVICE_PATH = null;
             titleHtml += '<div data-aexus-spec="1" style="margin-top:3px;font-size:11px;color:inherit;opacity:0.72;">' + escapeHtml(n.subtitle) + '</div>';
           }
           uo.setAttribute('label', titleHtml);
-          uo.setAttribute('aexusNoteId', nid);
-          this._markPendingBoundNoteId(nid);
+          if (linkTarget) {
+            uo.setAttribute('aexusLinkTarget', linkTarget);
+          } else if (nid) {
+            uo.setAttribute('aexusNoteId', nid);
+            this._markPendingBoundNoteId(nid);
+          }
 
-          var style = 'rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=' + sw.fill +
-            ';strokeColor=' + sw.stroke + ';fontColor=' + sw.text +
-            ';strokeWidth=2;fontSize=13;fontFamily=' + DEFAULT_NODE_FONT + ';spacing=8;';
-          var v = graph.insertVertex(parent, null, uo, x, y, 216, 82, style);
+          var style = (typeof n.style === 'string' && n.style) ? n.style
+            : ('rounded=1;arcSize=14;whiteSpace=wrap;html=1;fillColor=' + sw.fill +
+              ';strokeColor=' + sw.stroke + ';fontColor=' + sw.text +
+              ';strokeWidth=2;fontSize=13;fontFamily=' + DEFAULT_NODE_FONT + ';spacing=8;');
+          var v = graph.insertVertex(parent, null, uo, x, y, w, h, style);
           createdCells.push(v);
-          cellByNoteId[nid] = v;
+          if (nid) cellByNoteId[nid] = v;
         }
 
         if (Array.isArray(edgesList)) {

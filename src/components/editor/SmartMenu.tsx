@@ -1,5 +1,5 @@
 import { Fragment, useCallback, useEffect, useRef } from "react";
-import { Bookmark, BookOpen, ChevronRight, Lightbulb, Network, Paperclip, RefreshCw, AudioLines, CircleCheck, Code2, Columns3, FileText, FolderCog, Grid2X2, Hash, Heading1, Heading2, Heading3, Link2, List, ListChecks, ListOrdered, Minus, PenLine, PlusCircle, Quote, Sigma, SquareMinus, Table2 } from "lucide-react";
+import { Bookmark, BookOpen, ChevronRight, Lightbulb, Network, Paperclip, RefreshCw, AudioLines, Code2, Columns3, FileText, FolderCog, Grid2X2, Hash, Heading1, Heading2, Heading3, Link2, List, ListChecks, ListOrdered, Minus, PenLine, PlusCircle, Quote, Sigma, SquareMinus, Table2, Workflow } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { FloatingPanel } from "./FloatingPanel";
 import { useLanguage } from "../common/useLanguage";
@@ -26,8 +26,7 @@ const slashGroups = [
     { key: "divider", label: "分割线", labelEn: "Divider", description: "水平视觉分割线", descriptionEn: "Horizontal rule", command: "divider", keywords: "hr line", icon: SquareMinus },
   ]),
   category("lists", "列表", "Lists", [
-    { key: "checklist", label: "清单", labelEn: "Checklist", description: "按分类和到期日管理清单", descriptionEn: "Group tasks and set due dates", command: "checklist", keywords: "check", icon: ListChecks },
-    { key: "todo", label: "待办 / 任务", labelEn: "Todo / Task", description: "设置任务优先级与到期日", descriptionEn: "Set priority and due date", command: "checklist", keywords: "task", icon: CircleCheck },
+    { key: "checklist", label: "待办清单", labelEn: "Checklist / Todo", description: "按分类、优先级与到期日管理任务", descriptionEn: "Group tasks with priority and due dates", command: "checklist", keywords: "todo task check", icon: ListChecks },
     { key: "bullet", label: "项目符号列表", labelEn: "Bulleted List", description: "简洁的无序项目符号列表", descriptionEn: "Simple bullet points", command: "bullet", keywords: "ul list", icon: List },
     { key: "dashed", label: "短划线列表", labelEn: "Dashed List", description: "短划线列表项", descriptionEn: "Dashed list items", command: "dashed", keywords: "dash", icon: Minus },
     { key: "numbered", label: "编号列表", labelEn: "Numbered List", description: "有序编号步骤列表", descriptionEn: "Numbered steps", command: "numbered", keywords: "ol order", icon: ListOrdered },
@@ -57,8 +56,9 @@ const slashGroups = [
     { key: "link", label: "可视化链接", labelEn: "Visual Link", description: "预览卡片、图文或文字链接", descriptionEn: "Card, inline or text link", command: "visualLink", value: "all", keywords: "wiki", icon: Link2 },
     { key: "note", label: "笔记链接", labelEn: "Note Link", description: "关联另一篇笔记", descriptionEn: "Reference another note", command: "visualLink", value: "note", keywords: "notes", icon: FileText },
     { key: "page", label: "页面链接", labelEn: "Page Link", description: "选择页面或新建子页面", descriptionEn: "Link or create a subpage", command: "visualLink", value: "page", keywords: "subpage child", icon: FileText },
-    { key: "diagram", label: "Mermaid 代码图表", labelEn: "Mermaid Diagram", description: "粘贴或编写 Mermaid / 用例图代码渲染", descriptionEn: "Paste or write Mermaid / diagram code", command: "visualLink", value: "diagram", keywords: "mermaid flowchart diagram code", icon: Code2 },
-    { key: "map", label: "导图", labelEn: "Map", description: "关联网络图或思维导图", descriptionEn: "Link a map or mind map", command: "visualLink", value: "map", keywords: "topology", icon: Network },
+    { key: "pad", label: "Pad 图解画板", labelEn: "Pad Diagram", description: "插入或关联 Draw.io 图解画板", descriptionEn: "Link or create a Draw.io pad", command: "visualLink", value: "pad", keywords: "drawio canvas whiteboard", icon: Workflow },
+    { key: "diagram", label: "Mermaid 代码图表", labelEn: "Mermaid Diagram", description: "粘贴或编写 Mermaid / 用例图代码渲染", descriptionEn: "Paste or write Mermaid / diagram code", command: "visualLink", value: "diagram", keywords: "mermaid flowchart code", icon: Code2 },
+    { key: "map", label: "Map 知识图谱", labelEn: "Map Graph", description: "插入或关联 Map 图谱与导图", descriptionEn: "Link or create a map graph", command: "visualLink", value: "map", keywords: "topology graph", icon: Network },
     { key: "xmind", label: "思维导图骨架", labelEn: "Mind Map", description: "关联 XMind 骨架", descriptionEn: "Link an XMind structure", command: "visualLink", value: "mindmap", keywords: "mindmap", icon: Network },
   ]),
 ];
@@ -67,22 +67,31 @@ export const slashCategories = slashTabs.map(tab => tab.id);
 export type SlashCategory = typeof slashCategories[number];
 export const SLASH_ITEMS: readonly SlashItem[] = slashGroups.flatMap(group => group.items);
 
-export function matchingSlashItems(query: string, category: SlashCategory = "all"): readonly SlashItem[] {
+export function matchingSlashItems(query: string, category: SlashCategory = "all", language?: "zh" | "en"): readonly SlashItem[] {
   const needle = query.trim().toLowerCase();
   const groups = category === "all" ? slashGroups : slashGroups.filter(group => group.id === category);
   if (!needle) return category === "all" ? SLASH_ITEMS : groups[0].items;
-  const rank = (item: SlashItem) => {
-    if (item.key === needle) return 0;
-    const terms = [item.key, item.label.toLowerCase(), item.labelEn.toLowerCase(), ...item.keywords.split(" ")];
-    if (terms.includes(needle)) return 1;
-    if (terms.some(term => term.startsWith(needle))) return 2;
-    return [...terms, item.description.toLowerCase(), item.descriptionEn.toLowerCase()].some(term => term.includes(needle)) ? 3 : Infinity;
+  const items = groups.flatMap(group => group.items);
+  const rank = (item: SlashItem): number => {
+    const key = item.key.toLowerCase();
+    if (key === needle) return 0;
+    const labelTerms = language === "zh"
+      ? [item.label.toLowerCase()]
+      : language === "en"
+        ? [item.labelEn.toLowerCase()]
+        : [item.label.toLowerCase(), item.labelEn.toLowerCase()];
+    const aliases = item.keywords.toLowerCase().split(/\s+/).filter(Boolean);
+    if (key.startsWith(needle)) return 1;
+    if (labelTerms.some(term => term === needle) || aliases.includes(needle)) return 2;
+    if (labelTerms.some(term => term.startsWith(needle)) || aliases.some(term => term.startsWith(needle))) return 3;
+    if (key.includes(needle) || labelTerms.some(term => term.includes(needle)) || aliases.some(term => term.includes(needle))) return 4;
+    return Infinity;
   };
-  // Rank whole groups by their best result so a category never appears twice.
-  return groups.map(group => group.items.map(item => ({ item, rank: rank(item) }))
-    .filter(hit => Number.isFinite(hit.rank)).sort((a, b) => a.rank - b.rank))
-    .filter(group => group.length).sort((a, b) => a[0].rank - b[0].rank)
-    .flatMap(group => group.map(hit => hit.item));
+  return items
+    .map((item, index) => ({ item, rank: rank(item), index }))
+    .filter(hit => Number.isFinite(hit.rank))
+    .sort((a, b) => a.rank - b.rank || a.index - b.index)
+    .map(hit => hit.item);
 }
 export interface SmartMenuItem { id: string; categoryId?: string; categoryLabel?: string; title: string; subtitle?: string; shortcut?: string; badge?: string; icon?: LucideIcon; color?: string; activate: () => void }
 interface SmartMenuProps { anchor: DOMRect | null; contextElement: HTMLElement; getCaret: () => DOMRect | null; kind: SmartTrigger["kind"]; slashCategory: SlashCategory; onCategory: (category: SlashCategory) => void; query: string; items: SmartMenuItem[]; selected: number; onSelect: (index: number) => void; onClose: () => void }
@@ -146,7 +155,7 @@ export function SmartMenu({ anchor, contextElement, getCaret, kind, slashCategor
       {items.length === 0 ? <p className="ax-editor-menu-empty">{empty}</p> : items.map((item, index) => {
         const Icon = item.icon ?? (kind === "note" ? FileText : PlusCircle);
         return <Fragment key={item.id}>
-          {slashCategory === "all" && item.categoryId && items[index - 1]?.categoryId !== item.categoryId &&
+          {!query.trim() && slashCategory === "all" && item.categoryId && items[index - 1]?.categoryId !== item.categoryId &&
             <div role="presentation" className="ax-editor-smart-group">{item.categoryLabel}</div>}
           <button type="button" tabIndex={kind === "slash" ? -1 : undefined} role="option" aria-selected={index === selected}
             data-smart-index={index} className={"ax-editor-smart-row" + (index === selected ? " is-selected" : "")}

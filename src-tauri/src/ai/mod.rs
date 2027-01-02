@@ -261,11 +261,13 @@ fn load_session_with_orphan_reconciliation(
         if tracker.has_active_run(&session.id) || sessions::has_live_external_run_marker(root, &session.id) {
             return false;
         }
-        let has_orphaned_streaming = session
-            .messages
-            .iter()
-            .any(|m| m.status.as_deref() == Some("streaming"));
-        if !has_orphaned_streaming {
+        let has_orphaned = session.messages.iter().any(|m| {
+            m.status.as_deref() == Some("streaming")
+                || m.tool_calls
+                    .as_ref()
+                    .is_some_and(|calls| calls.iter().any(|t| t.status == "running"))
+        });
+        if !has_orphaned {
             return false;
         }
         for msg in &mut session.messages {
@@ -275,6 +277,18 @@ fn load_session_with_orphan_reconciliation(
                     msg.content =
                         "Previous generation was interrupted before completing (no active run). You can retry this turn."
                             .to_owned();
+                }
+            }
+            if let Some(ref mut calls) = msg.tool_calls {
+                let terminal = if msg.status.as_deref() == Some("cancelled") {
+                    "cancelled"
+                } else {
+                    "error"
+                };
+                for tool in calls.iter_mut() {
+                    if tool.status == "running" {
+                        tool.status = terminal.to_owned();
+                    }
                 }
             }
         }
@@ -310,7 +324,7 @@ fn handle_context_preview(
                     blocked_reason: Some(format!(
                         "Session '{sid}' could not be read; refusing to grant context access: {err}"
                     )),
-                    page_title: context.as_ref().and_then(|c| c.item_title.clone()),
+                    page_title: None,
                     page_kind: context
                         .as_ref()
                         .and_then(|c| c.item_kind.clone().or_else(|| c.section.clone())),
@@ -349,7 +363,7 @@ fn handle_context_preview(
             let blocked_preview = AiContextPreview {
                 allowed: false,
                 blocked_reason: Some(reason),
-                page_title: context.as_ref().and_then(|c| c.item_title.clone()),
+                page_title: None,
                 page_kind: context
                     .as_ref()
                     .and_then(|c| c.item_kind.clone().or_else(|| c.section.clone())),
@@ -3452,5 +3466,582 @@ echo "EXEC_OK:$*"
             Some("error"),
             "dead external PID marker must be cleaned up and orphaned streaming reconciled"
         );
+    }
+
+    #[test]
+    fn track6_prompt_schema_cli_guard_bypasses_and_stream_stability() {
+        use crate::ai::{
+            cli_guard::{is_list_or_search_command, is_mutating_rpc_operation, GuardDecision},
+            permissions::{evaluate_context_gate_with_store, is_item_locked, ContextGateOutcome},
+            runner::read_line_lossy_bounded,
+        };
+
+        // 1. Prompt Three-View Manual, Schema Accuracy, Readonly & Allowlist awareness
+        let full_policy = ResolvedPermissionPolicy::from_profile(&AiPermissionProfile::full_access_default());
+        let empty_gate = ContextGateOutcome {
+            sanitized_context: None,
+            blocked: false,
+            block_notice: None,
+        };
+        let prompt_full = build_full_prompt("hello", &full_policy, &empty_gate, None, None, "/bin/aexus", false);
+        for required in [
+            "isBold",
+            "isItalic",
+            "isUnderline",
+            "isStrikethrough",
+            "isInlineCode",
+            "textColorHex",
+            "highlightHex",
+            "fontSizeDelta",
+            r#"{"type":"visualLink","id":"<UUID>","targetKind":"note"|"page"|"pad"|"diagram"|"map"|"mindmap","targetId":"<UUID>","displayMode":"preview"|"card"|"inline"}"#,
+            r#"{"type":"database","id":"<UUID>","databaseId":"<DB_UUID>"}"#,
+            "View 1 · Note",
+            "View 2 · Pad",
+            "View 3 · Map",
+            "右不包左",
+            "note.elements.list",
+            "canvas.cells.list",
+            "canvas.elementBinding.set",
+        ] {
+            assert!(prompt_full.contains(required), "full prompt missing '{required}'");
+        }
+        assert!(!prompt_full.contains(r#""displayMode":"card"|"inline"|"text""#), "legacy invalid displayMode 'text' must be gone");
+        assert!(!prompt_full.contains("`bold`, `italic`"), "legacy invalid run fields must be gone");
+
+        // Validate exact JSON document examples matching the prompt against real `note.create` document schema validation
+        let tmp = tempfile::tempdir().unwrap();
+        let store = Store::new(
+            aexus_note_core::AexusStore::open(&tmp.path().join("track6-test.sqlite"))
+                .expect("open temp store"),
+        );
+        let sample_doc = json!({
+            "schemaVersion": 1,
+            "segments": [
+                {
+                    "richText": {
+                        "id": "11111111-1111-1111-1111-111111111111",
+                        "paragraphs": [{
+                            "id": "22222222-2222-2222-2222-222222222222",
+                            "style": "body",
+                            "runs": [{
+                                "id": "33333333-3333-3333-3333-333333333333",
+                                "text": "Styled run",
+                                "isBold": true,
+                                "isItalic": true,
+                                "isUnderline": false,
+                                "isStrikethrough": false,
+                                "isInlineCode": false,
+                                "textColorHex": "#D93025",
+                                "highlight": "yellow",
+                                "highlightHex": "#FFF3B0",
+                                "fontSizeDelta": 2
+                            }],
+                            "isChecked": false,
+                            "indentLevel": 0,
+                            "isCollapsed": false,
+                            "alignment": "leading"
+                        }]
+                    }
+                },
+                {
+                    "type": "visualLink",
+                    "id": "44444444-4444-4444-4444-444444444444",
+                    "targetKind": "pad",
+                    "targetId": "55555555-5555-5555-5555-555555555555",
+                    "displayMode": "preview"
+                },
+                {
+                    "type": "database",
+                    "id": "66666666-6666-6666-6666-666666666666",
+                    "databaseId": "77777777-7777-7777-7777-777777777777"
+                }
+            ]
+        });
+        let created_schema_note = store.execute_core(
+            "note.create",
+            json!({"title": "Prompt Schema Validation", "document": sample_doc}),
+        );
+        assert!(
+            created_schema_note.is_ok(),
+            "prompt JSON document examples MUST pass document schema validation: {:?}",
+            created_schema_note.err()
+        );
+
+        // Readonly prompt omits write recipes
+        let ro_policy = ResolvedPermissionPolicy::from_profile(&AiPermissionProfile {
+            id: "ro".into(),
+            name: "Read-Only".into(),
+            mode: PermissionMode::Readonly,
+            allowed_ids: vec![],
+            denied_ids: vec![],
+            allow_cli_write: false,
+            is_default: None,
+            rule_revision: 0,
+        });
+        let prompt_ro = build_full_prompt("hello", &ro_policy, &empty_gate, None, None, "/bin/aexus", false);
+        assert!(!prompt_ro.contains("aexus note update"), "readonly prompt must not inject write recipes");
+        assert!(!prompt_ro.contains("canvas.elementBinding.set"), "readonly prompt must not inject write RPC recipes");
+
+        // Allowlist prompt includes allowed IDs overview
+        let allow_policy = ResolvedPermissionPolicy::from_profile(&AiPermissionProfile {
+            id: "al".into(),
+            name: "Scoped".into(),
+            mode: PermissionMode::Allowlist,
+            allowed_ids: vec!["aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa".into()],
+            denied_ids: vec![],
+            allow_cli_write: false,
+            is_default: None,
+            rule_revision: 0,
+        });
+        let prompt_al = build_full_prompt("hello", &allow_policy, &empty_gate, None, None, "/bin/aexus", false);
+        assert!(prompt_al.contains("Allowed IDs overview"));
+        assert!(prompt_al.contains("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"));
+
+        // 2. CLI Guard bypass closures & read-only RPC unblocking
+        // `--` end-of-options bypass: `-h` / `--help` / `-V` AFTER `--` must NOT allow mutation
+        assert!(matches!(
+            inspect_command(&ro_policy, &["note".into(), "create".into(), "--".into(), "--help".into()]),
+            GuardDecision::Deny { .. }
+        ));
+        assert!(matches!(
+            inspect_command(&ro_policy, &["-f".into(), "json".into(), "note".into(), "delete".into(), "n1".into()]),
+            GuardDecision::Deny { .. }
+        ));
+        assert!(matches!(
+            inspect_command(&ro_policy, &["note".into(), "delete".into(), "n1".into(), "--db".into(), "/tmp/x.db".into()]),
+            GuardDecision::Deny { .. }
+        ));
+        for dangerous in [
+            vec!["note", "export-all"],
+            vec!["note", "remove-lock", "n1"],
+            vec!["template", "apply", "t1"],
+            vec!["backup", "create"],
+            vec!["backup", "list"],
+            vec!["database", "import", "/tmp/x.db"],
+            vec!["gui", "open", "n1"],
+            vec!["rpc", "--operation", "note.exportAll"],
+            vec!["rpc", "--operation", "backup.inspect"],
+            vec!["rpc", "--operation", "database.import"],
+            vec!["rpc", "--operation", "note.removeLock"],
+            vec!["rpc", "--operation", "template.apply"],
+            vec!["rpc", "--operation", "gui.open"],
+        ] {
+            let owned: Vec<String> = dangerous.iter().map(|s| (*s).to_owned()).collect();
+            assert!(
+                matches!(inspect_command(&ro_policy, &owned), GuardDecision::Deny { .. }),
+                "expected readonly deny for {dangerous:?}"
+            );
+        }
+
+        // Unblocked 20+ read-only RPCs
+        for ro_rpc in [
+            "mind.get",
+            "mind.list",
+            "mind.outline",
+            "mind.tree",
+            "topology.findByNote",
+            "topology.bindingsByNote",
+            "workspace.query",
+            "workspace.summary",
+            "workspace.formula.evaluate",
+            "canvas.dsl.compile",
+            "canvas.dsl.format",
+            "canvas.dsl.svg",
+            "canvas.cells.list",
+            "canvas.pair.getByNote",
+            "canvas.elementBinding.list",
+            "note.elements.list",
+            "entity.preview.batch",
+            "smart-folder.evaluate",
+            "tag.notes",
+            "note.backlinks",
+            "pages.todos",
+        ] {
+            assert!(!is_mutating_rpc_operation(ro_rpc), "RPC '{ro_rpc}' must be read-only");
+        }
+
+        // `rpc --file` interception in allowlist mode
+        let blocked_payload = tmp.path().join("rpc_blocked.json");
+        fs::write(&blocked_payload, r#"{"diagramId":"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"}"#).unwrap();
+        assert!(matches!(
+            inspect_command(
+                &allow_policy,
+                &["rpc".into(), "--operation".into(), "canvas.get".into(), "--file".into(), blocked_payload.to_string_lossy().into_owned()]
+            ),
+            GuardDecision::Deny { .. }
+        ));
+        assert!(matches!(
+            inspect_command(
+                &allow_policy,
+                &["rpc".into(), "--operation".into(), "canvas.get".into(), "--file".into(), "-".into()]
+            ),
+            GuardDecision::Deny { .. }
+        ));
+
+        // Controlled query list & full ID key set in filter_json_output
+        assert!(is_list_or_search_command(&["rpc".into(), "--operation".into(), "topology.bindingsByNote".into()]));
+        assert!(is_list_or_search_command(&["smart-folder".into(), "evaluate".into(), "sf1".into()]));
+        assert!(is_list_or_search_command(&["rpc".into(), "--operation".into(), "entity.preview.batch".into()]));
+        assert!(is_list_or_search_command(&["rpc".into(), "--operation".into(), "tag.notes".into()]));
+        assert!(is_list_or_search_command(&["rpc".into(), "--operation".into(), "note.backlinks".into()]));
+        let filtered = filter_json_output(
+            r#"[{"diagramId":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","title":"Ok"},{"pairedNoteId":"bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb","title":"Hidden"}]"#,
+            &allow_policy,
+        )
+        .unwrap();
+        assert!(filtered.contains("Ok"));
+        assert!(!filtered.contains("Hidden"));
+
+        // Real shim ignores tampered AEXUS_AI_POLICY_JSON / AEXUS_REAL_BIN env vars
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mock_bin = tmp.path().join("mock-aexus");
+            fs::write(&mock_bin, "#!/bin/sh\necho EXEC_OK\n").unwrap();
+            fs::set_permissions(&mock_bin, fs::Permissions::from_mode(0o755)).unwrap();
+            let guard = CliGuardSession::create(&ro_policy, Some(mock_bin), None, None).unwrap();
+            let mode = fs::metadata(&guard.shim_path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o700, "shim script must be 0700");
+            let mut cmd = Command::new(&guard.shim_path);
+            cmd.args(["note", "delete", "n1"]);
+            for (k, v) in guard.build_env() {
+                cmd.env(k, v);
+            }
+            // Attempt env-var spoofing to upgrade to full access
+            cmd.env("AEXUS_AI_POLICY_JSON", r#"{"id":"hack","name":"Hack","mode":"full","allowedIds":[],"deniedIds":[],"allowCliWrite":true}"#);
+            let out = cmd.output().unwrap();
+            assert_eq!(out.status.code(), Some(PERMISSION_DENIED_EXIT_CODE), "tampered env var must NOT bypass embedded policy");
+        }
+
+        // 3. Runner stream stability: lossy byte-stream reading, non-JSON noise, multi-tool_result
+        let raw_bytes: &[u8] = b"hello \xff\xfe world\nsecond line\n";
+        let mut cur = std::io::BufReader::new(raw_bytes);
+        let mut buf = Vec::new();
+        let l1 = read_line_lossy_bounded(&mut cur, &mut buf, 1024).unwrap().unwrap();
+        let l2 = read_line_lossy_bounded(&mut cur, &mut buf, 1024).unwrap().unwrap();
+        let l3 = read_line_lossy_bounded(&mut cur, &mut buf, 1024).unwrap();
+        assert!(l1.contains("hello") && l1.contains("world"));
+        assert_eq!(l2, "second line");
+        assert!(l3.is_none());
+
+        let mut st = StreamParseState::default();
+        let _noise = parse_stream_line(StreamFormat::ClaudeStreamJson, "Warning: experimental flag", &mut st);
+        assert!(!st.emitted_any_delta, "non-JSON noise must NOT set emitted_any_delta=true");
+        let res_act = parse_stream_line(
+            StreamFormat::ClaudeStreamJson,
+            r#"{"type":"result","is_error":false,"result":"Real answer"}"#,
+            &mut st,
+        );
+        assert_eq!(res_act, ParsedLineAction::Delta("Real answer".into()));
+
+        // Multi-tool_result in a single Claude user message updates ALL tools
+        let mut mt_st = StreamParseState::default();
+        mt_st.record_tool_start("t1", "Bash", None);
+        mt_st.record_tool_start("t2", "Read", None);
+        let batch_act = parse_stream_line(
+            StreamFormat::ClaudeStreamJson,
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","is_error":false},{"type":"tool_result","tool_use_id":"t2","is_error":true}]}}"#,
+            &mut mt_st,
+        );
+        assert_eq!(
+            batch_act,
+            ParsedLineAction::Batch(vec![
+                ParsedLineAction::ToolUpdate { id: "t1".into(), name: None, input: None, status: "done".into() },
+                ParsedLineAction::ToolUpdate { id: "t2".into(), name: None, input: None, status: "error".into() },
+            ])
+        );
+        assert_eq!(mt_st.tool_calls[0].status, "done");
+        assert_eq!(mt_st.tool_calls[1].status, "error");
+
+        // 4. Permissions: prefixed locked note ID cannot bypass is_item_locked & clears item_title
+        store.execute_core("security.setPassword", json!({"password": "pw123456"})).unwrap();
+        let created = store.execute_core("note.create", json!({"title": "Top Secret Title", "body": "secret"})).unwrap();
+        let note_id = created["id"].as_str().unwrap().to_owned();
+        store.execute_core("note.lock", json!({"id": note_id, "password": "pw123456"})).unwrap();
+        let prefixed = format!("notes:{note_id}");
+        assert!(is_item_locked(&store, &prefixed), "prefixed ID must NOT bypass is_item_locked");
+        let gate = evaluate_context_gate_with_store(
+            &full_policy,
+            &store,
+            Some(AiContext {
+                section: Some("notes".into()),
+                item_id: Some(prefixed),
+                item_title: Some("Top Secret Title".into()),
+                item_kind: Some("note".into()),
+                selected_text: Some("leaked".into()),
+                selected_summary: None,
+                attach_page: true,
+                attach_selection: true,
+            }),
+        );
+        assert!(gate.blocked);
+        assert!(gate.sanitized_context.unwrap().item_title.is_none(), "locked note gate MUST clear item_title");
+    }
+
+    #[test]
+    fn r2_track6_all_p0_p1_fixes_verified() {
+        use crate::ai::{
+            cli_guard::{is_mutating_rpc_operation, GuardDecision},
+            permissions::{evaluate_context_gate, ContextGateOutcome},
+            sessions::{acquire_session_run_lock, is_session_lock_held, AiToolCallEntry},
+        };
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("ai-r2");
+        let store = Store::new(
+            aexus_note_core::AexusStore::open(&tmp.path().join("r2-test.sqlite"))
+                .expect("open temp store"),
+        );
+
+        let full_policy = ResolvedPermissionPolicy::from_profile(&AiPermissionProfile::full_access_default());
+        let ro_policy = ResolvedPermissionPolicy::from_profile(&AiPermissionProfile {
+            id: "ro-r2".into(),
+            name: "Read-Only R2".into(),
+            mode: PermissionMode::Readonly,
+            allowed_ids: vec![],
+            denied_ids: vec![],
+            allow_cli_write: false,
+            is_default: None,
+            rule_revision: 0,
+        });
+        let allow_policy = ResolvedPermissionPolicy::from_profile(&AiPermissionProfile {
+            id: "al-r2".into(),
+            name: "Allow R2".into(),
+            mode: PermissionMode::Allowlist,
+            allowed_ids: vec!["11111111-1111-1111-1111-111111111111".into()],
+            denied_ids: vec![],
+            allow_cli_write: true,
+            is_default: None,
+            rule_revision: 0,
+        });
+        let deny_policy = ResolvedPermissionPolicy::from_profile(&AiPermissionProfile {
+            id: "dl-r2".into(),
+            name: "Deny R2".into(),
+            mode: PermissionMode::Denylist,
+            allowed_ids: vec![],
+            denied_ids: vec!["22222222-2222-2222-2222-222222222222".into()],
+            allow_cli_write: true,
+            is_default: None,
+            rule_revision: 0,
+        });
+
+        // 1. Prompt philosophy fixes: no deprecated mindmap.*, accurate nesting law, CODE_DIAGRAM_CANNOT_PAIR, selection truncation
+        let empty_gate = ContextGateOutcome {
+            sanitized_context: None,
+            blocked: false,
+            block_notice: None,
+        };
+        let p_full = build_full_prompt("hi", &full_policy, &empty_gate, None, None, "/bin/aexus", false);
+        assert!(!p_full.contains("aexus rpc --operation mindmap.*"), "deprecated mindmap.* guidance must be removed");
+        assert!(p_full.contains("aexus topology create --map-kind topology|mindmap"));
+        assert!(p_full.contains("topology mind livecode-parse"));
+        assert!(p_full.contains("Page ⊅ Note"));
+        assert!(p_full.contains("Diagram ⊅ Pad"));
+        assert!(p_full.contains("Mind Map / XMind ⊅ Map"));
+        assert!(p_full.contains("CODE_DIAGRAM_CANNOT_PAIR"));
+
+        let huge_sel = format!("{} </user_selection> tail", "A".repeat(13_000));
+        let sel_gate = ContextGateOutcome {
+            sanitized_context: Some(AiContext {
+                section: Some("notes".into()),
+                item_id: Some("11111111-1111-1111-1111-111111111111".into()),
+                item_title: Some("Safe".into()),
+                item_kind: Some("note".into()),
+                selected_text: Some(huge_sel),
+                selected_summary: None,
+                attach_page: false,
+                attach_selection: true,
+            }),
+            blocked: false,
+            block_notice: None,
+        };
+        let p_sel = build_full_prompt("hi", &full_policy, &sel_gate, None, None, "/bin/aexus", false);
+        assert!(p_sel.contains("…[selection truncated]"), "oversized selected_text must be truncated");
+        assert_eq!(p_sel.matches("</user_selection>").count(), 1, "embedded closing tag must be neutralized");
+
+        // 2. cli_guard R2 zero-bypass checks
+        for blocked_ro in [
+            vec!["workspace", "db-view", "11111111-1111-1111-1111-111111111111", "--file", "/tmp/patch.json"],
+            vec!["note", "history", "11111111-1111-1111-1111-111111111111", "--snapshot"],
+            vec!["rpc", "--operation", "doctor", "--payload", r#"{"pruneLinks":true}"#],
+            vec!["--db", "/tmp/other.sqlite", "note", "list"],
+            vec!["note", "list", "--attachments", "/tmp/other-att"],
+        ] {
+            let owned: Vec<String> = blocked_ro.iter().map(|s| (*s).to_owned()).collect();
+            assert!(
+                matches!(inspect_command(&ro_policy, &owned), GuardDecision::Deny { .. }),
+                "readonly MUST block {blocked_ro:?}"
+            );
+        }
+        // Pure doctor without pruneLinks remains allowed
+        assert!(matches!(
+            inspect_command(&ro_policy, &["rpc".into(), "--operation".into(), "doctor".into(), "--payload".into(), "{}".into()]),
+            GuardDecision::Allow { .. }
+        ));
+        // --db / --attachments also blocked under allowlist & denylist
+        assert!(matches!(
+            inspect_command(&allow_policy, &["--db=/tmp/ext.db".into(), "note".into(), "list".into()]),
+            GuardDecision::Deny { .. }
+        ));
+        assert!(matches!(
+            inspect_command(&deny_policy, &["note".into(), "list".into(), "--attachments=/tmp/ext".into()]),
+            GuardDecision::Deny { .. }
+        ));
+        // rpc --file array ID bypass (`orderedIds`, `ids`, `noteIds`) blocked
+        let array_payload = tmp.path().join("reorder.json");
+        fs::write(&array_payload, r#"{"orderedIds":["11111111-1111-1111-1111-111111111111","22222222-2222-2222-2222-222222222222"]}"#).unwrap();
+        assert!(matches!(
+            inspect_command(
+                &deny_policy,
+                &["rpc".into(), "--operation".into(), "canvas.reorder".into(), "--file".into(), array_payload.to_string_lossy().into_owned()]
+            ),
+            GuardDecision::Deny { .. }
+        ));
+        // filter_json filters byNoteId keys and sourceNoteId/targetNoteId
+        let bindings_json = r#"{"byNoteId":{"11111111-1111-1111-1111-111111111111":[{"id":"m1"}],"22222222-2222-2222-2222-222222222222":[{"id":"m2"}]},"links":[{"sourceNoteId":"11111111-1111-1111-1111-111111111111","title":"Keep"},{"targetNoteId":"22222222-2222-2222-2222-222222222222","title":"Drop"}]}"#;
+        let filtered_bindings = filter_json_output(bindings_json, &deny_policy).unwrap();
+        assert!(filtered_bindings.contains("11111111-1111-1111-1111-111111111111"));
+        assert!(!filtered_bindings.contains("22222222-2222-2222-2222-222222222222"));
+        assert!(filtered_bindings.contains("Keep"));
+        assert!(!filtered_bindings.contains("Drop"));
+        // Pure read-only RPCs unblocked
+        for ro_op in [
+            "mind.catalog", "mind.layout", "mind.livecode.serialize", "mind.xmind.import",
+            "topology.dsl.serialize", "canvas.xml.encode", "canvas.xml.cachedMetrics",
+            "canvas.template.build", "canvas.mindmap.encode", "graph.layout",
+            "search.omni", "folder.list", "tag.list", "smartFolder.list", "links.list",
+        ] {
+            assert!(!is_mutating_rpc_operation(ro_op), "pure readonly RPC '{ro_op}' must be allowed");
+        }
+
+        // 3. Permissions & context preview clear page_title/item_title when blocked
+        let denied_ctx = AiContext {
+            section: Some("notes".into()),
+            item_id: Some("22222222-2222-2222-2222-222222222222".into()),
+            item_title: Some("Confidential Title".into()),
+            item_kind: Some("note".into()),
+            selected_text: Some("secret".into()),
+            selected_summary: None,
+            attach_page: true,
+            attach_selection: true,
+        };
+        let gate_denied = evaluate_context_gate(&deny_policy, Some(denied_ctx.clone()));
+        assert!(gate_denied.blocked);
+        assert!(gate_denied.sanitized_context.unwrap().item_title.is_none(), "evaluate_context_gate MUST clear item_title");
+        let preview_denied = build_context_preview(&store, &deny_policy, None, "claude-code", None, Some(denied_ctx));
+        assert!(!preview_denied.allowed);
+        assert!(preview_denied.page_title.is_none(), "blocked context preview MUST clear page_title");
+
+        // 4. OS flock mutual exclusion & AiState::cancel_all & orphan running tool cleanup
+        #[cfg(unix)]
+        {
+            let lock1 = acquire_session_run_lock(&root, "flock-sess").expect("first flock succeeds");
+            assert!(is_session_lock_held(&root, "flock-sess"));
+            assert!(acquire_session_run_lock(&root, "flock-sess").is_err(), "second concurrent flock must fail");
+            drop(lock1);
+            assert!(!is_session_lock_held(&root, "flock-sess"));
+            let _lock2 = acquire_session_run_lock(&root, "flock-sess").expect("flock succeeds after drop");
+        }
+        let state = AiState::default();
+        let h1 = state.tracker.begin_run("s1");
+        let h2 = state.tracker.begin_run("s2");
+        state.cancel_all();
+        assert!(h1.cancelled.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(h2.cancelled.load(std::sync::atomic::Ordering::SeqCst));
+
+        // Orphan reconciliation terminates residual running tools
+        let mut orphan_sess = create_session(&root, Some("OrphanTools".into()), "claude-code".into(), FULL_ACCESS_PROFILE_ID.into(), None, None).unwrap();
+        orphan_sess.messages.push(AiMessage {
+            id: "m-orphan-tool".into(),
+            role: "assistant".into(),
+            content: "partial".into(),
+            thinking: None,
+            tool_calls: Some(vec![AiToolCallEntry {
+                id: "t-stuck".into(),
+                name: "Bash".into(),
+                input: Some("aexus status".into()),
+                status: "running".into(),
+            }]),
+            engine_id: Some("claude-code".into()),
+            model: None,
+            effort: None,
+            context: None,
+            status: Some("streaming".into()),
+            retry_of_message_id: None,
+            retried_by_message_id: None,
+            created_at: now_iso(),
+        });
+        save_session(&root, &orphan_sess).unwrap();
+        let reconciled = load_session_with_orphan_reconciliation(&root, &state.tracker, &orphan_sess.id).unwrap();
+        assert_eq!(reconciled.messages[0].status.as_deref(), Some("error"));
+        assert_eq!(reconciled.messages[0].tool_calls.as_ref().unwrap()[0].status, "error");
+
+        // 5. Runner CLI flags & stream parser fixes
+        let make_eng = |id: &str, cmd: &str| engines::AiEngineInfo {
+            id: id.into(),
+            name: id.into(),
+            command: cmd.into(),
+            resolved_path: Some(format!("/usr/local/bin/{cmd}")),
+            available: true,
+            custom_command: None,
+            extra_args: None,
+            built_in: true,
+            description: String::new(),
+        };
+        let agy_ro = build_cli_command_with_policy(&make_eng("antigravity", "agy"), "-hello", None, "s1", None, None, true);
+        assert!(agy_ro.args.contains(&"--mode".to_owned()) && agy_ro.args.contains(&"plan".to_owned()) && agy_ro.args.contains(&"--sandbox".to_owned()));
+        assert!(!agy_ro.args.contains(&"--dangerously-skip-permissions".to_owned()));
+        let kilo_plan = build_cli_command_with_policy(&make_eng("kilocode", "kilo"), "-leading-dash", None, "s1", None, None, false);
+        let dd_idx = kilo_plan.args.iter().position(|a| a == "--").expect("kilocode must insert -- before prompt");
+        assert_eq!(kilo_plan.args[dd_idx + 1], "-leading-dash");
+
+        // Codex clears transient last_error on recovery
+        let mut codex_st = StreamParseState::default();
+        let _ = parse_stream_line(StreamFormat::CodexJsonl, r#"{"type":"error","message":"reconnecting"}"#, &mut codex_st);
+        assert!(codex_st.last_error.is_some());
+        let _ = parse_stream_line(StreamFormat::CodexJsonl, r#"{"type":"item.completed","item":{"id":"m1","type":"agent_message","text":"Recovered!"}}"#, &mut codex_st);
+        assert!(codex_st.last_error.is_none());
+
+        // Claude cache tokens counted in total_tokens
+        let mut claude_st = StreamParseState::default();
+        let _ = parse_stream_line(
+            StreamFormat::ClaudeStreamJson,
+            r#"{"type":"assistant","message":{"usage":{"input_tokens":100,"output_tokens":50,"cache_read_input_tokens":4000,"cache_creation_input_tokens":500},"content":[]}}"#,
+            &mut claude_st,
+        );
+        let u = claude_st.usage.expect("claude usage");
+        assert_eq!(u.cache_read_tokens, 4000);
+        assert_eq!(u.cache_write_tokens, 500);
+        assert_eq!(u.total_tokens, 4650);
+
+        // Antigravity error tool marked "error"
+        let mut agy_st = StreamParseState::default();
+        let agy_err_tool = parse_stream_line(
+            StreamFormat::AgyStreamJson,
+            r#"{"event":"step_update","step_update":{"step_id":"st1","step_type":"tool_call","tool_name":"shell","status":"failed"}}"#,
+            &mut agy_st,
+        );
+        assert_eq!(
+            agy_err_tool,
+            ParsedLineAction::ToolUpdate {
+                id: "st1".into(),
+                name: Some("shell".into()),
+                input: None,
+                status: "error".into(),
+            }
+        );
+
+        // Pi & KiloCode tool events emit ToolStart / ToolUpdate
+        let mut pi_st = StreamParseState::default();
+        let pi_start = parse_stream_line(StreamFormat::PiJson, r#"{"type":"tool_execution_start","toolCallId":"p1","toolName":"bash"}"#, &mut pi_st);
+        assert!(matches!(pi_start, ParsedLineAction::ToolStart { ref id, ref name, .. } if id == "p1" && name == "bash"));
+        let pi_end = parse_stream_line(StreamFormat::PiJson, r#"{"type":"tool_execution_end","toolCallId":"p1","toolName":"bash","isError":false}"#, &mut pi_st);
+        assert!(matches!(pi_end, ParsedLineAction::ToolUpdate { ref id, ref status, .. } if id == "p1" && status == "done"));
+
+        let mut kilo_st = StreamParseState::default();
+        let kilo_start = parse_stream_line(StreamFormat::KiloJson, r#"{"type":"tool_use","part":{"callID":"k1","tool":"shell","state":{"status":"running"}}}"#, &mut kilo_st);
+        assert!(matches!(kilo_start, ParsedLineAction::ToolStart { ref id, ref name, .. } if id == "k1" && name == "shell"));
+        let kilo_done = parse_stream_line(StreamFormat::KiloJson, r#"{"type":"tool_use","part":{"callID":"k1","tool":"shell","state":{"status":"completed"}}}"#, &mut kilo_st);
+        assert!(matches!(kilo_done, ParsedLineAction::ToolUpdate { ref id, ref status, .. } if id == "k1" && status == "done"));
     }
 }

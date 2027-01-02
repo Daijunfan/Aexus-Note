@@ -440,9 +440,86 @@ fn subtask(conn: &Connection, operation: &str, payload: &Value) -> Result<Value>
     store::save_item(conn,&item)
 }
 
+pub(super) fn purge_reverse_relations(
+    conn: &Connection,
+    deleted_database_id: Option<&str>,
+    deleted_item_ids: &[String],
+) -> Result<()> {
+    if deleted_database_id.is_none() && deleted_item_ids.is_empty() {
+        return Ok(());
+    }
+    let deleted_items: HashSet<String> = deleted_item_ids
+        .iter()
+        .map(|id| id.to_ascii_uppercase())
+        .collect();
+    let db_ids: Vec<String> = {
+        let mut stmt = conn.prepare("SELECT id FROM workspace_databases")?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    for db_id in db_ids {
+        let mut config = store::config(conn, &db_id)?;
+        let mut changed = false;
+        let mut removed_rel_ids = HashSet::new();
+        if let Some(target_db) = deleted_database_id {
+            if let Some(rels) = config.get_mut("relations").and_then(Value::as_array_mut) {
+                let before = rels.len();
+                rels.retain(|rel| {
+                    let drop_rel = string(rel, "targetDatabaseId")
+                        .is_some_and(|tid| tid.eq_ignore_ascii_case(target_db));
+                    if drop_rel {
+                        if let Some(rid) = string(rel, "id") {
+                            removed_rel_ids.insert(rid.to_owned());
+                        }
+                    }
+                    !drop_rel
+                });
+                if rels.len() != before {
+                    changed = true;
+                }
+            }
+        }
+        if let Some(by_key) = config.get_mut("itemRelationsByKey").and_then(Value::as_object_mut) {
+            let before_keys = by_key.len();
+            by_key.retain(|k, _| !deleted_items.contains(&k.to_ascii_uppercase()));
+            if by_key.len() != before_keys {
+                changed = true;
+            }
+            for (_src, rel_map) in by_key.iter_mut() {
+                if let Some(rel_obj) = rel_map.as_object_mut() {
+                    if !removed_rel_ids.is_empty() {
+                        let before = rel_obj.len();
+                        rel_obj.retain(|rid, _| !removed_rel_ids.contains(rid));
+                        if rel_obj.len() != before {
+                            changed = true;
+                        }
+                    }
+                    for (_rid, targets) in rel_obj.iter_mut() {
+                        if let Some(list) = targets.as_array_mut() {
+                            let before = list.len();
+                            list.retain(|val| {
+                                val.as_str()
+                                    .is_none_or(|tid| !deleted_items.contains(&tid.to_ascii_uppercase()))
+                            });
+                            if list.len() != before {
+                                changed = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if changed {
+            store::save_config(conn, &db_id, &config)?;
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn delete_item(conn: &Connection, id: &str) -> Result<Value> {
     let item = store::item(conn,id)?;
     let database_id = required(&item,"databaseId")?;
+    crate::studios::delete_entity_links(conn, "workspaceItem", id)?;
     conn.execute("DELETE FROM workspace_items WHERE id=?1",[id])?;
     let mut config = store::config(conn,database_id)?;
     for key in ["itemRelationsByKey","timelineSpansByKey"] {
@@ -452,6 +529,7 @@ pub(super) fn delete_item(conn: &Connection, id: &str) -> Result<Value> {
         string(edge,"fromItemId")!=Some(id) && string(edge,"toItemId")!=Some(id)).collect::<Vec<_>>();
     config["dependencies"] = Value::Array(dependencies);
     store::save_config(conn,database_id,&config)?;
+    purge_reverse_relations(conn, None, &[id.to_owned()])?;
     Ok(json!({"deleted":true,"id":id}))
 }
 

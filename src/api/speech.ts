@@ -152,13 +152,21 @@ export async function startNativeSpeech(
   let jobId: string | undefined;
   let unlisten: UnlistenFn | undefined;
   let terminal = false;
-  const onAbort = () => {
-    if (jobId) void cancelNativeSpeech(jobId).catch(() => undefined);
-  };
+  let idleTimeout: ReturnType<typeof setTimeout> | undefined;
+  const earlyTerminalJobs = new Set<string>();
   const cleanup = () => {
+    if (idleTimeout !== undefined) {
+      clearTimeout(idleTimeout);
+      idleTimeout = undefined;
+    }
     options.signal?.removeEventListener('abort', onAbort);
     unlisten?.();
     unlisten = undefined;
+  };
+  const onAbort = () => {
+    terminal = true;
+    cleanup();
+    if (jobId) void cancelNativeSpeech(jobId).catch(() => undefined);
   };
   try {
     checkSpeechAbort(options.signal);
@@ -167,18 +175,30 @@ export async function startNativeSpeech(
     if (!capability.supported || (!capability.available && !capability.canRequestAuthorization)) {
       throw new NativeSpeechError(capability.availability, 'Speech recognition is unavailable for the selected language or permission state.');
     }
+    // Subscribe BEFORE speech_begin_upload so an early terminal event can never be missed or leak the listener.
+    options.signal?.addEventListener('abort', onAbort, { once: true });
+    unlisten = await listenNativeSpeechUpdates(update => {
+      if (update.phase === 'partial') return;
+      if (jobId) {
+        if (update.jobId === jobId) {
+          terminal = true;
+          cleanup();
+        }
+      } else {
+        earlyTerminalJobs.add(update.jobId);
+      }
+    });
+    const maxLifetimeMs = Math.max(60_000, (capability.maxDurationSeconds + capability.uploadIdleSeconds + 60) * 1000);
+    idleTimeout = setTimeout(() => { cleanup(); }, maxLifetimeMs);
+    checkSpeechAbort(options.signal);
     const { upload, audio } = await prepareSpeech(savedTarget, source, options, capability);
     jobId = upload.jobId;
     options.onJob(jobId);
-    options.signal?.addEventListener('abort', onAbort, { once: true });
+    if (earlyTerminalJobs.has(jobId)) {
+      terminal = true;
+      cleanup();
+    }
     checkSpeechAbort(options.signal);
-    unlisten = await listenNativeSpeechUpdates(update => {
-      if (update.jobId === jobId && update.phase !== 'partial') {
-        terminal = true;
-        cleanup();
-      }
-    });
-    if (terminal) cleanup();
     if (audio) {
       const totalBytes = audio.length * 2 + 44;
       const chunkBytes = Math.min(upload.chunkBytes, 65_536);

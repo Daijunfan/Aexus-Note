@@ -58,6 +58,10 @@ pub fn default_folder(conn: &Connection) -> Result<String> {
     crate::folders::default_folder(conn)
 }
 
+pub fn default_folder_if_exists(conn: &Connection) -> Result<Option<String>> {
+    crate::folders::default_folder_if_exists(conn)
+}
+
 pub(crate) fn blob_column(row: &Row<'_>, index: usize) -> rusqlite::Result<Option<Vec<u8>>> {
     match row.get_ref(index)? {
         ValueRef::Null => Ok(None),
@@ -411,8 +415,20 @@ pub(crate) fn write_content(conn: &Connection, id: &str, doc: &Value, allow_dele
         params![id,id], |row| Ok((row.get(0)?,row.get(1)?)),
     )?;
     if attachment_count > 0 { metrics["hasAttachments"] = json!(true); }
-    let thumbnail = current["thumbnailAttachmentId"].as_str().map(str::to_owned)
-        .or(thumbnail).or_else(|| metrics["thumbnailAttachmentId"].as_str().map(str::to_owned));
+    let existing_thumb = current["thumbnailAttachmentId"]
+        .as_str()
+        .filter(|tid| {
+            conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM attachments WHERE id=?1 AND note_id=?2)",
+                params![tid, id],
+                |row| row.get::<_, bool>(0),
+            )
+            .unwrap_or(false)
+        })
+        .map(str::to_owned);
+    let thumbnail = existing_thumb
+        .or(thumbnail)
+        .or_else(|| metrics["thumbnailAttachmentId"].as_str().map(str::to_owned));
     let empty_body = metrics["plainText"].as_str().unwrap_or("").trim().is_empty()
         && !["hasAttachments","hasTables","hasSketches"].iter().any(|key| metrics[*key].as_bool() == Some(true));
     if empty_body {

@@ -40,6 +40,28 @@ pub(crate) fn list(conn: &Connection) -> Result<Value> {
     Ok(Value::Array(rows.collect::<rusqlite::Result<Vec<_>>>()?))
 }
 
+/// Pure read-only lookup for the default Notes folder ID.
+/// Never inserts rows or metadata, making it safe inside `BEGIN DEFERRED` read transactions.
+pub(crate) fn default_folder_if_exists(conn: &Connection) -> Result<Option<String>> {
+    let stored = conn
+        .query_row("SELECT value FROM metadata WHERE key=?", [DEFAULT_KEY], |row| crate::notes::blob_column(row, 0))
+        .optional()?
+        .flatten();
+    if let Some(id) = stored.and_then(|data| String::from_utf8(data).ok()) {
+        let exists: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM folders WHERE id=?)", [&id], |row| row.get(0))?;
+        if exists {
+            return Ok(Some(id));
+        }
+    }
+    conn.query_row(
+        "SELECT id FROM folders WHERE name='Notes' AND parent_id IS NULL ORDER BY sort_order,created_at LIMIT 1",
+        [],
+        |row| row.get(0),
+    )
+    .optional()
+    .map_err(Into::into)
+}
+
 pub(crate) fn default_folder(conn: &Connection) -> Result<String> {
     let stored = conn.query_row("SELECT value FROM metadata WHERE key=?", [DEFAULT_KEY], |row| crate::notes::blob_column(row,0)).optional()?.flatten();
     if let Some(id) = stored.and_then(|data| String::from_utf8(data).ok()) {

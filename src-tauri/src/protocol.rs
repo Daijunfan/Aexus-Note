@@ -12,7 +12,7 @@ pub(crate) const DRAWIO_ORIGIN: &str = if cfg!(target_os = "windows") {
 } else {
     "aexus-drawio://localhost"
 };
-const OFFLINE_CSP: &str = "default-src 'self' data: blob:; script-src 'self' 'unsafe-inline' 'unsafe-eval' blob:; style-src 'self' 'unsafe-inline' data: blob:; img-src 'self' data: blob:; font-src 'self' data: blob:; worker-src 'self' blob:; connect-src 'self' data: blob:; frame-src 'self' about: blob:; object-src 'none'";
+const OFFLINE_CSP: &str = "default-src 'self' data: blob:; script-src 'self' 'unsafe-inline' 'unsafe-eval' blob:; style-src 'self' 'unsafe-inline' data: blob:; img-src 'self' data: blob:; font-src 'self' data: blob:; worker-src 'self' blob:; connect-src 'self' data: blob:; frame-src 'self' about: blob:; object-src 'none'; frame-ancestors 'self' tauri://localhost http://tauri.localhost https://tauri.localhost http://localhost:1420 http://127.0.0.1:1420";
 
 #[derive(Clone)]
 pub(crate) struct DrawioResources {
@@ -261,7 +261,6 @@ fn response_with_etag(
             headers.insert(header::CONTENT_LENGTH, value);
         }
     }
-    headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, HeaderValue::from_static("*"));
     headers.insert(
         header::ACCESS_CONTROL_ALLOW_METHODS,
         HeaderValue::from_static("GET, HEAD, OPTIONS"),

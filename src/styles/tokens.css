@@ -154,8 +154,9 @@
   /* Canonical overlay stacking scale: base < floating panels < inline menus < modals < modal popovers < pickers < toasts */
   --z-base: 0;
   --z-sticky: 10;
-  --z-drawer: 50;
   --z-overlay: 70;
+  --z-drawer-scrim: 90;
+  --z-drawer: 95;
   --z-floating: 900;
   --z-inline-menu: 1240;
   --z-modal: 1350;

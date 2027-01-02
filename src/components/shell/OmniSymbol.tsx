@@ -19,7 +19,7 @@ export function resultSymbol(hit: OmniResult): string {
   switch (hit.kind) {
     case 'note': return hit.isLocked ? 'lock.doc' : 'doc.text';
     case 'page': return hit.icon || 'doc.richtext';
-    case 'canvas': return 'rectangle.3.group';
+    case 'canvas': return hit.padKind === 'code' ? 'studio.html' : 'rectangle.3.group';
     case 'topology': return 'point.3.connected.trianglepath.dotted';
     case 'attachment':
       switch (hit.attachmentKind) {

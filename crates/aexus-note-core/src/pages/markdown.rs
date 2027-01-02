@@ -81,9 +81,15 @@ fn render_blocks(list:&[Value],indent:usize,out:&mut Vec<String>){
             "simpleTable"=>{
                 let rows=blocks::table_rows(block);
                 if let Some(first)=rows.first(){
-                    out.push(format!("{pad}| {} |",first.join(" | ")));
+                    let format_row = |row: &[String]| {
+                        row.iter()
+                            .map(|cell| crate::document::escape_markdown_table_cell(cell))
+                            .collect::<Vec<_>>()
+                            .join(" | ")
+                    };
+                    out.push(format!("{pad}| {} |",format_row(first)));
                     out.push(format!("{pad}| {} |",first.iter().map(|_|"---").collect::<Vec<_>>().join(" | ")));
-                    for row in rows.iter().skip(1){out.push(format!("{pad}| {} |",row.join(" | ")));}
+                    for row in rows.iter().skip(1){out.push(format!("{pad}| {} |",format_row(row)));}
                 }
             }
             _=>out.push(if text.is_empty(){String::new()}else{format!("{pad}{text}")}),

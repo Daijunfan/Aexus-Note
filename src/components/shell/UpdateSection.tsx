@@ -22,6 +22,34 @@ interface Props {
   onNotice: (text: string) => void;
 }
 
+function localizeUpdateError(raw: string, t: (zh: string, en: string) => string): string {
+  const lower = raw.toLowerCase();
+  if (lower.includes('already in progress')) {
+    return t('更新任务正在进行中，请稍候。', 'An update is already in progress.');
+  }
+  if (lower.includes('512 mib') || lower.includes('too large')) {
+    return t('安装包体积超出安全限制（512 MiB），请前往 GitHub Releases 手动下载。', 'Installer exceeds the 512 MiB safety limit. Download manually from GitHub Releases.');
+  }
+  if (lower.includes('applications') || lower.includes('writable') || lower.includes('permission') || lower.includes('read-only') || lower.includes('translocat')) {
+    return t('请先将应用移至“应用程序 (Applications)”目录，或前往 GitHub 手动更新。', 'Move the app to Applications first, or download manually from GitHub.');
+  }
+  if (lower.includes('platform') || lower.includes('unsupported os') || lower.includes('no asset')) {
+    return t('当前系统平台暂不支持一键覆盖更新，请前往 GitHub Releases 手动下载。', 'In-place update is unavailable for this platform. Download from GitHub Releases.');
+  }
+  if (lower.includes('rate limit') || lower.includes('403')) {
+    return t('GitHub API 请求受限，请稍后重试或前往 Releases 手动下载。', 'GitHub API rate-limited. Retry later or download from Releases.');
+  }
+  if (lower.includes('http ') || lower.includes('status 4') || lower.includes('status 5')) {
+    return t(`更新服务器响应异常（${raw}），请稍后重试或手动下载。`, `Update server error (${raw}). Retry later or download manually.`);
+  }
+  if (lower.includes('timeout') || lower.includes('timed out') || lower.includes('dns') || lower.includes('connect') || lower.includes('network')) {
+    return t('无法连接到更新服务器，请检查网络连接后重试。', 'Unable to reach update server. Check your connection and retry.');
+  }
+  if (lower.includes('checksum') || lower.includes('sha-256') || lower.includes('sha256')) {
+    return t('安装包完整性校验失败，已中止更新。请重试或手动下载。', 'Installer checksum verification failed. Please retry or download manually.');
+  }
+  return raw;
+}
 function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 MB';
   const mb = bytes / (1024 * 1024);
@@ -119,7 +147,7 @@ export function UpdateSection({ disabled, onBusyChange, onBeforeMutation, onNoti
           setUpdating(false);
           setProgress(null);
           onBusyChangeRef.current(false);
-          setError(t('更新已准备就绪，请手动退出并重新打开应用以完成安装。', 'Update is ready. Please quit and reopen the app manually to finish installing.'));
+          onNotice(t('更新已准备就绪，请手动退出并重新打开应用以完成安装。', 'Update is ready. Quit and reopen the app to finish installing.'));
         }, 8000);
       }
       // When status === 'restarting', keep the busy state visible while the app exits and relaunches.
@@ -232,9 +260,11 @@ export function UpdateSection({ disabled, onBusyChange, onBeforeMutation, onNoti
       </div>
     )}
 
-    {(error || (info && !info.canInstallInPlace && info.installBlockReason)) && (
+    {(error || (info?.hasUpdate && !info.canInstallInPlace && info.installBlockReason)) && (
       <div className="ax-setting-row ax-update-error-row">
-        <div className="ax-inline-error" role="alert">{error || info?.installBlockReason}</div>
+        <div className={error ? 'ax-inline-error' : 'ax-muted'} role={error ? 'alert' : 'status'}>
+          {error ? localizeUpdateError(error, t) : localizeUpdateError(info?.installBlockReason ?? '', t)}
+        </div>
         <div className="ax-setting-control">
           <button type="button" className="ax-button" onClick={openRelease}>
             <ExternalLink size={11} aria-hidden="true" />

@@ -174,6 +174,7 @@ export interface PadWorkspaceProps {
   onSelect?: (id: string | null) => void;
   onOpenNote?: (id: string, origin?: NodeFlowOrigin) => void;
   onSplitVisibilityChange?: (visible: boolean) => void;
+  onCodeDiagramModeChange?: (isCodeDiagram: boolean) => void;
   onActionNoteChange?: (note: NoteActionTarget | null) => void;
   isActive?: boolean;
   getTemplateFolderId?: () => Promise<string | null | undefined>;

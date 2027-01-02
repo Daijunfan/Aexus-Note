@@ -17,7 +17,7 @@ import { MapPopover } from './MapPopover';
 import type { PopoverAnchor } from './MapPopover';
 import { MapFitSymbol, MindMapSymbol } from './MapSymbols';
 import { MindMapCanvas } from './MindMapCanvas';
-import type { MindMapCanvasHandle } from './MindMapCanvas';
+import type { MindAnnotationSelection, MindMapCanvasHandle } from './MindMapCanvas';
 import { errorText, mapApi } from './mapApi';
 import {
   addChildTopicToSheet, addSiblingTopicToSheet, countSheetTopics, createDefaultMindSheet,
@@ -48,14 +48,16 @@ interface MindMapWorkspaceProps {
     canUndo: boolean;
     canRedo: boolean;
     notes: DetachedNote[];
+    unlockedNoteTitles?: ReadonlyMap<string, string>;
     mutate: (recipe: (current: MapDocument) => MapDocument) => Promise<unknown>;
+    replace: (next: MapDocument, recordHistory?: boolean, baselineToken?: number) => Promise<unknown>;
     undo: () => Promise<unknown>;
     redo: () => Promise<unknown>;
     current: () => MapDocument | null;
     registerDetached: (note: DetachedNote) => void;
     discardCreated: (note: DetachedNote) => Promise<void>;
     retry: () => Promise<unknown>;
-    reload: () => Promise<unknown>;
+    reload: (preserveDraft?: boolean) => Promise<unknown>;
   };
   notes: NoteSummary[];
   catalogReady: boolean;
@@ -130,6 +132,8 @@ export function MindMapWorkspace({
   const [revealId, setRevealId] = useState<string | null>(null);
   const [layout, setLayout] = useState<MindSheetLayout | null>(null);
   const [selectedTopicId, setSelectedTopicId] = useState<string | null>(null);
+  const [selectedAnnotation, setSelectedAnnotation] = useState<MindAnnotationSelection | null>(null);
+  const [editingAnnotation, setEditingAnnotation] = useState<{ target: MindAnnotationSelection; draft: string } | null>(null);
   const [editingTopicId, setEditingTopicId] = useState<string | null>(null);
   const [editingInitialText, setEditingInitialText] = useState<string | null>(null);
   const [openTopicId, setOpenTopicId] = useState<string | null>(null);
@@ -139,7 +143,7 @@ export function MindMapWorkspace({
   const [confirmDelete, setConfirmDelete] = useState<{ topicId: string; linked: number; local: number; signature: string } | null>(null);
   const [confirmUnbind, setConfirmUnbind] = useState<{ topic: MindTopic; choice: BindingChoice } | null>(null);
   const [calloutTarget, setCalloutTarget] = useState<{ topicId: string; draft: string } | null>(null);
-  const [codeDialog, setCodeDialog] = useState<{ format: 'markdown' | 'mermaid'; text: string; error?: string | null } | null>(null);
+  const [codeDialog, setCodeDialog] = useState<{ format: 'markdown' | 'mermaid'; text: string; error?: string | null; baselineToken?: number } | null>(null);
   const [zoomPct, setZoomPct] = useState(100);
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
@@ -167,9 +171,12 @@ export function MindMapWorkspace({
     }
   }, [map.id]);
 
-  // Reset UI selection when switching MindMaps
+  // Reset UI selection and stale layout immediately when switching MindMaps
   useEffect(() => {
+    setLayout(null);
     setSelectedTopicId(sheet.root.id);
+    setSelectedAnnotation(null);
+    setEditingAnnotation(null);
     setRevealId(null);
     setConfirmDelete(null);
     setConfirmUnbind(null);
@@ -419,7 +426,7 @@ export function MindMapWorkspace({
         if (!findTopicInSheet(base, topicId)) throw new Error(t('主题已删除。', 'Topic was removed.'));
         // Inspect projection ONLY for target topicId when catalog is ready; never persist projected copies of untouched topics.
         const projectedTarget = catalogReady && doc.mindmap?.root
-          ? findTopicInSheet(projectMap(doc, notes).mindmap ?? doc.mindmap, topicId)
+          ? findTopicInSheet(projectMap(doc, notes, state.unlockedNoteTitles).mindmap ?? doc.mindmap, topicId)
           : null;
         const shouldSanitize = wasRedacted || Boolean(projectedTarget?.isRedacted);
         const nextSheet = updateTopicInSheet(base, topicId, item => {
@@ -471,8 +478,10 @@ export function MindMapWorkspace({
     if (binding.kind !== 'none') {
       run(flush().then(() => setOpenTopicId(curr => curr === topicId ? null : topicId)));
     } else {
-      // One-click 1-to-1 Note creation & binding (adjacent "Link" button opens the full binding picker)
-      void bindTopicRef.current(topicId, { kind: 'detached' });
+      // Never silently create a detached note on ⌘O / click; open the explicit binding popover instead.
+      const hudBtn = document.querySelector<HTMLElement>('.mind-bottom-hud .mind-hud-btn.is-accent');
+      const anchor = hudBtn ?? { x: Math.round(window.innerWidth / 2), y: Math.round(window.innerHeight / 2) };
+      setPopover({ kind: 'binding', anchor, topicId });
     }
   }, [sheet, flush, run]);
 
@@ -526,9 +535,10 @@ export function MindMapWorkspace({
       return;
     }
     canvasRef.current?.commitEdit();
+    const baselineToken = state.current()?.updatedAt ?? map.updatedAt;
     const { text } = await mapApi.mindSerializeCode(sheet, format);
     if (visibility !== mapVisibility()) return;
-    setCodeDialog({ format, text, error: null });
+    setCodeDialog({ format, text, error: null, baselineToken });
   };
 
   const applyLiveCode = async () => {
@@ -548,7 +558,9 @@ export function MindMapWorkspace({
       if (visibility !== mapVisibility()) return;
       const { sheet: parsed } = await mapApi.mindParseCode(codeDialog.text, codeDialog.format, sheet);
       if (visibility !== mapVisibility()) return;
-      await mutateSheet(() => parsed);
+      const currentDoc = state.current();
+      if (!currentDoc || currentDoc.id !== map.id) return;
+      await state.replace({ ...currentDoc, mapKind: 'mindmap', mindmap: parsed }, true, codeDialog.baselineToken);
       if (store.current()) setCodeDialog(null);
     } catch (cause) {
       if (store.current()) {
@@ -605,6 +617,41 @@ export function MindMapWorkspace({
       }],
     })));
   };
+
+  const deleteAnnotation = useCallback((target: MindAnnotationSelection) => {
+    setSelectedAnnotation(null);
+    setEditingAnnotation(null);
+    run(mutateSheet(prev => {
+      if (target.kind === 'summary') return { ...prev, summaries: (prev.summaries ?? []).filter(s => s.id !== target.id) };
+      if (target.kind === 'boundary') return { ...prev, boundaries: (prev.boundaries ?? []).filter(b => b.id !== target.id) };
+      return { ...prev, relationships: (prev.relationships ?? []).filter(r => r.id !== target.id) };
+    }));
+  }, [mutateSheet, run]);
+
+  const updateAnnotationTitle = useCallback((target: MindAnnotationSelection, nextTitle: string) => {
+    const trimmed = nextTitle.trim();
+    run(mutateSheet(prev => {
+      if (target.kind === 'summary') {
+        return { ...prev, summaries: (prev.summaries ?? []).map(s => s.id === target.id ? { ...s, title: trimmed || t('概要', 'Summary') } : s) };
+      }
+      if (target.kind === 'boundary') {
+        return { ...prev, boundaries: (prev.boundaries ?? []).map(b => b.id === target.id ? { ...b, title: trimmed } : b) };
+      }
+      return { ...prev, relationships: (prev.relationships ?? []).map(r => r.id === target.id ? { ...r, title: trimmed } : r) };
+    }));
+  }, [mutateSheet, run, t]);
+
+  const updateAnnotationColor = useCallback((target: MindAnnotationSelection, hex: string) => {
+    run(mutateSheet(prev => {
+      if (target.kind === 'boundary') {
+        return { ...prev, boundaries: (prev.boundaries ?? []).map(b => b.id === target.id ? { ...b, borderColor: hex } : b) };
+      }
+      if (target.kind === 'relationship') {
+        return { ...prev, relationships: (prev.relationships ?? []).map(r => r.id === target.id ? { ...r, lineColor: hex } : r) };
+      }
+      return { ...prev, summaries: (prev.summaries ?? []).map(s => s.id === target.id ? { ...s, lineColor: hex } : s) };
+    }));
+  }, [mutateSheet, run]);
 
   const completeRelationship = (sourceId: string, targetId: string) => {
     setLinkingFromId(null);
@@ -787,11 +834,14 @@ export function MindMapWorkspace({
           sheet={displaySheet}
           layout={layout}
           selectedTopicId={selectedTopicId}
+          selectedAnnotation={selectedAnnotation}
           editingTopicId={editingTopicId}
           editingInitialText={editingInitialText}
           noteTitlesByTopicId={noteTitlesByTopicId}
           linkingFromId={linkingFromId}
-          onSelectTopic={setSelectedTopicId}
+          onSelectTopic={id => { setSelectedTopicId(id); if (id) setSelectedAnnotation(null); }}
+          onSelectAnnotation={setSelectedAnnotation}
+          onDeleteAnnotation={deleteAnnotation}
           onStartEdit={(topicId, initialChar) => {
             const topic = findTopicInSheet(sheet, topicId);
             if (topic?.isRedacted) return;
@@ -827,19 +877,28 @@ export function MindMapWorkspace({
           {selectedTopic && (
             <div className="mind-hud-pill">
               <button type="button" className="mind-hud-btn is-accent" disabled={busy}
-                onClick={() => handleOpenOrBindTopicNote(selectedTopic.id)}
+                aria-expanded={getTopicBinding(selectedTopic).kind === 'none' ? (popover?.kind === 'binding' && popover.topicId === selectedTopic.id) : undefined}
+                onClick={e => {
+                  if (getTopicBinding(selectedTopic).kind !== 'none') {
+                    handleOpenOrBindTopicNote(selectedTopic.id);
+                  } else {
+                    togglePopover({ kind: 'binding', anchor: e.currentTarget, topicId: selectedTopic.id });
+                  }
+                }}
                 title={t('打开或绑定笔记 (⌘O)', 'Open or Bind Note (⌘O)')}>
                 <FileText size={13} />
                 <span>{getTopicBinding(selectedTopic).kind !== 'none'
                   ? (openTopicId === selectedTopic.id ? t('收起笔记', 'Close') : t('打开笔记', 'Open Note'))
                   : t('绑定笔记', 'Bind Note')}</span>
               </button>
-              <button type="button" className="mind-hud-btn"
-                aria-expanded={popover?.kind === 'binding' && popover.topicId === selectedTopic.id}
-                onClick={e => togglePopover({ kind: 'binding', anchor: e.currentTarget, topicId: selectedTopic.id })}
-                title={t('管理笔记绑定', 'Note Binding')}>
-                <Link size={13} />{!hasOpenPane && <span>{t('绑定', 'Link')}</span>}
-              </button>
+              {getTopicBinding(selectedTopic).kind !== 'none' && (
+                <button type="button" className="mind-hud-btn"
+                  aria-expanded={popover?.kind === 'binding' && popover.topicId === selectedTopic.id}
+                  onClick={e => togglePopover({ kind: 'binding', anchor: e.currentTarget, topicId: selectedTopic.id })}
+                  title={t('更换或解除绑定', 'Change or Unbind Note')}>
+                  <Link size={13} />
+                </button>
+              )}
               <div className="mind-hud-sep" />
               <button type="button" className="mind-hud-btn" onClick={() => handleAddChild(selectedTopic.id)} title={t('添加子主题 (Tab)', 'Add Subtopic (Tab)')}>
                 <GitBranch size={13} />{!hasOpenPane && <span>{t('子主题', 'Child')}</span>}
@@ -880,6 +939,41 @@ export function MindMapWorkspace({
             </div>
           )}
 
+          {!selectedTopic && selectedAnnotation && (() => {
+            const curTitle = selectedAnnotation.kind === 'summary'
+              ? (sheet.summaries ?? []).find(s => s.id === selectedAnnotation.id)?.title ?? ''
+              : selectedAnnotation.kind === 'boundary'
+                ? (sheet.boundaries ?? []).find(b => b.id === selectedAnnotation.id)?.title ?? ''
+                : (sheet.relationships ?? []).find(r => r.id === selectedAnnotation.id)?.title ?? '';
+            const kindLabel = selectedAnnotation.kind === 'summary'
+              ? t('概要', 'Summary')
+              : selectedAnnotation.kind === 'boundary'
+                ? t('外框', 'Boundary')
+                : t('联系线', 'Relationship');
+            return (
+              <div className="mind-hud-pill">
+                <span style={{ fontSize: 11.5, fontWeight: 600, padding: '0 6px', opacity: 0.8 }}>{kindLabel}</span>
+                <button type="button" className="mind-hud-btn is-accent"
+                  onClick={() => setEditingAnnotation({ target: selectedAnnotation, draft: curTitle })}
+                  title={t('编辑标注文案', 'Edit Annotation Label')}>
+                  <Pencil size={13} /><span>{t('编辑文案', 'Edit')}</span>
+                </button>
+                {['#D99B00', '#2563EB', '#059669', '#DC2626', '#7C3AED'].map(hex => (
+                  <button key={hex} type="button" className="mind-hud-btn" title={hex} aria-label={hex}
+                    onClick={() => updateAnnotationColor(selectedAnnotation, hex)}>
+                    <span style={{ width: 11, height: 11, borderRadius: '50%', background: hex, display: 'inline-block' }} />
+                  </button>
+                ))}
+                <div className="mind-hud-sep" />
+                <button type="button" className="mind-hud-btn is-danger"
+                  onClick={() => deleteAnnotation(selectedAnnotation)}
+                  title={t('删除标注 (Delete)', 'Delete Annotation (Delete)')}>
+                  <Trash2 size={13} /><span>{t('删除', 'Delete')}</span>
+                </button>
+              </div>
+            );
+          })()}
+
           <div className="mind-hud-pill">
             <button type="button" className="mind-hud-btn" disabled={!state.canUndo} onClick={handleUndo} title={t('撤销 (⌘Z)', 'Undo')}><Undo2 size={13} /></button>
             <button type="button" className="mind-hud-btn" disabled={!state.canRedo} onClick={handleRedo} title={t('重做 (⇧⌘Z)', 'Redo')}><Redo2 size={13} /></button>
@@ -893,6 +987,7 @@ export function MindMapWorkspace({
           onCommit={onSplitWidthCommit}>
           <MapNotePane
             key={bindingId(paneNode.noteBinding)}
+            mapId={map.id}
             node={paneNode}
             notes={notes}
             revision={revision}
@@ -902,9 +997,23 @@ export function MindMapWorkspace({
             onClose={() => setOpenTopicId(null)}
             onOpenNote={onOpenNote}
             onDetachedSaved={state.registerDetached}
+            onPromoteToNote={async promoted => {
+              if (!openTopicId || state.current()?.id !== map.id || visibility !== mapVisibility()) return;
+              onNotesChange(current => [
+                ...current.filter(n => n.id.toUpperCase() !== promoted.note.id.toUpperCase()),
+                projectNoteSummary(promoted.note, state.unlockedNoteTitles),
+              ]);
+              await state.reload(false);
+            }}
             onNoteSaved={saved => {
               if (visibility === mapVisibility()) {
-                onNotesChange(current => [...current.filter(note => note.id !== saved.id), projectNoteSummary(saved)]);
+                onNotesChange(current => {
+                  const prev = current.find(note => note.id.toUpperCase() === saved.id.toUpperCase());
+                  const merged = projectNoteSummary({ ...saved, path: saved.path ?? prev?.path }, state.unlockedNoteTitles);
+                  return prev
+                    ? current.map(note => note.id.toUpperCase() === saved.id.toUpperCase() ? merged : note)
+                    : [...current, merged];
+                });
               }
             }}
           />
@@ -1090,6 +1199,33 @@ export function MindMapWorkspace({
         }}><ChevronsDownUp size={14} /><span>{t('折叠至一级分支', 'Collapse to Level 1')}</span></button>
         <button className="map-menu-row" onClick={() => { canvasRef.current?.fit(); setPopover(null); }}><MapFitSymbol size={14} /><span>{t('适应画布', 'Fit to View')}</span></button>
       </MapPopover>
+    )}
+
+    {/* Annotation Label Editor Dialog */}
+    {!masked && editingAnnotation && (
+      <MapDialog title={t('编辑标注', 'Edit Annotation')} className="mind-callout-dialog" onClose={() => setEditingAnnotation(null)} busy={busy}>
+        <h2>{editingAnnotation.target.kind === 'summary' ? t('编辑概要文案', 'Edit Summary') : editingAnnotation.target.kind === 'boundary' ? t('编辑外框标题', 'Edit Boundary') : t('编辑联系线标签', 'Edit Relationship')}</h2>
+        <div className="mind-dialog-body">
+          <input data-autofocus="true" className="mind-callout-input"
+            value={editingAnnotation.draft} placeholder={t('输入标注文字', 'Annotation label')}
+            onChange={e => setEditingAnnotation({ ...editingAnnotation, draft: e.target.value })}
+            onKeyDown={e => {
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                updateAnnotationTitle(editingAnnotation.target, editingAnnotation.draft);
+                setEditingAnnotation(null);
+              }
+            }} />
+        </div>
+        <footer>
+          <button className="map-button" disabled={busy} onClick={() => setEditingAnnotation(null)}>{t('取消', 'Cancel')}</button>
+          <button className="map-button is-primary" disabled={busy} onClick={() => {
+            updateAnnotationTitle(editingAnnotation.target, editingAnnotation.draft);
+            setEditingAnnotation(null);
+          }}>{t('保存', 'Save')}</button>
+        </footer>
+      </MapDialog>
     )}
 
     {/* Callout Editor Dialog */}

@@ -261,19 +261,32 @@ async function installIntegration(): Promise<() => void> {
     if (contextFrame !== null) return;
     contextFrame = requestAnimationFrame(() => { contextFrame = null; synchronizeMenuContext(); });
   };
-  // Text nodes, editor decorations, search results and canvas objects do not
-  // change menu ownership. Only watch insertion/removal of a relevant host.
+  // Text nodes, editor decorations, AI streaming chunks and canvas objects do not
+  // change menu ownership. Only watch insertion/removal of a relevant host, and
+  // skip deep subtree queries inside high-churn editor/AI/canvas containers.
   const menuHosts = '.ax-note-editor, .ax-note-pane, .ax-app[data-section], .pad-split-pane, [aria-modal="true"]';
-  const containsHost = (nodes: NodeList) => {
+  const ignoredChurnSubtree = '.ProseMirror, .ax-ai-feed, .ax-ai-messages, .map-canvas, .pad-drawio-frame';
+  const containsHost = (nodes: NodeList, target: Node) => {
+    if (target instanceof Element && target.closest(ignoredChurnSubtree)) {
+      for (const node of nodes) {
+        if (node instanceof Element && node.matches('[aria-modal="true"]')) return true;
+      }
+      return false;
+    }
     for (const node of nodes) {
-      if (node instanceof Element && (node.matches(menuHosts)
-        || (node.childElementCount > 0 && node.querySelector(menuHosts)))) return true;
+      if (!(node instanceof Element)) continue;
+      if (node.matches(menuHosts)) return true;
+      if (node.childElementCount > 0 && !node.matches(ignoredChurnSubtree) && node.querySelector(menuHosts)) return true;
     }
     return false;
   };
   const menuObserver = new MutationObserver(records => {
-    if (records.some(record => record.type === 'attributes'
-      || containsHost(record.addedNodes) || containsHost(record.removedNodes))) scheduleContext();
+    if (records.some(record => {
+      if (record.type === 'attributes') {
+        return record.target instanceof Element && (record.target.matches(menuHosts) || record.target.matches('[hidden], [inert], [data-workspace-busy]'));
+      }
+      return containsHost(record.addedNodes, record.target) || containsHost(record.removedNodes, record.target);
+    })) scheduleContext();
   });
   menuObserver.observe(document.body, { subtree: true, childList: true, attributes: true,
     attributeFilter: ['data-readonly', 'data-section', 'data-revalidating-mask', 'data-workspace-busy', 'aria-modal', 'hidden', 'inert'] });

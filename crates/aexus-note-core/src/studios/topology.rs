@@ -480,12 +480,12 @@ fn reorder(conn: &Connection, p: &Value) -> Result<Value> {
     let mut changed_count = 0usize;
     for (index, id) in ordered.iter().enumerate() {
         let target_order = util::checked_count(index)?;
-        let (prev_order, prev_updated) = by_id[*id];
+        let (prev_order, _) = by_id[*id];
         if prev_order != target_order {
-            let updated = util::next_timestamp(prev_updated)?;
+            // Reordering sort_order does not alter map content; preserve updated_at to avoid CAS conflicts.
             conn.execute(
-                "UPDATE topology_maps SET sort_order=?1, updated_at=?2 WHERE id=?3",
-                params![target_order, updated, id],
+                "UPDATE topology_maps SET sort_order=?1 WHERE id=?2",
+                params![target_order, id],
             )?;
             changed_count += 1;
         }
@@ -538,7 +538,7 @@ fn bindings_by_note(conn: &Connection, sessions: &SessionState, p: &Value) -> Re
             let Some((false, id)) = binding_key(binding_owner) else { return };
             let Some((locked, note_title)) = notes.get(&id) else { return };
             let label = if *locked {
-                crate::crypto::unlocked_note_title(sessions, &id)
+                crate::crypto::unlocked_note_title(conn, sessions, &id)
                     .unwrap_or_else(|| "Locked Note".to_owned())
             } else {
                 let raw = node["title"].as_str().or_else(|| node["label"].as_str()).unwrap_or("");

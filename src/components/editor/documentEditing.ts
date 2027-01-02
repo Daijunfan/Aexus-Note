@@ -93,6 +93,9 @@ export function insertSegmentsAtSelection(segments: unknown[], activeId: string 
         ? { ...seg.wrapper, richText: { ...seg.data, id: newId() } }
         : entry;
     });
+    if (index === 0 && !before.length && pasted.length > 0 && readSegment(pasted[0]).kind !== "richText") {
+      rep.push({ ...current.wrapper, richText: { ...current.data, id: existingId, paragraphs: [makeParagraph()] } });
+    }
     rep.push(...pasted);
     const lastPasted = readSegment(pasted[pasted.length - 1]);
     let trackId = "";
@@ -155,7 +158,8 @@ export function insertSegmentsAtSelection(segments: unknown[], activeId: string 
   }
   const tailId = newId();
   const afterSegment = { ...current.wrapper, richText: { ...current.data, id: tailId, paragraphs: after.length ? after : [makeParagraph()] } };
-  const middle = isSingleEmptyParagraph(before)
+  const keepLeadingEmpty = index === 0 && inserted.length > 0 && readSegment(inserted[0]).kind !== "richText";
+  const middle = isSingleEmptyParagraph(before) && !keepLeadingEmpty
     ? [...inserted, afterSegment]
     : [{ ...current.wrapper, richText: { ...current.data, paragraphs: before.length ? before : [makeParagraph()] } }, ...inserted, afterSegment];
   return mergeAdjacentRichTextTracked([...segments.slice(0, index), ...middle, ...segments.slice(index + 1)], tailId);

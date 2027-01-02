@@ -15,7 +15,15 @@ pub(super) fn summary(entity: &Value, document: &Value, kind: &str) -> Value {
     }.unwrap_or_else(|| document["edges"].as_array().map_or(0, |items| items.len() as u64));
     let mut out = json!({ "id": entity["id"], "kind": kind, "title": entity["title"],
         "nodeCount": nodes, "edgeCount": edges, "updatedAt": entity["updatedAt"] });
-    for field in ["padKind", "diagramType", "parentDiagramId", "sortOrder"] {
+    for field in [
+        "padKind",
+        "diagramType",
+        "parentDiagramId",
+        "sortOrder",
+        "pairedNoteId",
+        "padFolderId",
+        "childDiagramIds",
+    ] {
         if let Some(val) = entity.get(field).filter(|v| !v.is_null()) {
             out[field] = val.clone();
         }

@@ -58,11 +58,11 @@ impl Paths {
 }
 
 #[test]
-fn new_workspace_uses_english_and_reopens_with_the_saved_language() -> Result<()> {
+fn new_workspace_uses_system_language_and_reopens_with_the_saved_language() -> Result<()> {
     let paths = Paths::new()?;
     let mut store = AexusStore::open(&paths.current)?;
-    assert_eq!(store.execute("settings.get", json!({}))?["language"], "en");
-    for language in ["zhHans", "system", "en"] {
+    assert_eq!(store.execute("settings.get", json!({}))?["language"], "system");
+    for language in ["zhHans", "en", "system"] {
         store.execute("settings.update", json!({ "language": language }))?;
         drop(store);
         store = AexusStore::open(&paths.current)?;

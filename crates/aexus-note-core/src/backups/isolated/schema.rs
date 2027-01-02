@@ -101,7 +101,8 @@ fn foreign_keys(conn: &Connection, table: &str) -> Result<ForeignKeys> {
 fn is_additive_v7_column(table: &str, col: &str) -> bool {
     matches!(
         (table, col),
-        ("drawio_diagrams", "pad_folder_id" | "parent_diagram_id" | "pad_kind" | "diagram_type" | "code_source")
+        ("drawio_diagrams", "pad_folder_id" | "parent_diagram_id" | "pad_kind" | "diagram_type" | "code_source" | "paired_note_id")
+            | ("pad_element_bindings", "deleted_at")
             | ("workspace_databases", "parent_note_id")
             | ("topology_maps", "parent_map_id" | "map_kind" | "mindmap_json")
     )

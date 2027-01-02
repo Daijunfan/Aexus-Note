@@ -16,7 +16,7 @@ export function createBlockJournal() {
 
 // A linked source owns its own draft, focus and history. Its host only owns the wrapper.
 export function useBlockHistory(page: BlockPage, change: (update: (current: BlockPage) => BlockPage) => void,
-  root: RefObject<HTMLElement | null>, readOnly: boolean, sharedJournal?: ReturnType<typeof createBlockJournal>) {
+  root: RefObject<HTMLElement | null>, readOnly: boolean, sharedJournal?: ReturnType<typeof createBlockJournal>, beforeFlush?: Set<() => void>) {
   const [focused, setFocused] = useState<string | null>(null), [focusTarget, setFocusTarget] = useState<BlockFocusTarget | undefined>(undefined);
   const focusSeq = useRef(0);
   const activeSelectionRef = useRef<{ blockId: string; from: number; to: number } | null>(null);
@@ -58,6 +58,9 @@ export function useBlockHistory(page: BlockPage, change: (update: (current: Bloc
   };
   const stepBlockHistory = (direction: 'undo' | 'redo'): boolean => {
     if (readOnly) return false;
+    if (direction === 'undo' && beforeFlush) {
+      for (const flush of beforeFlush) flush();
+    }
     const source = direction === 'undo' ? journal.undo : journal.redo;
     const target = direction === 'undo' ? journal.redo : journal.undo;
     const entry = source.pop();
@@ -82,6 +85,7 @@ export function useBlockHistory(page: BlockPage, change: (update: (current: Bloc
     if (strictInput) return false;
     // Allow page-level undo/redo after block delete, drag reorder, checkbox toggle, or clicking page chrome.
     if (!element || element === document.body) return !host.parentElement?.closest('[data-block-history]');
+    if (element instanceof HTMLInputElement && element.type === 'checkbox') return element.closest('[data-block-history]') === host;
     if (element.closest('input, textarea, [contenteditable="true"]')) return false;
     return element.closest('[data-block-history]') === host;
   };

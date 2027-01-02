@@ -709,6 +709,23 @@ pub fn invalidate_model_cache(engine_id: &str) {
     }
 }
 
+fn kill_probe_process_group(child: &mut std::process::Child) {
+    #[cfg(unix)]
+    {
+        extern "C" {
+            fn kill(pid: i32, sig: i32) -> i32;
+        }
+        let pid = child.id() as i32;
+        if pid > 0 {
+            unsafe {
+                let _ = kill(-pid, 9);
+            }
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
 fn run_probe_with_timeout(program: &str, args: &[&str], timeout: Duration) -> Option<String> {
     let mut cmd = Command::new(program);
     cmd.args(args)
@@ -716,6 +733,12 @@ fn run_probe_with_timeout(program: &str, args: &[&str], timeout: Duration) -> Op
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
 
     #[cfg(target_os = "windows")]
     {
@@ -725,12 +748,15 @@ fn run_probe_with_timeout(program: &str, args: &[&str], timeout: Duration) -> Op
     }
 
     let mut child = cmd.spawn().ok()?;
-    let stdout = child.stdout.take()?;
+    let mut stdout = child.stdout.take()?;
 
     let reader_handle = thread::spawn(move || {
         let mut buf = Vec::new();
-        let mut limited = stdout.take(256 * 1024);
+        let mut limited = stdout.by_ref().take(256 * 1024);
         let _ = limited.read_to_end(&mut buf);
+        // Continue draining any remaining bytes to prevent SIGPIPE from killing the probe CLI
+        // and causing a non-zero exit status that discards discovered models.
+        let _ = std::io::copy(&mut stdout, &mut std::io::sink());
         String::from_utf8_lossy(&buf).into_owned()
     });
 
@@ -740,15 +766,13 @@ fn run_probe_with_timeout(program: &str, args: &[&str], timeout: Duration) -> Op
             Ok(Some(status)) => break status.success(),
             Ok(None) => {
                 if Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
+                    kill_probe_process_group(&mut child);
                     break false;
                 }
                 thread::sleep(Duration::from_millis(25));
             }
             Err(_) => {
-                let _ = child.kill();
-                let _ = child.wait();
+                kill_probe_process_group(&mut child);
                 break false;
             }
         }
