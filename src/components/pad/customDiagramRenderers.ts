@@ -1059,3 +1059,1127 @@ export function renderQuadrantSvg(source: string, theme: DiagramTheme): string |
 
   return wrapSvg(totalW, totalH, theme, out.join('\n'));
 }
+
+/* ============================================================================
+ * 8. PUBLICATION-GRADE SEQUENCE DIAGRAM (replaces clunky Mermaid sequence SVG)
+ * ========================================================================== */
+
+interface SeqParticipant {
+  id: string;
+  label: string;
+  kind: 'actor' | 'participant';
+  colorIdx: number;
+  x: number;
+  width: number;
+}
+
+type SeqItem =
+  | {
+      kind: 'message';
+      from: string;
+      to: string;
+      text: string;
+      dashed: boolean;
+      arrowKind: 'solid' | 'open' | 'cross' | 'async';
+      activateTarget: boolean;
+      deactivateSource: boolean;
+      num?: number;
+      y: number;
+    }
+  | {
+      kind: 'note';
+      pos: 'left' | 'right' | 'over';
+      actors: string[];
+      lines: string[];
+      y: number;
+      height: number;
+    }
+  | {
+      kind: 'frame-start';
+      frameId: number;
+      keyword: string;
+      label: string;
+      depth: number;
+      y: number;
+    }
+  | {
+      kind: 'frame-divider';
+      frameId: number;
+      keyword: string;
+      label: string;
+      depth: number;
+      y: number;
+    }
+  | {
+      kind: 'frame-end';
+      frameId: number;
+      depth: number;
+      y: number;
+    };
+
+export function renderSequenceDiagramSvg(source: string, theme: DiagramTheme): string | null {
+  const rawLines = source.replace(/\r\n?/g, '\n').split('\n');
+  let sawHeader = false;
+  let autonumber = false;
+  let title = '';
+  const participants: SeqParticipant[] = [];
+  const pMap = new Map<string, SeqParticipant>();
+  const items: SeqItem[] = [];
+  const frameStack: Array<{ id: number; keyword: string; minP: number; maxP: number; startY: number; endY: number; depth: number; label: string; dividers: Array<{ y: number; label: string; keyword: string }> }> = [];
+  const allFrames: typeof frameStack = [];
+  let nextFrameId = 1;
+  let msgCounter = 0;
+
+  const explicitActivations: Array<{ actor: string; startIdx: number; endIdx: number }> = [];
+  const activeStack = new Map<string, number[]>();
+
+  const ensureParticipant = (id: string, label?: string, kind: 'actor' | 'participant' = 'participant') => {
+    const cleanId = id.trim();
+    if (!cleanId) return null;
+    const existing = pMap.get(cleanId);
+    if (existing) {
+      if (label && existing.label === existing.id) existing.label = label.trim();
+      if (kind === 'actor') existing.kind = 'actor';
+      return existing;
+    }
+    const entry: SeqParticipant = {
+      id: cleanId,
+      label: (label || cleanId).trim().replace(/^["']|["']$/g, ''),
+      kind,
+      colorIdx: participants.length,
+      x: 0,
+      width: 120,
+    };
+    participants.push(entry);
+    pMap.set(cleanId, entry);
+    return entry;
+  };
+
+  for (const rawLine of rawLines) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('%%')) continue;
+    if (!sawHeader) {
+      if (!/^sequenceDiagram\b/i.test(line)) return null;
+      sawHeader = true;
+      continue;
+    }
+    if (/^autonumber\b/i.test(line)) { autonumber = true; continue; }
+    const titleM = line.match(/^title\s*:?\s*(.+)$/i);
+    if (titleM) { title = titleM[1].trim(); continue; }
+    if (/^(?:box|rect|link|links|properties|details|create|destroy)\b/i.test(line)) {
+      if (/^(?:box|rect|create|destroy)\b/i.test(line)) return null;
+      continue;
+    }
+
+    const partM = line.match(/^(actor|participant)\s+([^\s]+)(?:\s+as\s+(.+))?$/i);
+    if (partM) {
+      const kind = partM[1].toLowerCase() === 'actor' ? 'actor' : 'participant';
+      ensureParticipant(partM[2], partM[3] || partM[2], kind);
+      continue;
+    }
+
+    const actM = line.match(/^activate\s+([^\s]+)$/i);
+    if (actM) {
+      ensureParticipant(actM[1]);
+      const st = activeStack.get(actM[1]) ?? [];
+      st.push(items.length);
+      activeStack.set(actM[1], st);
+      continue;
+    }
+    const deactM = line.match(/^deactivate\s+([^\s]+)$/i);
+    if (deactM) {
+      const st = activeStack.get(deactM[1]);
+      if (st && st.length > 0) {
+        explicitActivations.push({ actor: deactM[1], startIdx: st.pop()!, endIdx: Math.max(0, items.length - 1) });
+      }
+      continue;
+    }
+
+    const blockStart = line.match(/^(alt|opt|loop|par|critical|break)\b(.*)$/i);
+    if (blockStart) {
+      const keyword = blockStart[1].toLowerCase();
+      const label = blockStart[2].trim();
+      const depth = frameStack.length;
+      const frame = { id: nextFrameId++, keyword, label, depth, minP: Infinity, maxP: -Infinity, startY: 0, endY: 0, dividers: [] as Array<{ y: number; label: string; keyword: string }> };
+      frameStack.push(frame);
+      allFrames.push(frame);
+      items.push({ kind: 'frame-start', frameId: frame.id, keyword, label, depth, y: 0 });
+      continue;
+    }
+
+    const blockDiv = line.match(/^(else|and|option)\b(.*)$/i);
+    if (blockDiv && frameStack.length > 0) {
+      const top = frameStack[frameStack.length - 1];
+      items.push({ kind: 'frame-divider', frameId: top.id, keyword: blockDiv[1].toLowerCase(), label: blockDiv[2].trim(), depth: top.depth, y: 0 });
+      continue;
+    }
+
+    if (/^end$/i.test(line) && frameStack.length > 0) {
+      const top = frameStack.pop()!;
+      items.push({ kind: 'frame-end', frameId: top.id, depth: top.depth, y: 0 });
+      continue;
+    }
+
+    const noteM = line.match(/^Note\s+(left of|right of|over)\s+([^:]+):\s*(.*)$/i);
+    if (noteM) {
+      const rawPos = noteM[1].toLowerCase();
+      const pos: 'left' | 'right' | 'over' = rawPos.startsWith('left') ? 'left' : rawPos.startsWith('right') ? 'right' : 'over';
+      const actors = noteM[2].split(',').map(s => s.trim()).filter(Boolean);
+      actors.forEach(a => ensureParticipant(a));
+      const text = noteM[3].trim();
+      const lines = wrapTextLines(text, actors.length > 1 ? 260 : 190, 12, 500);
+      items.push({ kind: 'note', pos, actors, lines, y: 0, height: Math.max(32, lines.length * 17 + 16) });
+      continue;
+    }
+
+    const msgM = line.match(/^([^:\-\s]+)\s*(-->>|->>|-->|->|--x|-x|--\)|-\))([+-])?\s*([^:\s]+)\s*:\s*(.*)$/);
+    if (msgM) {
+      const [, fromRaw, arrow, actMod, toRaw, msgText] = msgM;
+      const from = fromRaw.trim();
+      const to = toRaw.trim();
+      ensureParticipant(from);
+      ensureParticipant(to);
+      const dashed = arrow.startsWith('--');
+      const arrowKind: 'solid' | 'open' | 'cross' | 'async' = arrow.endsWith('x')
+        ? 'cross'
+        : arrow.endsWith(')')
+          ? 'async'
+          : arrow.endsWith('>>')
+            ? 'solid'
+            : 'open';
+      const activateTarget = actMod === '+';
+      const deactivateSource = actMod === '-';
+      msgCounter += 1;
+      const itemIdx = items.length;
+      if (activateTarget) {
+        const st = activeStack.get(to) ?? [];
+        st.push(itemIdx);
+        activeStack.set(to, st);
+      }
+      if (deactivateSource) {
+        const st = activeStack.get(from);
+        if (st && st.length > 0) {
+          explicitActivations.push({ actor: from, startIdx: st.pop()!, endIdx: itemIdx });
+        }
+      }
+      items.push({
+        kind: 'message',
+        from,
+        to,
+        text: msgText.trim().replace(/<br\s*\/?>/gi, ' '),
+        dashed,
+        arrowKind,
+        activateTarget,
+        deactivateSource,
+        num: autonumber ? msgCounter : undefined,
+        y: 0,
+      });
+      continue;
+    }
+
+    return null;
+  }
+
+  if (!sawHeader || participants.length === 0 || frameStack.length > 0) return null;
+
+  for (const [actor, stack] of activeStack.entries()) {
+    while (stack.length > 0) {
+      explicitActivations.push({ actor, startIdx: stack.pop()!, endIdx: items.length - 1 });
+    }
+  }
+
+  const p = DIAGRAM_PALETTES[theme];
+  const hasAnyActor = participants.some(pt => pt.kind === 'actor');
+  const cardH = 44;
+  const actorH = 74;
+  const headerH = hasAnyActor ? actorH : cardH;
+
+  for (const pt of participants) {
+    const labelW = measureTextWidth(pt.label, 13.5, 700);
+    pt.width = pt.kind === 'actor' ? Math.max(88, labelW + 24) : Math.max(122, labelW + 34);
+  }
+
+  const gaps: number[] = new Array(Math.max(0, participants.length - 1)).fill(176);
+  const idxOf = (id: string) => participants.findIndex(pt => pt.id === id);
+
+  for (let i = 0; i < participants.length - 1; i++) {
+    const minPairGap = participants[i].width / 2 + participants[i + 1].width / 2 + 46;
+    gaps[i] = Math.max(gaps[i], minPairGap);
+  }
+  for (const item of items) {
+    if (item.kind !== 'message') continue;
+    const fi = idxOf(item.from);
+    const ti = idxOf(item.to);
+    if (fi < 0 || ti < 0 || fi === ti) continue;
+    const lo = Math.min(fi, ti);
+    const hi = Math.max(fi, ti);
+    const neededW = measureTextWidth(item.text, 12.5, 500) + (autonumber ? 74 : 46);
+    const span = hi - lo;
+    const perGap = neededW / span;
+    for (let g = lo; g < hi; g++) {
+      gaps[g] = Math.max(gaps[g], perGap);
+    }
+  }
+
+  const padX = 52;
+  const titleOffset = title ? 40 : 0;
+  const topY = 28 + titleOffset;
+  let curX = padX + participants[0].width / 2;
+  participants[0].x = curX;
+  for (let i = 1; i < participants.length; i++) {
+    curX += gaps[i - 1];
+    participants[i].x = curX;
+  }
+  const hasSelfRight = items.some(it => it.kind === 'message' && it.from === it.to && idxOf(it.from) === participants.length - 1);
+  const totalW = participants[participants.length - 1].x + participants[participants.length - 1].width / 2 + padX + (hasSelfRight ? 110 : 0);
+
+  const activeFrameIds: number[] = [];
+  const frameById = new Map(allFrames.map(f => [f.id, f]));
+  const touchFrameParticipant = (pIdx: number) => {
+    for (const fid of activeFrameIds) {
+      const f = frameById.get(fid);
+      if (!f) continue;
+      if (pIdx < f.minP) f.minP = pIdx;
+      if (pIdx > f.maxP) f.maxP = pIdx;
+    }
+  };
+
+  let curY = topY + headerH + 34;
+  for (const item of items) {
+    if (item.kind === 'frame-start') {
+      curY += 10;
+      item.y = curY;
+      const f = frameById.get(item.frameId)!;
+      f.startY = curY;
+      activeFrameIds.push(item.frameId);
+      curY += 42;
+    } else if (item.kind === 'frame-divider') {
+      curY += 8;
+      item.y = curY;
+      const f = frameById.get(item.frameId)!;
+      f.dividers.push({ y: curY, label: item.label, keyword: item.keyword });
+      curY += 36;
+    } else if (item.kind === 'frame-end') {
+      curY += 10;
+      item.y = curY;
+      const f = frameById.get(item.frameId)!;
+      f.endY = curY;
+      activeFrameIds.pop();
+      curY += 22;
+    } else if (item.kind === 'note') {
+      item.y = curY;
+      for (const a of item.actors) {
+        const pi = idxOf(a);
+        if (pi >= 0) touchFrameParticipant(pi);
+      }
+      curY += item.height + 22;
+    } else if (item.kind === 'message') {
+      const fi = idxOf(item.from);
+      const ti = idxOf(item.to);
+      if (fi >= 0) touchFrameParticipant(fi);
+      if (ti >= 0) touchFrameParticipant(ti);
+      curY += 14;
+      item.y = curY;
+      curY += item.from === item.to ? 52 : 34;
+    }
+  }
+
+  const footerTopY = curY + 18;
+  const totalH = footerTopY + headerH + 28;
+  const lifelineStart = topY + headerH;
+  const lifelineEnd = footerTopY;
+
+  const activationBars: Array<{ actor: string; y1: number; y2: number }> = [];
+  if (explicitActivations.length > 0) {
+    for (const act of explicitActivations) {
+      const startItem = items[act.startIdx];
+      const endItem = items[act.endIdx];
+      if (startItem && endItem) {
+        activationBars.push({ actor: act.actor, y1: startItem.y - 4, y2: Math.max(startItem.y + 22, endItem.y + 6) });
+      }
+    }
+  } else {
+    const openCall = new Map<string, number>();
+    for (const item of items) {
+      if (item.kind !== 'message') continue;
+      if (!item.dashed && item.from !== item.to) {
+        if (!openCall.has(item.to)) openCall.set(item.to, item.y);
+      } else if (item.dashed && openCall.has(item.from)) {
+        const startY = openCall.get(item.from)!;
+        activationBars.push({ actor: item.from, y1: startY - 2, y2: item.y + 4 });
+        openCall.delete(item.from);
+      }
+    }
+    for (const [actor, startY] of openCall.entries()) {
+      activationBars.push({ actor, y1: startY - 2, y2: Math.min(lifelineEnd - 14, startY + 26) });
+    }
+  }
+
+  const out: string[] = [];
+  out.push(`<defs>
+    <marker id="seq-arrow-solid" viewBox="0 0 10 10" refX="8.8" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto-start-reverse">
+      <path d="M 1 1.6 L 9 5 L 1 8.4 z" fill="${p.line}" />
+    </marker>
+    <marker id="seq-arrow-open" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto-start-reverse">
+      <path d="M 1.5 1.5 L 8.5 5 L 1.5 8.5" fill="none" stroke="${p.line}" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" />
+    </marker>
+  </defs>`);
+
+  if (title) {
+    out.push(`<text x="${(totalW / 2).toFixed(1)}" y="34" text-anchor="middle" font-size="16.5" font-weight="700" fill="${p.ink}">${escapeSvgText(title)}</text>`);
+  }
+
+  const frameColors: Record<string, number> = { alt: 1, opt: 0, loop: 3, par: 4, critical: 2, break: 2 };
+  for (const f of allFrames) {
+    const minIdx = Number.isFinite(f.minP) ? f.minP : 0;
+    const maxIdx = Number.isFinite(f.maxP) ? f.maxP : participants.length - 1;
+    const fx = Math.max(16, participants[minIdx].x - Math.max(participants[minIdx].width / 2, 54) - (f.depth === 0 ? 12 : 4));
+    const fxRight = Math.min(totalW - 16, participants[maxIdx].x + Math.max(participants[maxIdx].width / 2, 54) + (f.depth === 0 ? 12 : 4));
+    const fw = Math.max(160, fxRight - fx);
+    const fh = Math.max(54, f.endY - f.startY);
+    const ci = frameColors[f.keyword] ?? 1;
+    const fFill = p.surfaces[ci % p.surfaces.length];
+    const fStroke = p.strokes[ci % p.strokes.length];
+    const fAccent = p.series[ci % p.series.length];
+
+    out.push(`<rect x="${fx.toFixed(1)}" y="${f.startY.toFixed(1)}" width="${fw.toFixed(1)}" height="${fh.toFixed(1)}" rx="10" fill="${fFill}" fill-opacity="${theme === 'dark' ? '0.2' : '0.32'}" stroke="${fStroke}" stroke-opacity="0.58" stroke-width="1.25" />`);
+
+    const kwText = f.keyword.toUpperCase();
+    const kwW = Math.max(44, measureTextWidth(kwText, 10.5, 700, true) + 18);
+    out.push(`<path d="M ${fx.toFixed(1)} ${(f.startY + 10).toFixed(1)} Q ${fx.toFixed(1)} ${f.startY.toFixed(1)} ${(fx + 10).toFixed(1)} ${f.startY.toFixed(1)} L ${(fx + kwW).toFixed(1)} ${f.startY.toFixed(1)} L ${(fx + kwW).toFixed(1)} ${(f.startY + 14).toFixed(1)} L ${(fx + kwW - 8).toFixed(1)} ${(f.startY + 23).toFixed(1)} L ${fx.toFixed(1)} ${(f.startY + 23).toFixed(1)} Z" fill="${fAccent}" />`);
+    out.push(`<text x="${(fx + kwW / 2 - 2).toFixed(1)}" y="${(f.startY + 11.5).toFixed(1)}" text-anchor="middle" dominant-baseline="central" font-family='${DIAGRAM_MONO_FAMILY}' font-size="10.5" font-weight="700" fill="#FFFFFF">${escapeSvgText(kwText)}</text>`);
+
+    if (f.label) {
+      const condText = `[${f.label}]`;
+      const condW = measureTextWidth(condText, 11.5, 600) + 16;
+      const condX = fx + kwW + 10;
+      out.push(`<rect x="${condX.toFixed(1)}" y="${(f.startY + 3.5).toFixed(1)}" width="${condW.toFixed(1)}" height="20" rx="10" fill="${p.card}" stroke="${fStroke}" stroke-opacity="0.38" stroke-width="1" />`);
+      out.push(`<text x="${(condX + condW / 2).toFixed(1)}" y="${(f.startY + 13.5).toFixed(1)}" text-anchor="middle" dominant-baseline="central" font-size="11.5" font-weight="600" fill="${p.ink}">${escapeSvgText(condText)}</text>`);
+    }
+
+    for (const div of f.dividers) {
+      out.push(`<line x1="${fx.toFixed(1)}" y1="${div.y.toFixed(1)}" x2="${(fx + fw).toFixed(1)}" y2="${div.y.toFixed(1)}" stroke="${fStroke}" stroke-opacity="0.55" stroke-width="1.15" stroke-dasharray="5 4" />`);
+      const divLabel = div.label ? `[${div.label}]` : div.keyword.toUpperCase();
+      const dw = measureTextWidth(divLabel, 11.5, 600) + 16;
+      const dx = fx + 12;
+      out.push(`<rect x="${dx.toFixed(1)}" y="${(div.y + 6).toFixed(1)}" width="${dw.toFixed(1)}" height="20" rx="10" fill="${p.card}" stroke="${fStroke}" stroke-opacity="0.38" stroke-width="1" />`);
+      out.push(`<text x="${(dx + dw / 2).toFixed(1)}" y="${(div.y + 16).toFixed(1)}" text-anchor="middle" dominant-baseline="central" font-size="11.5" font-weight="600" fill="${p.ink}">${escapeSvgText(divLabel)}</text>`);
+    }
+  }
+
+  for (const pt of participants) {
+    out.push(`<line x1="${pt.x.toFixed(1)}" y1="${lifelineStart.toFixed(1)}" x2="${pt.x.toFixed(1)}" y2="${lifelineEnd.toFixed(1)}" stroke="${p.border}" stroke-opacity="0.4" stroke-width="1.3" stroke-dasharray="5 5" />`);
+  }
+
+  for (const bar of activationBars) {
+    const pt = pMap.get(bar.actor);
+    if (!pt) continue;
+    const ci = pt.colorIdx % p.surfaces.length;
+    out.push(`<rect x="${(pt.x - 5).toFixed(1)}" y="${bar.y1.toFixed(1)}" width="10" height="${Math.max(14, bar.y2 - bar.y1).toFixed(1)}" rx="3" fill="${p.surfaces[ci]}" stroke="${p.strokes[ci]}" stroke-width="1.2" />`);
+  }
+
+  const drawParticipantHeader = (pt: SeqParticipant, yTop: number, isFooter: boolean) => {
+    const ci = pt.colorIdx % p.surfaces.length;
+    const fill = p.surfaces[ci];
+    const stroke = p.strokes[ci];
+    const accent = p.series[ci];
+    if (pt.kind === 'actor') {
+      const cy = yTop + 30;
+      out.push(`<circle cx="${pt.x.toFixed(1)}" cy="${cy.toFixed(1)}" r="24" fill="${accent}" fill-opacity="${theme === 'dark' ? '0.16' : '0.09'}" />`);
+      out.push(`<g stroke="${p.ink}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" fill="none">
+        <circle cx="${pt.x.toFixed(1)}" cy="${(cy - 13).toFixed(1)}" r="7.5" fill="${p.card}" stroke="${accent}" stroke-width="1.8" />
+        <line x1="${pt.x.toFixed(1)}" y1="${(cy - 5).toFixed(1)}" x2="${pt.x.toFixed(1)}" y2="${(cy + 10).toFixed(1)}" />
+        <line x1="${(pt.x - 11).toFixed(1)}" y1="${(cy + 1).toFixed(1)}" x2="${(pt.x + 11).toFixed(1)}" y2="${(cy + 1).toFixed(1)}" />
+        <line x1="${pt.x.toFixed(1)}" y1="${(cy + 10).toFixed(1)}" x2="${(pt.x - 9).toFixed(1)}" y2="${(cy + 22).toFixed(1)}" />
+        <line x1="${pt.x.toFixed(1)}" y1="${(cy + 10).toFixed(1)}" x2="${(pt.x + 9).toFixed(1)}" y2="${(cy + 22).toFixed(1)}" />
+      </g>`);
+      out.push(`<text x="${pt.x.toFixed(1)}" y="${(yTop + headerH - 7).toFixed(1)}" text-anchor="middle" dominant-baseline="central" font-size="13" font-weight="700" fill="${p.ink}">${escapeSvgText(pt.label)}</text>`);
+    } else {
+      const cy = isFooter ? yTop : yTop + (headerH - cardH) / 2;
+      const rx = pt.x - pt.width / 2;
+      const clipId = `seq-p-${pt.colorIdx}-${isFooter ? 'f' : 'h'}`;
+      out.push(`<defs><clipPath id="${clipId}"><rect x="${rx.toFixed(1)}" y="${cy.toFixed(1)}" width="${pt.width.toFixed(1)}" height="${cardH}" rx="9" /></clipPath></defs>`);
+      out.push(`<rect x="${rx.toFixed(1)}" y="${cy.toFixed(1)}" width="${pt.width.toFixed(1)}" height="${cardH}" rx="9" fill="${fill}" stroke="${stroke}" stroke-width="1.35" />`);
+      out.push(`<rect x="${rx.toFixed(1)}" y="${cy.toFixed(1)}" width="${pt.width.toFixed(1)}" height="3.5" fill="${accent}" clip-path="url(#${clipId})" />`);
+      out.push(`<text x="${pt.x.toFixed(1)}" y="${(cy + cardH / 2 + 1).toFixed(1)}" text-anchor="middle" dominant-baseline="central" font-size="13" font-weight="700" fill="${p.ink}">${escapeSvgText(pt.label)}</text>`);
+    }
+  };
+
+  for (const pt of participants) {
+    drawParticipantHeader(pt, topY, false);
+    drawParticipantHeader(pt, footerTopY, true);
+  }
+
+  for (const item of items) {
+    if (item.kind === 'note') {
+      const pts = item.actors.map(a => pMap.get(a)).filter(Boolean) as SeqParticipant[];
+      if (pts.length === 0) continue;
+      const maxLineW = Math.max(...item.lines.map(l => measureTextWidth(l, 12, 500)));
+      let nw = Math.max(112, maxLineW + 28);
+      let nx = pts[0].x - nw / 2;
+      if (item.pos === 'left') {
+        nx = pts[0].x - nw - 16;
+      } else if (item.pos === 'right') {
+        nx = pts[0].x + 16;
+      } else if (pts.length > 1) {
+        const minX = Math.min(...pts.map(pt => pt.x));
+        const maxX = Math.max(...pts.map(pt => pt.x));
+        nw = Math.max(nw, maxX - minX + 36);
+        nx = (minX + maxX) / 2 - nw / 2;
+      }
+      nx = Math.max(16, Math.min(totalW - nw - 16, nx));
+      const fold = 9;
+      const ny = item.y;
+      const nh = item.height;
+      out.push(`<path d="M ${(nx + 7).toFixed(1)} ${ny.toFixed(1)} L ${(nx + nw - fold).toFixed(1)} ${ny.toFixed(1)} L ${(nx + nw).toFixed(1)} ${(ny + fold).toFixed(1)} L ${(nx + nw).toFixed(1)} ${(ny + nh - 7).toFixed(1)} Q ${(nx + nw).toFixed(1)} ${(ny + nh).toFixed(1)} ${(nx + nw - 7).toFixed(1)} ${(ny + nh).toFixed(1)} L ${(nx + 7).toFixed(1)} ${(ny + nh).toFixed(1)} Q ${nx.toFixed(1)} ${(ny + nh).toFixed(1)} ${nx.toFixed(1)} ${(ny + nh - 7).toFixed(1)} L ${nx.toFixed(1)} ${(ny + 7).toFixed(1)} Q ${nx.toFixed(1)} ${ny.toFixed(1)} ${(nx + 7).toFixed(1)} ${ny.toFixed(1)} Z" fill="${p.surfaces[2]}" stroke="${p.strokes[2]}" stroke-width="1.2" />`);
+      out.push(`<path d="M ${(nx + nw - fold).toFixed(1)} ${ny.toFixed(1)} L ${(nx + nw - fold).toFixed(1)} ${(ny + fold).toFixed(1)} L ${(nx + nw).toFixed(1)} ${(ny + fold).toFixed(1)}" fill="none" stroke="${p.strokes[2]}" stroke-opacity="0.6" stroke-width="1.1" />`);
+      out.push(renderMultilineText(item.lines, nx + nw / 2, ny + nh / 2, 17, `text-anchor="middle" font-size="12" font-weight="500" fill="${p.ink}"`));
+      continue;
+    }
+
+    if (item.kind !== 'message') continue;
+    const fromP = pMap.get(item.from);
+    const toP = pMap.get(item.to);
+    if (!fromP || !toP) continue;
+
+    const dashAttr = item.dashed ? 'stroke-dasharray="5 4"' : '';
+    const markerAttr = item.arrowKind === 'open' || item.arrowKind === 'async'
+      ? 'marker-end="url(#seq-arrow-open)"'
+      : item.arrowKind === 'solid'
+        ? 'marker-end="url(#seq-arrow-solid)"'
+        : '';
+
+    if (fromP === toP) {
+      const x0 = fromP.x + 5;
+      const loopW = 54;
+      const loopH = 26;
+      const y0 = item.y;
+      out.push(`<path d="M ${x0.toFixed(1)} ${y0.toFixed(1)} L ${(x0 + loopW - 8).toFixed(1)} ${y0.toFixed(1)} Q ${(x0 + loopW).toFixed(1)} ${y0.toFixed(1)} ${(x0 + loopW).toFixed(1)} ${(y0 + 8).toFixed(1)} L ${(x0 + loopW).toFixed(1)} ${(y0 + loopH - 8).toFixed(1)} Q ${(x0 + loopW).toFixed(1)} ${(y0 + loopH).toFixed(1)} ${(x0 + loopW - 8).toFixed(1)} ${(y0 + loopH).toFixed(1)} L ${(x0 + 2).toFixed(1)} ${(y0 + loopH).toFixed(1)}" fill="none" stroke="${p.line}" stroke-width="1.55" ${dashAttr} ${markerAttr} />`);
+      const lw = measureTextWidth(item.text, 12.5, 500) + 12;
+      out.push(`<rect x="${(x0 + loopW + 6).toFixed(1)}" y="${(y0 + loopH / 2 - 10).toFixed(1)}" width="${lw.toFixed(1)}" height="20" rx="5" fill="${p.bg}" fill-opacity="0.92" />`);
+      out.push(`<text x="${(x0 + loopW + 12).toFixed(1)}" y="${(y0 + loopH / 2).toFixed(1)}" text-anchor="start" dominant-baseline="central" font-size="12.5" font-weight="500" fill="${p.ink}">${escapeSvgText(item.text)}</text>`);
+      continue;
+    }
+
+    const dir = toP.x > fromP.x ? 1 : -1;
+    const x1 = fromP.x + dir * 6;
+    const x2 = toP.x - dir * 7;
+    const y = item.y;
+    out.push(`<line x1="${x1.toFixed(1)}" y1="${y.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y.toFixed(1)}" stroke="${p.line}" stroke-width="1.55" ${dashAttr} ${markerAttr} />`);
+    if (item.arrowKind === 'cross') {
+      out.push(`<path d="M ${(x2 - 4).toFixed(1)} ${(y - 4).toFixed(1)} L ${(x2 + 4).toFixed(1)} ${(y + 4).toFixed(1)} M ${(x2 + 4).toFixed(1)} ${(y - 4).toFixed(1)} L ${(x2 - 4).toFixed(1)} ${(y + 4).toFixed(1)}" stroke="${p.line}" stroke-width="1.7" stroke-linecap="round" />`);
+    }
+
+    const midX = (x1 + x2) / 2;
+    const labelY = y - 13;
+    const numOffset = item.num !== undefined ? 22 : 0;
+    const textW = measureTextWidth(item.text, 12.5, 500);
+    const pillW = textW + numOffset + 14;
+    const pillX = midX - pillW / 2;
+    out.push(`<rect x="${pillX.toFixed(1)}" y="${(labelY - 10.5).toFixed(1)}" width="${pillW.toFixed(1)}" height="21" rx="6" fill="${p.bg}" fill-opacity="0.94" />`);
+
+    if (item.num !== undefined) {
+      const bx = pillX + 12;
+      const badgeFill = theme === 'paper' ? '#FFFFFF' : p.series[0];
+      const badgeStroke = theme === 'paper' ? '#171717' : 'none';
+      const badgeInk = theme === 'paper' ? '#111111' : '#FFFFFF';
+      out.push(`<circle cx="${bx.toFixed(1)}" cy="${labelY.toFixed(1)}" r="8.5" fill="${badgeFill}" stroke="${badgeStroke}" stroke-width="1.2" />`);
+      out.push(`<text x="${bx.toFixed(1)}" y="${labelY.toFixed(1)}" text-anchor="middle" dominant-baseline="central" font-size="10" font-weight="700" fill="${badgeInk}">${item.num}</text>`);
+      out.push(`<text x="${(bx + 14).toFixed(1)}" y="${labelY.toFixed(1)}" text-anchor="start" dominant-baseline="central" font-size="12.5" font-weight="500" fill="${p.ink}">${escapeSvgText(item.text)}</text>`);
+    } else {
+      out.push(`<text x="${midX.toFixed(1)}" y="${labelY.toFixed(1)}" text-anchor="middle" dominant-baseline="central" font-size="12.5" font-weight="500" fill="${p.ink}">${escapeSvgText(item.text)}</text>`);
+    }
+  }
+
+  return wrapSvg(totalW, totalH, theme, out.join('\n'));
+}
+
+/* ============================================================================
+ * 9. PUBLICATION-GRADE ARCHITECTURE DIAGRAM (replaces muddy Mermaid architecture-beta)
+ * ========================================================================== */
+
+interface ArchGroup {
+  id: string;
+  icon: string;
+  label: string;
+  parent?: string;
+}
+
+interface ArchNode {
+  id: string;
+  kind: 'service' | 'junction';
+  icon: string;
+  label: string;
+  group?: string;
+  gx: number;
+  gy: number;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+interface ArchEdge {
+  from: string;
+  fromSide: 'L' | 'R' | 'T' | 'B';
+  to: string;
+  toSide: 'L' | 'R' | 'T' | 'B';
+  arrowLeft: boolean;
+  arrowRight: boolean;
+  label: string;
+}
+
+function drawArchIcon(icon: string, cx: number, cy: number, color: string, size = 18): string {
+  const s = size / 24;
+  const tx = cx - size / 2;
+  const ty = cy - size / 2;
+  const common = `fill="none" stroke="${color}" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"`;
+  let inner = '';
+  switch (icon.toLowerCase()) {
+    case 'database':
+      inner = `<ellipse cx="12" cy="5.5" rx="7.5" ry="3" ${common}/><path d="M4.5 5.5v13c0 1.66 3.36 3 7.5 3s7.5-1.34 7.5-3v-13" ${common}/><path d="M4.5 12c0 1.66 3.36 3 7.5 3s7.5-1.34 7.5-3" ${common}/>`;
+      break;
+    case 'disk':
+      inner = `<rect x="4" y="3.5" width="16" height="17" rx="2.5" ${common}/><circle cx="12" cy="10.5" r="3.5" ${common}/><circle cx="12" cy="10.5" r="1" fill="${color}"/><line x1="8" y1="17" x2="16" y2="17" ${common}/>`;
+      break;
+    case 'cloud':
+      inner = `<path d="M7.5 18.5h9.5a4 4 0 0 0 .8-7.92A5.5 5.5 0 0 0 7.2 8.7 4.2 4.2 0 0 0 7.5 18.5z" ${common}/>`;
+      break;
+    case 'internet':
+      inner = `<circle cx="12" cy="12" r="8.5" ${common}/><ellipse cx="12" cy="12" rx="4" ry="8.5" ${common}/><line x1="3.8" y1="12" x2="20.2" y2="12" ${common}/>`;
+      break;
+    default:
+      inner = `<rect x="3.5" y="4" width="17" height="6.5" rx="2" ${common}/><rect x="3.5" y="13.5" width="17" height="6.5" rx="2" ${common}/><circle cx="7.2" cy="7.25" r="1" fill="${color}"/><circle cx="7.2" cy="16.75" r="1" fill="${color}"/><line x1="11" y1="7.25" x2="17" y2="7.25" ${common}/><line x1="11" y1="16.75" x2="17" y2="16.75" ${common}/>`;
+      break;
+  }
+  return `<g transform="translate(${tx.toFixed(1)}, ${ty.toFixed(1)}) scale(${s.toFixed(3)})">${inner}</g>`;
+}
+
+export function renderArchitectureSvg(source: string, theme: DiagramTheme): string | null {
+  const rawLines = source.replace(/\r\n?/g, '\n').split('\n');
+  let sawHeader = false;
+  const groups: ArchGroup[] = [];
+  const groupMap = new Map<string, ArchGroup>();
+  const nodes: ArchNode[] = [];
+  const nodeMap = new Map<string, ArchNode>();
+  const edges: ArchEdge[] = [];
+
+  for (const rawLine of rawLines) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('%%')) continue;
+    if (!sawHeader) {
+      if (!/^architecture(?:-beta)?\b/i.test(line)) return null;
+      sawHeader = true;
+      continue;
+    }
+    const gM = line.match(/^group\s+([A-Za-z0-9_-]+)(?:\(([^)]+)\))?\[([^\]]+)\](?:\s+in\s+([A-Za-z0-9_-]+))?$/i);
+    if (gM) {
+      const g: ArchGroup = { id: gM[1], icon: (gM[2] || 'cloud').trim(), label: gM[3].trim(), parent: gM[4] };
+      groups.push(g);
+      groupMap.set(g.id, g);
+      continue;
+    }
+    const sM = line.match(/^service\s+([A-Za-z0-9_-]+)(?:\(([^)]+)\))?\[([^\]]+)\](?:\s+in\s+([A-Za-z0-9_-]+))?$/i);
+    if (sM) {
+      const n: ArchNode = { id: sM[1], kind: 'service', icon: (sM[2] || 'server').trim(), label: sM[3].trim(), group: sM[4], gx: 0, gy: 0, x: 0, y: 0, w: 132, h: 68 };
+      nodes.push(n);
+      nodeMap.set(n.id, n);
+      continue;
+    }
+    const jM = line.match(/^junction\s+([A-Za-z0-9_-]+)(?:\s+in\s+([A-Za-z0-9_-]+))?$/i);
+    if (jM) {
+      const n: ArchNode = { id: jM[1], kind: 'junction', icon: 'junction', label: '', group: jM[2], gx: 0, gy: 0, x: 0, y: 0, w: 16, h: 16 };
+      nodes.push(n);
+      nodeMap.set(n.id, n);
+      continue;
+    }
+    const eM = line.match(/^([A-Za-z0-9_-]+):([LRTB])\s*(<)?-(?:\[([^\]]+)\])?-(>)?\s*([LRTB]):([A-Za-z0-9_-]+)$/);
+    if (eM) {
+      edges.push({
+        from: eM[1],
+        fromSide: eM[2] as 'L' | 'R' | 'T' | 'B',
+        arrowLeft: Boolean(eM[3]),
+        label: (eM[4] || '').trim(),
+        arrowRight: Boolean(eM[5]),
+        toSide: eM[6] as 'L' | 'R' | 'T' | 'B',
+        to: eM[7],
+      });
+      continue;
+    }
+    return null;
+  }
+
+  if (!sawHeader || nodes.length === 0) return null;
+
+  const adj = new Map<string, Array<{ target: string; dx: number; dy: number }>>();
+  const addAdj = (a: string, b: string, dx: number, dy: number) => {
+    const list = adj.get(a) ?? [];
+    list.push({ target: b, dx, dy });
+    adj.set(a, list);
+  };
+  const sideDelta = (side: 'L' | 'R' | 'T' | 'B'): [number, number] =>
+    side === 'R' ? [1, 0] : side === 'L' ? [-1, 0] : side === 'B' ? [0, 1] : [0, -1];
+
+  for (const e of edges) {
+    const [dx, dy] = sideDelta(e.fromSide);
+    addAdj(e.from, e.to, dx, dy);
+    addAdj(e.to, e.from, -dx, -dy);
+  }
+
+  const placed = new Set<string>();
+  const occupied = new Set<string>();
+  const keyOf = (gx: number, gy: number) => `${gx},${gy}`;
+
+  let nextCompY = 0;
+  for (const startNode of nodes) {
+    if (placed.has(startNode.id)) continue;
+    startNode.gx = 0;
+    startNode.gy = nextCompY;
+    placed.add(startNode.id);
+    occupied.add(keyOf(0, nextCompY));
+    const queue = [startNode];
+    while (queue.length > 0) {
+      const cur = queue.shift()!;
+      for (const link of adj.get(cur.id) ?? []) {
+        if (placed.has(link.target)) continue;
+        const nb = nodeMap.get(link.target);
+        if (!nb) continue;
+        let tx = cur.gx + link.dx;
+        let ty = cur.gy + link.dy;
+        while (occupied.has(keyOf(tx, ty))) {
+          tx += link.dx || 1;
+          ty += link.dy;
+        }
+        nb.gx = tx;
+        nb.gy = ty;
+        placed.add(nb.id);
+        occupied.add(keyOf(tx, ty));
+        queue.push(nb);
+      }
+    }
+    const maxY = Math.max(...nodes.filter(n => placed.has(n.id)).map(n => n.gy));
+    nextCompY = maxY + 2;
+  }
+
+  const minGx = Math.min(...nodes.map(n => n.gx));
+  const minGy = Math.min(...nodes.map(n => n.gy));
+  for (const n of nodes) {
+    n.gx -= minGx;
+    n.gy -= minGy;
+  }
+
+  for (const n of nodes) {
+    if (n.kind === 'service') {
+      const lw = measureTextWidth(n.label, 13.5, 700);
+      n.w = Math.max(132, lw + 66);
+      n.h = 62;
+    }
+  }
+
+  const maxGx = Math.max(...nodes.map(n => n.gx));
+  const maxGy = Math.max(...nodes.map(n => n.gy));
+
+  const colW = new Array(maxGx + 1).fill(0);
+  for (let c = 0; c <= maxGx; c++) {
+    const colNodes = nodes.filter(n => n.gx === c);
+    const hasService = colNodes.some(n => n.kind === 'service');
+    colW[c] = hasService ? Math.max(132, ...colNodes.map(n => n.w)) : 36;
+  }
+
+  const colX = new Array(maxGx + 1).fill(0);
+  let cx = 64;
+  for (let c = 0; c <= maxGx; c++) {
+    if (c > 0) {
+      const prevGroups = new Set(nodes.filter(n => n.gx === c - 1).map(n => n.group).filter(Boolean));
+      const curGroups = new Set(nodes.filter(n => n.gx === c).map(n => n.group).filter(Boolean));
+      const crossGroup = [...curGroups].some(g => !prevGroups.has(g));
+      const gap = crossGroup ? 94 : (colW[c] <= 40 || colW[c - 1] <= 40 ? 52 : 76);
+      cx += colW[c - 1] / 2 + gap + colW[c] / 2;
+    } else {
+      cx += colW[c] / 2;
+    }
+    colX[c] = cx;
+  }
+
+  const rowY = new Array(maxGy + 1).fill(0);
+  let cy = 96;
+  for (let r = 0; r <= maxGy; r++) {
+    if (r > 0) cy += 174;
+    rowY[r] = cy;
+  }
+
+  for (const n of nodes) {
+    n.x = colX[n.gx];
+    n.y = rowY[n.gy];
+  }
+
+  const p = DIAGRAM_PALETTES[theme];
+  const groupBoxes = new Map<string, { x: number; y: number; w: number; h: number; idx: number }>();
+  groups.forEach((g, idx) => {
+    const members = nodes.filter(n => n.group === g.id);
+    if (members.length === 0) return;
+    const minX = Math.min(...members.map(m => m.x - m.w / 2)) - 26;
+    const maxX = Math.max(...members.map(m => m.x + m.w / 2)) + 26;
+    const minY = Math.min(...members.map(m => m.y - m.h / 2)) - 48;
+    const maxY = Math.max(...members.map(m => m.y + m.h / 2)) + 26;
+    const titleNeed = measureTextWidth(g.label, 13, 700) + 56;
+    const w = Math.max(maxX - minX, titleNeed + 20);
+    groupBoxes.set(g.id, { x: minX, y: minY, w, h: maxY - minY, idx });
+  });
+
+  let minBoundX = Infinity, minBoundY = Infinity, maxBoundX = -Infinity, maxBoundY = -Infinity;
+  for (const b of groupBoxes.values()) {
+    minBoundX = Math.min(minBoundX, b.x);
+    minBoundY = Math.min(minBoundY, b.y);
+    maxBoundX = Math.max(maxBoundX, b.x + b.w);
+    maxBoundY = Math.max(maxBoundY, b.y + b.h);
+  }
+  for (const n of nodes) {
+    minBoundX = Math.min(minBoundX, n.x - n.w / 2);
+    minBoundY = Math.min(minBoundY, n.y - n.h / 2);
+    maxBoundX = Math.max(maxBoundX, n.x + n.w / 2);
+    maxBoundY = Math.max(maxBoundY, n.y + n.h / 2);
+  }
+  const shiftX = 36 - minBoundX;
+  const shiftY = 34 - minBoundY;
+  const totalW = maxBoundX - minBoundX + 72;
+  const totalH = maxBoundY - minBoundY + 68;
+
+  const out: string[] = [];
+  out.push(`<defs>
+    <marker id="arch-arrow" viewBox="0 0 10 10" refX="8.6" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto-start-reverse">
+      <path d="M 1.2 1.6 L 8.8 5 L 1.2 8.4 z" fill="${p.line}" />
+    </marker>
+  </defs>`);
+  out.push(`<g transform="translate(${shiftX.toFixed(1)}, ${shiftY.toFixed(1)})">`);
+
+  for (const g of groups) {
+    const box = groupBoxes.get(g.id);
+    if (!box) continue;
+    const ci = box.idx % p.surfaces.length;
+    const gFill = p.surfaces[ci];
+    const gStroke = p.strokes[ci];
+    const gAccent = p.series[ci];
+    out.push(`<rect x="${box.x.toFixed(1)}" y="${box.y.toFixed(1)}" width="${box.w.toFixed(1)}" height="${box.h.toFixed(1)}" rx="14" fill="${gFill}" fill-opacity="${theme === 'dark' ? '0.24' : '0.46'}" stroke="${gStroke}" stroke-opacity="0.58" stroke-width="1.35" stroke-dasharray="6 4" />`);
+    out.push(`<rect x="${(box.x + 12).toFixed(1)}" y="${(box.y + 10).toFixed(1)}" width="24" height="24" rx="7" fill="${gAccent}" />`);
+    out.push(drawArchIcon(g.icon, box.x + 24, box.y + 22, '#FFFFFF', 14));
+    out.push(`<text x="${(box.x + 44).toFixed(1)}" y="${(box.y + 22.5).toFixed(1)}" text-anchor="start" dominant-baseline="central" font-size="13" font-weight="700" fill="${p.ink}">${escapeSvgText(g.label)}</text>`);
+  }
+
+  const portOf = (n: ArchNode, side: 'L' | 'R' | 'T' | 'B'): [number, number] => {
+    const hw = n.kind === 'junction' ? 6 : n.w / 2;
+    const hh = n.kind === 'junction' ? 6 : n.h / 2;
+    if (side === 'L') return [n.x - hw, n.y];
+    if (side === 'R') return [n.x + hw, n.y];
+    if (side === 'T') return [n.x, n.y - hh];
+    return [n.x, n.y + hh];
+  };
+
+  for (const e of edges) {
+    const fn = nodeMap.get(e.from);
+    const tn = nodeMap.get(e.to);
+    if (!fn || !tn) continue;
+    const [sx, sy] = portOf(fn, e.fromSide);
+    const [ex, ey] = portOf(tn, e.toSide);
+    const endMarker = e.arrowRight && tn.kind !== 'junction' ? 'marker-end="url(#arch-arrow)"' : '';
+    const startMarker = e.arrowLeft && fn.kind !== 'junction' ? 'marker-start="url(#arch-arrow)"' : '';
+    let pathD = '';
+    if (Math.abs(sx - ex) < 1.5 || Math.abs(sy - ey) < 1.5) {
+      pathD = `M ${sx.toFixed(1)} ${sy.toFixed(1)} L ${ex.toFixed(1)} ${ey.toFixed(1)}`;
+    } else if ((e.fromSide === 'L' || e.fromSide === 'R') && (e.toSide === 'L' || e.toSide === 'R')) {
+      const mx = (sx + ex) / 2;
+      pathD = `M ${sx.toFixed(1)} ${sy.toFixed(1)} L ${mx.toFixed(1)} ${sy.toFixed(1)} L ${mx.toFixed(1)} ${ey.toFixed(1)} L ${ex.toFixed(1)} ${ey.toFixed(1)}`;
+    } else {
+      const c1x = e.fromSide === 'R' ? sx + 28 : e.fromSide === 'L' ? sx - 28 : sx;
+      const c1y = e.fromSide === 'B' ? sy + 28 : e.fromSide === 'T' ? sy - 28 : sy;
+      const c2x = e.toSide === 'R' ? ex + 28 : e.toSide === 'L' ? ex - 28 : ex;
+      const c2y = e.toSide === 'B' ? ey + 28 : e.toSide === 'T' ? ey - 28 : ey;
+      pathD = `M ${sx.toFixed(1)} ${sy.toFixed(1)} C ${c1x.toFixed(1)} ${c1y.toFixed(1)}, ${c2x.toFixed(1)} ${c2y.toFixed(1)}, ${ex.toFixed(1)} ${ey.toFixed(1)}`;
+    }
+    out.push(`<path d="${pathD}" fill="none" stroke="${p.line}" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" ${startMarker} ${endMarker} />`);
+
+    if (e.label) {
+      const mx = (sx + ex) / 2;
+      const my = (sy + ey) / 2;
+      const lw = measureTextWidth(e.label, 11.5, 600, true) + 16;
+      out.push(`<rect x="${(mx - lw / 2).toFixed(1)}" y="${(my - 10.5).toFixed(1)}" width="${lw.toFixed(1)}" height="21" rx="10.5" fill="${p.card}" stroke="${p.border}" stroke-opacity="0.35" stroke-width="1" />`);
+      out.push(`<text x="${mx.toFixed(1)}" y="${my.toFixed(1)}" text-anchor="middle" dominant-baseline="central" font-family='${DIAGRAM_MONO_FAMILY}' font-size="11" font-weight="600" fill="${p.ink}">${escapeSvgText(e.label)}</text>`);
+    }
+  }
+
+  nodes.forEach((n, idx) => {
+    const gBox = n.group ? groupBoxes.get(n.group) : undefined;
+    const ci = (gBox ? gBox.idx : idx) % p.series.length;
+    const accent = p.series[ci];
+    const stroke = p.strokes[ci];
+    const surface = p.surfaces[ci];
+
+    if (n.kind === 'junction') {
+      out.push(`<circle cx="${n.x.toFixed(1)}" cy="${n.y.toFixed(1)}" r="6" fill="${p.card}" stroke="${accent}" stroke-width="2.2" />`);
+      out.push(`<circle cx="${n.x.toFixed(1)}" cy="${n.y.toFixed(1)}" r="2.2" fill="${accent}" />`);
+      return;
+    }
+
+    const x = n.x - n.w / 2;
+    const y = n.y - n.h / 2;
+    out.push(`<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${n.w.toFixed(1)}" height="${n.h}" rx="11" fill="${p.card}" stroke="${stroke}" stroke-opacity="0.72" stroke-width="1.35" />`);
+    out.push(`<rect x="${(x + 11).toFixed(1)}" y="${(y + 13).toFixed(1)}" width="36" height="36" rx="9" fill="${surface}" stroke="${stroke}" stroke-opacity="0.3" stroke-width="1" />`);
+    out.push(drawArchIcon(n.icon, x + 29, y + 31, accent, 19));
+    out.push(`<text x="${(x + 58).toFixed(1)}" y="${(y + n.h / 2).toFixed(1)}" text-anchor="start" dominant-baseline="central" font-size="13.5" font-weight="700" fill="${p.ink}">${escapeSvgText(n.label)}</text>`);
+  });
+
+  out.push(`</g>`);
+  return wrapSvg(totalW, totalH, theme, out.join('\n'));
+}
+
+/* ============================================================================
+ * 10. PUBLICATION-GRADE C4 ARCHITECTURE DIAGRAM (eliminates giant empty Person circles)
+ * ========================================================================== */
+
+interface C4Node {
+  id: string;
+  kind: 'person' | 'person_ext' | 'system' | 'system_ext' | 'container' | 'component' | 'db';
+  stereotype: string;
+  label: string;
+  tech: string;
+  descr: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+interface C4Rel {
+  from: string;
+  to: string;
+  label: string;
+  tech: string;
+  bi: boolean;
+}
+
+function splitC4Args(raw: string): string[] {
+  const args: string[] = [];
+  let cur = '';
+  let quote: string | null = null;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (quote) {
+      if (ch === quote && raw[i - 1] !== '\\') quote = null;
+      else cur += ch;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === ',') {
+      args.push(cur.trim());
+      cur = '';
+    } else {
+      cur += ch;
+    }
+  }
+  if (cur.trim()) args.push(cur.trim());
+  return args;
+}
+
+export function renderC4DiagramSvg(source: string, theme: DiagramTheme): string | null {
+  const rawLines = source.replace(/\r\n?/g, '\n').split('\n');
+  let sawHeader = false;
+  let title = '';
+  let colsPerRow = 3;
+  const nodes: C4Node[] = [];
+  const nodeMap = new Map<string, C4Node>();
+  const rels: C4Rel[] = [];
+
+  for (const rawLine of rawLines) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('%%')) continue;
+    if (!sawHeader) {
+      if (!/^C4(?:Context|Container|Component|Dynamic|Deployment)\b/i.test(line)) return null;
+      sawHeader = true;
+      continue;
+    }
+    const titleM = line.match(/^title\s+(.+)$/i);
+    if (titleM) { title = titleM[1].trim(); continue; }
+    if (/^(?:System_Boundary|Enterprise_Boundary|Container_Boundary|Boundary|Deployment_Node)\s*\(/i.test(line)) {
+      return null;
+    }
+    const cfgM = line.match(/^UpdateLayoutConfig\(([\s\S]+)\)$/i);
+    if (cfgM) {
+      const colM = cfgM[1].match(/\$c4ShapeInRow\s*=\s*"?(\d+)"?/i);
+      if (colM) colsPerRow = Math.max(1, Math.min(5, Number(colM[1])));
+      continue;
+    }
+
+    const callM = line.match(/^([A-Za-z_]+)\(([\s\S]+)\)$/);
+    if (!callM) continue;
+    const fn = callM[1];
+    const args = splitC4Args(callM[2]);
+
+    if (/^(?:Person|Person_Ext|System|System_Ext|SystemDb|SystemDb_Ext|SystemQueue|Container|Container_Ext|ContainerDb|ContainerQueue|Component|Component_Ext|ComponentDb)$/i.test(fn)) {
+      const id = args[0];
+      const label = args[1] || id;
+      const hasTech = /^(?:Container|Component)/i.test(fn) && args.length >= 4;
+      const tech = hasTech ? args[2] : '';
+      const descr = hasTech ? (args[3] || '') : (args[2] || '');
+      const lower = fn.toLowerCase();
+      const kind: C4Node['kind'] = lower.includes('db')
+        ? 'db'
+        : lower === 'person_ext'
+          ? 'person_ext'
+          : lower === 'person'
+            ? 'person'
+            : lower.includes('ext')
+              ? 'system_ext'
+              : lower.startsWith('container')
+                ? 'container'
+                : lower.startsWith('component')
+                  ? 'component'
+                  : 'system';
+      const stereotype = kind === 'person'
+        ? 'Person'
+        : kind === 'person_ext'
+          ? 'External Person'
+          : kind === 'system_ext'
+            ? 'External System'
+            : kind === 'db'
+              ? (tech ? `Database · ${tech}` : 'Database')
+              : kind === 'container'
+                ? (tech ? `Container · ${tech}` : 'Container')
+                : kind === 'component'
+                  ? (tech ? `Component · ${tech}` : 'Component')
+                  : 'Software System';
+      const node: C4Node = { id, kind, stereotype, label, tech, descr, x: 0, y: 0, w: 224, h: 98 };
+      nodes.push(node);
+      nodeMap.set(id, node);
+      continue;
+    }
+
+    if (/^(?:Bi)?Rel(?:_[DULR]|_Back|_Neighbor)?$/i.test(fn) && args.length >= 3) {
+      rels.push({
+        from: args[0],
+        to: args[1],
+        label: args[2] || '',
+        tech: args[3] || '',
+        bi: fn.toLowerCase().startsWith('birel'),
+      });
+    }
+  }
+
+  if (!sawHeader || nodes.length === 0) return null;
+
+  const p = DIAGRAM_PALETTES[theme];
+  const cardW = 228;
+  const cardH = 100;
+  const gapX = 96;
+  const gapY = 92;
+  const padX = 48;
+  const padTop = title ? 76 : 38;
+  const padBottom = 42;
+
+  const cols = Math.min(colsPerRow, nodes.length);
+  const rows = Math.ceil(nodes.length / cols);
+
+  nodes.forEach((n, i) => {
+    const col = i % cols;
+    const row = Math.floor(i / cols);
+    n.w = cardW;
+    n.h = cardH;
+    n.x = padX + col * (cardW + gapX) + cardW / 2;
+    n.y = padTop + row * (cardH + gapY) + cardH / 2;
+  });
+
+  const totalW = padX * 2 + cols * cardW + Math.max(0, cols - 1) * gapX;
+  const totalH = padTop + rows * cardH + Math.max(0, rows - 1) * gapY + padBottom;
+
+  const out: string[] = [];
+  out.push(`<defs>
+    <marker id="c4-arrow" viewBox="0 0 10 10" refX="8.6" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto-start-reverse">
+      <path d="M 1.2 1.6 L 8.8 5 L 1.2 8.4 z" fill="${p.line}" />
+    </marker>
+  </defs>`);
+
+  if (title) {
+    out.push(`<text x="${(totalW / 2).toFixed(1)}" y="38" text-anchor="middle" font-size="17" font-weight="700" fill="${p.ink}">${escapeSvgText(title)}</text>`);
+  }
+
+  for (const rel of rels) {
+    const a = nodeMap.get(rel.from);
+    const b = nodeMap.get(rel.to);
+    if (!a || !b) continue;
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    let sx = a.x, sy = a.y, ex = b.x, ey = b.y;
+    if (Math.abs(dx) >= Math.abs(dy)) {
+      const sign = dx >= 0 ? 1 : -1;
+      sx = a.x + sign * (a.w / 2);
+      ex = b.x - sign * (b.w / 2 + 2);
+    } else {
+      const sign = dy >= 0 ? 1 : -1;
+      sy = a.y + sign * (a.h / 2);
+      ey = b.y - sign * (b.h / 2 + 2);
+    }
+    const pathD = Math.abs(sx - ex) < 1.5 || Math.abs(sy - ey) < 1.5
+      ? `M ${sx.toFixed(1)} ${sy.toFixed(1)} L ${ex.toFixed(1)} ${ey.toFixed(1)}`
+      : `M ${sx.toFixed(1)} ${sy.toFixed(1)} C ${((sx + ex) / 2).toFixed(1)} ${sy.toFixed(1)}, ${((sx + ex) / 2).toFixed(1)} ${ey.toFixed(1)}, ${ex.toFixed(1)} ${ey.toFixed(1)}`;
+    out.push(`<path d="${pathD}" fill="none" stroke="${p.line}" stroke-width="1.6" ${rel.bi ? 'marker-start="url(#c4-arrow)"' : ''} marker-end="url(#c4-arrow)" />`);
+
+    const labelText = rel.tech ? `${rel.label} [${rel.tech}]` : rel.label;
+    if (labelText) {
+      const mx = (sx + ex) / 2;
+      const my = (sy + ey) / 2;
+      const lw = measureTextWidth(labelText, 11.5, 600) + 18;
+      out.push(`<rect x="${(mx - lw / 2).toFixed(1)}" y="${(my - 11).toFixed(1)}" width="${lw.toFixed(1)}" height="22" rx="11" fill="${p.card}" stroke="${p.border}" stroke-opacity="0.32" stroke-width="1" />`);
+      out.push(`<text x="${mx.toFixed(1)}" y="${my.toFixed(1)}" text-anchor="middle" dominant-baseline="central" font-size="11.5" font-weight="600" fill="${p.ink}">${escapeSvgText(labelText)}</text>`);
+    }
+  }
+
+  const kindPalette = (kind: C4Node['kind']): number => {
+    switch (kind) {
+      case 'person': return 0;
+      case 'person_ext': return 3;
+      case 'system': return 1;
+      case 'system_ext': return 3;
+      case 'container': return 0;
+      case 'db': return 4;
+      default: return 2;
+    }
+  };
+
+  nodes.forEach((n, idx) => {
+    const ci = kindPalette(n.kind) % p.series.length;
+    const accent = p.series[ci];
+    const stroke = p.strokes[ci];
+    const surface = p.surfaces[ci];
+    const x = n.x - n.w / 2;
+    const y = n.y - n.h / 2;
+    const clipId = `c4-card-${idx}`;
+
+    out.push(`<defs><clipPath id="${clipId}"><rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${n.w}" height="${n.h}" rx="12" /></clipPath></defs>`);
+    out.push(`<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${n.w}" height="${n.h}" rx="12" fill="${surface}" stroke="${stroke}" stroke-width="1.4" />`);
+    out.push(`<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${n.w}" height="4" fill="${accent}" clip-path="url(#${clipId})" />`);
+
+    const iconCx = x + 28;
+    const iconCy = y + 32;
+    out.push(`<circle cx="${iconCx.toFixed(1)}" cy="${iconCy.toFixed(1)}" r="15" fill="${p.card}" stroke="${stroke}" stroke-opacity="0.35" stroke-width="1.1" />`);
+    if (n.kind === 'person' || n.kind === 'person_ext') {
+      out.push(`<g stroke="${accent}" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" fill="none">
+        <circle cx="${iconCx.toFixed(1)}" cy="${(iconCy - 4.2).toFixed(1)}" r="3.8" />
+        <path d="M ${(iconCx - 6.8).toFixed(1)} ${(iconCy + 6.5).toFixed(1)} C ${(iconCx - 6.8).toFixed(1)} ${(iconCy + 2.2).toFixed(1)}, ${(iconCx + 6.8).toFixed(1)} ${(iconCy + 2.2).toFixed(1)}, ${(iconCx + 6.8).toFixed(1)} ${(iconCy + 6.5).toFixed(1)}" />
+      </g>`);
+    } else if (n.kind === 'db') {
+      out.push(drawArchIcon('database', iconCx, iconCy, accent, 15));
+    } else if (n.kind === 'system_ext') {
+      out.push(drawArchIcon('cloud', iconCx, iconCy, accent, 15));
+    } else {
+      out.push(drawArchIcon('server', iconCx, iconCy, accent, 15));
+    }
+
+    const textX = x + 52;
+    out.push(`<text x="${textX.toFixed(1)}" y="${(y + 24).toFixed(1)}" text-anchor="start" dominant-baseline="central" font-family='${DIAGRAM_MONO_FAMILY}' font-size="10" font-weight="600" fill="${accent}">«${escapeSvgText(n.stereotype)}»</text>`);
+    out.push(`<text x="${textX.toFixed(1)}" y="${(y + 42).toFixed(1)}" text-anchor="start" dominant-baseline="central" font-size="14" font-weight="700" fill="${p.ink}">${escapeSvgText(n.label)}</text>`);
+    if (n.descr) {
+      const descLines = wrapTextLines(n.descr, n.w - 30, 12, 400).slice(0, 2);
+      out.push(renderMultilineText(descLines, x + 16, y + 73, 16, `text-anchor="start" font-size="12" font-weight="400" fill="${p.muted}"`));
+    }
+  });
+
+  return wrapSvg(totalW, totalH, theme, out.join('\n'));
+}
