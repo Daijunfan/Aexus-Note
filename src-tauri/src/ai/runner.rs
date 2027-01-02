@@ -1689,32 +1689,41 @@ pub fn build_context_preview(
         policy.mode == PermissionMode::Readonly || !policy.allow_cli_write;
 
     let (history_messages, history_tokens) = if let Some(sess) = session {
-        let eligible = sess.eligible_history_messages(0);
-        let has_native_resume = sess
-            .external_session_id
-            .as_deref()
-            .is_some_and(|s| !s.trim().is_empty())
-            && sess.engine_id == engine_id
-            && !(engine_id == "codex" && read_only_cli)
-            && matches!(
-                engine_id,
-                "codex" | "claude-code" | "antigravity" | "pi" | "kilocode"
-            );
-        if has_native_resume {
-            let completed: Vec<&AiMessage> = eligible
-                .iter()
-                .filter(|m| !m.content.trim().is_empty() && m.status.as_deref() != Some("streaming"))
-                .collect();
-            let tokens: u64 = completed.iter().map(|m| estimate_tokens(&m.content)).sum();
-            (completed.len(), tokens)
+        // Defense in depth: if the profile's rule_revision advanced past the session's synced
+        // policy_rule_revision (e.g. partial disk failure during in-place edit), treat prior
+        // history as isolated so stale context is NEVER counted or resumed.
+        let behind_rule_revision = sess.permission_profile_id == policy.id
+            && sess.policy_rule_revision < policy.rule_revision;
+        if behind_rule_revision {
+            (0, 0)
         } else {
-            let (transcript, count) = format_rolling_transcript_with_count(
-                eligible,
-                ROLLING_TRANSCRIPT_MAX_TURNS,
-                ROLLING_TRANSCRIPT_MAX_CHARS,
-            );
-            let tokens = transcript.as_deref().map(estimate_tokens).unwrap_or(0);
-            (count, tokens)
+            let eligible = sess.eligible_history_messages(0);
+            let has_native_resume = sess
+                .external_session_id
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty())
+                && sess.engine_id == engine_id
+                && !(engine_id == "codex" && read_only_cli)
+                && matches!(
+                    engine_id,
+                    "codex" | "claude-code" | "antigravity" | "pi" | "kilocode"
+                );
+            if has_native_resume {
+                let completed: Vec<&AiMessage> = eligible
+                    .iter()
+                    .filter(|m| !m.content.trim().is_empty() && m.status.as_deref() != Some("streaming"))
+                    .collect();
+                let tokens: u64 = completed.iter().map(|m| estimate_tokens(&m.content)).sum();
+                (completed.len(), tokens)
+            } else {
+                let (transcript, count) = format_rolling_transcript_with_count(
+                    eligible,
+                    ROLLING_TRANSCRIPT_MAX_TURNS,
+                    ROLLING_TRANSCRIPT_MAX_CHARS,
+                );
+                let tokens = transcript.as_deref().map(estimate_tokens).unwrap_or(0);
+                (count, tokens)
+            }
         }
     } else {
         (0, 0)
@@ -1722,27 +1731,25 @@ pub fn build_context_preview(
 
     let reported_usage = session.and_then(|s| s.usage.clone());
     let resolved_ctx_window = resolve_context_window(engine_id, model);
+    // ONLY reuse reported `usage.context_window` when `usage.model` is PRESENT and matches
+    // the active resolved model on the same engine — NEVER reuse when `usage.model` is None!
     let can_reuse_reported_window = session.is_some_and(|sess| {
         if sess.engine_id != engine_id {
             return false;
         }
-        let requested_model = model
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
-        let usage_model = reported_usage
+        let Some(usage_model) = reported_usage
             .as_ref()
             .and_then(|u| u.model.as_deref())
             .map(str::trim)
-            .filter(|s| !s.is_empty());
-        match (requested_model, usage_model) {
-            (Some(req), Some(prev)) => req.eq_ignore_ascii_case(prev),
-            (Some(req), None) => sess
-                .model
-                .as_deref()
-                .map(str::trim)
-                .is_some_and(|sm| sm.eq_ignore_ascii_case(req)),
-            (None, _) => true,
-        }
+            .filter(|s| !s.is_empty())
+        else {
+            return false;
+        };
+        let active_model = model
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| sess.model.as_deref().map(str::trim).filter(|s| !s.is_empty()));
+        active_model.is_some_and(|am| am.eq_ignore_ascii_case(usage_model))
     });
     let context_window = if can_reuse_reported_window {
         reported_usage
@@ -2011,7 +2018,7 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
         };
 
         if cancelled.load(Ordering::SeqCst) {
-            finalize_session_message(
+            let _ = finalize_session_message(
                 &args.data_root,
                 &session_id,
                 &message_id,
@@ -2054,7 +2061,7 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
                 "AI engine '{}' ({}) was not found on this machine. Open Engine Settings to configure its binary path.",
                 args.engine.name, args.engine.command
             );
-            finalize_session_message(
+            let _ = finalize_session_message(
                 &args.data_root,
                 &session_id,
                 &message_id,
@@ -2107,7 +2114,7 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
         let guard = match CliGuardSession::create(&args.policy, real_aexus, db_path, att_path) {
             Ok(g) => g,
             Err(err) => {
-                finalize_session_message(
+                let _ = finalize_session_message(
                     &args.data_root,
                     &session_id,
                     &message_id,
@@ -2180,7 +2187,7 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
 
         if cancelled.load(Ordering::SeqCst) {
             drop(guard);
-            finalize_session_message(
+            let _ = finalize_session_message(
                 &args.data_root,
                 &session_id,
                 &message_id,
@@ -2229,7 +2236,7 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
             Ok(c) => c,
             Err(e) => {
                 let err = format!("Failed to launch '{}' ({}): {e}", args.engine.name, plan.program);
-                finalize_session_message(
+                let _ = finalize_session_message(
                     &args.data_root,
                     &session_id,
                     &message_id,
@@ -2263,7 +2270,7 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
         if !args.tracker.attach_child(&run_handle, child) {
             drop(stdin_pipe);
             drop(guard);
-            finalize_session_message(
+            let _ = finalize_session_message(
                 &args.data_root,
                 &session_id,
                 &message_id,
@@ -2415,7 +2422,7 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
                 final_content
             };
             let usage = build_final_usage(&content);
-            let wrote_meta = finalize_session_message(
+            match finalize_session_message(
                 &args.data_root,
                 &session_id,
                 &message_id,
@@ -2424,19 +2431,32 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
                 parse_state.external_session_id.clone(),
                 Some(usage.clone()),
                 &finalize_ctx,
-            );
-            emit_stream(
-                &args.app,
-                AiStreamEvent {
-                    session_id,
-                    message_id,
-                    kind: "done".to_owned(),
-                    text: Some(content),
-                    error: None,
-                    external_session_id: if wrote_meta { parse_state.external_session_id } else { None },
-                    usage: if wrote_meta { Some(usage) } else { None },
-                },
-            );
+            ) {
+                Ok(wrote_meta) => emit_stream(
+                    &args.app,
+                    AiStreamEvent {
+                        session_id,
+                        message_id,
+                        kind: "done".to_owned(),
+                        text: Some(content),
+                        error: None,
+                        external_session_id: if wrote_meta { parse_state.external_session_id } else { None },
+                        usage: if wrote_meta { Some(usage) } else { None },
+                    },
+                ),
+                Err(persist_err) => emit_stream(
+                    &args.app,
+                    AiStreamEvent {
+                        session_id,
+                        message_id,
+                        kind: "error".to_owned(),
+                        text: None,
+                        error: Some(format!("Failed to persist cancelled AI turn: {persist_err}")),
+                        external_session_id: None,
+                        usage: None,
+                    },
+                ),
+            }
             return;
         }
 
@@ -2472,7 +2492,7 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
                 None
             };
 
-            let wrote_meta = finalize_session_message(
+            match finalize_session_message(
                 &args.data_root,
                 &session_id,
                 &message_id,
@@ -2481,19 +2501,32 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
                 parse_state.external_session_id.clone(),
                 usage.clone(),
                 &finalize_ctx,
-            );
-            emit_stream(
-                &args.app,
-                AiStreamEvent {
-                    session_id,
-                    message_id,
-                    kind: "error".to_owned(),
-                    text: None,
-                    error: Some(err_msg),
-                    external_session_id: if wrote_meta { parse_state.external_session_id } else { None },
-                    usage: if wrote_meta { usage } else { None },
-                },
-            );
+            ) {
+                Ok(wrote_meta) => emit_stream(
+                    &args.app,
+                    AiStreamEvent {
+                        session_id,
+                        message_id,
+                        kind: "error".to_owned(),
+                        text: None,
+                        error: Some(err_msg),
+                        external_session_id: if wrote_meta { parse_state.external_session_id } else { None },
+                        usage: if wrote_meta { usage } else { None },
+                    },
+                ),
+                Err(persist_err) => emit_stream(
+                    &args.app,
+                    AiStreamEvent {
+                        session_id,
+                        message_id,
+                        kind: "error".to_owned(),
+                        text: None,
+                        error: Some(format!("{err_msg}\n\n(Also failed to persist session: {persist_err})")),
+                        external_session_id: None,
+                        usage: None,
+                    },
+                ),
+            }
             return;
         }
 
@@ -2510,7 +2543,7 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
 
         let final_usage = build_final_usage(&persisted_text);
 
-        let wrote_meta = finalize_session_message(
+        match finalize_session_message(
             &args.data_root,
             &session_id,
             &message_id,
@@ -2519,19 +2552,32 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
             parse_state.external_session_id.clone(),
             Some(final_usage.clone()),
             &finalize_ctx,
-        );
-        emit_stream(
-            &args.app,
-            AiStreamEvent {
-                session_id,
-                message_id,
-                kind: "done".to_owned(),
-                text: Some(persisted_text),
-                error: None,
-                external_session_id: if wrote_meta { parse_state.external_session_id } else { None },
-                usage: if wrote_meta { Some(final_usage) } else { None },
-            },
-        );
+        ) {
+            Ok(wrote_meta) => emit_stream(
+                &args.app,
+                AiStreamEvent {
+                    session_id,
+                    message_id,
+                    kind: "done".to_owned(),
+                    text: Some(persisted_text),
+                    error: None,
+                    external_session_id: if wrote_meta { parse_state.external_session_id } else { None },
+                    usage: if wrote_meta { Some(final_usage) } else { None },
+                },
+            ),
+            Err(persist_err) => emit_stream(
+                &args.app,
+                AiStreamEvent {
+                    session_id,
+                    message_id,
+                    kind: "error".to_owned(),
+                    text: None,
+                    error: Some(format!("Failed to persist AI turn to disk: {persist_err}")),
+                    external_session_id: None,
+                    usage: None,
+                },
+            ),
+        }
     });
 }
 
@@ -2546,7 +2592,8 @@ pub(crate) struct FinalizeOwnerCheck {
 /// Atomically persist final assistant message content & status inside `mutate_session`,
 /// checking `(run_id, engine_id, permission_profile_id, policy_generation)` WHILE holding the
 /// session I/O lock (eliminating the check-then-write TOCTOU window!).
-/// Returns `true` iff this run still owned the session and updated session-level metadata.
+/// Returns `Ok(true)` ONLY AFTER disk persistence (`atomic_write`) succeeds and this run owned the session;
+/// returns `Err(...)` if disk persistence failed so callers never report false success.
 pub(crate) fn finalize_session_message(
     root: &PathBuf,
     session_id: &str,
@@ -2556,9 +2603,9 @@ pub(crate) fn finalize_session_message(
     external_session_id: Option<String>,
     usage: Option<AiSessionUsage>,
     owner_check: &FinalizeOwnerCheck,
-) -> bool {
-    let mut wrote_metadata = false;
-    let _ = mutate_session(root, session_id, |session| {
+) -> Result<bool, String> {
+    let mut candidate_wrote_metadata = false;
+    mutate_session(root, session_id, |session| {
         let same_owner = owner_check.tracker.is_active_run(session_id, owner_check.run_id)
             && session.engine_id == owner_check.expected_engine_id
             && session.permission_profile_id == owner_check.expected_permission_profile_id
@@ -2571,7 +2618,7 @@ pub(crate) fn finalize_session_message(
             if let Some(u) = usage {
                 session.usage = Some(u);
             }
-            wrote_metadata = true;
+            candidate_wrote_metadata = true;
         }
         if let Some(msg) = session.messages.iter_mut().find(|m| m.id == message_id) {
             msg.content = content.to_owned();
@@ -2592,6 +2639,6 @@ pub(crate) fn finalize_session_message(
             });
         }
         session.updated_at = now_iso();
-    });
-    wrote_metadata
+    })?;
+    Ok(candidate_wrote_metadata)
 }

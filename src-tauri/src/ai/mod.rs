@@ -23,9 +23,9 @@ use crate::{
         },
         runner::{build_context_preview, spawn_ai_turn, AiContextPreview, RunTracker, SpawnTurnArgs},
         sessions::{
-            create_session, delete_session, derive_title_from_prompt, get_session,
-            is_default_title, list_sessions, mutate_session, now_iso, update_session, AiContext,
-            AiMessage,
+            create_session_with_revision, delete_session, derive_title_from_prompt, get_session,
+            is_default_title, list_sessions, mutate_session, now_iso, update_session_with_revision,
+            AiContext, AiMessage,
         },
     },
     routing::Store,
@@ -148,33 +148,37 @@ fn dispatch_sync(
             let title = optional_str(&payload, "title");
             let engine_id = optional_str(&payload, "engineId")
                 .unwrap_or_else(|| default_engine_id(root));
-            let perm_id = match optional_str(&payload, "permissionProfileId") {
+            let (perm_id, rule_rev) = match optional_str(&payload, "permissionProfileId") {
                 Some(explicit_id) => {
                     // Validate explicitly chosen profile strictly (fail closed if missing/corrupt)
-                    let _ = resolve_profile_strict(root, &explicit_id)?;
-                    explicit_id
+                    let prof = resolve_profile_strict(root, &explicit_id)?;
+                    (explicit_id, prof.rule_revision)
                 }
-                None => FULL_ACCESS_PROFILE_ID.to_owned(),
+                None => (FULL_ACCESS_PROFILE_ID.to_owned(), 0),
             };
             let model = optional_str(&payload, "model");
             let effort = optional_str(&payload, "effort");
-            let detail = create_session(root, title, engine_id, perm_id, model, effort)?;
+            let detail = create_session_with_revision(
+                root, title, engine_id, perm_id, rule_rev, model, effort,
+            )?;
             serde_json::to_value(detail).map_err(|e| e.to_string())
         }
         "ai.session.update" => {
             let id = required_str(&payload, "id")?;
             let title = optional_str(&payload, "title");
             let engine_id = optional_str(&payload, "engineId");
-            let perm_id = match optional_str(&payload, "permissionProfileId") {
+            let (perm_id, perm_rev) = match optional_str(&payload, "permissionProfileId") {
                 Some(explicit_id) => {
-                    let _ = resolve_profile_strict(root, &explicit_id)?;
-                    Some(explicit_id)
+                    let prof = resolve_profile_strict(root, &explicit_id)?;
+                    (Some(explicit_id), Some(prof.rule_revision))
                 }
-                None => None,
+                None => (None, None),
             };
             let model = optional_patch_str(&payload, "model");
             let effort = optional_patch_str(&payload, "effort");
-            let detail = update_session(root, id, title, engine_id, perm_id, model, effort)?;
+            let detail = update_session_with_revision(
+                root, id, title, engine_id, perm_id, perm_rev, model, effort,
+            )?;
             serde_json::to_value(detail).map_err(|e| e.to_string())
         }
         "ai.session.delete" => {
@@ -190,11 +194,18 @@ fn dispatch_sync(
         "ai.permissions.save" => {
             let profile: AiPermissionProfile = serde_json::from_value(payload)
                 .map_err(|e| format!("Invalid permission profile payload: {e}"))?;
-            let (profiles, affected_sessions) = save_profile_with_affected_sessions(root, profile)?;
-            for sid in affected_sessions {
-                tracker.cancel(&sid);
+            let outcome = save_profile_with_affected_sessions(root, profile)?;
+            // ALWAYS cancel every affected active run BEFORE surfacing any partial isolation errors.
+            for sid in &outcome.affected_sessions {
+                tracker.cancel(sid);
             }
-            serde_json::to_value(profiles).map_err(|e| e.to_string())
+            if !outcome.isolation_errors.is_empty() {
+                return Err(format!(
+                    "Permission profile saved (revision bumped) and active runs cancelled, but isolating referencing sessions failed — retry saving to converge: {}",
+                    outcome.isolation_errors.join("; ")
+                ));
+            }
+            serde_json::to_value(outcome.profiles).map_err(|e| e.to_string())
         }
         "ai.permissions.delete" => {
             let id = required_str(&payload, "id")?;
@@ -408,9 +419,22 @@ fn handle_session_send(
                 session.permission_profile_id = perm.clone();
                 session.external_session_id = None;
                 session.policy_generation = session.policy_generation.saturating_add(1);
+                session.policy_rule_revision = profile.rule_revision;
                 if !session.messages.is_empty() {
                     session.transcript_start_index = Some(session.messages.len());
                 }
+            }
+        }
+        // Defense in depth: if this session fell behind the active profile's `rule_revision`
+        // (e.g. after a partial disk failure during in-place edit), isolate it now before sending!
+        if session.permission_profile_id == profile.id
+            && session.policy_rule_revision < profile.rule_revision
+        {
+            session.external_session_id = None;
+            session.policy_generation = session.policy_generation.saturating_add(1);
+            session.policy_rule_revision = profile.rule_revision;
+            if !session.messages.is_empty() {
+                session.transcript_start_index = Some(session.messages.len());
             }
         }
         if let Some(ref next_model) = override_model {
@@ -491,8 +515,8 @@ mod tests {
             StreamFormat, StreamParseState,
         },
         sessions::{
-            format_rolling_transcript, format_rolling_transcript_with_count, save_session,
-            AiSessionUsage,
+            create_session, format_rolling_transcript, format_rolling_transcript_with_count,
+            save_session, update_session, AiSessionUsage,
         },
     };
 
@@ -702,6 +726,7 @@ mod tests {
             denied_ids: vec![],
             allow_cli_write: true,
             is_default: None,
+            rule_revision: 0,
         };
         let deny_prof = AiPermissionProfile {
             id: "no-secrets".to_owned(),
@@ -711,6 +736,7 @@ mod tests {
             denied_ids: vec!["note-secret-99".to_owned()],
             allow_cli_write: true,
             is_default: None,
+            rule_revision: 0,
         };
         let ro_prof = AiPermissionProfile {
             id: "viewer".to_owned(),
@@ -720,6 +746,7 @@ mod tests {
             denied_ids: vec![],
             allow_cli_write: true, // must be forced false by save_profile
             is_default: None,
+            rule_revision: 0,
         };
 
         save_profile(&root, allow_prof.clone()).unwrap();
@@ -819,6 +846,7 @@ mod tests {
             denied_ids: vec![],
             allow_cli_write: false,
             is_default: None,
+            rule_revision: 0,
         });
 
         assert_eq!(
@@ -850,6 +878,7 @@ mod tests {
             denied_ids: vec![],
             allow_cli_write: true,
             is_default: None,
+            rule_revision: 0,
         });
         assert_eq!(
             inspect_command(
@@ -892,6 +921,7 @@ mod tests {
             denied_ids: vec!["22222222-2222-2222-2222-222222222222".to_owned()],
             allow_cli_write: true,
             is_default: None,
+            rule_revision: 0,
         });
         let filtered_deny = filter_json_output(&sample_json, &deny_policy).unwrap();
         assert!(filtered_deny.contains("Allowed Note"));
@@ -947,6 +977,7 @@ echo "EXEC_OK:$*"
             denied_ids: vec![],
             allow_cli_write: false,
             is_default: None,
+            rule_revision: 0,
         });
         let ro_guard = CliGuardSession::create(&ro_policy, Some(mock_real_aexus.clone()), None, None).unwrap();
 
@@ -976,6 +1007,7 @@ echo "EXEC_OK:$*"
             denied_ids: vec![],
             allow_cli_write: true,
             is_default: None,
+            rule_revision: 0,
         });
         let al_guard = CliGuardSession::create(&allow_policy, Some(mock_real_aexus.clone()), None, None).unwrap();
 
@@ -1006,6 +1038,7 @@ echo "EXEC_OK:$*"
             denied_ids: vec!["22222222-2222-2222-2222-222222222222".into()],
             allow_cli_write: true,
             is_default: None,
+            rule_revision: 0,
         });
         let dl_guard = CliGuardSession::create(&deny_policy, Some(mock_real_aexus.clone()), None, None).unwrap();
 
@@ -1572,6 +1605,7 @@ echo "EXEC_OK:$*"
             denied_ids: vec![note_id],
             allow_cli_write: true,
             is_default: None,
+            rule_revision: 0,
         };
         let deny_policy = ResolvedPermissionPolicy::from_profile_with_store(&deny_profile, &routing_store);
         let blocked_preview = build_context_preview(
@@ -1653,6 +1687,7 @@ echo "EXEC_OK:$*"
             denied_ids: vec![folder_id.clone()],
             allow_cli_write: true,
             is_default: None,
+            rule_revision: 0,
         };
         let deny_policy = ResolvedPermissionPolicy::from_profile_with_store(&deny_profile, &routing_store);
         assert!(!deny_policy.is_item_allowed(&folder_id));
@@ -1668,6 +1703,7 @@ echo "EXEC_OK:$*"
             denied_ids: vec![],
             allow_cli_write: true,
             is_default: None,
+            rule_revision: 0,
         };
         let allow_policy = ResolvedPermissionPolicy::from_profile_with_store(&allow_profile, &routing_store);
         assert!(allow_policy.is_item_allowed(&folder_id));
@@ -1830,6 +1866,7 @@ echo "EXEC_OK:$*"
             denied_ids: vec![folder_id.clone(), map_folder_id.clone()],
             allow_cli_write: true,
             is_default: None,
+            rule_revision: 0,
         };
         let policy = ResolvedPermissionPolicy::from_profile_with_store(&deny_folder_prof, &routing_store);
         assert!(!policy.is_item_allowed(&parent_pad_id), "pad in denied folder must be blocked");
@@ -2112,6 +2149,7 @@ echo "EXEC_OK:$*"
                 denied_ids: vec![],
                 allow_cli_write: false,
                 is_default: None,
+            rule_revision: 0,
             },
         )
         .unwrap();
@@ -2216,6 +2254,7 @@ echo "EXEC_OK:$*"
             denied_ids: vec![],
             allow_cli_write: false,
             is_default: None,
+            rule_revision: 0,
         });
         let preview = build_context_preview(
             &routing_store,
@@ -2298,6 +2337,7 @@ echo "EXEC_OK:$*"
             denied_ids: vec![parent_page_id.clone()],
             allow_cli_write: true,
             is_default: None,
+            rule_revision: 0,
         };
         let deny_policy = ResolvedPermissionPolicy::from_profile_with_store(&deny_parent, &routing_store);
         assert!(!deny_policy.is_item_allowed(&parent_page_id));
@@ -2427,6 +2467,7 @@ echo "EXEC_OK:$*"
             denied_ids: vec![],
             allow_cli_write: true,
             is_default: None,
+            rule_revision: 0,
         };
         save_profile(&root, prof_v1.clone()).unwrap();
 
@@ -2458,13 +2499,15 @@ echo "EXEC_OK:$*"
         // In-place edit tightening the SAME profile ID
         let mut prof_v2 = prof_v1;
         prof_v2.denied_ids.push(locked_id);
-        let (_, affected) = save_profile_with_affected_sessions(&root, prof_v2).unwrap();
-        assert_eq!(affected, vec![sess.id.clone()]);
+        let outcome = save_profile_with_affected_sessions(&root, prof_v2).unwrap();
+        assert!(outcome.isolation_errors.is_empty());
+        assert_eq!(outcome.affected_sessions, vec![sess.id.clone()]);
 
         let reloaded = get_session(&root, &sess.id).unwrap();
         assert_eq!(reloaded.external_session_id, None, "in-place profile edit MUST clear external_session_id");
         assert_eq!(reloaded.transcript_start_index, Some(1), "in-place profile edit MUST advance transcript_start_index");
         assert_eq!(reloaded.policy_generation, 1, "in-place profile edit MUST bump policy_generation");
+        assert_eq!(reloaded.policy_rule_revision, 1, "in-place profile edit MUST sync policy_rule_revision");
 
         // Stale finalizer with policy_generation=0 MUST NOT restore external_session_id or usage!
         let tracker = Arc::new(RunTracker::default());
@@ -2491,7 +2534,8 @@ echo "EXEC_OK:$*"
                 ..Default::default()
             }),
             &stale_check,
-        );
+        )
+        .expect("persistence succeeded");
         assert!(!wrote, "stale policy_generation finalizer MUST NOT overwrite session metadata");
         let after_stale = get_session(&root, &sess.id).unwrap();
         assert_eq!(after_stale.external_session_id, None);
@@ -2637,5 +2681,212 @@ echo "EXEC_OK:$*"
         let serialized = serde_json::to_value(&retry_msg).unwrap();
         assert_eq!(serialized["effort"], json!("high"));
         assert_eq!(serialized["retryOfMessageId"], json!("r1"));
+    }
+
+    #[test]
+    fn astra_r3_p0_p1_unresolved_selection_retryable_profile_isolation_failed_write_and_usage_model_window() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path().join("ai-data");
+        let db_path = tmp.path().join("workspace.sqlite");
+        let mut core_store = aexus_note_core::AexusStore::open(&db_path).expect("open temp store");
+
+        let real_note = core_store
+            .execute("note.create", json!({ "title": "Active Note", "markdown": "Hello active note" }))
+            .expect("create real note");
+        let real_note_id = real_note["id"].as_str().unwrap().to_owned();
+
+        let deleted_note = core_store
+            .execute("note.create", json!({ "title": "Soon Deleted", "markdown": "Secret before delete" }))
+            .expect("create deleted note");
+        let deleted_note_id = deleted_note["id"].as_str().unwrap().to_owned();
+        core_store
+            .execute("note.delete", json!({ "id": deleted_note_id }))
+            .expect("delete note");
+
+        let routing_store = Store::new(core_store);
+        let full_policy = ResolvedPermissionPolicy::from_profile(&AiPermissionProfile::full_access_default());
+
+        // --- 1. [P0 #1] Nonexistent UUID & deleted note UUID MUST block selection text AND summary under Full Access ---
+        let nonexistent_ctx = AiContext {
+            section: Some("notes".into()),
+            item_id: Some("99999999-9999-9999-9999-999999999999".into()),
+            item_title: Some("Ghost Note".into()),
+            item_kind: Some("note".into()),
+            selected_text: Some("Ghost selection".into()),
+            selected_summary: Some("15 chars".into()),
+            attach_page: false,
+            attach_selection: true,
+        };
+        let gate_nonexistent = evaluate_context_gate_with_store(&full_policy, &routing_store, Some(nonexistent_ctx.clone()));
+        assert!(gate_nonexistent.blocked, "nonexistent source UUID MUST block selection under Full Access");
+        assert!(gate_nonexistent.block_notice.as_deref().unwrap().contains("UNVERIFIED SELECTION"));
+        assert!(gate_nonexistent.sanitized_context.as_ref().unwrap().selected_text.is_none());
+        assert!(gate_nonexistent.sanitized_context.as_ref().unwrap().selected_summary.is_none());
+
+        let deleted_ctx = AiContext {
+            section: Some("notes".into()),
+            item_id: Some(deleted_note_id),
+            item_title: Some("Soon Deleted".into()),
+            item_kind: Some("note".into()),
+            selected_text: Some("Deleted selection".into()),
+            selected_summary: Some("17 chars".into()),
+            attach_page: false,
+            attach_selection: true,
+        };
+        let gate_deleted = evaluate_context_gate_with_store(&full_policy, &routing_store, Some(deleted_ctx));
+        assert!(gate_deleted.blocked, "deleted note source UUID MUST block selection");
+        assert!(gate_deleted.sanitized_context.as_ref().unwrap().selected_text.is_none());
+
+        // Active unlocked note selection still passes cleanly!
+        let valid_ctx = AiContext {
+            section: Some("notes".into()),
+            item_id: Some(real_note_id),
+            item_title: Some("Active Note".into()),
+            item_kind: Some("note".into()),
+            selected_text: Some("Hello active".into()),
+            selected_summary: None,
+            attach_page: false,
+            attach_selection: true,
+        };
+        let gate_valid = evaluate_context_gate_with_store(&full_policy, &routing_store, Some(valid_ctx));
+        assert!(!gate_valid.blocked, "valid unlocked note selection must pass");
+        assert_eq!(gate_valid.sanitized_context.as_ref().unwrap().selected_text.as_deref(), Some("Hello active"));
+
+        // --- 2. [P1 #5] Legacy usage with `model: None` MUST NOT override current model's context_window ---
+        let mut legacy_sess = create_session(
+            &root,
+            Some("Legacy Window".into()),
+            "codex".into(),
+            FULL_ACCESS_PROFILE_ID.into(),
+            Some("gpt-6.3-astra".into()),
+            None,
+        )
+        .unwrap();
+        legacy_sess.usage = Some(AiSessionUsage {
+            input_tokens: 5000,
+            output_tokens: 100,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            total_tokens: 5100,
+            context_window: 999_999,
+            estimated: false,
+            model: None, // missing model!
+        });
+        let legacy_preview = build_context_preview(
+            &routing_store,
+            &full_policy,
+            Some(&legacy_sess),
+            "codex",
+            Some("gpt-6.3-astra"),
+            None,
+        );
+        assert_eq!(
+            legacy_preview.context_window, 272_000,
+            "missing usage.model MUST NOT reuse stale 999_999 window"
+        );
+
+        // --- 3. [P0 #2] & [P1 #3] Filesystem failure during in-place save_profile + retry convergence + finalize_session_message error propagation ---
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+
+            let prof_v1 = AiPermissionProfile {
+                id: "retryable-prof".into(),
+                name: "Retryable".into(),
+                mode: PermissionMode::Denylist,
+                allowed_ids: vec![],
+                denied_ids: vec![],
+                allow_cli_write: true,
+                is_default: None,
+                rule_revision: 0,
+            };
+            save_profile(&root, prof_v1.clone()).unwrap();
+
+            let mut s = create_session(
+                &root,
+                Some("Retryable Session".into()),
+                "antigravity".into(),
+                "retryable-prof".into(),
+                Some("gemini-4-neon".into()),
+                None,
+            )
+            .unwrap();
+            s.external_session_id = Some("ext-before-fail".into());
+            s.messages.push(AiMessage {
+                id: "msg-1".into(),
+                role: "assistant".into(),
+                content: "streaming".into(),
+                engine_id: Some("antigravity".into()),
+                model: Some("gemini-4-neon".into()),
+                effort: None,
+                context: None,
+                status: Some("streaming".into()),
+                retry_of_message_id: None,
+                retried_by_message_id: None,
+                created_at: now_iso(),
+            });
+            save_session(&root, &s).unwrap();
+
+            let sessions_dir = root.join("sessions");
+            // Make sessions directory read-only so atomic_write temp file creation fails!
+            fs::set_permissions(&sessions_dir, fs::Permissions::from_mode(0o555)).unwrap();
+
+            // [P1 #3] finalize_session_message MUST return Err (NOT Ok(true)) on write failure!
+            let tracker = Arc::new(RunTracker::default());
+            let handle = tracker.begin_run(&s.id);
+            let owner_check = FinalizeOwnerCheck {
+                tracker: tracker.clone(),
+                run_id: handle.run_id,
+                expected_engine_id: "antigravity".into(),
+                expected_permission_profile_id: "retryable-prof".into(),
+                expected_policy_generation: 0,
+            };
+            let fin_res = finalize_session_message(
+                &root,
+                &s.id,
+                "msg-1",
+                "Final text",
+                "done",
+                Some("new-ext-id".into()),
+                None,
+                &owner_check,
+            );
+            assert!(fin_res.is_err(), "finalize_session_message MUST fail when persistence fails");
+            let on_disk = get_session(&root, &s.id).unwrap();
+            assert_eq!(on_disk.messages[0].status.as_deref(), Some("streaming"));
+            assert_eq!(on_disk.external_session_id.as_deref(), Some("ext-before-fail"));
+
+            // [P0 #2] In-place save_profile fails to write session, STILL returns affected_sessions + isolation_errors!
+            let mut prof_v2 = prof_v1;
+            prof_v2.denied_ids.push("secret-id-1".into());
+            let partial = save_profile_with_affected_sessions(&root, prof_v2.clone()).unwrap();
+            assert_eq!(partial.affected_sessions, vec![s.id.clone()]);
+            assert!(!partial.isolation_errors.is_empty(), "must surface session isolation write error");
+
+            // Even BEFORE retry, preview sees policy.rule_revision (1) > session.policy_rule_revision (0) and isolates history!
+            let updated_prof = resolve_profile_strict(&root, "retryable-prof").unwrap();
+            assert_eq!(updated_prof.rule_revision, 1);
+            let updated_policy = ResolvedPermissionPolicy::from_profile(&updated_prof);
+            let mid_preview = build_context_preview(
+                &routing_store,
+                &updated_policy,
+                Some(&on_disk),
+                "antigravity",
+                Some("gemini-4-neon"),
+                None,
+            );
+            assert_eq!(mid_preview.history_messages, 0, "behind-revision session must be isolated in preview");
+
+            // Restore writable permissions and repeat the IDENTICAL save_profile call -> MUST converge & isolate!
+            fs::set_permissions(&sessions_dir, fs::Permissions::from_mode(0o755)).unwrap();
+            let retry_outcome = save_profile_with_affected_sessions(&root, prof_v2).unwrap();
+            assert!(retry_outcome.isolation_errors.is_empty(), "retry save must converge cleanly");
+            assert_eq!(retry_outcome.affected_sessions, vec![s.id.clone()]);
+
+            let converged = get_session(&root, &s.id).unwrap();
+            assert_eq!(converged.external_session_id, None, "retry save MUST isolate stale external_session_id");
+            assert_eq!(converged.transcript_start_index, Some(1));
+            assert_eq!(converged.policy_rule_revision, 1);
+        }
     }
 }

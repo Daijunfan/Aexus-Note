@@ -116,6 +116,11 @@ pub struct AiSessionDetail {
     /// workers from restoring outdated `external_session_id` or `usage`.
     #[serde(default)]
     pub policy_generation: u64,
+    /// Last synced `rule_revision` of `permission_profile_id`. If the active profile's
+    /// `rule_revision` exceeds this value (e.g. after a partial disk failure during in-place edit),
+    /// any retry, preview, or send will isolate prior turns immediately and converge.
+    #[serde(default)]
+    pub policy_rule_revision: u64,
     pub created_at: String,
     pub updated_at: String,
     pub messages: Vec<AiMessage>,
@@ -227,11 +232,32 @@ where
     Ok(session)
 }
 
+#[cfg(test)]
 pub fn create_session(
     root: &Path,
     title: Option<String>,
     engine_id: String,
     permission_profile_id: String,
+    model: Option<String>,
+    effort: Option<String>,
+) -> Result<AiSessionDetail, String> {
+    create_session_with_revision(
+        root,
+        title,
+        engine_id,
+        permission_profile_id,
+        0,
+        model,
+        effort,
+    )
+}
+
+pub fn create_session_with_revision(
+    root: &Path,
+    title: Option<String>,
+    engine_id: String,
+    permission_profile_id: String,
+    policy_rule_revision: u64,
     model: Option<String>,
     effort: Option<String>,
 ) -> Result<AiSessionDetail, String> {
@@ -251,6 +277,7 @@ pub fn create_session(
         external_session_id: None,
         transcript_start_index: None,
         policy_generation: 0,
+        policy_rule_revision,
         created_at: now.clone(),
         updated_at: now,
         messages: Vec::new(),
@@ -259,12 +286,35 @@ pub fn create_session(
     Ok(detail)
 }
 
+#[cfg(test)]
 pub fn update_session(
     root: &Path,
     id: &str,
     title: Option<String>,
     engine_id: Option<String>,
     permission_profile_id: Option<String>,
+    model: Option<Option<String>>,
+    effort: Option<Option<String>>,
+) -> Result<AiSessionDetail, String> {
+    update_session_with_revision(
+        root,
+        id,
+        title,
+        engine_id,
+        permission_profile_id,
+        None,
+        model,
+        effort,
+    )
+}
+
+pub fn update_session_with_revision(
+    root: &Path,
+    id: &str,
+    title: Option<String>,
+    engine_id: Option<String>,
+    permission_profile_id: Option<String>,
+    permission_rule_revision: Option<u64>,
     model: Option<Option<String>>,
     effort: Option<Option<String>>,
 ) -> Result<AiSessionDetail, String> {
@@ -293,6 +343,7 @@ pub fn update_session(
                 // clear external CLI resume ID, advance transcript boundary, and bump policy_generation.
                 session.external_session_id = None;
                 session.policy_generation = session.policy_generation.saturating_add(1);
+                session.policy_rule_revision = permission_rule_revision.unwrap_or(0);
                 if !session.messages.is_empty() {
                     session.transcript_start_index = Some(session.messages.len());
                 }
@@ -350,33 +401,124 @@ pub fn derive_title_from_prompt(prompt: &str) -> String {
     title
 }
 
-/// Isolate all saved sessions referencing `profile_id` after that profile's effective rules
-/// were modified in place: clears `external_session_id`, advances `transcript_start_index`,
-/// and bumps `policy_generation` so prior turns or in-flight runs cannot leak context.
-/// Returns the IDs of all affected sessions.
-pub fn isolate_sessions_for_profile(root: &Path, profile_id: &str) -> Result<Vec<String>, String> {
-    let target = profile_id.trim();
-    if target.is_empty() {
+/// Strictly enumerate all saved session JSON files without silently skipping unreadable files.
+pub fn list_session_details_strict(root: &Path) -> Result<Vec<AiSessionDetail>, String> {
+    let dir = sessions_dir(root);
+    if !dir.exists() {
         return Ok(Vec::new());
     }
-    let matching_ids: Vec<String> = list_sessions(root)
-        .into_iter()
-        .filter(|s| s.permission_profile_id == target)
-        .map(|s| s.id)
-        .collect();
-    for sid in &matching_ids {
-        mutate_session(root, sid, |session| {
-            if session.permission_profile_id == target {
-                session.external_session_id = None;
-                session.policy_generation = session.policy_generation.saturating_add(1);
-                if !session.messages.is_empty() {
-                    session.transcript_start_index = Some(session.messages.len());
-                }
-                session.updated_at = now_iso();
-            }
-        })?;
+    let entries = fs::read_dir(&dir)
+        .map_err(|e| format!("Failed to read sessions directory '{}': {e}", dir.display()))?;
+    let mut details = Vec::new();
+    for entry_res in entries {
+        let entry = entry_res
+            .map_err(|e| format!("Failed to read entry in sessions directory: {e}"))?;
+        let path = entry.path();
+        if path.extension().and_then(|s| s.to_str()) != Some("json") {
+            continue;
+        }
+        let raw = fs::read_to_string(&path)
+            .map_err(|e| format!("Failed to read session file '{}': {e}", path.display()))?;
+        let detail = serde_json::from_str::<AiSessionDetail>(&raw)
+            .map_err(|e| format!("Corrupted session file '{}': {e}", path.display()))?;
+        details.push(detail);
     }
-    Ok(matching_ids)
+    Ok(details)
+}
+
+/// Isolate all saved sessions referencing `profile_id` whose `policy_rule_revision < target_revision`:
+/// clears `external_session_id`, advances `transcript_start_index`, bumps `policy_generation`,
+/// and updates `policy_rule_revision = target_revision`.
+/// Uses strict session enumeration (never silently skips unreadable files), collects ALL affected
+/// session IDs so callers can cancel active runs even on partial write failure, and returns
+/// `(affected_session_ids, errors)`.
+pub fn isolate_sessions_for_profile_revision(
+    root: &Path,
+    profile_id: &str,
+    target_revision: u64,
+) -> (Vec<String>, Vec<String>) {
+    let target = profile_id.trim();
+    if target.is_empty() {
+        return (Vec::new(), Vec::new());
+    }
+    let dir = sessions_dir(root);
+    if !dir.exists() {
+        return (Vec::new(), Vec::new());
+    }
+    let entries = match fs::read_dir(&dir) {
+        Ok(e) => e,
+        Err(err) => {
+            return (
+                Vec::new(),
+                vec![format!("Failed to read sessions directory '{}': {err}", dir.display())],
+            );
+        }
+    };
+
+    let mut affected_ids = Vec::new();
+    let mut errors = Vec::new();
+
+    for entry_res in entries {
+        let entry = match entry_res {
+            Ok(e) => e,
+            Err(err) => {
+                errors.push(format!("Failed to read sessions directory entry: {err}"));
+                continue;
+            }
+        };
+        let path = entry.path();
+        if path.extension().and_then(|s| s.to_str()) != Some("json") {
+            continue;
+        }
+        let stem_id = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_owned();
+        let raw = match fs::read_to_string(&path) {
+            Ok(r) => r,
+            Err(err) => {
+                if !stem_id.is_empty() {
+                    affected_ids.push(stem_id);
+                }
+                errors.push(format!("Failed to read session file '{}': {err}", path.display()));
+                continue;
+            }
+        };
+        let detail = match serde_json::from_str::<AiSessionDetail>(&raw) {
+            Ok(d) => d,
+            Err(err) => {
+                if !stem_id.is_empty() {
+                    affected_ids.push(stem_id);
+                }
+                errors.push(format!("Corrupted session file '{}': {err}", path.display()));
+                continue;
+            }
+        };
+        if detail.permission_profile_id == target && detail.policy_rule_revision < target_revision {
+            affected_ids.push(detail.id.clone());
+            if let Err(err) = mutate_session(root, &detail.id, |session| {
+                if session.permission_profile_id == target
+                    && session.policy_rule_revision < target_revision
+                {
+                    session.external_session_id = None;
+                    session.policy_generation = session.policy_generation.saturating_add(1);
+                    session.policy_rule_revision = target_revision;
+                    if !session.messages.is_empty() {
+                        session.transcript_start_index = Some(session.messages.len());
+                    }
+                    session.updated_at = now_iso();
+                }
+            }) {
+                errors.push(format!(
+                    "Failed to isolate session '{}' for policy revision {target_revision}: {err}",
+                    detail.id
+                ));
+            }
+        }
+    }
+
+    (affected_ids, errors)
 }
 
 pub const ROLLING_TRANSCRIPT_MAX_TURNS: usize = 12;
