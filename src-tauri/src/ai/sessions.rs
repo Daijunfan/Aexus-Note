@@ -1,6 +1,7 @@
 use std::{
     fs,
     path::{Path, PathBuf},
+    sync::{Mutex, OnceLock},
 };
 
 use chrono::Utc;
@@ -8,6 +9,23 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::ai::engines::atomic_write;
+
+fn session_io_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AiSessionUsage {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub cache_write_tokens: u64,
+    pub total_tokens: u64,
+    pub context_window: u64,
+    pub estimated: bool,
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -52,6 +70,12 @@ pub struct AiSessionSummary {
     pub title: String,
     pub engine_id: String,
     pub permission_profile_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<AiSessionUsage>,
     pub updated_at: String,
     pub created_at: String,
     pub message_count: usize,
@@ -64,7 +88,13 @@ pub struct AiSessionDetail {
     pub title: String,
     pub engine_id: String,
     pub permission_profile_id: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<AiSessionUsage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub external_session_id: Option<String>,
     pub created_at: String,
     pub updated_at: String,
@@ -78,6 +108,9 @@ impl AiSessionDetail {
             title: self.title.clone(),
             engine_id: self.engine_id.clone(),
             permission_profile_id: self.permission_profile_id.clone(),
+            model: self.model.clone(),
+            effort: self.effort.clone(),
+            usage: self.usage.clone(),
             updated_at: self.updated_at.clone(),
             created_at: self.created_at.clone(),
             message_count: self.messages.len(),
@@ -141,10 +174,28 @@ pub fn get_session(root: &Path, id: &str) -> Result<AiSessionDetail, String> {
 }
 
 pub fn save_session(root: &Path, session: &AiSessionDetail) -> Result<(), String> {
+    let _guard = session_io_lock().lock().ok();
+    save_session_unlocked(root, session)
+}
+
+fn save_session_unlocked(root: &Path, session: &AiSessionDetail) -> Result<(), String> {
     let path = session_file_path(root, &session.id)?;
     let data = serde_json::to_string_pretty(session)
         .map_err(|e| format!("Failed to serialize AI session: {e}"))?;
     atomic_write(&path, data.as_bytes())
+}
+
+/// Atomically load, mutate, and persist an AI session under the session I/O lock
+/// to prevent concurrent read-modify-write races between active turn workers and UI updates.
+pub fn mutate_session<F>(root: &Path, id: &str, f: F) -> Result<AiSessionDetail, String>
+where
+    F: FnOnce(&mut AiSessionDetail),
+{
+    let _guard = session_io_lock().lock().ok();
+    let mut session = get_session(root, id)?;
+    f(&mut session);
+    save_session_unlocked(root, &session)?;
+    Ok(session)
 }
 
 pub fn create_session(
@@ -152,6 +203,8 @@ pub fn create_session(
     title: Option<String>,
     engine_id: String,
     permission_profile_id: String,
+    model: Option<String>,
+    effort: Option<String>,
 ) -> Result<AiSessionDetail, String> {
     let now = now_iso();
     let title = title
@@ -163,6 +216,9 @@ pub fn create_session(
         title,
         engine_id,
         permission_profile_id,
+        model: model.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()),
+        effort: effort.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()),
+        usage: None,
         external_session_id: None,
         created_at: now.clone(),
         updated_at: now,
@@ -178,31 +234,49 @@ pub fn update_session(
     title: Option<String>,
     engine_id: Option<String>,
     permission_profile_id: Option<String>,
+    model: Option<Option<String>>,
+    effort: Option<Option<String>>,
 ) -> Result<AiSessionDetail, String> {
-    let mut session = get_session(root, id)?;
-    if let Some(t) = title {
-        let trimmed = t.trim();
-        if !trimmed.is_empty() {
-            session.title = trimmed.to_owned();
+    mutate_session(root, id, |session| {
+        if let Some(t) = title {
+            let trimmed = t.trim();
+            if !trimmed.is_empty() {
+                session.title = trimmed.to_owned();
+            }
         }
-    }
-    if let Some(next_engine) = engine_id {
-        let trimmed = next_engine.trim();
-        if !trimmed.is_empty() && trimmed != session.engine_id {
-            session.engine_id = trimmed.to_owned();
-            // Reset external session id when switching CLI engines to avoid cross-engine resume errors.
-            session.external_session_id = None;
+        let mut engine_changed = false;
+        if let Some(next_engine) = engine_id {
+            let trimmed = next_engine.trim();
+            if !trimmed.is_empty() && trimmed != session.engine_id {
+                session.engine_id = trimmed.to_owned();
+                // Reset external session id when switching CLI engines to avoid cross-engine resume errors.
+                session.external_session_id = None;
+                engine_changed = true;
+            }
         }
-    }
-    if let Some(next_perm) = permission_profile_id {
-        let trimmed = next_perm.trim();
-        if !trimmed.is_empty() {
-            session.permission_profile_id = trimmed.to_owned();
+        if let Some(next_perm) = permission_profile_id {
+            let trimmed = next_perm.trim();
+            if !trimmed.is_empty() {
+                session.permission_profile_id = trimmed.to_owned();
+            }
         }
-    }
-    session.updated_at = now_iso();
-    save_session(root, &session)?;
-    Ok(session)
+        if let Some(next_model) = model {
+            session.model = next_model
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty());
+        } else if engine_changed {
+            // Clear stale model ID from previous engine unless explicitly provided in this update.
+            session.model = None;
+        }
+        if let Some(next_effort) = effort {
+            session.effort = next_effort
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty());
+        } else if engine_changed {
+            session.effort = None;
+        }
+        session.updated_at = now_iso();
+    })
 }
 
 pub fn delete_session(root: &Path, id: &str) -> Result<(), String> {

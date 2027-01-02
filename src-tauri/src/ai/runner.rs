@@ -10,20 +10,20 @@ use std::{
     thread,
 };
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter};
 
 use crate::{
     ai::{
         cli_guard::CliGuardSession,
-        engines::{resolve_aexus_bin, AiEngineInfo},
+        engines::{resolve_aexus_bin, resolve_context_window, AiEngineInfo},
         permissions::{
             evaluate_context_gate, ContextGateOutcome, PermissionMode, ResolvedPermissionPolicy,
         },
         sessions::{
-            format_rolling_transcript, get_session, now_iso, save_session, AiContext, AiMessage,
-            AiSessionDetail,
+            format_rolling_transcript, mutate_session, now_iso, AiContext, AiMessage,
+            AiSessionDetail, AiSessionUsage,
         },
     },
     events,
@@ -44,6 +44,28 @@ pub struct AiStreamEvent {
     pub error: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub external_session_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub usage: Option<AiSessionUsage>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AiContextPreview {
+    pub allowed: bool,
+    pub blocked_reason: Option<String>,
+    pub page_title: Option<String>,
+    pub page_kind: Option<String>,
+    pub page_content_preview: String,
+    pub page_chars: usize,
+    pub page_tokens: u64,
+    pub selection_preview: String,
+    pub selection_chars: usize,
+    pub selection_tokens: u64,
+    pub history_messages: usize,
+    pub history_tokens: u64,
+    pub total_estimated_tokens: u64,
+    pub context_window: u64,
+    pub reported_usage: Option<AiSessionUsage>,
 }
 
 struct ActiveRun {
@@ -110,6 +132,8 @@ pub enum StreamFormat {
     CodexJsonl,
     ClaudeStreamJson,
     AgyStreamJson,
+    PiJson,
+    KiloJson,
     PlainText,
 }
 
@@ -122,6 +146,25 @@ pub struct CliCommandPlan {
     pub predefined_external_session_id: Option<String>,
 }
 
+fn clean_model_arg(model: Option<&str>) -> Option<&str> {
+    model
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("default"))
+}
+
+fn clean_effort_arg(effort: Option<&str>) -> Option<String> {
+    let raw = effort.map(str::trim).filter(|s| !s.is_empty())?;
+    let sanitized: String = raw
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+        .collect();
+    if sanitized.is_empty() {
+        None
+    } else {
+        Some(sanitized.to_ascii_lowercase())
+    }
+}
+
 /// Construct the exact CLI command & flags for each supported engine.
 /// Flags are verified against real installed macOS CLIs (`codex`, `claude`, `agy`, `pi`, `kilocode`/`kilo`).
 pub fn build_cli_command(
@@ -129,31 +172,54 @@ pub fn build_cli_command(
     prompt: &str,
     external_session_id: Option<&str>,
     aexus_session_id: &str,
+    model: Option<&str>,
+    effort: Option<&str>,
 ) -> CliCommandPlan {
     let program = engine
         .resolved_path
         .clone()
         .unwrap_or_else(|| engine.command.clone());
     let extra = engine.extra_args.clone().unwrap_or_default();
+    let model_opt = clean_model_arg(model);
+    let effort_opt = clean_effort_arg(effort);
 
     match engine.id.as_str() {
         "codex" => {
             let mut args = vec!["exec".to_owned()];
             if let Some(ext_id) = external_session_id.filter(|s| !s.trim().is_empty()) {
+                // `codex exec resume [OPTIONS] [SESSION_ID] [PROMPT]`
                 args.push("resume".to_owned());
-                args.push(ext_id.to_owned());
                 args.push("--dangerously-bypass-approvals-and-sandbox".to_owned());
                 args.push("--skip-git-repo-check".to_owned());
                 args.push("--json".to_owned());
+                if let Some(m) = model_opt {
+                    args.push("-m".to_owned());
+                    args.push(m.to_owned());
+                }
+                if let Some(ref eff) = effort_opt {
+                    args.push("-c".to_owned());
+                    args.push(format!("model_reasoning_effort=\"{eff}\""));
+                }
+                args.extend(extra);
+                args.push(ext_id.to_owned());
+                args.push("-".to_owned());
             } else {
                 args.push("--dangerously-bypass-approvals-and-sandbox".to_owned());
                 args.push("--skip-git-repo-check".to_owned());
                 args.push("--color".to_owned());
                 args.push("never".to_owned());
                 args.push("--json".to_owned());
+                if let Some(m) = model_opt {
+                    args.push("-m".to_owned());
+                    args.push(m.to_owned());
+                }
+                if let Some(ref eff) = effort_opt {
+                    args.push("-c".to_owned());
+                    args.push(format!("model_reasoning_effort=\"{eff}\""));
+                }
+                args.extend(extra);
+                args.push("-".to_owned());
             }
-            args.extend(extra);
-            args.push("-".to_owned());
             CliCommandPlan {
                 program,
                 args,
@@ -171,6 +237,14 @@ pub fn build_cli_command(
                 "--verbose".to_owned(),
                 "--include-partial-messages".to_owned(),
             ];
+            if let Some(m) = model_opt {
+                args.push("--model".to_owned());
+                args.push(m.to_owned());
+            }
+            if let Some(ref eff) = effort_opt {
+                args.push("--effort".to_owned());
+                args.push(eff.clone());
+            }
             if let Some(ext_id) = external_session_id.filter(|s| !s.trim().is_empty()) {
                 args.push("--resume".to_owned());
                 args.push(ext_id.to_owned());
@@ -185,18 +259,27 @@ pub fn build_cli_command(
             }
         }
         "antigravity" => {
+            // CRITICAL: `agy`'s `-p`/`--print` takes a string value (`--print=<prompt>`),
+            // NOT a boolean flag! Always attach prompt to `--print=<prompt>` AFTER options.
             let mut args = vec![
-                "-p".to_owned(),
                 "--dangerously-skip-permissions".to_owned(),
                 "--output-format".to_owned(),
                 "stream-json".to_owned(),
             ];
+            if let Some(m) = model_opt {
+                args.push("--model".to_owned());
+                args.push(m.to_owned());
+            }
+            if let Some(ref eff) = effort_opt {
+                args.push("--effort".to_owned());
+                args.push(eff.clone());
+            }
             if let Some(ext_id) = external_session_id.filter(|s| !s.trim().is_empty()) {
                 args.push("--resume".to_owned());
                 args.push(ext_id.to_owned());
             }
             args.extend(extra);
-            args.push(prompt.to_owned());
+            args.push(format!("--print={prompt}"));
             CliCommandPlan {
                 program,
                 args,
@@ -211,11 +294,21 @@ pub fn build_cli_command(
                 .unwrap_or(aexus_session_id)
                 .to_owned();
             let mut args = vec![
-                "-p".to_owned(),
+                "--mode".to_owned(),
+                "json".to_owned(),
                 "--approve".to_owned(),
-                "--session-id".to_owned(),
-                sid.clone(),
             ];
+            if let Some(m) = model_opt {
+                args.push("--model".to_owned());
+                args.push(m.to_owned());
+            }
+            if let Some(ref eff) = effort_opt {
+                args.push("--thinking".to_owned());
+                args.push(eff.clone());
+            }
+            args.push("--session-id".to_owned());
+            args.push(sid.clone());
+            args.push("-p".to_owned());
             args.extend(extra);
             args.push("--".to_owned());
             args.push(prompt.to_owned());
@@ -223,12 +316,25 @@ pub fn build_cli_command(
                 program,
                 args,
                 stdin_prompt: None,
-                stream_format: StreamFormat::PlainText,
+                stream_format: StreamFormat::PiJson,
                 predefined_external_session_id: Some(sid),
             }
         }
         "kilocode" => {
-            let mut args = vec!["run".to_owned(), "--auto".to_owned()];
+            let mut args = vec![
+                "run".to_owned(),
+                "--auto".to_owned(),
+                "--format".to_owned(),
+                "json".to_owned(),
+            ];
+            if let Some(m) = model_opt {
+                args.push("--model".to_owned());
+                args.push(m.to_owned());
+            }
+            if let Some(ref eff) = effort_opt {
+                args.push("--variant".to_owned());
+                args.push(eff.clone());
+            }
             if let Some(ext_id) = external_session_id.filter(|s| !s.trim().is_empty()) {
                 args.push("--session".to_owned());
                 args.push(ext_id.to_owned());
@@ -239,12 +345,16 @@ pub fn build_cli_command(
                 program,
                 args,
                 stdin_prompt: None,
-                stream_format: StreamFormat::PlainText,
+                stream_format: StreamFormat::KiloJson,
                 predefined_external_session_id: None,
             }
         }
         "cline" => {
             let mut args = vec!["-y".to_owned()];
+            if let Some(m) = model_opt {
+                args.push("--model".to_owned());
+                args.push(m.to_owned());
+            }
             args.extend(extra);
             args.push(prompt.to_owned());
             CliCommandPlan {
@@ -257,6 +367,14 @@ pub fn build_cli_command(
         }
         "deepseek-harness" => {
             let mut args = vec!["-p".to_owned()];
+            if let Some(m) = model_opt {
+                args.push("--model".to_owned());
+                args.push(m.to_owned());
+            }
+            if let Some(ref eff) = effort_opt {
+                args.push("--effort".to_owned());
+                args.push(eff.clone());
+            }
             args.extend(extra);
             args.push(prompt.to_owned());
             CliCommandPlan {
@@ -268,16 +386,24 @@ pub fn build_cli_command(
             }
         }
         _ => {
-            // Custom engine: substitute `{prompt}` placeholder if present in extraArgs,
+            // Custom engine: substitute `{prompt}`, `{model}`, `{effort}` placeholders if present in extraArgs,
             // otherwise pass prompt as the final argument.
             let mut args = Vec::new();
             let mut substituted = false;
             for item in extra {
-                if item.contains("{prompt}") {
-                    args.push(item.replace("{prompt}", prompt));
+                let mut replaced = item;
+                if replaced.contains("{model}") {
+                    replaced = replaced.replace("{model}", model_opt.unwrap_or(""));
+                }
+                if replaced.contains("{effort}") {
+                    replaced = replaced.replace("{effort}", effort_opt.as_deref().unwrap_or(""));
+                }
+                if replaced.contains("{prompt}") {
+                    replaced = replaced.replace("{prompt}", prompt);
                     substituted = true;
-                } else {
-                    args.push(item);
+                }
+                if !replaced.is_empty() {
+                    args.push(replaced);
                 }
             }
             if !substituted {
@@ -300,6 +426,9 @@ pub struct StreamParseState {
     pub emitted_any_delta: bool,
     pub accumulated: String,
     pub last_error: Option<String>,
+    pub usage: Option<AiSessionUsage>,
+    pub has_step_usage: bool,
+    pub context_window_hint: u64,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -308,6 +437,75 @@ pub enum ParsedLineAction {
     Status(String),
     Error(String),
     None,
+}
+
+fn json_u64(val: &Value, keys: &[&str]) -> u64 {
+    for k in keys {
+        if let Some(n) = val.get(*k).and_then(Value::as_u64) {
+            return n;
+        }
+    }
+    0
+}
+
+fn parse_usage_object(
+    obj: &Value,
+    fallback_ctx_window: u64,
+    explicit_ctx_window: Option<u64>,
+) -> Option<AiSessionUsage> {
+    if !obj.is_object() {
+        return None;
+    }
+    let input_tokens = json_u64(obj, &["input_tokens", "inputTokens", "input"]);
+    let output_tokens = json_u64(obj, &["output_tokens", "outputTokens", "output"]);
+    let cache_read_tokens = json_u64(
+        obj,
+        &[
+            "cache_read_input_tokens",
+            "cacheReadInputTokens",
+            "cache_read_tokens",
+            "cached_input_tokens",
+            "cacheRead",
+        ],
+    );
+    let cache_write_tokens = json_u64(
+        obj,
+        &[
+            "cache_creation_input_tokens",
+            "cacheCreationInputTokens",
+            "cache_write_input_tokens",
+            "cache_write_tokens",
+            "cacheWrite",
+        ],
+    );
+    let reported_total = json_u64(obj, &["total_tokens", "totalTokens", "total"]);
+    let total_tokens = if reported_total > 0 {
+        reported_total
+    } else {
+        input_tokens.saturating_add(output_tokens)
+    };
+    if input_tokens == 0
+        && output_tokens == 0
+        && cache_read_tokens == 0
+        && cache_write_tokens == 0
+        && total_tokens == 0
+    {
+        return None;
+    }
+    let ctx_win = explicit_ctx_window
+        .filter(|&w| w > 0)
+        .or_else(|| obj.get("contextWindow").or_else(|| obj.get("context_window")).and_then(Value::as_u64).filter(|&w| w > 0))
+        .unwrap_or(fallback_ctx_window);
+
+    Some(AiSessionUsage {
+        input_tokens,
+        output_tokens,
+        cache_read_tokens,
+        cache_write_tokens,
+        total_tokens,
+        context_window: ctx_win,
+        estimated: false,
+    })
 }
 
 pub fn parse_stream_line(
@@ -376,6 +574,14 @@ pub fn parse_stream_line(
                     }
                     ParsedLineAction::None
                 }
+                "turn.completed" => {
+                    if let Some(usage_val) = val.get("usage") {
+                        if let Some(u) = parse_usage_object(usage_val, state.context_window_hint, None) {
+                            state.usage = Some(u);
+                        }
+                    }
+                    ParsedLineAction::None
+                }
                 "error" | "turn.failed" => {
                     let msg = val
                         .pointer("/error/message")
@@ -395,8 +601,24 @@ pub fn parse_stream_line(
             }
             let event_type = val.get("type").and_then(Value::as_str).unwrap_or("");
             match event_type {
-                "system" => ParsedLineAction::Status("Claude Code connected".to_owned()),
+                "system" => {
+                    let subtype = val.get("subtype").and_then(Value::as_str).unwrap_or("");
+                    if subtype == "init" {
+                        ParsedLineAction::Status("Claude Code connected".to_owned())
+                    } else {
+                        ParsedLineAction::None
+                    }
+                }
                 "stream_event" => {
+                    // Capture incremental usage from message_start or message_delta
+                    if let Some(u_obj) = val
+                        .pointer("/event/usage")
+                        .or_else(|| val.pointer("/event/message/usage"))
+                    {
+                        if let Some(u) = parse_usage_object(u_obj, state.context_window_hint, None) {
+                            state.usage = Some(u);
+                        }
+                    }
                     if let Some(text) = val
                         .pointer("/event/delta/text")
                         .and_then(Value::as_str)
@@ -416,6 +638,11 @@ pub fn parse_stream_line(
                     ParsedLineAction::None
                 }
                 "assistant" => {
+                    if let Some(u_obj) = val.pointer("/message/usage") {
+                        if let Some(u) = parse_usage_object(u_obj, state.context_window_hint, None) {
+                            state.usage = Some(u);
+                        }
+                    }
                     if !state.emitted_any_delta {
                         if let Some(blocks) = val.pointer("/message/content").and_then(Value::as_array) {
                             let mut text = String::new();
@@ -436,6 +663,32 @@ pub fn parse_stream_line(
                     ParsedLineAction::None
                 }
                 "result" => {
+                    // Extract exact contextWindow & usage from modelUsage if present, otherwise top-level usage.
+                    let mut parsed_from_model_usage = false;
+                    if let Some(mu_map) = val.get("modelUsage").and_then(Value::as_object) {
+                        if let Some((_, first_entry)) = mu_map.iter().next() {
+                            let ctx_win = first_entry
+                                .get("contextWindow")
+                                .and_then(Value::as_u64)
+                                .filter(|&w| w > 0);
+                            if let Some(u) = parse_usage_object(
+                                first_entry,
+                                state.context_window_hint,
+                                ctx_win,
+                            ) {
+                                state.usage = Some(u);
+                                parsed_from_model_usage = true;
+                            }
+                        }
+                    }
+                    if !parsed_from_model_usage {
+                        if let Some(u_obj) = val.get("usage") {
+                            if let Some(u) = parse_usage_object(u_obj, state.context_window_hint, None) {
+                                state.usage = Some(u);
+                            }
+                        }
+                    }
+
                     let is_err = val.get("is_error").and_then(Value::as_bool).unwrap_or(false);
                     if let Some(res_text) = val.get("result").and_then(Value::as_str) {
                         if is_err {
@@ -456,15 +709,110 @@ pub fn parse_stream_line(
         StreamFormat::AgyStreamJson => {
             if let Some(sid) = val
                 .get("conversation_id")
+                .or_else(|| val.pointer("/step_update/conversation_id"))
+                .or_else(|| val.pointer("/result/conversation_id"))
                 .or_else(|| val.get("session_id"))
                 .or_else(|| val.get("conversationId"))
                 .and_then(Value::as_str)
             {
                 state.external_session_id = Some(sid.to_owned());
             }
+
+            let event_name = val.get("event").and_then(Value::as_str).unwrap_or("");
+            match event_name {
+                "init" => {
+                    return ParsedLineAction::Status("Antigravity connected".to_owned());
+                }
+                "step_update" => {
+                    if let Some(su) = val.get("step_update") {
+                        if let Some(u_obj) = su.get("usage") {
+                            if let Some(u) = parse_usage_object(u_obj, state.context_window_hint, None) {
+                                state.usage = Some(u);
+                                state.has_step_usage = true;
+                            }
+                        }
+                        if let Some(err) = su
+                            .get("error")
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.trim().is_empty())
+                        {
+                            state.last_error = Some(err.to_owned());
+                            return ParsedLineAction::Error(err.to_owned());
+                        }
+                        if let Some(delta) = su.get("text_delta").and_then(Value::as_str) {
+                            if !delta.is_empty() {
+                                state.emitted_any_delta = true;
+                                state.accumulated.push_str(delta);
+                                return ParsedLineAction::Delta(delta.to_owned());
+                            }
+                        }
+                        let step_type = su.get("step_type").and_then(Value::as_str).unwrap_or("");
+                        if !step_type.is_empty()
+                            && !matches!(step_type, "user_input" | "agent_response" | "system_message")
+                        {
+                            if let Some(tool) = su
+                                .get("tool_name")
+                                .or_else(|| su.get("name"))
+                                .and_then(Value::as_str)
+                            {
+                                return ParsedLineAction::Status(format!("Running: {tool}"));
+                            }
+                        }
+                    }
+                    return ParsedLineAction::None;
+                }
+                "result" => {
+                    if let Some(res_obj) = val.get("result").filter(|r| r.is_object()) {
+                        // Prefer per-step context usage if already recorded (result.usage sums across turns),
+                        // otherwise fall back to result.usage.
+                        if !state.has_step_usage {
+                            if let Some(u_obj) = res_obj.get("usage") {
+                                if let Some(u) = parse_usage_object(u_obj, state.context_window_hint, None) {
+                                    state.usage = Some(u);
+                                }
+                            }
+                        }
+                        let status = res_obj.get("status").and_then(Value::as_str).unwrap_or("");
+                        if let Some(err) = res_obj
+                            .get("error")
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.trim().is_empty())
+                        {
+                            state.last_error = Some(err.to_owned());
+                            return ParsedLineAction::Error(err.to_owned());
+                        }
+                        if status.eq_ignore_ascii_case("error") || status.eq_ignore_ascii_case("failed") {
+                            let msg = res_obj
+                                .get("response")
+                                .or_else(|| res_obj.get("message"))
+                                .and_then(Value::as_str)
+                                .unwrap_or("Antigravity execution failed")
+                                .to_owned();
+                            state.last_error = Some(msg.clone());
+                            return ParsedLineAction::Error(msg);
+                        }
+                        if let Some(response) = res_obj.get("response").and_then(Value::as_str) {
+                            if !state.emitted_any_delta && !response.is_empty() {
+                                state.emitted_any_delta = true;
+                                state.accumulated.push_str(response);
+                                return ParsedLineAction::Delta(response.to_owned());
+                            }
+                        }
+                        return ParsedLineAction::None;
+                    }
+                }
+                _ => {}
+            }
+
+            // Legacy / generic Agy stream-json fallback fields
             if let Some(err) = val.get("error").and_then(Value::as_str) {
                 state.last_error = Some(err.to_owned());
                 return ParsedLineAction::Error(err.to_owned());
+            }
+            if let Some(u_obj) = val.get("usage") {
+                if let Some(u) = parse_usage_object(u_obj, state.context_window_hint, None) {
+                    state.usage = Some(u);
+                }
             }
             if let Some(delta) = val
                 .pointer("/event/delta/text")
@@ -487,8 +835,227 @@ pub fn parse_stream_line(
             }
             ParsedLineAction::None
         }
+        StreamFormat::PiJson => {
+            let event_type = val.get("type").and_then(Value::as_str).unwrap_or("");
+            match event_type {
+                "session" => {
+                    if let Some(sid) = val.get("id").and_then(Value::as_str) {
+                        state.external_session_id = Some(sid.to_owned());
+                    }
+                    ParsedLineAction::Status("Pi session connected".to_owned())
+                }
+                "agent_start" => ParsedLineAction::Status("Pi agent running".to_owned()),
+                "message_update" => {
+                    if let Some(u_obj) = val.get("usage") {
+                        if let Some(u) = parse_usage_object(u_obj, state.context_window_hint, None) {
+                            state.usage = Some(u);
+                        }
+                    }
+                    if let Some(ame) = val.get("assistantMessageEvent") {
+                        let ame_type = ame.get("type").and_then(Value::as_str).unwrap_or("");
+                        if ame_type == "text_delta" {
+                            if let Some(delta) = ame.get("delta").and_then(Value::as_str) {
+                                if !delta.is_empty() {
+                                    state.emitted_any_delta = true;
+                                    state.accumulated.push_str(delta);
+                                    return ParsedLineAction::Delta(delta.to_owned());
+                                }
+                            }
+                        } else if ame_type == "toolcall_start" {
+                            return ParsedLineAction::Status("Pi calling tool...".to_owned());
+                        }
+                    }
+                    ParsedLineAction::None
+                }
+                "message_end" | "turn_end" => {
+                    if let Some(msg) = val.get("message") {
+                        let role = msg.get("role").and_then(Value::as_str).unwrap_or("");
+                        if role == "assistant" {
+                            if let Some(u_obj) = msg.get("usage") {
+                                if let Some(u) = parse_usage_object(u_obj, state.context_window_hint, None) {
+                                    state.usage = Some(u);
+                                }
+                            }
+                            if msg.get("stopReason").and_then(Value::as_str) == Some("error") {
+                                if let Some(err) = msg.get("errorMessage").and_then(Value::as_str) {
+                                    state.last_error = Some(err.to_owned());
+                                }
+                            }
+                            if !state.emitted_any_delta {
+                                if let Some(blocks) = msg.get("content").and_then(Value::as_array) {
+                                    let mut text = String::new();
+                                    for b in blocks {
+                                        if b.get("type").and_then(Value::as_str) == Some("text") {
+                                            if let Some(t) = b.get("text").and_then(Value::as_str) {
+                                                text.push_str(t);
+                                            }
+                                        }
+                                    }
+                                    if !text.is_empty() {
+                                        state.emitted_any_delta = true;
+                                        state.accumulated.push_str(&text);
+                                        return ParsedLineAction::Delta(text);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    ParsedLineAction::None
+                }
+                "tool_execution_start" => {
+                    let name = val
+                        .get("toolName")
+                        .and_then(Value::as_str)
+                        .unwrap_or("tool");
+                    ParsedLineAction::Status(format!("Using tool: {name}"))
+                }
+                "auto_retry_start" => {
+                    let attempt = val.get("attempt").and_then(Value::as_u64).unwrap_or(1);
+                    ParsedLineAction::Status(format!("Retrying request (attempt {attempt})..."))
+                }
+                "auto_retry_end" => {
+                    if val.get("success").and_then(Value::as_bool) == Some(false) {
+                        let msg = val
+                            .get("finalError")
+                            .and_then(Value::as_str)
+                            .unwrap_or("Pi request failed after retries")
+                            .to_owned();
+                        state.last_error = Some(msg.clone());
+                        return ParsedLineAction::Error(msg);
+                    }
+                    ParsedLineAction::None
+                }
+                "error" => {
+                    let msg = val
+                        .get("errorMessage")
+                        .or_else(|| val.get("message"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("Pi execution failed")
+                        .to_owned();
+                    state.last_error = Some(msg.clone());
+                    ParsedLineAction::Error(msg)
+                }
+                _ => ParsedLineAction::None,
+            }
+        }
+        StreamFormat::KiloJson => {
+            if let Some(sid) = val
+                .get("sessionID")
+                .or_else(|| val.pointer("/part/sessionID"))
+                .or_else(|| val.get("sessionId"))
+                .and_then(Value::as_str)
+            {
+                state.external_session_id = Some(sid.to_owned());
+            }
+            let event_type = val.get("type").and_then(Value::as_str).unwrap_or("");
+            match event_type {
+                "step_start" => ParsedLineAction::Status("Kilo Code working...".to_owned()),
+                "text" => {
+                    if let Some(text) = val
+                        .pointer("/part/text")
+                        .or_else(|| val.get("text"))
+                        .and_then(Value::as_str)
+                    {
+                        if !text.is_empty() {
+                            state.emitted_any_delta = true;
+                            state.accumulated.push_str(text);
+                            return ParsedLineAction::Delta(text.to_owned());
+                        }
+                    }
+                    ParsedLineAction::None
+                }
+                "tool_use" | "tool" => {
+                    let tool = val
+                        .pointer("/part/tool")
+                        .or_else(|| val.pointer("/part/name"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("tool");
+                    ParsedLineAction::Status(format!("Using tool: {tool}"))
+                }
+                "step_finish" => {
+                    if let Some(tokens) = val.pointer("/part/tokens") {
+                        let input = json_u64(tokens, &["input"]);
+                        let output = json_u64(tokens, &["output"]);
+                        let reasoning = json_u64(tokens, &["reasoning"]);
+                        let cache_read = tokens
+                            .pointer("/cache/read")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let cache_write = tokens
+                            .pointer("/cache/write")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let total = json_u64(tokens, &["total"]);
+                        let out_total = output.saturating_add(reasoning);
+                        let computed_total = if total > 0 {
+                            total
+                        } else {
+                            input
+                                .saturating_add(out_total)
+                                .saturating_add(cache_read)
+                                .saturating_add(cache_write)
+                        };
+                        if computed_total > 0 {
+                            state.usage = Some(AiSessionUsage {
+                                input_tokens: input,
+                                output_tokens: out_total,
+                                cache_read_tokens: cache_read,
+                                cache_write_tokens: cache_write,
+                                total_tokens: computed_total,
+                                context_window: state.context_window_hint,
+                                estimated: false,
+                            });
+                        }
+                    }
+                    ParsedLineAction::None
+                }
+                "error" => {
+                    let msg = val
+                        .pointer("/error/message")
+                        .or_else(|| val.get("message"))
+                        .or_else(|| val.get("error"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("Kilo Code execution failed")
+                        .to_owned();
+                    state.last_error = Some(msg.clone());
+                    ParsedLineAction::Error(msg)
+                }
+                _ => ParsedLineAction::None,
+            }
+        }
         StreamFormat::PlainText => unreachable!(),
     }
+}
+
+fn is_cjk_char(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        0x2E80..=0x9FFF
+            | 0xAC00..=0xD7AF
+            | 0xF900..=0xFAFF
+            | 0xFE30..=0xFE4F
+            | 0xFF00..=0xFFEF
+            | 0x20000..=0x2FA1F
+    )
+}
+
+/// Accurate CJK + ASCII/code token estimator used for context preview and fallback usage.
+pub fn estimate_tokens(text: &str) -> u64 {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return 0;
+    }
+    let mut cjk_chars: u64 = 0;
+    let mut other_chars: u64 = 0;
+    for ch in trimmed.chars() {
+        if is_cjk_char(ch) {
+            cjk_chars += 1;
+        } else {
+            other_chars += 1;
+        }
+    }
+    let est = ((cjk_chars as f64) * 0.75 + (other_chars as f64) / 3.8).ceil() as u64;
+    est.max(1)
 }
 
 fn format_mindmap_topic(topic: &Value, depth: usize, out: &mut String, count: &mut usize) {
@@ -674,9 +1241,28 @@ pub(crate) fn format_canvas_snapshot(v: &Value) -> Option<String> {
     None
 }
 
+pub(crate) fn format_note_snapshot(v: &Value) -> Option<String> {
+    let body = v
+        .get("markdown")
+        .or_else(|| v.get("codeSource"))
+        .or_else(|| v.get("code"))
+        .or_else(|| v.get("body"))
+        .or_else(|| v.get("plainText"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    Some(body.to_owned())
+}
+
+pub(crate) struct LoadedPageSnapshot {
+    pub title: Option<String>,
+    pub kind: Option<String>,
+    pub content: String,
+}
+
 /// Fetch a compact, safe snapshot of the currently open page from `routing::Store`
 /// (only invoked AFTER Layer-1 Context Gate has verified permission!).
-pub(crate) fn fetch_page_snapshot(store: &Store, ctx: &AiContext) -> Option<String> {
+pub(crate) fn fetch_page_snapshot_with_meta(store: &Store, ctx: &AiContext) -> Option<LoadedPageSnapshot> {
     let item_id = ctx.item_id.as_deref()?.trim();
     if item_id.is_empty() {
         return None;
@@ -688,42 +1274,69 @@ pub(crate) fn fetch_page_snapshot(store: &Store, ctx: &AiContext) -> Option<Stri
         .unwrap_or("")
         .to_ascii_lowercase();
 
-    let mut extracted = String::new();
     let payload = json!({ "id": item_id });
 
-    let try_note = |s: &Store| -> Option<String> {
+    let extract_title = |v: &Value| -> Option<String> {
+        v.get("title")
+            .or_else(|| v.get("name"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+    };
+
+    let try_note = |s: &Store| -> Option<(Option<String>, &'static str, String)> {
         let v = s.execute_core("note.get", payload.clone()).ok()?;
-        let body = v
-            .get("markdown")
-            .or_else(|| v.get("body"))
-            .or_else(|| v.get("plainText"))
-            .and_then(Value::as_str)?;
-        Some(body.to_owned())
+        let title = extract_title(&v);
+        if v.get("isLocked").and_then(Value::as_bool) == Some(true)
+            && v.get("isUnlocked").and_then(Value::as_bool) != Some(true)
+        {
+            return None;
+        }
+        let exported = s
+            .execute_core("note.export", json!({ "id": item_id, "format": "markdown" }))
+            .ok()
+            .and_then(|res| {
+                res.get("content")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+            });
+        let body = exported.or_else(|| format_note_snapshot(&v))?;
+        Some((title, "note", body))
     };
-    let try_page = |s: &Store| -> Option<String> {
+    let try_page = |s: &Store| -> Option<(Option<String>, &'static str, String)> {
         let v = s.execute_core("pages.get", payload.clone()).ok()?;
-        let body = v
-            .get("markdown")
-            .or_else(|| v.get("codeSource"))
-            .or_else(|| v.get("code"))
-            .or_else(|| v.get("body"))
-            .or_else(|| v.get("plainText"))
-            .and_then(Value::as_str)?;
-        Some(body.to_owned())
+        let title = extract_title(&v);
+        let exported = s
+            .execute_core("pages.export", json!({ "id": item_id, "format": "markdown" }))
+            .ok()
+            .and_then(|res| {
+                res.get("content")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+            });
+        let body = exported.or_else(|| format_note_snapshot(&v))?;
+        Some((title, "page", body))
     };
-    let try_canvas = |s: &Store| -> Option<String> {
+    let try_canvas = |s: &Store| -> Option<(Option<String>, &'static str, String)> {
         let v = s.execute_core("canvas.get", payload.clone()).ok()?;
-        format_canvas_snapshot(&v)
+        let body = format_canvas_snapshot(&v)?;
+        Some((extract_title(&v), "pad", body))
     };
-    let try_map = |s: &Store| -> Option<String> {
+    let try_map = |s: &Store| -> Option<(Option<String>, &'static str, String)> {
         let v = s
             .execute_core("topology.get", payload.clone())
             .or_else(|_| s.execute_core("mindmap.get", payload.clone()))
             .ok()?;
-        format_map_snapshot(&v)
+        let body = format_map_snapshot(&v)?;
+        Some((extract_title(&v), "map", body))
     };
 
-    let content = if kind_hint.contains("pad") || kind_hint.contains("canvas") || kind_hint.contains("diagram") {
+    let found = if kind_hint.contains("pad") || kind_hint.contains("canvas") || kind_hint.contains("diagram") {
         try_canvas(store).or_else(|| try_note(store)).or_else(|| try_page(store))
     } else if kind_hint.contains("map") || kind_hint.contains("mindmap") || kind_hint.contains("topology") {
         try_map(store).or_else(|| try_canvas(store))
@@ -736,23 +1349,185 @@ pub(crate) fn fetch_page_snapshot(store: &Store, ctx: &AiContext) -> Option<Stri
             .or_else(|| try_map(store))
     };
 
-    if let Some(body) = content {
-        let trimmed = body.trim();
-        if !trimmed.is_empty() {
-            const MAX_CHARS: usize = 16_000;
-            if trimmed.chars().count() > MAX_CHARS {
-                extracted.extend(trimmed.chars().take(MAX_CHARS));
-                extracted.push_str("\n...[truncated]...");
-            } else {
-                extracted.push_str(trimmed);
-            }
-        }
+    let (fetched_title, fetched_kind, body) = found?;
+    let trimmed = body.trim();
+    if trimmed.is_empty() {
+        return None;
     }
 
-    if extracted.is_empty() {
-        None
+    const MAX_CHARS: usize = 16_000;
+    let mut extracted = String::new();
+    if trimmed.chars().count() > MAX_CHARS {
+        extracted.extend(trimmed.chars().take(MAX_CHARS));
+        extracted.push_str("\n...[truncated]...");
     } else {
-        Some(extracted)
+        extracted.push_str(trimmed);
+    }
+
+    Some(LoadedPageSnapshot {
+        title: ctx
+            .item_title
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .or(fetched_title),
+        kind: ctx
+            .item_kind
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .or_else(|| Some(fetched_kind.to_owned())),
+        content: extracted,
+    })
+}
+
+pub(crate) fn fetch_page_snapshot(store: &Store, ctx: &AiContext) -> Option<String> {
+    fetch_page_snapshot_with_meta(store, ctx).map(|loaded| loaded.content)
+}
+
+fn truncate_preview(text: &str, max_chars: usize) -> String {
+    let trimmed = text.trim();
+    if trimmed.chars().count() <= max_chars {
+        return trimmed.to_owned();
+    }
+    let mut out: String = trimmed.chars().take(max_chars).collect();
+    out.push_str("\n...[truncated]...");
+    out
+}
+
+/// Build an exact live context preview matching what `spawn_ai_turn` will send to the AI,
+/// strictly gated by the active permission profile.
+pub fn build_context_preview(
+    store: &Store,
+    policy: &ResolvedPermissionPolicy,
+    session: Option<&AiSessionDetail>,
+    engine_id: &str,
+    model: Option<&str>,
+    context: Option<AiContext>,
+) -> AiContextPreview {
+    let gate = evaluate_context_gate(policy, context.clone());
+
+    let (history_messages, history_tokens) = if let Some(sess) = session {
+        let completed: Vec<&AiMessage> = sess
+            .messages
+            .iter()
+            .filter(|m| !m.content.trim().is_empty() && m.status.as_deref() != Some("streaming"))
+            .collect();
+        let tokens: u64 = completed
+            .iter()
+            .map(|m| estimate_tokens(&m.content))
+            .sum();
+        (completed.len(), tokens)
+    } else {
+        (0, 0)
+    };
+
+    let reported_usage = session.and_then(|s| s.usage.clone());
+    let context_window = reported_usage
+        .as_ref()
+        .map(|u| u.context_window)
+        .filter(|&w| w > 0)
+        .unwrap_or_else(|| resolve_context_window(engine_id, model));
+
+    let raw_title = context
+        .as_ref()
+        .and_then(|c| c.item_title.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let raw_kind = context
+        .as_ref()
+        .and_then(|c| c.item_kind.as_deref().or(c.section.as_deref()))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+
+    if gate.blocked {
+        return AiContextPreview {
+            allowed: false,
+            blocked_reason: gate.block_notice,
+            page_title: raw_title,
+            page_kind: raw_kind,
+            page_content_preview: String::new(),
+            page_chars: 0,
+            page_tokens: 0,
+            selection_preview: String::new(),
+            selection_chars: 0,
+            selection_tokens: 0,
+            history_messages,
+            history_tokens,
+            total_estimated_tokens: history_tokens,
+            context_window,
+            reported_usage,
+        };
+    }
+
+    let (page_title, page_kind, page_content_preview, page_chars, page_tokens, attach_page) =
+        if let Some(ref ctx) = context {
+            let loaded = fetch_page_snapshot_with_meta(store, ctx);
+            match loaded {
+                Some(snap) => {
+                    let chars = snap.content.chars().count();
+                    let tokens = estimate_tokens(&snap.content);
+                    let preview = truncate_preview(&snap.content, 6_000);
+                    (
+                        snap.title.or(raw_title),
+                        snap.kind.or(raw_kind),
+                        preview,
+                        chars,
+                        tokens,
+                        ctx.attach_page,
+                    )
+                }
+                None => (raw_title, raw_kind, String::new(), 0, 0, ctx.attach_page),
+            }
+        } else {
+            (None, None, String::new(), 0, 0, false)
+        };
+
+    let (selection_preview, selection_chars, selection_tokens, attach_selection) =
+        if let Some(ref ctx) = context {
+            if let Some(sel) = ctx
+                .selected_text
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let chars = sel.chars().count();
+                let tokens = estimate_tokens(sel);
+                let preview = truncate_preview(sel, 3_000);
+                (preview, chars, tokens, ctx.attach_selection)
+            } else {
+                (String::new(), 0, 0, ctx.attach_selection)
+            }
+        } else {
+            (String::new(), 0, 0, false)
+        };
+
+    let included_page_tokens = if attach_page { page_tokens } else { 0 };
+    let included_selection_tokens = if attach_selection { selection_tokens } else { 0 };
+    let total_estimated_tokens = history_tokens
+        .saturating_add(included_page_tokens)
+        .saturating_add(included_selection_tokens);
+
+    AiContextPreview {
+        allowed: true,
+        blocked_reason: None,
+        page_title,
+        page_kind,
+        page_content_preview,
+        page_chars,
+        page_tokens,
+        selection_preview,
+        selection_chars,
+        selection_tokens,
+        history_messages,
+        history_tokens,
+        total_estimated_tokens,
+        context_window,
+        reported_usage,
     }
 }
 
@@ -905,6 +1680,7 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
                 text: Some(format!("Starting {}...", args.engine.name)),
                 error: None,
                 external_session_id: None,
+                usage: None,
             },
         );
 
@@ -920,6 +1696,7 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
                 &err,
                 "error",
                 None,
+                None,
             );
             emit_stream(
                 &args.app,
@@ -930,6 +1707,7 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
                     text: None,
                     error: Some(err),
                     external_session_id: None,
+                    usage: None,
                 },
             );
             return;
@@ -969,6 +1747,7 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
                     &err,
                     "error",
                     None,
+                    None,
                 );
                 emit_stream(
                     &args.app,
@@ -979,6 +1758,7 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
                         text: None,
                         error: Some(err),
                         external_session_id: None,
+                        usage: None,
                     },
                 );
                 return;
@@ -1005,11 +1785,18 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
             has_native_resume,
         );
 
+        let context_window_hint = resolve_context_window(
+            &args.engine.id,
+            args.session_snapshot.model.as_deref(),
+        );
+
         let plan = build_cli_command(
             &args.engine,
             &full_prompt,
             args.session_snapshot.external_session_id.as_deref(),
             &session_id,
+            args.session_snapshot.model.as_deref(),
+            args.session_snapshot.effort.as_deref(),
         );
 
         let mut cmd = Command::new(&plan.program);
@@ -1043,6 +1830,7 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
                     &err,
                     "error",
                     None,
+                    None,
                 );
                 emit_stream(
                     &args.app,
@@ -1053,6 +1841,7 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
                         text: None,
                         error: Some(err),
                         external_session_id: None,
+                        usage: None,
                     },
                 );
                 return;
@@ -1089,6 +1878,7 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
                 .predefined_external_session_id
                 .clone()
                 .or_else(|| args.session_snapshot.external_session_id.clone()),
+            context_window_hint,
             ..Default::default()
         };
 
@@ -1112,6 +1902,7 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
                                 text: Some(text),
                                 error: None,
                                 external_session_id: parse_state.external_session_id.clone(),
+                                usage: parse_state.usage.clone(),
                             },
                         );
                     }
@@ -1125,6 +1916,7 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
                                 text: Some(status_text),
                                 error: None,
                                 external_session_id: parse_state.external_session_id.clone(),
+                                usage: None,
                             },
                         );
                     }
@@ -1138,6 +1930,7 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
                                 text: None,
                                 error: Some(err_text),
                                 external_session_id: parse_state.external_session_id.clone(),
+                                usage: None,
                             },
                         );
                     }
@@ -1168,12 +1961,37 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
             }
         }
 
+        let build_final_usage = |output_text: &str| -> AiSessionUsage {
+            if let Some(mut u) = parse_state.usage.clone() {
+                if u.context_window == 0 {
+                    u.context_window = context_window_hint;
+                }
+                if u.total_tokens == 0 {
+                    u.total_tokens = u.input_tokens.saturating_add(u.output_tokens);
+                }
+                u
+            } else {
+                let in_toks = estimate_tokens(&full_prompt);
+                let out_toks = estimate_tokens(output_text);
+                AiSessionUsage {
+                    input_tokens: in_toks,
+                    output_tokens: out_toks,
+                    cache_read_tokens: 0,
+                    cache_write_tokens: 0,
+                    total_tokens: in_toks.saturating_add(out_toks),
+                    context_window: context_window_hint,
+                    estimated: true,
+                }
+            }
+        };
+
         if was_cancelled {
             let content = if final_content.is_empty() {
                 "*(已停止生成)*".to_owned()
             } else {
                 final_content
             };
+            let usage = build_final_usage(&content);
             finalize_session_message(
                 &args.data_root,
                 &session_id,
@@ -1181,6 +1999,7 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
                 &content,
                 "cancelled",
                 parse_state.external_session_id.clone(),
+                Some(usage.clone()),
             );
             emit_stream(
                 &args.app,
@@ -1191,13 +2010,14 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
                     text: Some(content),
                     error: None,
                     external_session_id: parse_state.external_session_id,
+                    usage: Some(usage),
                 },
             );
             return;
         }
 
         let succeeded = exit_status.is_some_and(|s| s.success());
-        if !succeeded && final_content.is_empty() {
+        if (!succeeded || parse_state.last_error.is_some()) && final_content.is_empty() {
             let code_str = exit_status
                 .and_then(|s| s.code())
                 .map(|c| format!("exit code {c}"))
@@ -1222,6 +2042,7 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
                 &err_msg,
                 "error",
                 parse_state.external_session_id.clone(),
+                None,
             );
             emit_stream(
                 &args.app,
@@ -1232,6 +2053,7 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
                     text: None,
                     error: Some(err_msg),
                     external_session_id: parse_state.external_session_id,
+                    usage: None,
                 },
             );
             return;
@@ -1248,6 +2070,8 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
             final_content
         };
 
+        let final_usage = build_final_usage(&persisted_text);
+
         finalize_session_message(
             &args.data_root,
             &session_id,
@@ -1255,6 +2079,7 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
             &persisted_text,
             "done",
             parse_state.external_session_id.clone(),
+            Some(final_usage.clone()),
         );
         emit_stream(
             &args.app,
@@ -1265,6 +2090,7 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
                 text: Some(persisted_text),
                 error: None,
                 external_session_id: parse_state.external_session_id,
+                usage: Some(final_usage),
             },
         );
     });
@@ -1277,27 +2103,29 @@ fn finalize_session_message(
     content: &str,
     status: &str,
     external_session_id: Option<String>,
+    usage: Option<AiSessionUsage>,
 ) {
-    let Ok(mut session) = get_session(root, session_id) else {
-        return;
-    };
-    if let Some(ext) = external_session_id.filter(|s| !s.trim().is_empty()) {
-        session.external_session_id = Some(ext);
-    }
-    if let Some(msg) = session.messages.iter_mut().find(|m| m.id == message_id) {
-        msg.content = content.to_owned();
-        msg.status = Some(status.to_owned());
-    } else {
-        session.messages.push(AiMessage {
-            id: message_id.to_owned(),
-            role: "assistant".to_owned(),
-            content: content.to_owned(),
-            engine_id: Some(session.engine_id.clone()),
-            context: None,
-            status: Some(status.to_owned()),
-            created_at: now_iso(),
-        });
-    }
-    session.updated_at = now_iso();
-    let _ = save_session(root, &session);
+    let _ = mutate_session(root, session_id, |session| {
+        if let Some(ext) = external_session_id.filter(|s| !s.trim().is_empty()) {
+            session.external_session_id = Some(ext);
+        }
+        if let Some(u) = usage {
+            session.usage = Some(u);
+        }
+        if let Some(msg) = session.messages.iter_mut().find(|m| m.id == message_id) {
+            msg.content = content.to_owned();
+            msg.status = Some(status.to_owned());
+        } else {
+            session.messages.push(AiMessage {
+                id: message_id.to_owned(),
+                role: "assistant".to_owned(),
+                content: content.to_owned(),
+                engine_id: Some(session.engine_id.clone()),
+                context: None,
+                status: Some(status.to_owned()),
+                created_at: now_iso(),
+            });
+        }
+        session.updated_at = now_iso();
+    });
 }

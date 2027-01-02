@@ -15,15 +15,15 @@ use uuid::Uuid;
 
 use crate::{
     ai::{
-        engines::{configure_engine, default_engine_id, list_engines},
+        engines::{configure_engine, default_engine_id, list_engines, list_models},
         permissions::{
             delete_profile, evaluate_context_gate, get_profile, list_profiles, save_profile,
             AiPermissionProfile, ResolvedPermissionPolicy, FULL_ACCESS_PROFILE_ID,
         },
-        runner::{spawn_ai_turn, RunTracker, SpawnTurnArgs},
+        runner::{build_context_preview, spawn_ai_turn, RunTracker, SpawnTurnArgs},
         sessions::{
             create_session, delete_session, derive_title_from_prompt, get_session,
-            is_default_title, list_sessions, now_iso, save_session, update_session, AiContext,
+            is_default_title, list_sessions, mutate_session, now_iso, update_session, AiContext,
             AiMessage,
         },
     },
@@ -73,6 +73,21 @@ fn optional_str(payload: &Value, key: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// Distinguish omitted field (`None`), explicit clear (`Some(None)` via null/empty string),
+/// and explicit value (`Some(Some(val))`).
+fn optional_patch_str(payload: &Value, key: &str) -> Option<Option<String>> {
+    let raw = payload.get(key)?;
+    if raw.is_null() {
+        return Some(None);
+    }
+    let trimmed = raw.as_str().map(str::trim).unwrap_or("");
+    if trimmed.is_empty() {
+        Some(None)
+    } else {
+        Some(Some(trimmed.to_owned()))
+    }
+}
+
 pub(crate) async fn handle_request(
     app: AppHandle,
     store: Store,
@@ -108,6 +123,17 @@ fn dispatch_sync(
             let list = configure_engine(root, &payload)?;
             serde_json::to_value(list).map_err(|e| e.to_string())
         }
+        "ai.models.list" => {
+            let engine_id = optional_str(&payload, "engineId")
+                .unwrap_or_else(|| default_engine_id(root));
+            let refresh = payload
+                .get("refresh")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let resp = list_models(root, &engine_id, refresh);
+            serde_json::to_value(resp).map_err(|e| e.to_string())
+        }
+        "ai.context.preview" => handle_context_preview(store, root, payload),
         "ai.sessions.list" => {
             let list = list_sessions(root);
             serde_json::to_value(list).map_err(|e| e.to_string())
@@ -123,7 +149,9 @@ fn dispatch_sync(
                 .unwrap_or_else(|| default_engine_id(root));
             let perm_id = optional_str(&payload, "permissionProfileId")
                 .unwrap_or_else(|| FULL_ACCESS_PROFILE_ID.to_owned());
-            let detail = create_session(root, title, engine_id, perm_id)?;
+            let model = optional_str(&payload, "model");
+            let effort = optional_str(&payload, "effort");
+            let detail = create_session(root, title, engine_id, perm_id, model, effort)?;
             serde_json::to_value(detail).map_err(|e| e.to_string())
         }
         "ai.session.update" => {
@@ -131,7 +159,9 @@ fn dispatch_sync(
             let title = optional_str(&payload, "title");
             let engine_id = optional_str(&payload, "engineId");
             let perm_id = optional_str(&payload, "permissionProfileId");
-            let detail = update_session(root, id, title, engine_id, perm_id)?;
+            let model = optional_patch_str(&payload, "model");
+            let effort = optional_patch_str(&payload, "effort");
+            let detail = update_session(root, id, title, engine_id, perm_id, model, effort)?;
             serde_json::to_value(detail).map_err(|e| e.to_string())
         }
         "ai.session.delete" => {
@@ -166,6 +196,40 @@ fn dispatch_sync(
     }
 }
 
+fn handle_context_preview(
+    store: &Store,
+    root: &PathBuf,
+    payload: Value,
+) -> Result<Value, String> {
+    let session = optional_str(&payload, "sessionId").and_then(|sid| get_session(root, &sid).ok());
+    let engine_id = optional_str(&payload, "engineId")
+        .or_else(|| session.as_ref().map(|s| s.engine_id.clone()))
+        .unwrap_or_else(|| default_engine_id(root));
+    let model = optional_str(&payload, "model")
+        .or_else(|| session.as_ref().and_then(|s| s.model.clone()));
+    let perm_id = optional_str(&payload, "permissionProfileId")
+        .or_else(|| session.as_ref().map(|s| s.permission_profile_id.clone()))
+        .unwrap_or_else(|| FULL_ACCESS_PROFILE_ID.to_owned());
+    let context: Option<AiContext> = payload
+        .get("context")
+        .filter(|v| !v.is_null())
+        .map(|v| serde_json::from_value::<AiContext>(v.clone()))
+        .transpose()
+        .map_err(|e| format!("Invalid AI context payload: {e}"))?;
+
+    let profile = get_profile(root, &perm_id);
+    let policy = ResolvedPermissionPolicy::from_profile_with_store(&profile, store);
+    let preview = build_context_preview(
+        store,
+        &policy,
+        session.as_ref(),
+        &engine_id,
+        model.as_deref(),
+        context,
+    );
+    serde_json::to_value(preview).map_err(|e| e.to_string())
+}
+
 fn handle_session_send(
     app: &AppHandle,
     store: &Store,
@@ -177,6 +241,8 @@ fn handle_session_send(
     let prompt = required_str(&payload, "prompt")?.to_owned();
     let override_engine = optional_str(&payload, "engineId");
     let override_perm = optional_str(&payload, "permissionProfileId");
+    let override_model = optional_patch_str(&payload, "model");
+    let override_effort = optional_patch_str(&payload, "effort");
     let context: Option<AiContext> = payload
         .get("context")
         .filter(|v| !v.is_null())
@@ -187,24 +253,21 @@ fn handle_session_send(
     // Cancel any previous in-flight run on this session before mutating session state.
     tracker.cancel(&session_id);
 
-    let mut session = get_session(root, &session_id)?;
-    if let Some(eng) = override_engine {
-        if eng != session.engine_id {
-            session.engine_id = eng;
-            session.external_session_id = None;
-        }
-    }
-    if let Some(perm) = override_perm {
-        session.permission_profile_id = perm;
-    }
+    let initial_session = get_session(root, &session_id)?;
+    let target_engine_id = override_engine
+        .clone()
+        .unwrap_or_else(|| initial_session.engine_id.clone());
+    let target_perm_id = override_perm
+        .clone()
+        .unwrap_or_else(|| initial_session.permission_profile_id.clone());
 
     let engines_list = list_engines(root);
     let engine = engines_list
         .into_iter()
-        .find(|e| e.id == session.engine_id)
-        .ok_or_else(|| format!("Configured AI engine '{}' was not found.", session.engine_id))?;
+        .find(|e| e.id == target_engine_id)
+        .ok_or_else(|| format!("Configured AI engine '{}' was not found.", target_engine_id))?;
 
-    let profile = get_profile(root, &session.permission_profile_id);
+    let profile = get_profile(root, &target_perm_id);
     let policy = ResolvedPermissionPolicy::from_profile_with_store(&profile, store);
     let gate = evaluate_context_gate(&policy, context.clone());
 
@@ -228,13 +291,35 @@ fn handle_session_send(
         created_at: now.clone(),
     };
 
-    if session.messages.is_empty() && is_default_title(&session.title) {
-        session.title = derive_title_from_prompt(&prompt);
-    }
-    session.messages.push(user_message.clone());
-    session.messages.push(assistant_message.clone());
-    session.updated_at = now;
-    save_session(root, &session)?;
+    let session = mutate_session(root, &session_id, |session| {
+        let mut engine_changed = false;
+        if let Some(ref eng) = override_engine {
+            if eng != &session.engine_id {
+                session.engine_id = eng.clone();
+                session.external_session_id = None;
+                engine_changed = true;
+            }
+        }
+        if let Some(ref perm) = override_perm {
+            session.permission_profile_id = perm.clone();
+        }
+        if let Some(ref next_model) = override_model {
+            session.model = next_model.clone();
+        } else if engine_changed {
+            session.model = None;
+        }
+        if let Some(ref next_effort) = override_effort {
+            session.effort = next_effort.clone();
+        } else if engine_changed {
+            session.effort = None;
+        }
+        if session.messages.is_empty() && is_default_title(&session.title) {
+            session.title = derive_title_from_prompt(&prompt);
+        }
+        session.messages.push(user_message.clone());
+        session.messages.push(assistant_message.clone());
+        session.updated_at = now;
+    })?;
 
     spawn_ai_turn(SpawnTurnArgs {
         app: app.clone(),
@@ -269,13 +354,16 @@ mod tests {
             filter_json_output, filter_text_output, inspect_command, CliGuardSession,
             GuardDecision, PERMISSION_DENIED_EXIT_CODE,
         },
-        engines::{list_engines_with_dirs, split_shell_args},
+        engines::{
+            list_engines_with_dirs, parse_agy_models_output, parse_context_window_str,
+            parse_kilo_models_output, parse_pi_models_output, split_shell_args,
+        },
         permissions::{expand_with_descendants, PermissionMode},
         runner::{
-            build_cli_command, build_full_prompt, parse_stream_line, ParsedLineAction,
-            StreamFormat, StreamParseState,
+            build_cli_command, build_full_prompt, estimate_tokens, parse_stream_line,
+            ParsedLineAction, StreamFormat, StreamParseState,
         },
-        sessions::format_rolling_transcript,
+        sessions::{format_rolling_transcript, save_session, AiSessionUsage},
     };
 
     fn make_executable(path: &std::path::Path, body: &str) {
@@ -388,10 +476,14 @@ mod tests {
             None,
             "claude-code".to_owned(),
             FULL_ACCESS_PROFILE_ID.to_owned(),
+            Some("claude-sonnet-4-6".to_owned()),
+            Some("medium".to_owned()),
         )
         .expect("create s1");
         assert_eq!(s1.title, "新会话");
         assert_eq!(s1.permission_profile_id, FULL_ACCESS_PROFILE_ID);
+        assert_eq!(s1.model.as_deref(), Some("claude-sonnet-4-6"));
+        assert_eq!(s1.effort.as_deref(), Some("medium"));
 
         s1.external_session_id = Some("claude-sess-abc".to_owned());
         s1.messages.push(AiMessage {
@@ -409,23 +501,42 @@ mod tests {
         assert_eq!(loaded.messages.len(), 1);
         assert_eq!(loaded.external_session_id.as_deref(), Some("claude-sess-abc"));
 
-        // Switching engine clears external_session_id so Claude ID is never passed to Codex
+        // Switching engine clears external_session_id, model, and effort unless explicitly supplied
         let updated = update_session(
             &root,
             &s1.id,
             Some("Security Audit".to_owned()),
             Some("codex".to_owned()),
             Some("readonly-1".to_owned()),
+            None,
+            None,
         )
         .expect("update s1");
         assert_eq!(updated.title, "Security Audit");
         assert_eq!(updated.engine_id, "codex");
         assert_eq!(updated.permission_profile_id, "readonly-1");
         assert_eq!(updated.external_session_id, None);
+        assert_eq!(updated.model, None);
+        assert_eq!(updated.effort, None);
+
+        let updated_model = update_session(
+            &root,
+            &s1.id,
+            None,
+            None,
+            None,
+            Some(Some("gpt-6.3-astra".to_owned())),
+            Some(Some("high".to_owned())),
+        )
+        .expect("update model & effort");
+        assert_eq!(updated_model.model.as_deref(), Some("gpt-6.3-astra"));
+        assert_eq!(updated_model.effort.as_deref(), Some("high"));
 
         let summaries = list_sessions(&root);
         assert_eq!(summaries.len(), 1);
         assert_eq!(summaries[0].message_count, 1);
+        assert_eq!(summaries[0].model.as_deref(), Some("gpt-6.3-astra"));
+        assert_eq!(summaries[0].effort.as_deref(), Some("high"));
 
         let transcript = format_rolling_transcript(&updated.messages, 10, 4000).unwrap();
         assert!(transcript.contains("User: Summarize my security notes"));
@@ -795,47 +906,144 @@ echo "EXEC_OK:$*"
             description: String::new(),
         };
 
-        let codex_new = build_cli_command(&make_engine("codex", "codex", None), "hi", None, "s1");
+        let codex_new = build_cli_command(
+            &make_engine("codex", "codex", None),
+            "hi",
+            None,
+            "s1",
+            Some("gpt-6.3-astra"),
+            Some("high"),
+        );
         assert!(codex_new.args.contains(&"--dangerously-bypass-approvals-and-sandbox".to_owned()));
         assert!(codex_new.args.contains(&"--skip-git-repo-check".to_owned()));
         assert!(codex_new.args.contains(&"--json".to_owned()));
+        assert!(codex_new.args.windows(2).any(|w| w == ["-m", "gpt-6.3-astra"]));
+        assert!(codex_new.args.windows(2).any(|w| w == ["-c", "model_reasoning_effort=\"high\""]));
+        assert_eq!(codex_new.args.last().map(String::as_str), Some("-"));
         assert_eq!(codex_new.stdin_prompt.as_deref(), Some("hi"));
 
-        let codex_resume = build_cli_command(&make_engine("codex", "codex", None), "next", Some("tid-1"), "s1");
+        let codex_resume = build_cli_command(
+            &make_engine("codex", "codex", None),
+            "next",
+            Some("tid-1"),
+            "s1",
+            Some("gpt-6.2-sol"),
+            Some("low"),
+        );
         assert_eq!(codex_resume.args[0], "exec");
         assert_eq!(codex_resume.args[1], "resume");
-        assert_eq!(codex_resume.args[2], "tid-1");
         assert!(!codex_resume.args.contains(&"--color".to_owned()));
+        assert!(codex_resume.args.windows(2).any(|w| w == ["-m", "gpt-6.2-sol"]));
+        assert!(codex_resume.args.windows(2).any(|w| w == ["-c", "model_reasoning_effort=\"low\""]));
+        assert_eq!(
+            &codex_resume.args[codex_resume.args.len() - 2..],
+            &["tid-1".to_owned(), "-".to_owned()]
+        );
 
-        let claude_cmd = build_cli_command(&make_engine("claude-code", "claude", None), "hi", Some("cs-1"), "s1");
+        let claude_cmd = build_cli_command(
+            &make_engine("claude-code", "claude", None),
+            "hi",
+            Some("cs-1"),
+            "s1",
+            Some("claude-sonnet-4-6"),
+            Some("high"),
+        );
         assert!(claude_cmd.args.contains(&"--dangerously-skip-permissions".to_owned()));
-        assert!(claude_cmd.args.contains(&"--resume".to_owned()));
-        assert!(claude_cmd.args.contains(&"cs-1".to_owned()));
+        assert!(claude_cmd.args.windows(2).any(|w| w == ["--model", "claude-sonnet-4-6"]));
+        assert!(claude_cmd.args.windows(2).any(|w| w == ["--effort", "high"]));
+        assert!(claude_cmd.args.windows(2).any(|w| w == ["--resume", "cs-1"]));
 
-        let agy_cmd = build_cli_command(&make_engine("antigravity", "agy", None), "hi", Some("ag-1"), "s1");
-        assert!(agy_cmd.args.contains(&"-p".to_owned()));
-        assert!(agy_cmd.args.contains(&"--dangerously-skip-permissions".to_owned()));
-        assert!(agy_cmd.args.contains(&"--resume".to_owned()));
+        let agy_cmd = build_cli_command(
+            &make_engine("antigravity", "agy", None),
+            "hi there",
+            Some("ag-1"),
+            "s1",
+            Some("gemini-4-neon-high"),
+            Some("xhigh"),
+        );
+        assert!(
+            !agy_cmd.args.contains(&"-p".to_owned()),
+            "agy MUST NEVER pass bare `-p` before `--dangerously-skip-permissions`"
+        );
+        assert_eq!(agy_cmd.args[0], "--dangerously-skip-permissions");
+        assert!(agy_cmd.args.windows(2).any(|w| w == ["--output-format", "stream-json"]));
+        assert!(agy_cmd.args.windows(2).any(|w| w == ["--model", "gemini-4-neon-high"]));
+        assert!(agy_cmd.args.windows(2).any(|w| w == ["--effort", "xhigh"]));
+        assert!(agy_cmd.args.windows(2).any(|w| w == ["--resume", "ag-1"]));
+        assert_eq!(agy_cmd.args.last().map(String::as_str), Some("--print=hi there"));
+        assert_eq!(agy_cmd.stream_format, StreamFormat::AgyStreamJson);
 
-        let pi_cmd = build_cli_command(&make_engine("pi", "pi", None), "hi", None, "aexus-sess-1");
-        assert!(pi_cmd.args.contains(&"--session-id".to_owned()));
-        assert!(pi_cmd.args.contains(&"aexus-sess-1".to_owned()));
+        let pi_cmd = build_cli_command(
+            &make_engine("pi", "pi", None),
+            "hi",
+            None,
+            "aexus-sess-1",
+            Some("group-openai/gpt-6"),
+            Some("medium"),
+        );
+        assert!(pi_cmd.args.windows(2).any(|w| w == ["--mode", "json"]));
+        assert!(pi_cmd.args.contains(&"--approve".to_owned()));
+        assert!(pi_cmd.args.windows(2).any(|w| w == ["--model", "group-openai/gpt-6"]));
+        assert!(pi_cmd.args.windows(2).any(|w| w == ["--thinking", "medium"]));
+        assert!(pi_cmd.args.windows(2).any(|w| w == ["--session-id", "aexus-sess-1"]));
+        assert_eq!(
+            &pi_cmd.args[pi_cmd.args.len() - 3..],
+            &["-p".to_owned(), "--".to_owned(), "hi".to_owned()]
+        );
+        assert_eq!(pi_cmd.stream_format, StreamFormat::PiJson);
 
-        let kilo_cmd = build_cli_command(&make_engine("kilocode", "kilo", None), "hi", Some("ks-1"), "s1");
+        let kilo_cmd = build_cli_command(
+            &make_engine("kilocode", "kilo", None),
+            "hi",
+            Some("ks-1"),
+            "s1",
+            Some("deepseek-official/deepseek-flash"),
+            Some("high"),
+        );
         assert_eq!(kilo_cmd.args[0], "run");
         assert!(kilo_cmd.args.contains(&"--auto".to_owned()));
-        assert!(kilo_cmd.args.contains(&"--session".to_owned()));
+        assert!(kilo_cmd.args.windows(2).any(|w| w == ["--format", "json"]));
+        assert!(kilo_cmd.args.windows(2).any(|w| w == ["--model", "deepseek-official/deepseek-flash"]));
+        assert!(kilo_cmd.args.windows(2).any(|w| w == ["--variant", "high"]));
+        assert!(kilo_cmd.args.windows(2).any(|w| w == ["--session", "ks-1"]));
+        assert_eq!(kilo_cmd.stream_format, StreamFormat::KiloJson);
+
+        let dsh_cmd = build_cli_command(
+            &make_engine("deepseek-harness", "deepseek-harness", None),
+            "hi",
+            None,
+            "s1",
+            Some("deepseek-reasoner"),
+            Some("high"),
+        );
+        assert!(dsh_cmd.args.windows(2).any(|w| w == ["--model", "deepseek-reasoner"]));
+        assert!(dsh_cmd.args.windows(2).any(|w| w == ["--effort", "high"]));
+
+        let cline_cmd = build_cli_command(
+            &make_engine("cline", "cline", None),
+            "hi",
+            None,
+            "s1",
+            Some("anthropic/claude-sonnet-4-6"),
+            None,
+        );
+        assert!(cline_cmd.args.windows(2).any(|w| w == ["--model", "anthropic/claude-sonnet-4-6"]));
 
         let custom_cmd = build_cli_command(
             &make_engine("my-cli", "my-cli", Some(vec!["--ask".into(), "{prompt}".into()])),
             "hello world",
             None,
             "s1",
+            None,
+            None,
         );
         assert_eq!(custom_cmd.args, vec!["--ask", "hello world"]);
 
-        // Test Claude stream-json parser
-        let mut st = StreamParseState::default();
+        // Test Claude stream-json parser + modelUsage extraction
+        let mut st = StreamParseState {
+            context_window_hint: 200_000,
+            ..Default::default()
+        };
         let a1 = parse_stream_line(
             StreamFormat::ClaudeStreamJson,
             r#"{"type":"system","subtype":"init","session_id":"sess-42"}"#,
@@ -851,8 +1059,23 @@ echo "EXEC_OK:$*"
         );
         assert_eq!(a2, ParsedLineAction::Delta("Hello ".to_owned()));
 
-        // Test Codex JSONL parser
-        let mut cst = StreamParseState::default();
+        let _ = parse_stream_line(
+            StreamFormat::ClaudeStreamJson,
+            r#"{"type":"result","is_error":false,"result":"Hello ","modelUsage":{"deepseek-flash[1m]":{"inputTokens":12025,"outputTokens":13,"cacheReadInputTokens":500,"cacheCreationInputTokens":0,"contextWindow":1000000}}}"#,
+            &mut st,
+        );
+        let cu = st.usage.as_ref().expect("claude usage parsed");
+        assert_eq!(cu.input_tokens, 12025);
+        assert_eq!(cu.output_tokens, 13);
+        assert_eq!(cu.cache_read_tokens, 500);
+        assert_eq!(cu.context_window, 1_000_000);
+        assert!(!cu.estimated);
+
+        // Test Codex JSONL parser + turn.completed usage
+        let mut cst = StreamParseState {
+            context_window_hint: 400_000,
+            ..Default::default()
+        };
         let _ = parse_stream_line(
             StreamFormat::CodexJsonl,
             r#"{"type":"thread.started","thread_id":"th-99"}"#,
@@ -865,6 +1088,279 @@ echo "EXEC_OK:$*"
             &mut cst,
         );
         assert_eq!(ca, ParsedLineAction::Delta("Done!".to_owned()));
+        let _ = parse_stream_line(
+            StreamFormat::CodexJsonl,
+            r#"{"type":"turn.completed","usage":{"input_tokens":20803,"cached_input_tokens":13056,"cache_write_input_tokens":0,"output_tokens":5}}"#,
+            &mut cst,
+        );
+        let codex_u = cst.usage.as_ref().expect("codex usage parsed");
+        assert_eq!(codex_u.input_tokens, 20803);
+        assert_eq!(codex_u.cache_read_tokens, 13056);
+        assert_eq!(codex_u.output_tokens, 5);
+        assert_eq!(codex_u.total_tokens, 20808);
+
+        // Test real Agy stream-json parser (init + step_update + result)
+        let mut ast = StreamParseState {
+            context_window_hint: 1_000_000,
+            ..Default::default()
+        };
+        let ag1 = parse_stream_line(
+            StreamFormat::AgyStreamJson,
+            r#"{"event":"init","conversation_id":"agy-conv-1","init":{"permission_mode":"always-proceed"}}"#,
+            &mut ast,
+        );
+        assert!(matches!(ag1, ParsedLineAction::Status(_)));
+        assert_eq!(ast.external_session_id.as_deref(), Some("agy-conv-1"));
+        let ag2 = parse_stream_line(
+            StreamFormat::AgyStreamJson,
+            r#"{"event":"step_update","step_update":{"conversation_id":"agy-conv-1","step_type":"agent_response","state":"ACTIVE","text_delta":"OK"}}"#,
+            &mut ast,
+        );
+        assert_eq!(ag2, ParsedLineAction::Delta("OK".to_owned()));
+        let ag3 = parse_stream_line(
+            StreamFormat::AgyStreamJson,
+            r#"{"event":"step_update","step_update":{"conversation_id":"agy-conv-1","step_type":"agent_response","state":"DONE","text_delta":"\n","usage":{"input_tokens":12505,"output_tokens":21,"cache_read_tokens":100,"total_tokens":12526}}}"#,
+            &mut ast,
+        );
+        assert_eq!(ag3, ParsedLineAction::Delta("\n".to_owned()));
+        let ag4 = parse_stream_line(
+            StreamFormat::AgyStreamJson,
+            r#"{"event":"result","result":{"conversation_id":"agy-conv-1","status":"SUCCESS","response":"OK\n","usage":{"input_tokens":25000,"output_tokens":42,"total_tokens":25042}}}"#,
+            &mut ast,
+        );
+        assert_eq!(ag4, ParsedLineAction::None);
+        let agy_u = ast.usage.as_ref().expect("agy usage parsed");
+        assert_eq!(agy_u.input_tokens, 12505, "must prefer latest turn step_update usage over cumulative result usage");
+        assert_eq!(agy_u.output_tokens, 21);
+        assert_eq!(agy_u.cache_read_tokens, 100);
+        assert_eq!(agy_u.total_tokens, 12526);
+
+        // Test Pi JSON parser
+        let mut pst = StreamParseState {
+            context_window_hint: 400_000,
+            ..Default::default()
+        };
+        let _ = parse_stream_line(
+            StreamFormat::PiJson,
+            r#"{"type":"session","version":3,"id":"pi-sess-7"}"#,
+            &mut pst,
+        );
+        assert_eq!(pst.external_session_id.as_deref(), Some("pi-sess-7"));
+        let pa = parse_stream_line(
+            StreamFormat::PiJson,
+            r#"{"type":"message_update","usage":{"input":100,"output":5,"cacheRead":20,"cacheWrite":0,"totalTokens":105},"assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"Pi OK"}}"#,
+            &mut pst,
+        );
+        assert_eq!(pa, ParsedLineAction::Delta("Pi OK".to_owned()));
+        let pi_u = pst.usage.as_ref().expect("pi usage parsed");
+        assert_eq!(pi_u.input_tokens, 100);
+        assert_eq!(pi_u.output_tokens, 5);
+        assert_eq!(pi_u.cache_read_tokens, 20);
+        assert_eq!(pi_u.total_tokens, 105);
+
+        // Test Kilo JSON parser
+        let mut kst = StreamParseState {
+            context_window_hint: 1_000_000,
+            ..Default::default()
+        };
+        let ka = parse_stream_line(
+            StreamFormat::KiloJson,
+            r#"{"type":"text","sessionID":"ses_kilo_1","part":{"type":"text","text":"Kilo OK"}}"#,
+            &mut kst,
+        );
+        assert_eq!(ka, ParsedLineAction::Delta("Kilo OK".to_owned()));
+        assert_eq!(kst.external_session_id.as_deref(), Some("ses_kilo_1"));
+        let _ = parse_stream_line(
+            StreamFormat::KiloJson,
+            r#"{"type":"step_finish","sessionID":"ses_kilo_1","part":{"type":"step-finish","tokens":{"total":15906,"input":271,"output":3,"reasoning":16,"cache":{"read":15616,"write":0}}}}"#,
+            &mut kst,
+        );
+        let kilo_u = kst.usage.as_ref().expect("kilo usage parsed");
+        assert_eq!(kilo_u.input_tokens, 271);
+        assert_eq!(kilo_u.output_tokens, 19);
+        assert_eq!(kilo_u.cache_read_tokens, 15616);
+        assert_eq!(kilo_u.total_tokens, 15906);
+    }
+
+    #[test]
+    fn model_discovery_parsers_and_curated_fallbacks_work_for_all_engines() {
+        let agy_raw = "Fetching available models...\ngemini-4-neon-high\tGemini Neon (High)\nclaude-opus-5-5-high\tClaude Opus 5.5 (High)\n";
+        let agy_models = parse_agy_models_output(agy_raw);
+        assert_eq!(agy_models.len(), 2);
+        assert_eq!(agy_models[0].id, "gemini-4-neon-high");
+        assert_eq!(agy_models[0].label, "Gemini Neon (High)");
+        assert_eq!(agy_models[0].context_window, 1_000_000);
+        assert_eq!(agy_models[1].provider.as_deref(), Some("Anthropic"));
+
+        let pi_raw = "provider      model              context  max-out  thinking  images\ngroup-openai  gpt-5.6            400K     32.8K    yes       yes\ngroup-openai  gpt-6.3-astra      272K     32.8K    yes       yes\n";
+        let pi_models = parse_pi_models_output(pi_raw);
+        assert_eq!(pi_models.len(), 2);
+        assert_eq!(pi_models[0].id, "group-openai/gpt-5.6");
+        assert_eq!(pi_models[0].context_window, 400_000);
+        assert_eq!(pi_models[1].context_window, 272_000);
+
+        let kilo_raw = "INFO startup\ndeepseek-official/deepseek-flash\ndeepseek-official/deepseek-v4-pro\n";
+        let kilo_models = parse_kilo_models_output(kilo_raw);
+        assert_eq!(kilo_models.len(), 2);
+        assert_eq!(kilo_models[0].id, "deepseek-official/deepseek-flash");
+        assert_eq!(kilo_models[0].provider.as_deref(), Some("deepseek-official"));
+
+        assert_eq!(parse_context_window_str("128K"), Some(128_000));
+        assert_eq!(parse_context_window_str("1M"), Some(1_000_000));
+
+        // Verify list_models never returns empty for any of the 7 built-in engines
+        let tmp = tempfile::tempdir().expect("tempdir");
+        for eng in [
+            "antigravity",
+            "codex",
+            "claude-code",
+            "deepseek-harness",
+            "pi",
+            "cline",
+            "kilocode",
+        ] {
+            let resp = list_models(tmp.path(), eng, false);
+            assert_eq!(resp.engine_id, eng);
+            assert!(!resp.models.is_empty(), "engine {eng} must never return empty models");
+            assert!(!resp.default_model_id.is_empty());
+        }
+    }
+
+    #[test]
+    fn context_preview_and_token_estimation_match_permissions_and_snapshots() {
+        assert_eq!(estimate_tokens(""), 0);
+        assert_eq!(estimate_tokens("   \n\t "), 0);
+        assert!(estimate_tokens("Hello world") >= 2);
+        assert!(estimate_tokens("矩阵分解与奇异值分解推导") >= 8);
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path().join("ai-data");
+        let db_path = tmp.path().join("workspace.sqlite");
+        let mut core_store = aexus_note_core::AexusStore::open(&db_path).expect("open temp store");
+
+        let note = core_store
+            .execute(
+                "note.create",
+                json!({
+                    "title": "矩阵分解",
+                    "markdown": "# 矩阵分解\n\n## SVD 分解\n任意矩阵 $A = U \\Sigma V^T$ 可用于降维与特征提取。"
+                }),
+            )
+            .expect("create note");
+        let note_id = note["id"].as_str().unwrap().to_owned();
+
+        let routing_store = Store::new(core_store);
+
+        let mut sess = create_session(
+            &root,
+            Some("Math Session".into()),
+            "antigravity".into(),
+            FULL_ACCESS_PROFILE_ID.into(),
+            Some("gemini-4-neon-high".into()),
+            Some("high".into()),
+        )
+        .unwrap();
+        sess.messages.push(AiMessage {
+            id: "u1".into(),
+            role: "user".into(),
+            content: "请帮我解释奇异值分解的几何意义".into(),
+            engine_id: Some("antigravity".into()),
+            context: None,
+            status: Some("done".into()),
+            created_at: now_iso(),
+        });
+        sess.usage = Some(AiSessionUsage {
+            input_tokens: 1200,
+            output_tokens: 300,
+            cache_read_tokens: 400,
+            cache_write_tokens: 0,
+            total_tokens: 1500,
+            context_window: 1_000_000,
+            estimated: false,
+        });
+        save_session(&root, &sess).unwrap();
+
+        let full_policy = ResolvedPermissionPolicy::from_profile(&AiPermissionProfile::full_access_default());
+        let ctx = AiContext {
+            section: Some("notes".into()),
+            item_id: Some(note_id.clone()),
+            item_title: Some("矩阵分解".into()),
+            item_kind: Some("note".into()),
+            selected_text: Some("A = U \\Sigma V^T".into()),
+            selected_summary: None,
+            attach_page: true,
+            attach_selection: true,
+        };
+
+        let preview = build_context_preview(
+            &routing_store,
+            &full_policy,
+            Some(&sess),
+            "antigravity",
+            Some("gemini-4-neon-high"),
+            Some(ctx.clone()),
+        );
+        assert!(preview.allowed);
+        assert!(preview.blocked_reason.is_none());
+        assert_eq!(preview.page_title.as_deref(), Some("矩阵分解"));
+        assert!(preview.page_content_preview.contains("SVD 分解"));
+        assert!(preview.page_chars > 10);
+        assert!(preview.page_tokens > 0);
+        assert_eq!(preview.selection_preview, "A = U \\Sigma V^T");
+        assert!(preview.selection_tokens > 0);
+        assert_eq!(preview.history_messages, 1);
+        assert!(preview.history_tokens > 0);
+        assert_eq!(
+            preview.total_estimated_tokens,
+            preview.history_tokens + preview.page_tokens + preview.selection_tokens
+        );
+        assert_eq!(preview.context_window, 1_000_000);
+        assert_eq!(preview.reported_usage.as_ref().unwrap().total_tokens, 1500);
+
+        // Detaching page excludes page_tokens from total_estimated_tokens
+        let mut detached_ctx = ctx.clone();
+        detached_ctx.attach_page = false;
+        let detached_preview = build_context_preview(
+            &routing_store,
+            &full_policy,
+            Some(&sess),
+            "antigravity",
+            Some("gemini-4-neon-high"),
+            Some(detached_ctx),
+        );
+        assert_eq!(
+            detached_preview.total_estimated_tokens,
+            detached_preview.history_tokens + detached_preview.selection_tokens
+        );
+
+        // Denylist profile MUST block the note and strip ALL content & selection preview
+        let deny_profile = AiPermissionProfile {
+            id: "deny-math".into(),
+            name: "Block Math".into(),
+            mode: PermissionMode::Denylist,
+            allowed_ids: vec![],
+            denied_ids: vec![note_id],
+            allow_cli_write: true,
+            is_default: None,
+        };
+        let deny_policy = ResolvedPermissionPolicy::from_profile_with_store(&deny_profile, &routing_store);
+        let blocked_preview = build_context_preview(
+            &routing_store,
+            &deny_policy,
+            Some(&sess),
+            "antigravity",
+            Some("gemini-4-neon-high"),
+            Some(ctx),
+        );
+        assert!(!blocked_preview.allowed);
+        assert!(blocked_preview.blocked_reason.as_deref().unwrap().contains("RESTRICTED"));
+        assert!(blocked_preview.page_content_preview.is_empty());
+        assert_eq!(blocked_preview.page_chars, 0);
+        assert_eq!(blocked_preview.page_tokens, 0);
+        assert!(blocked_preview.selection_preview.is_empty());
+        assert_eq!(blocked_preview.selection_chars, 0);
+        assert_eq!(blocked_preview.selection_tokens, 0);
+        assert_eq!(blocked_preview.total_estimated_tokens, blocked_preview.history_tokens);
     }
 
     #[cfg(unix)]
@@ -1110,5 +1606,116 @@ echo "EXEC_OK:$*"
         assert!(!policy.is_item_allowed(&child_pad_id), "child pad under parentDiagramId must be blocked");
         assert!(!policy.is_item_allowed(&parent_map_id), "topology map in denied folder must be blocked");
         assert!(!policy.is_item_allowed(&child_map_id), "child map under parentMapId must be blocked");
+    }
+
+    #[test]
+    #[ignore = "hits live local installed AI CLIs (agy, claude, codex, kilo, pi)"]
+    fn live_cli_smoke_tests_exact_runner_plans_and_parsers() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::process::Stdio;
+        use crate::ai::engines::augmented_path_env;
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let engines = list_engines(tmp.path());
+
+        let run_live = |engine_id: &str, model: Option<&str>, effort: Option<&str>, require_ok_text: bool| {
+            let eng = engines
+                .iter()
+                .find(|e| e.id == engine_id)
+                .unwrap_or_else(|| panic!("engine {engine_id} missing"));
+            assert!(eng.available, "expected {engine_id} to be detected on this machine");
+
+            let models_resp = list_models(tmp.path(), engine_id, true);
+            assert!(
+                !models_resp.models.is_empty(),
+                "{engine_id}: ai.models.list returned empty"
+            );
+            println!(
+                "[LIVE] {engine_id}: resolved={:?} models={} default={} supportsEffort={}",
+                eng.resolved_path,
+                models_resp.models.len(),
+                models_resp.default_model_id,
+                models_resp.supports_effort
+            );
+
+            let plan = build_cli_command(
+                eng,
+                "Reply with exactly: OK",
+                None,
+                &Uuid::new_v4().to_string(),
+                model,
+                effort,
+            );
+
+            let mut cmd = Command::new(&plan.program);
+            cmd.args(&plan.args)
+                .env("PATH", augmented_path_env(&[]))
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            if plan.stdin_prompt.is_some() {
+                cmd.stdin(Stdio::piped());
+            } else {
+                cmd.stdin(Stdio::null());
+            }
+
+            let mut child = cmd.spawn().unwrap_or_else(|e| panic!("spawn {engine_id}: {e}"));
+            if let Some(ref stdin_text) = plan.stdin_prompt {
+                if let Some(mut stdin) = child.stdin.take() {
+                    stdin.write_all(stdin_text.as_bytes()).unwrap();
+                    stdin.flush().unwrap();
+                }
+            }
+
+            let stdout = child.stdout.take().unwrap();
+            let mut state = StreamParseState {
+                external_session_id: plan.predefined_external_session_id.clone(),
+                context_window_hint: 200_000,
+                ..Default::default()
+            };
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                let _ = parse_stream_line(plan.stream_format, &line, &mut state);
+            }
+            let status = child.wait().unwrap();
+            let mut stderr = String::new();
+            if let Some(mut err_pipe) = child.stderr.take() {
+                let _ = std::io::Read::read_to_string(&mut err_pipe, &mut stderr);
+            }
+            println!(
+                "[LIVE] {engine_id}: exit={:?} ext_id={:?} text={:?} usage={:?} last_err={:?}",
+                status.code(),
+                state.external_session_id,
+                state.accumulated.trim(),
+                state.usage,
+                state.last_error
+            );
+            assert!(
+                status.success(),
+                "{engine_id} failed with status={:?}, stderr={}",
+                status.code(),
+                stderr
+            );
+            assert!(
+                !stderr.contains("took \"--dangerously-skip-permissions\" as its prompt"),
+                "{engine_id} hit -p flag bug!"
+            );
+            if require_ok_text {
+                assert!(
+                    state.accumulated.contains("OK"),
+                    "{engine_id} expected OK in output, got {:?}",
+                    state.accumulated
+                );
+                assert!(
+                    state.usage.is_some(),
+                    "{engine_id} expected real parsed usage"
+                );
+            }
+        };
+
+        run_live("antigravity", Some("gemini-4-neon-low"), Some("low"), true);
+        run_live("claude-code", None, Some("low"), true);
+        run_live("codex", None, Some("low"), true);
+        run_live("kilocode", Some("deepseek-official/deepseek-flash"), None, true);
+        // Pi's upstream group-openai endpoint may return 503 transiently; verify 0 CLI flag/arg errors & JSON session parsing.
+        run_live("pi", Some("group-openai/gpt-5.6"), Some("low"), false);
     }
 }
