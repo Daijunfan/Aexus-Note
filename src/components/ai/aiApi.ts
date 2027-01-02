@@ -199,13 +199,13 @@ export const BUILT_IN_ENGINES_SEED: AiEngineInfo[] = [
 export const MOCK_MODELS_BY_ENGINE: Record<string, AiModelListResponse> = {
   antigravity: {
     engineId: 'antigravity',
-    defaultModelId: 'gemini-3-pro',
+    defaultModelId: 'gemini-4-neon',
     supportsEffort: true,
     effortLevels: ['low', 'medium', 'high', 'xhigh', 'max'],
     models: [
       {
-        id: 'gemini-3-pro',
-        label: 'Gemini 3 Pro',
+        id: 'gemini-4-neon',
+        label: 'Gemini 4 Neon',
         contextWindow: 1_000_000,
         provider: 'Google',
         description: 'Flagship multi-modal reasoning & long-context workspace synthesis',
@@ -684,6 +684,13 @@ async function callAiRpc<T>(operation: string, payload: Record<string, unknown>,
   }
 }
 
+const MAX_PAGE_SNAPSHOT_CHARS = 16_000;
+
+function buildCappedPageSnapshot(context?: Partial<AiLiveContext> | null): string {
+  const raw = extractLiveDomPagePreview(context);
+  return raw ? truncatePreviewCodePoints(raw, MAX_PAGE_SNAPSHOT_CHARS) : '';
+}
+
 export const aiApi = {
   async listEngines(): Promise<AiEngineInfo[]> {
     return callAiRpc('ai.engines.list', {}, () => loadMockState().engines);
@@ -765,9 +772,7 @@ export const aiApi = {
       const includePage = allowed && Boolean(ctx?.itemId) && Boolean(ctx?.attachPage);
       // Match Rust `runner.rs::fetch_page_snapshot_with_meta` (16,000 code-point send cap + `\n...[truncated]...`)
       // BEFORE computing chars/tokens, then separately cap display preview to 6,000 / 3,000 code points.
-      const MAX_PAGE_SNAPSHOT_CHARS = 16_000;
-      const rawPageContent = includePage ? extractLiveDomPagePreview(ctx) : '';
-      const cappedPageSnapshot = rawPageContent ? truncatePreviewCodePoints(rawPageContent, MAX_PAGE_SNAPSHOT_CHARS) : '';
+      const cappedPageSnapshot = includePage ? buildCappedPageSnapshot(ctx) : '';
       const pageChars = cappedPageSnapshot ? countCodePoints(cappedPageSnapshot) : 0;
       const pageTokens = pageChars > 0 ? estimateTextTokens(cappedPageSnapshot) : 0;
       const pageContentPreview = cappedPageSnapshot ? truncatePreviewCodePoints(cappedPageSnapshot, 6_000) : '';
@@ -1108,6 +1113,11 @@ export const aiApi = {
       session.messages.push(userMessage, assistantMessage);
       saveMockState(state);
 
+      // Freeze exact 16,000-codepoint page snapshot & trimmed selection at send time
+      // so completion usage matches previewContext and Rust 1:1 (never re-reading uncapped DOM!).
+      const frozenPageSnapshot = safeCtx?.attachPage ? buildCappedPageSnapshot(safeCtx) : '';
+      const frozenSelectionSnapshot = safeCtx?.attachSelection ? trimUnicodeWhitespace(safeCtx.selectedText ?? '') : '';
+
       const engine = state.engines.find(e => e.id === engineId);
       const fullText = buildMockAssistantText(engine, profile, payload.prompt, model, effort, safeCtx);
       const chunks = fullText.match(/[\s\S]{1,28}/g) ?? [fullText];
@@ -1145,19 +1155,18 @@ export const aiApi = {
         const latest = loadMockState();
         const targetSession = latest.sessions.find(s => s.id === session.id);
         const targetMsg = targetSession?.messages.find(m => m.id === assistantMessage.id);
-        const pageSnippet = safeCtx?.attachPage ? extractLiveDomPagePreview(safeCtx) : '';
         const startIdx = Math.max(0, Math.min(targetSession?.transcriptStartIndex ?? 0, targetSession?.messages.length ?? 0));
         const eligibleHistory = (targetSession?.messages ?? [])
           .slice(startIdx)
-          .filter(m => m.id !== assistantMessage.id && m.content.trim().length > 0)
+          .filter(m => m.id !== assistantMessage.id && trimUnicodeWhitespace(m.content).length > 0)
           .slice(-12);
         const historyTokens = eligibleHistory.reduce(
           (sum, m) => sum + estimateTextTokens(m.content),
           0,
         );
         const inputTokens = historyTokens
-          + estimateTextTokens(pageSnippet)
-          + estimateTextTokens(safeCtx?.attachSelection ? (safeCtx.selectedText ?? '') : '');
+          + estimateTextTokens(frozenPageSnapshot)
+          + estimateTextTokens(frozenSelectionSnapshot);
         const outputTokens = estimateTextTokens(fullText);
         const cacheReadTokens = Math.floor(inputTokens * 0.35);
         const usage: AiSessionUsage = {

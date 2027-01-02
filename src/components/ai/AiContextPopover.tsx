@@ -11,7 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import { useLanguage } from '../common/useLanguage';
-import { countCodePoints, formatContextPercent, formatContextWindow, formatTokenCount } from './aiApi';
+import { countCodePoints, estimateTextTokens, formatContextPercent, formatContextWindow, formatTokenCount } from './aiApi';
 import { sectionDisplayName } from './aiContext';
 import type {
   AiContextPreview,
@@ -408,7 +408,14 @@ export function AiContextPopover({
             </div>
           ) : !attachSelection ? (
             <div className="ax-ai-ctx-empty-note">
-              {t(`已捕获 ${countCodePoints(liveContext.selectedText)} 字选区（当前已暂停附带）。`, `Captured ${countCodePoints(liveContext.selectedText)} chars (currently excluded).`)}
+              {(() => {
+                const capturedChars = countCodePoints(liveContext.selectedText);
+                const capturedTok = formatTokenCount(estimateTextTokens(liveContext.selectedText));
+                return t(
+                  `已捕获 ${capturedChars} 字选区（约 ~${capturedTok} tokens，当前已暂停附带，本轮计入 0 tokens）。`,
+                  `Captured ${capturedChars} chars (~${capturedTok} tokens; currently excluded, 0 tokens counted this turn).`,
+                );
+              })()}
             </div>
           ) : (
             <>

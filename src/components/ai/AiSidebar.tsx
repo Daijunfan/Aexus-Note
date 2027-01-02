@@ -39,6 +39,7 @@ import {
   countCodePoints,
   DEFAULT_PERMISSION_PROFILE,
   DEFAULT_PERMISSION_PROFILE_ID,
+  estimateTextTokens,
   extractEmbeddedEffort,
   FAIL_CLOSED_PERMISSION_PROFILE,
   fetchWorkspaceEntities,
@@ -1050,8 +1051,25 @@ export function AiSidebar({
       }
 
       const targetEngineId = retryOpts?.engineId || session.engineId;
-      const targetCatalog = modelCatalogs[targetEngineId] ?? getFallbackModelsForEngine(targetEngineId);
       const isCrossEngineRetry = Boolean(retryOpts?.engineId && retryOpts.engineId !== activeEngine.id);
+      // Ensure the target engine's real model catalog is loaded before resolving defaults
+      // on a cross-engine retry (e.g. immediately after page reload before visiting that engine).
+      let targetCatalog = modelCatalogs[targetEngineId];
+      if (!targetCatalog && isCrossEngineRetry && !retryOpts?.model) {
+        try {
+          const fetched = await aiApi.listModels(targetEngineId);
+          targetCatalog = fetched;
+          setModelCatalogs(prev => ({ ...prev, [targetEngineId]: fetched }));
+        } catch {
+          targetCatalog = getFallbackModelsForEngine(targetEngineId);
+        }
+        if (sessionSwitchGenRef.current !== switchGen || activeSessionIdRef.current !== targetSessionId) {
+          return;
+        }
+      }
+      if (!targetCatalog) {
+        targetCatalog = getFallbackModelsForEngine(targetEngineId);
+      }
       const targetModel = retryOpts?.model !== undefined
         ? (retryOpts.model || undefined)
         : (isCrossEngineRetry ? (targetCatalog.defaultModelId || undefined) : (activeModelId || undefined));
@@ -1262,16 +1280,16 @@ export function AiSidebar({
       const candidate = activeSession.messages[i];
       if (candidate.role === 'user' && candidate.content.trim()) {
         // Do NOT mark is-retried optimistically before preflight & backend acceptance!
-        // For legacy failed messages lacking model/effort, NEVER fall back to another engine's active model!
+        // Leave missing legacy model/effort undefined so handleSend loads target engine's real catalog
+        // and resolves its defaultModelId & effort uniformly (never leaking current engine's model).
         const retryEngineId = failedMsg.engineId || candidate.engineId || activeSession.engineId;
         const retryCrossEngine = retryEngineId !== activeSession.engineId;
-        const retryCatalog = modelCatalogs[retryEngineId] ?? getFallbackModelsForEngine(retryEngineId);
         const retryModel = failedMsg.model
           || candidate.model
-          || (retryCrossEngine ? (retryCatalog.defaultModelId || undefined) : (activeModelId || undefined));
+          || (retryCrossEngine ? undefined : (activeModelId || undefined));
         const retryEffort = failedMsg.effort
           ?? candidate.effort
-          ?? (retryCrossEngine ? resolveDefaultEffort(retryCatalog, retryModel) : undefined);
+          ?? undefined;
         void handleSend(candidate.content, {
           engineId: retryEngineId,
           model: retryModel,
@@ -1979,10 +1997,19 @@ export function AiSidebar({
                   >
                     <TextSelect size={11.5} />
                     <span className="ax-ai-ctx-chip-label">
-                      {t(
-                        `已选 ${countCodePoints(liveContext.selectedText)} 字: "${liveContext.selectedSummary}"`,
-                        `Selected ${countCodePoints(liveContext.selectedText)} chars: "${liveContext.selectedSummary}"`,
-                      )}
+                      {(() => {
+                        const selChars = countCodePoints(liveContext.selectedText);
+                        const selTok = formatTokenCount(estimateTextTokens(liveContext.selectedText));
+                        return attachSelection
+                          ? t(
+                            `已选 ${selChars} 字 · ~${selTok} tokens: "${liveContext.selectedSummary}"`,
+                            `Selected ${selChars} chars · ~${selTok} tokens: "${liveContext.selectedSummary}"`,
+                          )
+                          : t(
+                            `已选 ${selChars} 字 (~${selTok} tokens · 本轮计入 0): "${liveContext.selectedSummary}"`,
+                            `Selected ${selChars} chars (~${selTok} tokens · 0 counted): "${liveContext.selectedSummary}"`,
+                          );
+                      })()}
                     </span>
                   </button>
                   <button
