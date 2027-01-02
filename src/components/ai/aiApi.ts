@@ -37,6 +37,27 @@ export function parseAiTimestampMs(value: AiTimestamp | null | undefined): numbe
   return Number.NaN;
 }
 
+// Exact Unicode `White_Space` property set (25 code points) matching Rust `char::is_whitespace`
+// (includes U+0085 NEL, excludes U+FEFF BOM) for 1:1 trim & token parity with `runner.rs::estimate_tokens`.
+const UNICODE_WS_TRIM_RE = /^[\t-\r \x85\xA0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]+|[\t-\r \x85\xA0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]+$/g;
+
+export function trimUnicodeWhitespace(text: string): string {
+  return text.replace(UNICODE_WS_TRIM_RE, '');
+}
+
+export function countCodePoints(text: string): number {
+  let count = 0;
+  for (const _ch of text) count += 1;
+  return count;
+}
+
+function truncatePreviewCodePoints(text: string, maxChars: number): string {
+  const trimmed = trimUnicodeWhitespace(text);
+  const chars = Array.from(trimmed);
+  if (chars.length <= maxChars) return trimmed;
+  return `${chars.slice(0, maxChars).join('')}\n...[truncated]...`;
+}
+
 function isCjkCodePoint(code: number): boolean {
   return (
     (code >= 0x2e80 && code <= 0x9fff)
@@ -49,10 +70,10 @@ function isCjkCodePoint(code: number): boolean {
 }
 
 /**
- * Exact 1:1 parity with Rust `runner.rs::estimate_tokens` (Unicode scalar values + CJK ranges + trim).
+ * Exact 1:1 parity with Rust `runner.rs::estimate_tokens` (Unicode scalar values + CJK ranges + Unicode White_Space trim).
  */
 export function estimateTextTokens(text: string): number {
-  const trimmed = text.trim();
+  const trimmed = trimUnicodeWhitespace(text);
   if (!trimmed) return 0;
   let cjkCount = 0;
   let nonCjkCount = 0;
@@ -571,12 +592,11 @@ function extractLiveDomPagePreview(context?: Partial<AiLiveContext> | null): str
       const raw = editorEl instanceof HTMLTextAreaElement
         ? editorEl.value
         : (editorEl.innerText || editorEl.textContent || '');
-      const clean = raw.trim();
+      const clean = trimUnicodeWhitespace(raw);
       if (clean.length > 0) {
-        const title = context.itemTitle?.trim() || '';
+        const title = trimUnicodeWhitespace(context.itemTitle ?? '');
         const hasLeadingTitle = Boolean(title && (clean.startsWith(`# ${title}`) || clean.startsWith(`${title}\n`) || clean === title));
-        const combined = hasLeadingTitle || !title ? clean : `# ${title}\n\n${clean}`;
-        return combined.slice(0, 6000);
+        return hasLeadingTitle || !title ? clean : `# ${title}\n\n${clean}`;
       }
     }
   }
@@ -752,24 +772,29 @@ export const aiApi = {
       }
 
       const includePage = allowed && Boolean(ctx?.itemId) && Boolean(ctx?.attachPage);
-      const pageContentPreview = includePage ? extractLiveDomPagePreview(ctx) : '';
-      const pageChars = pageContentPreview.length;
-      const pageTokens = pageChars > 0 ? estimateTextTokens(pageContentPreview) : 0;
+      // Compute full Unicode code-point counts & token budgets BEFORE display preview truncation
+      // (matching Rust `runner.rs::build_context_preview`: full content budget, 6000/3000 preview cap).
+      const fullPageContent = includePage ? extractLiveDomPagePreview(ctx) : '';
+      const pageChars = fullPageContent ? countCodePoints(fullPageContent) : 0;
+      const pageTokens = pageChars > 0 ? estimateTextTokens(fullPageContent) : 0;
+      const pageContentPreview = fullPageContent ? truncatePreviewCodePoints(fullPageContent, 6_000) : '';
 
       // Selection requires a verifiable, permitted source itemId (fail closed on missing itemId).
+      const trimmedSelection = trimUnicodeWhitespace(ctx?.selectedText ?? '');
       const includeSelection = allowed
         && Boolean(ctx?.itemId)
         && Boolean(ctx?.attachSelection)
-        && Boolean(ctx?.selectedText?.trim());
-      const selectionPreview = includeSelection ? (ctx?.selectedText ?? '').trim() : '';
-      const selectionChars = selectionPreview.length;
-      const selectionTokens = selectionChars > 0 ? estimateTextTokens(selectionPreview) : 0;
+        && trimmedSelection.length > 0;
+      const selectionFull = includeSelection ? trimmedSelection : '';
+      const selectionChars = selectionFull ? countCodePoints(selectionFull) : 0;
+      const selectionTokens = selectionChars > 0 ? estimateTextTokens(selectionFull) : 0;
+      const selectionPreview = selectionFull ? truncatePreviewCodePoints(selectionFull, 3_000) : '';
 
       // Exact 1:1 parity with Rust sessions.rs::format_rolling_transcript_with_count (12 turns / 14,000 Unicode chars, newest-first, '…' truncation, joined token estimate).
       const startIdx = Math.max(0, Math.min(session?.transcriptStartIndex ?? 0, session?.messages.length ?? 0));
       const completed = (session?.messages ?? [])
         .slice(startIdx)
-        .filter(m => m.content.trim().length > 0 && m.status !== 'streaming');
+        .filter(m => trimUnicodeWhitespace(m.content).length > 0 && m.status !== 'streaming');
       const MAX_TURNS = 12;
       const MAX_CHARS = 14_000;
       const SEP_CHARS = 2; // "\n\n"
@@ -779,7 +804,7 @@ export const aiApi = {
       for (let i = windowMsgs.length - 1; i >= 0; i--) {
         const msg = windowMsgs[i];
         const speaker = msg.role === 'user' ? 'User' : msg.role === 'assistant' ? 'Assistant' : 'System';
-        const chunk = `${speaker}: ${msg.content.trim()}`;
+        const chunk = `${speaker}: ${trimUnicodeWhitespace(msg.content)}`;
         const chunkChars = Array.from(chunk);
         const sepCost = keptRev.length === 0 ? 0 : SEP_CHARS;
         if (usedChars + sepCost + chunkChars.length <= MAX_CHARS) {
@@ -794,7 +819,7 @@ export const aiApi = {
         }
       }
       keptRev.reverse();
-      const joinedTranscript = keptRev.join('\n\n').trim();
+      const joinedTranscript = trimUnicodeWhitespace(keptRev.join('\n\n'));
       const keptMessages = joinedTranscript ? keptRev.length : 0;
       const historyTokens = joinedTranscript ? estimateTextTokens(joinedTranscript) : 0;
 

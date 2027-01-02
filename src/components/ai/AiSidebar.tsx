@@ -889,6 +889,7 @@ export function AiSidebar({
       const nextEffort = resolveEffortForSelectedModel(activeModelCatalog, trimmed, activeEffort);
       const updated = await aiApi.updateSession({
         id: targetSessionId,
+        engineId: activeEngine.id,
         model: trimmed,
         effort: nextEffort,
       });
@@ -925,6 +926,7 @@ export function AiSidebar({
       }
       const updated = await aiApi.updateSession({
         id: targetSessionId,
+        engineId: activeEngine.id,
         model: targetModel,
         effort,
       });

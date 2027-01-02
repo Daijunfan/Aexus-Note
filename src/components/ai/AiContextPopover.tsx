@@ -165,7 +165,7 @@ export function AiContextPopover({
     ? `${sectionLabel} · ${rawPageTitle}`
     : sectionLabel;
   const selectionText = preview?.selectionPreview || liveContext.selectedText;
-  const selectionChars = preview?.selectionChars ?? liveContext.selectedText.length;
+  const selectionChars = preview?.selectionChars ?? Array.from(liveContext.selectedText).length;
 
   return (
     <div

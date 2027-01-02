@@ -3133,7 +3133,12 @@ echo "EXEC_OK:$*"
         );
         assert!(tracker.has_active_run(&sess.id));
 
-        // --- 2. [P1 #2] Concurrent worker completion vs `load_session_with_orphan_reconciliation` ---
+        // --- 2. [P1 #2] Deterministic two-thread barrier interleave covering the `get_session -> has_active_run` window ---
+        // Worker acquires `session_io_lock()` via `mutate_session`, notifies reader to start `load_session_with_orphan_reconciliation`,
+        // unregisters its active run while STILL holding `session_io_lock()` (disk still holds `"streaming"` during this window!),
+        // then persists `"done"` + full body before releasing the lock.
+        // An unlocked reader would read stale `"streaming"`, see `has_active_run == false`, and falsely return `"error"`;
+        // `reconcile_session_atomic` blocks on `session_io_lock()` and MUST return `"done"` + complete body!
         let mut s2 = create_session(
             &root,
             Some("Race Session".into()),
@@ -3158,25 +3163,41 @@ echo "EXEC_OK:$*"
         });
         save_session(&root, &s2).unwrap();
 
-        // Worker starts, writes `done` + full content atomically, then releases its RunLease.
         let lease_handle = tracker.begin_run(&s2.id);
+        let b_in_lock = Arc::new(std::sync::Barrier::new(2));
+        let root_reader = root.clone();
+        let tracker_reader = Arc::clone(&tracker);
+        let sid_reader = s2.id.clone();
+        let b_reader = Arc::clone(&b_in_lock);
+        let reader_thread = std::thread::spawn(move || {
+            b_reader.wait();
+            load_session_with_orphan_reconciliation(&root_reader, &tracker_reader, &sid_reader)
+        });
+
         mutate_session(&root, &s2.id, |session| {
+            // Release reader while worker holds `session_io_lock()` and disk still contains `"streaming"`.
+            b_in_lock.wait();
+            // Simulate run unregister occurring while unlocked reader could have already snapshotted `"streaming"`.
+            tracker.unregister_if_matches(&s2.id, lease_handle.run_id);
+            std::thread::sleep(std::time::Duration::from_millis(40));
             if let Some(m) = session.messages.iter_mut().find(|m| m.id == "race-msg-1") {
                 m.status = Some("done".into());
                 m.content = "Completed full response body.".into();
             }
         })
         .unwrap();
-        tracker.unregister_if_matches(&s2.id, lease_handle.run_id);
 
-        // Now `has_active_run` is false, and `load_session_with_orphan_reconciliation` MUST observe
-        // the latest persisted `done` status & full body (never stale `streaming` -> `error`).
-        let loaded = load_session_with_orphan_reconciliation(&root, &tracker, &s2.id).unwrap();
+        let loaded = reader_thread.join().expect("reader thread").unwrap();
         assert_eq!(loaded.messages[0].status.as_deref(), Some("done"));
         assert_eq!(loaded.messages[0].content, "Completed full response body.");
+        let on_disk = get_session(&root, &s2.id).unwrap();
+        assert_eq!(on_disk.messages[0].status.as_deref(), Some("done"));
+        assert_eq!(on_disk.messages[0].content, "Completed full response body.");
 
-        // --- 3. [P2 #4] Unicode token estimator & rolling transcript parity (ASCII / Emoji / Hangul / 32 vs 33 budget) ---
+        // --- 3. [P2 #4] Unicode token estimator & whitespace/rolling transcript parity (ASCII / Emoji / Hangul / BOM & NEL / 32 vs 33 budget) ---
         assert_eq!(estimate_tokens("   \n\t  "), 0);
+        assert_eq!(estimate_tokens("\u{FEFF}abc"), 2);
+        assert_eq!(estimate_tokens("\u{0085}abc"), 1);
         let mk_msg = |role: &str, content: String| AiMessage {
             id: format!("m-{role}"),
             role: role.into(),
