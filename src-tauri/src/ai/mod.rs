@@ -948,4 +948,167 @@ echo "EXEC_OK:$*"
         assert!(allow_policy.is_item_allowed(&inside_id), "child note inside allowed folder MUST be allowed");
         assert!(!allow_policy.is_item_allowed(&outside_id), "note outside allowed folder MUST be blocked");
     }
+
+    #[test]
+    fn pad_and_map_snapshots_and_hierarchy_cascading_work_end_to_end() {
+        use crate::ai::runner::{fetch_page_snapshot, format_map_snapshot};
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let db_path = tmp.path().join("workspace.sqlite");
+        let mut core_store = aexus_note_core::AexusStore::open(&db_path).expect("open temp store");
+
+        // 1. Default Chinese titles recognized for auto-renaming
+        assert!(is_default_title("新对话"));
+        assert!(is_default_title("新会话"));
+        assert!(is_default_title("New Chat"));
+        assert!(!is_default_title("Custom Architecture Review"));
+
+        // 2. Create folder + parent Pad + child Code Pad + Topology Map + child Mindmap
+        let folder = core_store
+            .execute("folder.create", json!({ "name": "Architecture Vault" }))
+            .expect("create folder");
+        let folder_id = folder["id"].as_str().unwrap().to_owned();
+
+        let parent_pad = core_store
+            .execute(
+                "canvas.create",
+                json!({
+                    "title": "Parent Drawio Pad",
+                    "folderId": folder_id,
+                    "padKind": "drawio"
+                }),
+            )
+            .expect("create parent drawio pad");
+        let parent_pad_id = parent_pad["id"].as_str().unwrap().to_owned();
+
+        let child_pad = core_store
+            .execute(
+                "canvas.create",
+                json!({
+                    "title": "System Flow",
+                    "parentDiagramId": parent_pad_id,
+                    "padKind": "code",
+                    "diagramType": "sequence",
+                    "codeSource": "sequenceDiagram\n  Alice->>Bob: Hello!"
+                }),
+            )
+            .expect("create child code pad");
+        let child_pad_id = child_pad["id"].as_str().unwrap().to_owned();
+
+        let map_folder = core_store
+            .execute("topology.folder.create", json!({ "name": "Map Vault" }))
+            .expect("create topology folder");
+        let map_folder_id = map_folder["id"].as_str().unwrap().to_owned();
+
+        let parent_map = core_store
+            .execute(
+                "topology.create",
+                json!({
+                    "title": "Service Topology",
+                    "folderId": map_folder_id,
+                    "mapKind": "topology",
+                    "nodes": [
+                        { "id": "n1", "label": "API Gateway", "kind": "service", "x": 0, "y": 0 },
+                        { "id": "n2", "label": "Auth DB", "kind": "database", "x": 100, "y": 0 }
+                    ],
+                    "edges": [
+                        { "id": "e1", "sourceNodeId": "n1", "targetNodeId": "n2", "label": "SQL" }
+                    ]
+                }),
+            )
+            .expect("create topology map");
+        let parent_map_id = parent_map["id"].as_str().unwrap().to_owned();
+
+        let child_map = core_store
+            .execute(
+                "topology.create",
+                json!({
+                    "title": "Child Mindmap",
+                    "parentMapId": parent_map_id,
+                    "mapKind": "mindmap"
+                }),
+            )
+            .expect("create child mindmap");
+        let child_map_id = child_map["id"].as_str().unwrap().to_owned();
+
+        let routing_store = Store::new(core_store);
+
+        // 3. Verify Pad snapshot extracts `codeSource` for Code Pad and `xmlContent` for Draw.io Pad
+        let code_pad_snap = fetch_page_snapshot(
+            &routing_store,
+            &AiContext {
+                section: Some("pad".into()),
+                item_id: Some(child_pad_id.clone()),
+                item_kind: Some("pad".into()),
+                attach_page: true,
+                ..Default::default()
+            },
+        )
+        .expect("code pad snapshot");
+        assert!(code_pad_snap.contains("sequenceDiagram"), "must include codeSource");
+        assert!(code_pad_snap.contains("Alice->>Bob: Hello!"));
+
+        let drawio_pad_snap = fetch_page_snapshot(
+            &routing_store,
+            &AiContext {
+                section: Some("pad".into()),
+                item_id: Some(parent_pad_id.clone()),
+                item_kind: Some("pad".into()),
+                attach_page: true,
+                ..Default::default()
+            },
+        )
+        .expect("drawio pad snapshot");
+        assert!(drawio_pad_snap.contains("<mxfile"), "must include xmlContent");
+
+        // 4. Verify Topology Map snapshot extracts nodes & edges, and Mindmap formatter extracts topic tree
+        let map_snap = fetch_page_snapshot(
+            &routing_store,
+            &AiContext {
+                section: Some("map".into()),
+                item_id: Some(parent_map_id.clone()),
+                item_kind: Some("map".into()),
+                attach_page: true,
+                ..Default::default()
+            },
+        )
+        .expect("topology map snapshot");
+        assert!(map_snap.contains("API Gateway"), "must include topology node labels");
+        assert!(map_snap.contains("Auth DB"));
+        assert!(map_snap.contains("n1 -> n2 : SQL"), "must include topology edges");
+
+        let mindmap_snap = format_map_snapshot(&json!({
+            "title": "Research Roadmap",
+            "mapKind": "mindmap",
+            "mindmap": {
+                "root": {
+                    "title": "Security Core",
+                    "children": [
+                        { "title": "Fuzzing Engine", "children": [{ "title": "Corpus Mutator" }] },
+                        { "title": "Static Analysis" }
+                    ]
+                }
+            }
+        }))
+        .expect("mindmap snapshot");
+        assert!(mindmap_snap.contains("- Security Core"));
+        assert!(mindmap_snap.contains("  - Fuzzing Engine"));
+        assert!(mindmap_snap.contains("    - Corpus Mutator"));
+
+        // 5. Verify folder & parent permission cascading covers Pads (parentDiagramId) AND Maps (topology.folder + topology.list + parentMapId)
+        let deny_folder_prof = AiPermissionProfile {
+            id: "deny-arch".into(),
+            name: "Block Arch Vault".into(),
+            mode: PermissionMode::Denylist,
+            allowed_ids: vec![],
+            denied_ids: vec![folder_id.clone(), map_folder_id.clone()],
+            allow_cli_write: true,
+            is_default: None,
+        };
+        let policy = ResolvedPermissionPolicy::from_profile_with_store(&deny_folder_prof, &routing_store);
+        assert!(!policy.is_item_allowed(&parent_pad_id), "pad in denied folder must be blocked");
+        assert!(!policy.is_item_allowed(&child_pad_id), "child pad under parentDiagramId must be blocked");
+        assert!(!policy.is_item_allowed(&parent_map_id), "topology map in denied folder must be blocked");
+        assert!(!policy.is_item_allowed(&child_map_id), "child map under parentMapId must be blocked");
+    }
 }

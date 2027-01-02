@@ -491,9 +491,192 @@ pub fn parse_stream_line(
     }
 }
 
+fn format_mindmap_topic(topic: &Value, depth: usize, out: &mut String, count: &mut usize) {
+    if *count >= 200 {
+        return;
+    }
+    let title = topic
+        .get("title")
+        .or_else(|| topic.get("text"))
+        .or_else(|| topic.get("label"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    if !title.is_empty() {
+        *count += 1;
+        let indent = "  ".repeat(depth);
+        out.push_str(&format!("{indent}- {title}\n"));
+        if let Some(note) = topic
+            .pointer("/extras/notes")
+            .or_else(|| topic.get("note"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            out.push_str(&format!("{indent}  Note: {note}\n"));
+        }
+    }
+    if let Some(children) = topic.get("children").and_then(Value::as_array) {
+        for child in children {
+            format_mindmap_topic(child, depth + 1, out, count);
+        }
+    }
+}
+
+pub(crate) fn format_map_snapshot(v: &Value) -> Option<String> {
+    let mut lines: Vec<String> = Vec::new();
+    let title = v.get("title").and_then(Value::as_str).map(str::trim).unwrap_or("");
+    let map_kind = v.get("mapKind").and_then(Value::as_str).unwrap_or("topology");
+    if !title.is_empty() {
+        lines.push(format!("Map Title: {title} ({map_kind})"));
+    }
+
+    if let Some(mindmap) = v.get("mindmap").filter(|m| m.is_object()) {
+        let mut tree = String::new();
+        let mut count = 0usize;
+        if let Some(root) = mindmap.get("root") {
+            format_mindmap_topic(root, 0, &mut tree, &mut count);
+        }
+        if let Some(floating) = mindmap.get("floating").and_then(Value::as_array) {
+            for item in floating {
+                format_mindmap_topic(item, 0, &mut tree, &mut count);
+            }
+        }
+        if !tree.trim().is_empty() {
+            lines.push(format!("Mindmap Outline:\n{}", tree.trim_end()));
+        }
+    }
+
+    if let Some(nodes) = v.get("nodes").and_then(Value::as_array) {
+        if !nodes.is_empty() {
+            let mut node_lines = Vec::new();
+            for n in nodes.iter().take(150) {
+                let id = n.get("id").and_then(Value::as_str).unwrap_or("");
+                let label = n
+                    .get("label")
+                    .or_else(|| n.get("title"))
+                    .or_else(|| n.get("name"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .unwrap_or("");
+                let kind = n
+                    .get("kind")
+                    .or_else(|| n.get("nodeType"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let note_ref = n
+                    .get("noteTitle")
+                    .and_then(Value::as_str)
+                    .map(|t| format!(" (linked note: {t})"))
+                    .unwrap_or_default();
+                if !label.is_empty() || !id.is_empty() {
+                    let kind_tag = if kind.is_empty() {
+                        String::new()
+                    } else {
+                        format!("[{kind}] ")
+                    };
+                    node_lines.push(format!("- {kind_tag}{label} (id: {id}){note_ref}"));
+                }
+            }
+            if !node_lines.is_empty() {
+                lines.push(format!("Topology Nodes ({}):\n{}", nodes.len(), node_lines.join("\n")));
+            }
+        }
+    }
+
+    if let Some(edges) = v.get("edges").and_then(Value::as_array) {
+        if !edges.is_empty() {
+            let mut edge_lines = Vec::new();
+            for e in edges.iter().take(150) {
+                let from = e
+                    .get("sourceNodeId")
+                    .or_else(|| e.get("source"))
+                    .or_else(|| e.get("from"))
+                    .or_else(|| e.get("sourceId"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let to = e
+                    .get("targetNodeId")
+                    .or_else(|| e.get("target"))
+                    .or_else(|| e.get("to"))
+                    .or_else(|| e.get("targetId"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let label = e
+                    .get("label")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|l| format!(" : {l}"))
+                    .unwrap_or_default();
+                if !from.is_empty() && !to.is_empty() {
+                    edge_lines.push(format!("- {from} -> {to}{label}"));
+                }
+            }
+            if !edge_lines.is_empty() {
+                lines.push(format!("Topology Edges ({}):\n{}", edges.len(), edge_lines.join("\n")));
+            }
+        }
+    }
+
+    if lines.len() <= 1 {
+        if let Some(fallback) = v
+            .get("dsl")
+            .or_else(|| v.get("liveCode"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            lines.push(fallback.to_owned());
+        }
+    }
+
+    let joined = lines.join("\n\n");
+    if joined.trim().is_empty() {
+        None
+    } else {
+        Some(joined)
+    }
+}
+
+pub(crate) fn format_canvas_snapshot(v: &Value) -> Option<String> {
+    let pad_kind = v.get("padKind").and_then(Value::as_str).unwrap_or("drawio");
+    let diagram_type = v
+        .get("diagramType")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty());
+
+    if let Some(code) = v
+        .get("codeSource")
+        .or_else(|| v.get("code"))
+        .or_else(|| v.get("dsl"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let header = match diagram_type {
+            Some(dt) => format!("Pad Kind: {pad_kind} (diagramType: {dt})\n\n"),
+            None => format!("Pad Kind: {pad_kind}\n\n"),
+        };
+        return Some(format!("{header}{code}"));
+    }
+
+    if let Some(xml) = v
+        .get("xmlContent")
+        .or_else(|| v.get("xml"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Some(format!("Pad Kind: {pad_kind}\n\n{xml}"));
+    }
+
+    None
+}
+
 /// Fetch a compact, safe snapshot of the currently open page from `routing::Store`
 /// (only invoked AFTER Layer-1 Context Gate has verified permission!).
-fn fetch_page_snapshot(store: &Store, ctx: &AiContext) -> Option<String> {
+pub(crate) fn fetch_page_snapshot(store: &Store, ctx: &AiContext) -> Option<String> {
     let item_id = ctx.item_id.as_deref()?.trim();
     if item_id.is_empty() {
         return None;
@@ -521,6 +704,7 @@ fn fetch_page_snapshot(store: &Store, ctx: &AiContext) -> Option<String> {
         let v = s.execute_core("pages.get", payload.clone()).ok()?;
         let body = v
             .get("markdown")
+            .or_else(|| v.get("codeSource"))
             .or_else(|| v.get("code"))
             .or_else(|| v.get("body"))
             .or_else(|| v.get("plainText"))
@@ -529,24 +713,14 @@ fn fetch_page_snapshot(store: &Store, ctx: &AiContext) -> Option<String> {
     };
     let try_canvas = |s: &Store| -> Option<String> {
         let v = s.execute_core("canvas.get", payload.clone()).ok()?;
-        let body = v
-            .get("code")
-            .or_else(|| v.get("dsl"))
-            .or_else(|| v.get("xml"))
-            .and_then(Value::as_str)?;
-        Some(body.to_owned())
+        format_canvas_snapshot(&v)
     };
     let try_map = |s: &Store| -> Option<String> {
         let v = s
             .execute_core("topology.get", payload.clone())
             .or_else(|_| s.execute_core("mindmap.get", payload.clone()))
             .ok()?;
-        let body = v
-            .get("dsl")
-            .or_else(|| v.get("liveCode"))
-            .or_else(|| v.get("title"))
-            .and_then(Value::as_str)?;
-        Some(body.to_owned())
+        format_map_snapshot(&v)
     };
 
     let content = if kind_hint.contains("pad") || kind_hint.contains("canvas") || kind_hint.contains("diagram") {

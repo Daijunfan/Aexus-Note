@@ -625,7 +625,7 @@ fn object_entity_ids(obj: &serde_json::Map<String, Value>) -> Vec<String> {
 
 #[allow(dead_code)]
 fn object_parent_ids(obj: &serde_json::Map<String, Value>) -> Vec<String> {
-    const PARENT_KEYS: &[&str] = &["folderId", "parentId"];
+    const PARENT_KEYS: &[&str] = &["folderId", "parentId", "padFolderId", "parentDiagramId", "parentMapId"];
     let mut out = Vec::new();
     for key in PARENT_KEYS {
         if let Some(s) = obj.get(*key).and_then(Value::as_str) {
@@ -932,7 +932,7 @@ ID_JSON_KEYS = {
     "topologyId", "databaseId", "itemId", "sourceId", "targetId", "entityId",
 }
 SELF_KEYS = ("id", "noteId", "pageId", "entityId", "itemId", "canvasId")
-PARENT_KEYS = ("folderId", "parentId")
+PARENT_KEYS = ("folderId", "parentId", "padFolderId", "parentDiagramId", "parentMapId")
 UUID_RE = re.compile(r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b")
 PREFIX_RE = re.compile(r"\b(?:notes|notion|note|page|drawio|canvas|mindmap|topology|map|pad|folder):([A-Za-z0-9._-]+)", re.I)
 
