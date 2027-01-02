@@ -7,7 +7,7 @@ import { isMac, isTextInput, message, primaryKey } from '../common/models';
 import { isEnglishDocument } from '../common/useLanguage';
 
 export type ShellCommand = () => void | boolean | Promise<void | boolean>;
-const overlayCommands = new Set(['edit.link', 'edit.searchEverything', 'file.quickOpen', 'help.shortcuts', 'help.welcome', 'view.inspector']);
+const overlayCommands = new Set(['edit.link', 'edit.searchEverything', 'file.quickOpen', 'help.shortcuts', 'help.welcome', 'view.inspector', 'view.ai']);
 function isWorkspaceOverlay(dialog: Element) {
   return dialog.matches('.ax-search-dialog, .ax-shortcut-dialog');
 }
@@ -93,6 +93,15 @@ export function useShellCommands(handlers: Record<string, ShellCommand>, onError
         }
       }
       if (event.repeat) return;
+      // Global Cmd+J / Ctrl+J toggles the Right AI Sidebar everywhere (Notes, Pad, Map, editors).
+      if (primaryOnly && !event.shiftKey && (key === 'j' || event.code === 'KeyJ')) {
+        const blockingModal = document.querySelector('[aria-modal="true"]');
+        if (!blockingModal || isWorkspaceOverlay(blockingModal)) {
+          event.preventDefault();
+          run('view.ai');
+          return;
+        }
+      }
       if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && (key === 'n' || event.code === 'KeyN')
         && !isTextInput(event.target) && !document.querySelector('[aria-modal="true"]')) {
         event.preventDefault(); run('file.newPage'); return;
@@ -131,7 +140,7 @@ export function useShellCommands(handlers: Record<string, ShellCommand>, onError
         f: 'edit.find', p: 'file.print', l: 'file.closeLocked', ',': 'app.settings', '/': 'help.shortcuts',
         '1': 'view.list', '2': 'view.gallery', '3': 'view.attachments', '4': 'view.map', '5': 'view.pad', '7': 'view.pages',
         '[': 'view.back', ']': 'view.forward', 'alt+arrowleft': 'view.back', 'alt+arrowright': 'view.forward',
-        'alt+s': 'view.sidebar', 'alt+i': 'view.inspector', 'alt+d': 'view.focus',
+        'alt+s': 'view.sidebar', 'alt+i': 'view.inspector', 'alt+d': 'view.focus', j: 'view.ai',
         'shift+t': 'format.title', 'shift+h': 'format.heading', 'shift+j': 'format.subheading', 'shift+b': 'format.body', 'shift+m': 'format.monostyled', 'shift+x': 'format.strikethrough',
         "'": 'format.quote', 'shift+l': 'format.checklist', 'alt+k': 'format.insertLink', 'alt+t': 'format.table',
         b: 'format.bold', i: 'format.italic', u: 'format.underline', z: 'edit.undo', 'shift+z': 'edit.redo', y: 'edit.redo',

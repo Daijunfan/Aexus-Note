@@ -3,11 +3,12 @@ import { createPortal } from 'react-dom';
 import type { CSSProperties } from 'react';
 import { CircleAlert, CircleCheck, X } from 'lucide-react';
 import { resolveSidebarMetrics } from './styles/theme';
-import { dispatchWorkspaceCommand, nodeFlowDisplayLabel, resolveInspectorMode, useWorkspaceStore, WORKSPACE_LAYOUT } from './store';
+import { dispatchWorkspaceCommand, nodeFlowDisplayLabel, registerWorkspaceCommand, resolveInspectorMode, useWorkspaceStore, WORKSPACE_LAYOUT } from './store';
 import Sidebar, { ActivityRail } from './components/sidebar';
 import type { LibraryData } from './components/sidebar/model';
 import { useSidebarProjection } from './components/sidebar/useSidebarProjection';
 import NoteInspector from './components/inspector';
+import { AiSidebar } from './components/ai/AiSidebar';
 import GalleryView from './components/notes/GalleryView';
 import { NotePane } from './components/notes/NotePane';
 import { AttachmentView } from './components/notes/AttachmentView';
@@ -46,6 +47,20 @@ export default function App() {
 }
 
 const emptyLibrary: LibraryData = { entries: [], folders: [], notes: [], defaultFolderId: null };
+const AI_SIDEBAR_WIDTH_KEY = 'aexus:ai-sidebar-width';
+const AI_SIDEBAR_MIN = 320;
+const AI_SIDEBAR_MAX = 640;
+const AI_SIDEBAR_DEFAULT = 390;
+
+function readInitialAiWidth(): number {
+  try {
+    const raw = Number(window.localStorage.getItem(AI_SIDEBAR_WIDTH_KEY));
+    if (Number.isFinite(raw) && raw >= AI_SIDEBAR_MIN && raw <= AI_SIDEBAR_MAX) return Math.round(raw);
+  } catch {
+    // Ignore storage errors.
+  }
+  return AI_SIDEBAR_DEFAULT;
+}
 
 function WorkspaceApp() {
   const app = useAppController();
@@ -87,6 +102,32 @@ function WorkspaceApp() {
   const [padMounted, setPadMounted] = useState(section === 'pad');
   const [mapMounted, setMapMounted] = useState(section === 'map');
   const [padSplitVisible, setPadSplitVisible] = useState(false);
+  const aiSidebarOpen = useWorkspaceStore(s => s.aiSidebarOpen);
+  const toggleAiSidebar = useWorkspaceStore(s => s.toggleAiSidebar);
+  const setAiSidebarOpen = useWorkspaceStore(s => s.setAiSidebarOpen);
+  const [aiWidth, setAiWidth] = useState<number>(readInitialAiWidth);
+  const [aiMounted, setAiMounted] = useState<boolean>(aiSidebarOpen);
+  const aiHost = useRef<HTMLDivElement>(null);
+  const aiDrag = useRef<{ pointerId: number; startX: number; startWidth: number; live?: number } | null>(null);
+  useEffect(() => {
+    if (aiSidebarOpen) setAiMounted(true);
+  }, [aiSidebarOpen]);
+  useEffect(() => {
+    return registerWorkspaceCommand('view.ai', () => {
+      useWorkspaceStore.getState().toggleAiSidebar();
+      return true;
+    }, { priority: 10 });
+  }, []);
+  const clampAiWidth = (value: number) => Math.round(Math.max(AI_SIDEBAR_MIN, Math.min(AI_SIDEBAR_MAX, Math.min(value, Math.max(AI_SIDEBAR_MIN, width - 320)))));
+  const persistAiWidth = (next: number) => {
+    const clamped = clampAiWidth(next);
+    setAiWidth(clamped);
+    try { window.localStorage.setItem(AI_SIDEBAR_WIDTH_KEY, String(clamped)); } catch { /* ignore */ }
+  };
+  const cancelAiResize = useCallback(() => {
+    aiDrag.current = null;
+    aiHost.current?.style.removeProperty('--ax-ai-live-width');
+  }, []);
   useEffect(() => {
     if (section === 'pad') setPadMounted(true);
     if (section === 'map') setMapMounted(true);
@@ -184,10 +225,10 @@ function WorkspaceApp() {
       if (target?.closest('input, textarea, [contenteditable="true"]')) return;
       event.preventDefault();
     }}>
-    <Toolbar sidebarVisible={sidebarVisible} inspectorVisible={section === 'pad' ? padSplitVisible : inspectorVisible} canEdit={canEdit} showEditorTools={showEditor && (section !== 'tags' || !!session.note)} showInspectorToggle={section === 'pad' || inspectorApplicable} showNewNote={section !== 'pages' || !sidebarVisible} zoomScale={preferences.value.zoomScale} searchOpen={state.isGlobalSearchOpen} searchQuery={activeQuery} searchCount={scopedNoteSearchIds?.size ?? 0} onClearSearch={() => setSearchQuery('')}
+    <Toolbar sidebarVisible={sidebarVisible} inspectorVisible={section === 'pad' ? padSplitVisible : inspectorVisible} aiSidebarOpen={aiSidebarOpen} canEdit={canEdit} showEditorTools={showEditor && (section !== 'tags' || !!session.note)} showInspectorToggle={section === 'pad' || inspectorApplicable} showNewNote={section !== 'pages' || !sidebarVisible} zoomScale={preferences.value.zoomScale} searchOpen={state.isGlobalSearchOpen} searchQuery={activeQuery} searchCount={scopedNoteSearchIds?.size ?? 0} onClearSearch={() => setSearchQuery('')}
       canGoBack={state.canNavigateBack} canGoForward={state.canNavigateForward} onBack={() => app.run(app.goBack)} onForward={() => app.run(app.goForward)}
       onEditHistory={id => app.run(() => dispatchWorkspaceCommand(id))}
-      nodeFlowLabel={nodeFlowOrigin ? formatForDisplay(nodeFlowDisplayLabel(nodeFlowOrigin)) || t('节点流图', 'Node Flow') : undefined} onSidebar={app.toggleSidebar} onInspector={toggleInspector} onNew={() => app.run(() => app.create('notes'))} onSearch={app.toggleSearch} onEditorCommand={app.command} onCompileToPad={() => app.run(app.noteActions.compileToPad)} moreItems={more} />
+      nodeFlowLabel={nodeFlowOrigin ? formatForDisplay(nodeFlowDisplayLabel(nodeFlowOrigin)) || t('节点流图', 'Node Flow') : undefined} onSidebar={app.toggleSidebar} onInspector={toggleInspector} onToggleAiSidebar={toggleAiSidebar} onNew={() => app.run(() => app.create('notes'))} onSearch={app.toggleSearch} onEditorCommand={app.command} onCompileToPad={() => app.run(app.noteActions.compileToPad)} moreItems={more} />
     <div className="ax-workspace ax-shell-client">
       {!state.focusMode && <div className="ax-rail-host" inert={drawerOpen} style={{ width: metrics.railWidth }} data-workspace-focus="sidebar"><ActivityRail language={preferences.value.language} onLanguageChange={language => preferences.update({ language })} section={section} sidebarExpanded={sidebarVisible} onSectionChange={app.selectRail} onSettings={app.openSettings} onError={app.onError} updateVersion={updateVersion} /></div>}
       <aside ref={sidebarHost} className="ax-sidebar-host" hidden={!sidebarVisible} inert={!sidebarVisible || drawerOpen} aria-hidden={!sidebarVisible} style={{ '--ax-sidebar-width': `${metrics.width}px` } as CSSProperties} data-workspace-focus="sidebar"><Sidebar library={library} onLibraryChange={setLibrary} section={section} attachmentKind={app.filter.attachmentKind ?? null} selectedId={selectedId} revision={state.revision} onSelect={app.onOpen} onReserveSectionIntent={app.reserveSectionIntent} onSectionChange={app.changeSection} onChanged={state.refresh} onError={app.onError} onFilterChange={app.setFilter} onBeforeMutation={app.beforeMutation} onCreationDestinationChange={app.setCreationDestination} onVisibleNotesChange={app.setVisibleNoteIds} defaultSort={preferences.value.defaultSort} sortDirection={preferences.value.sortDirection} newNoteStartsWith={preferences.value.newNoteStartsWith} noteQuery={searchQuery} noteSearchIds={noteSearchIds} onNoteQueryChange={setSearchQuery} onNoteDestinationChange={setNotesDestination} /></aside>
@@ -235,6 +276,38 @@ function WorkspaceApp() {
       {showDrawer && <button type="button" className="ax-inspector-scrim" aria-label={t('关闭检查器', 'Close Inspector')} onClick={() => state.setInspectorVisible(false)} data-closing={panel.closing || undefined} inert={panel.closing} />}
       {panel.present && <aside ref={inspectorHost} tabIndex={drawerOpen ? -1 : undefined} data-workspace-focus="sidebar" aria-label={t('检查器', 'Inspector')} className={`ax-inspector-host${dockInspector ? '' : ' ax-inspector-drawer'}`} style={{ '--inspector-width': inspectorWidth + 'px' } as CSSProperties}
         data-closing={panel.closing || undefined} inert={panel.closing} aria-hidden={panel.closing} onAnimationEnd={panel.finishExit}>{inspector}</aside>}
+      {aiSidebarOpen && <div className="ax-ai-resizer" role="separator" aria-label={t('调整 AI 边栏宽度', 'Resize AI Sidebar')} aria-orientation="vertical" aria-valuemin={AI_SIDEBAR_MIN} aria-valuemax={AI_SIDEBAR_MAX} aria-valuenow={aiWidth} tabIndex={0}
+        onPointerDown={(event) => {
+          if (event.button !== 0 || !event.isPrimary || aiDrag.current) return;
+          event.preventDefault();
+          event.currentTarget.setPointerCapture(event.pointerId);
+          aiDrag.current = { pointerId: event.pointerId, startX: event.clientX, startWidth: aiWidth };
+        }}
+        onPointerMove={(event) => {
+          const active = aiDrag.current;
+          if (!active || active.pointerId !== event.pointerId) return;
+          const movement = active.startX - event.clientX;
+          if (active.live === undefined && Math.abs(movement) < 1) return;
+          active.live = clampAiWidth(active.startWidth + movement);
+          aiHost.current?.style.setProperty('--ax-ai-live-width', `${active.live}px`);
+        }}
+        onPointerUp={(event) => {
+          const active = aiDrag.current;
+          if (!active || active.pointerId !== event.pointerId) return;
+          cancelAiResize();
+          if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
+          if (active.live !== undefined) persistAiWidth(active.live);
+        }}
+        onLostPointerCapture={(event) => { if (aiDrag.current?.pointerId === event.pointerId) cancelAiResize(); }}
+        onPointerCancel={(event) => { if (aiDrag.current?.pointerId === event.pointerId) cancelAiResize(); }}
+        onKeyDown={(event) => {
+          if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+          event.preventDefault();
+          persistAiWidth(aiWidth + (event.key === 'ArrowLeft' ? 12 : -12));
+        }} />}
+      {(aiMounted || aiSidebarOpen) && <div ref={aiHost} className="ax-ai-host" hidden={!aiSidebarOpen} aria-hidden={!aiSidebarOpen} inert={!aiSidebarOpen} style={{ '--ax-ai-width': `${clampAiWidth(aiWidth)}px` } as CSSProperties}>
+        <AiSidebar open={aiSidebarOpen} onClose={() => setAiSidebarOpen(false)} activeNoteTitle={session.note?.title ?? null} activeNoteFolderId={session.note?.folderId ?? null} workspaceRevision={state.revision} onError={app.onError} />
+      </div>}
     </div>
     {search.present && <GlobalSearch initialQuery={activeQuery} folderId={app.searchFolderId} onClose={() => state.setGlobalSearchOpen(false)} onOpen={app.onOpen} onNew={(kind) => app.run(() => app.create(kind))} onShortcuts={() => app.setShortcutsOpen(true)} onInspector={toggleInspector} closing={search.closing} onExit={search.finishExit} />}
     {app.settingsOpen && <SettingsPanel onImportFiles={app.importFiles} onImportFolder={app.importFolder} authentication={app.authentication} value={preferences.value} error={preferences.error} onChange={preferences.update} onClose={app.closeSettings} onChanged={state.refresh} onNotice={app.notify} onBeforeMutation={app.beforeMutation} onReload={preferences.reload} />}

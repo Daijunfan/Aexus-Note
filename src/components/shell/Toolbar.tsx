@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
-import { ArrowLeft, ArrowRight, Redo2, CircleEllipsis, CircleX, ListChecks, Plus, Search, SquarePen, Table2, Paperclip, Link, PenTool, Mic, Sigma, Minus, List, Columns3, Workflow, Undo2 } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Redo2, CircleEllipsis, CircleX, ListChecks, Plus, Search, Sparkles, SquarePen, Table2, Paperclip, Link, PenTool, Mic, Sigma, Minus, List, Columns3, Workflow, Undo2 } from 'lucide-react';
 import { SidebarLeftSymbol } from '../sidebar/ui';
 import { IconButton } from '../common/IconButton';
 import { Dropdown } from '../common/Dropdown';
@@ -12,21 +12,21 @@ import { formatForDisplay } from '../common/formulaDisplay';
 import type { EditorCommandName, FormatAnchor } from '../editor/types';
 
 interface Props {
-  sidebarVisible: boolean; inspectorVisible: boolean; canEdit: boolean; showEditorTools: boolean; canGoBack: boolean; canGoForward: boolean;
+  sidebarVisible: boolean; inspectorVisible: boolean; aiSidebarOpen?: boolean; canEdit: boolean; showEditorTools: boolean; canGoBack: boolean; canGoForward: boolean;
   onForward: () => void; onEditHistory: (id: 'edit.undo' | 'edit.redo') => void;
   onCompileToPad: () => void;
   showInspectorToggle?: boolean; showNewNote: boolean; zoomScale?: number; searchOpen?: boolean;
   searchQuery: string; searchCount: number; onClearSearch: () => void;
   nodeFlowLabel?: string;
-  onSidebar: () => void; onInspector: () => void; onBack: () => void; onNew: () => void; onSearch: () => void;
+  onSidebar: () => void; onInspector: () => void; onToggleAiSidebar?: () => void; onBack: () => void; onNew: () => void; onSearch: () => void;
   onEditorCommand: (command: EditorCommandName, value?: unknown) => void; moreItems: MenuItem[];
 }
 type SearchSize = 'full' | 'compact' | 'minimal';
 
 export function Toolbar({
-  sidebarVisible, inspectorVisible, canEdit, showEditorTools, canGoBack, canGoForward,
+  sidebarVisible, inspectorVisible, aiSidebarOpen = false, canEdit, showEditorTools, canGoBack, canGoForward,
   onCompileToPad, showInspectorToggle = showEditorTools, showNewNote, zoomScale = 1, searchOpen = false, searchQuery, searchCount, onClearSearch, nodeFlowLabel,
-  onSidebar, onInspector, onBack, onForward, onEditHistory, onNew, onSearch, onEditorCommand, moreItems,
+  onSidebar, onInspector, onToggleAiSidebar, onBack, onForward, onEditHistory, onNew, onSearch, onEditorCommand, moreItems,
 }: Props) {
   const t = useLanguage(), modifier = modifierLabel(), mac = isMac();
   const toolbar = useRef<HTMLElement>(null), navigation = useRef<HTMLDivElement>(null), actions = useRef<HTMLDivElement>(null);
@@ -128,6 +128,8 @@ export function Toolbar({
       </>}
       {showInspectorToggle && <IconButton className="ax-toolbar-inspector" label={t('切换右侧检查器', 'Toggle Inspector') + ' (' + shortcutLabel('I', { alt: true }) + ')'}
         active={inspectorVisible} onClick={onInspector}><SidebarLeftSymbol size={17} strokeWidth={inspectorVisible ? 1.85 : 1.5} /></IconButton>}
+      {onToggleAiSidebar && <IconButton className="ax-toolbar-ai" label={(aiSidebarOpen ? t('收起 AI 边栏', 'Hide AI Sidebar') : t('打开 AI 边栏', 'Open AI Sidebar')) + ' (' + shortcutLabel('J') + ')'}
+        active={aiSidebarOpen} onClick={onToggleAiSidebar}><Sparkles size={16.5} strokeWidth={aiSidebarOpen ? 1.9 : 1.55} /></IconButton>}
       <Dropdown className="ax-toolbar-more" label={t('更多操作', 'More Actions')} trigger={<CircleEllipsis size={17.5} strokeWidth={1.5} />}
         help={t('更多操作（模板、画廊、专注模式、锁定、导出、删除）', 'More Actions (Templates, Gallery, Focus, Lock, Export, Delete)')} items={moreItems} minWidth={288} maxWidth={340} maxHeight={780} resignFirstResponderOnOpen />
     </div>
