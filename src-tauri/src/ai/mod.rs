@@ -18,8 +18,8 @@ use crate::{
         engines::{configure_engine, default_engine_id, list_engines, list_models, resolve_context_window},
         permissions::{
             delete_profile_with_replacement, evaluate_context_gate_with_store, load_profiles_strict,
-            resolve_profile_strict, save_profile_with_affected_sessions, AiPermissionProfile,
-            ResolvedPermissionPolicy, FULL_ACCESS_PROFILE_ID,
+            policy_lock, resolve_profile_strict, save_profile_with_affected_sessions,
+            AiPermissionProfile, ResolvedPermissionPolicy, FULL_ACCESS_PROFILE_ID,
         },
         runner::{build_context_preview, spawn_ai_turn, AiContextPreview, RunTracker, SpawnTurnArgs},
         sessions::{
@@ -141,7 +141,7 @@ fn dispatch_sync(
         }
         "ai.session.get" => {
             let id = required_str(&payload, "id")?;
-            let detail = get_session(root, id)?;
+            let detail = load_session_with_orphan_reconciliation(root, tracker, id)?;
             serde_json::to_value(detail).map_err(|e| e.to_string())
         }
         "ai.session.create" => {
@@ -195,13 +195,26 @@ fn dispatch_sync(
             let profile: AiPermissionProfile = serde_json::from_value(payload)
                 .map_err(|e| format!("Invalid permission profile payload: {e}"))?;
             let outcome = save_profile_with_affected_sessions(root, profile)?;
-            // ALWAYS cancel every affected active run BEFORE surfacing any partial isolation errors.
+            // ALWAYS cancel every active run executing under this profile directly from RunTracker
+            // (works even when `sessions/` directory enumeration fails!) plus any affected session IDs.
+            let mut total_cancelled = if outcome.rule_revision > 0 {
+                tracker.cancel_runs_for_profile_below_revision(
+                    &outcome.profile_id,
+                    outcome.rule_revision,
+                )
+            } else {
+                0
+            };
             for sid in &outcome.affected_sessions {
-                tracker.cancel(sid);
+                if tracker.cancel(sid) {
+                    total_cancelled += 1;
+                }
             }
             if !outcome.isolation_errors.is_empty() {
                 return Err(format!(
-                    "Permission profile saved (revision bumped) and active runs cancelled, but isolating referencing sessions failed — retry saving to converge: {}",
+                    "Permission profile '{}' saved at revision {} ({total_cancelled} active run(s) cancelled), but isolating referencing sessions failed — retry saving to converge: {}",
+                    outcome.profile_id,
+                    outcome.rule_revision,
                     outcome.isolation_errors.join("; ")
                 ));
             }
@@ -222,6 +235,57 @@ fn dispatch_sync(
         "ai.session.send" => handle_session_send(app, store, root, tracker, payload),
         _ => Err(format!("Unsupported AI operation: {operation}")),
     }
+}
+
+/// Load a session and reconcile any orphaned `status: "streaming"` messages when `RunTracker`
+/// has NO active run for that session (e.g. after a crash or disk persistence failure),
+/// so reloading never gets stuck showing `Stop` with zero `Retry`.
+fn load_session_with_orphan_reconciliation(
+    root: &PathBuf,
+    tracker: &Arc<RunTracker>,
+    id: &str,
+) -> Result<sessions::AiSessionDetail, String> {
+    let mut detail = get_session(root, id)?;
+    if tracker.has_active_run(&detail.id) {
+        return Ok(detail);
+    }
+    let has_orphaned_streaming = detail
+        .messages
+        .iter()
+        .any(|m| m.status.as_deref() == Some("streaming"));
+    if !has_orphaned_streaming {
+        return Ok(detail);
+    }
+    for msg in &mut detail.messages {
+        if msg.status.as_deref() == Some("streaming") {
+            msg.status = Some("error".to_owned());
+            if msg.content.trim().is_empty() {
+                msg.content =
+                    "Previous generation was interrupted before completing (no active run). You can retry this turn."
+                        .to_owned();
+            }
+        }
+    }
+    detail.updated_at = now_iso();
+    // Best-effort persist reconciled state back to disk (if disk is temporarily read-only,
+    // still return the reconciled in-memory detail so the UI immediately unlocks Retry).
+    let _ = mutate_session(root, &detail.id, |session| {
+        if tracker.has_active_run(&session.id) {
+            return;
+        }
+        for msg in &mut session.messages {
+            if msg.status.as_deref() == Some("streaming") {
+                msg.status = Some("error".to_owned());
+                if msg.content.trim().is_empty() {
+                    msg.content =
+                        "Previous generation was interrupted before completing (no active run). You can retry this turn."
+                            .to_owned();
+                }
+            }
+        }
+        session.updated_at = now_iso();
+    });
+    Ok(detail)
 }
 
 fn handle_context_preview(
@@ -342,129 +406,150 @@ fn handle_session_send(
         .transpose()
         .map_err(|e| format!("Invalid AI context payload: {e}"))?;
 
-    let initial_session = get_session(root, &session_id)?;
-    let target_engine_id = override_engine
-        .clone()
-        .unwrap_or_else(|| initial_session.engine_id.clone());
-    let engine_will_change = target_engine_id != initial_session.engine_id;
-    let target_perm_id = override_perm
-        .clone()
-        .unwrap_or_else(|| initial_session.permission_profile_id.clone());
-    let target_model = match &override_model {
-        Some(next) => next.clone(),
-        None if engine_will_change => None,
-        None => initial_session.model.clone(),
-    };
-    let target_effort = match &override_effort {
-        Some(next) => next.clone(),
-        None if engine_will_change => None,
-        None => initial_session.effort.clone(),
-    };
+    // Coordinate permission profile read, context gate, RunTracker registration, and session commit
+    // under the shared `policy_lock()` so a concurrent `save_profile` can NEVER race between
+    // policy resolution and run registration (linearizable with `save_profile` + cancellation!).
+    let (engine, policy, run_handle, session, user_message, assistant_message) = {
+        let _policy_guard = policy_lock().lock().unwrap_or_else(|e| e.into_inner());
 
-    // Fail closed BEFORE cancelling or mutating if the engine or permission profile is invalid/corrupt!
-    let engines_list = list_engines(root);
-    let engine = engines_list
-        .into_iter()
-        .find(|e| e.id == target_engine_id)
-        .ok_or_else(|| format!("Configured AI engine '{}' was not found.", target_engine_id))?;
+        let initial_session = get_session(root, &session_id)?;
+        let target_engine_id = override_engine
+            .clone()
+            .unwrap_or_else(|| initial_session.engine_id.clone());
+        let engine_will_change = target_engine_id != initial_session.engine_id;
+        let target_perm_id = override_perm
+            .clone()
+            .unwrap_or_else(|| initial_session.permission_profile_id.clone());
+        let target_model = match &override_model {
+            Some(next) => next.clone(),
+            None if engine_will_change => None,
+            None => initial_session.model.clone(),
+        };
+        let target_effort = match &override_effort {
+            Some(next) => next.clone(),
+            None if engine_will_change => None,
+            None => initial_session.effort.clone(),
+        };
 
-    let profile = resolve_profile_strict(root, &target_perm_id)?;
-    let policy = ResolvedPermissionPolicy::from_profile_with_store(&profile, store);
-    let gate = evaluate_context_gate_with_store(&policy, store, context.clone());
+        // Fail closed BEFORE cancelling or mutating if the engine or permission profile is invalid/corrupt!
+        let engines_list = list_engines(root);
+        let engine = engines_list
+            .into_iter()
+            .find(|e| e.id == target_engine_id)
+            .ok_or_else(|| format!("Configured AI engine '{}' was not found.", target_engine_id))?;
 
-    // Atomically cancel any previous in-flight run AND pre-register our generation-owned run_handle
-    // BEFORE mutating state or spawning the worker thread.
-    let run_handle = tracker.begin_run(&session_id);
+        let profile = resolve_profile_strict(root, &target_perm_id)?;
+        let policy = ResolvedPermissionPolicy::from_profile_with_store(&profile, store);
+        let gate = evaluate_context_gate_with_store(&policy, store, context.clone());
 
-    let now = now_iso();
-    let assistant_id = Uuid::new_v4().to_string();
-    let user_message = AiMessage {
-        id: Uuid::new_v4().to_string(),
-        role: "user".to_owned(),
-        content: prompt.clone(),
-        engine_id: Some(engine.id.clone()),
-        model: target_model.clone(),
-        effort: target_effort.clone(),
-        context: gate.sanitized_context.clone(),
-        status: Some("done".to_owned()),
-        retry_of_message_id: retry_of_message_id.clone(),
-        retried_by_message_id: None,
-        created_at: now.clone(),
-    };
-    let assistant_message = AiMessage {
-        id: assistant_id.clone(),
-        role: "assistant".to_owned(),
-        content: String::new(),
-        engine_id: Some(engine.id.clone()),
-        model: target_model,
-        effort: target_effort,
-        context: None,
-        status: Some("streaming".to_owned()),
-        retry_of_message_id: retry_of_message_id.clone(),
-        retried_by_message_id: None,
-        created_at: now.clone(),
-    };
+        // Atomically cancel any previous in-flight run AND pre-register our generation-owned run_handle
+        // tagged with `(profile.id, profile.rule_revision)` while still holding `policy_lock()`.
+        let run_handle =
+            tracker.begin_run_with_profile(&session_id, &profile.id, profile.rule_revision);
 
-    let session = match mutate_session(root, &session_id, |session| {
-        let mut engine_changed = false;
-        if let Some(ref eng) = override_engine {
-            if eng != &session.engine_id {
-                session.engine_id = eng.clone();
-                session.external_session_id = None;
-                engine_changed = true;
-            }
-        }
-        if let Some(ref perm) = override_perm {
-            if perm != &session.permission_profile_id {
-                session.permission_profile_id = perm.clone();
-                session.external_session_id = None;
-                session.policy_generation = session.policy_generation.saturating_add(1);
-                session.policy_rule_revision = profile.rule_revision;
-                if !session.messages.is_empty() {
-                    session.transcript_start_index = Some(session.messages.len());
+        let now = now_iso();
+        let assistant_id = Uuid::new_v4().to_string();
+        let user_message = AiMessage {
+            id: Uuid::new_v4().to_string(),
+            role: "user".to_owned(),
+            content: prompt.clone(),
+            engine_id: Some(engine.id.clone()),
+            model: target_model.clone(),
+            effort: target_effort.clone(),
+            context: gate.sanitized_context.clone(),
+            status: Some("done".to_owned()),
+            retry_of_message_id: retry_of_message_id.clone(),
+            retried_by_message_id: None,
+            created_at: now.clone(),
+        };
+        let assistant_message = AiMessage {
+            id: assistant_id.clone(),
+            role: "assistant".to_owned(),
+            content: String::new(),
+            engine_id: Some(engine.id.clone()),
+            model: target_model,
+            effort: target_effort,
+            context: None,
+            status: Some("streaming".to_owned()),
+            retry_of_message_id: retry_of_message_id.clone(),
+            retried_by_message_id: None,
+            created_at: now.clone(),
+        };
+
+        let mut stale_policy_detected = false;
+        let session = match mutate_session(root, &session_id, |session| {
+            let mut engine_changed = false;
+            if let Some(ref eng) = override_engine {
+                if eng != &session.engine_id {
+                    session.engine_id = eng.clone();
+                    session.external_session_id = None;
+                    engine_changed = true;
                 }
             }
-        }
-        // Defense in depth: if this session fell behind the active profile's `rule_revision`
-        // (e.g. after a partial disk failure during in-place edit), isolate it now before sending!
-        if session.permission_profile_id == profile.id
-            && session.policy_rule_revision < profile.rule_revision
-        {
-            session.external_session_id = None;
-            session.policy_generation = session.policy_generation.saturating_add(1);
-            session.policy_rule_revision = profile.rule_revision;
-            if !session.messages.is_empty() {
-                session.transcript_start_index = Some(session.messages.len());
+            if let Some(ref perm) = override_perm {
+                if perm != &session.permission_profile_id {
+                    session.permission_profile_id = perm.clone();
+                    session.external_session_id = None;
+                    session.policy_generation = session.policy_generation.saturating_add(1);
+                    session.policy_rule_revision = profile.rule_revision;
+                    if !session.messages.is_empty() {
+                        session.transcript_start_index = Some(session.messages.len());
+                    }
+                }
             }
-        }
-        if let Some(ref next_model) = override_model {
-            session.model = next_model.clone();
-        } else if engine_changed {
-            session.model = None;
-        }
-        if let Some(ref next_effort) = override_effort {
-            session.effort = next_effort.clone();
-        } else if engine_changed {
-            session.effort = None;
-        }
-        if let Some(ref retry_target_id) = retry_of_message_id {
-            if let Some(prev) = session.messages.iter_mut().find(|m| m.id == *retry_target_id) {
-                prev.retried_by_message_id = Some(assistant_id.clone());
+            if session.permission_profile_id == profile.id {
+                if session.policy_rule_revision > profile.rule_revision {
+                    stale_policy_detected = true;
+                    return;
+                }
+                if session.policy_rule_revision < profile.rule_revision {
+                    session.external_session_id = None;
+                    session.policy_generation = session.policy_generation.saturating_add(1);
+                    session.policy_rule_revision = profile.rule_revision;
+                    if !session.messages.is_empty() {
+                        session.transcript_start_index = Some(session.messages.len());
+                    }
+                }
             }
-        }
-        if session.messages.is_empty() && is_default_title(&session.title) {
-            session.title = derive_title_from_prompt(&prompt);
-        }
-        session.messages.push(user_message.clone());
-        session.messages.push(assistant_message.clone());
-        session.updated_at = now;
-    }) {
-        Ok(s) => s,
-        Err(err) => {
-            // Guarantee run_handle cleanup if session persistence fails after begin_run!
+            if let Some(ref next_model) = override_model {
+                session.model = next_model.clone();
+            } else if engine_changed {
+                session.model = None;
+            }
+            if let Some(ref next_effort) = override_effort {
+                session.effort = next_effort.clone();
+            } else if engine_changed {
+                session.effort = None;
+            }
+            if let Some(ref retry_target_id) = retry_of_message_id {
+                if let Some(prev) = session.messages.iter_mut().find(|m| m.id == *retry_target_id) {
+                    prev.retried_by_message_id = Some(assistant_id.clone());
+                }
+            }
+            if session.messages.is_empty() && is_default_title(&session.title) {
+                session.title = derive_title_from_prompt(&prompt);
+            }
+            session.messages.push(user_message.clone());
+            session.messages.push(assistant_message.clone());
+            session.updated_at = now;
+        }) {
+            Ok(s) => s,
+            Err(err) => {
+                // Guarantee run_handle cleanup if session persistence fails after begin_run!
+                tracker.unregister_if_matches(&session_id, run_handle.run_id);
+                return Err(err);
+            }
+        };
+
+        if stale_policy_detected {
             tracker.unregister_if_matches(&session_id, run_handle.run_id);
-            return Err(err);
+            return Err(
+                "Permission policy changed concurrently; please retry sending under the updated profile."
+                    .to_owned(),
+            );
         }
+
+        (engine, policy, run_handle, session, user_message, assistant_message)
     };
 
     spawn_ai_turn(SpawnTurnArgs {
@@ -2888,5 +2973,110 @@ echo "EXEC_OK:$*"
             assert_eq!(converged.transcript_start_index, Some(1));
             assert_eq!(converged.policy_rule_revision, 1);
         }
+    }
+
+    #[test]
+    fn astra_r4_concurrent_profile_saves_profile_run_cancellation_and_orphan_streaming_reconciliation() {
+        use std::sync::Barrier;
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path().join("ai-data");
+
+        // --- 1. [P1 #2] Concurrent save_profile calls MUST produce strictly monotonic unique rule_revisions ---
+        let base = AiPermissionProfile {
+            id: "conc-prof".into(),
+            name: "Concurrent".into(),
+            mode: PermissionMode::Denylist,
+            allowed_ids: vec![],
+            denied_ids: vec!["seed-0".into()],
+            allow_cli_write: true,
+            is_default: None,
+            rule_revision: 0,
+        };
+        save_profile(&root, base).unwrap();
+
+        let barrier = Arc::new(Barrier::new(3));
+        let mut handles = Vec::new();
+        for idx in 1..=3 {
+            let root_c = root.clone();
+            let b_c = barrier.clone();
+            handles.push(std::thread::spawn(move || {
+                b_c.wait();
+                let prof = AiPermissionProfile {
+                    id: "conc-prof".into(),
+                    name: "Concurrent".into(),
+                    mode: PermissionMode::Denylist,
+                    allowed_ids: vec![],
+                    denied_ids: vec![format!("item-{idx}")],
+                    allow_cli_write: true,
+                    is_default: None,
+                    rule_revision: 0,
+                };
+                save_profile_with_affected_sessions(&root_c, prof)
+                    .expect("concurrent save")
+                    .rule_revision
+            }));
+        }
+        let mut revs: Vec<u64> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        revs.sort();
+        assert_eq!(
+            revs,
+            vec![1, 2, 3],
+            "3 concurrent distinct profile edits MUST get strictly monotonic unique revisions [1, 2, 3]"
+        );
+        let final_prof = resolve_profile_strict(&root, "conc-prof").unwrap();
+        assert_eq!(final_prof.rule_revision, 3);
+
+        // --- 2. [P1 #3] Active runs for a profile MUST be cancelled even when `sessions/` cannot be enumerated ---
+        let tracker = Arc::new(RunTracker::default());
+        let h_stale = tracker.begin_run_with_profile("sess-stale-1", "conc-prof", 2);
+        let h_fresh = tracker.begin_run_with_profile("sess-fresh-2", "conc-prof", 3);
+        let h_other = tracker.begin_run_with_profile("sess-other-3", "other-prof", 0);
+        assert!(tracker.has_active_run("sess-stale-1"));
+
+        let cancelled_count = tracker.cancel_runs_for_profile_below_revision("conc-prof", 3);
+        assert_eq!(cancelled_count, 1);
+        assert!(h_stale.cancelled.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(!tracker.has_active_run("sess-stale-1"));
+        assert!(!h_fresh.cancelled.load(std::sync::atomic::Ordering::SeqCst), "run already on new revision 3 must stay alive");
+        assert!(tracker.has_active_run("sess-fresh-2"));
+        assert!(!h_other.cancelled.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(tracker.has_active_run("sess-other-3"));
+
+        // --- 3. [P1 #4] Orphaned persisted `status: "streaming"` reconciled cleanly on `ai.session.get` ---
+        let mut orphan = create_session(
+            &root,
+            Some("Orphaned".into()),
+            "codex".into(),
+            FULL_ACCESS_PROFILE_ID.into(),
+            None,
+            None,
+        )
+        .unwrap();
+        orphan.messages.push(AiMessage {
+            id: "orph-msg-1".into(),
+            role: "assistant".into(),
+            content: String::new(),
+            engine_id: Some("codex".into()),
+            model: None,
+            effort: None,
+            context: None,
+            status: Some("streaming".into()),
+            retry_of_message_id: None,
+            retried_by_message_id: None,
+            created_at: now_iso(),
+        });
+        save_session(&root, &orphan).unwrap();
+
+        let reconciled = load_session_with_orphan_reconciliation(&root, &tracker, &orphan.id).unwrap();
+        assert_eq!(
+            reconciled.messages[0].status.as_deref(),
+            Some("error"),
+            "orphaned streaming message with no active run must reconcile to error"
+        );
+        assert!(!reconciled.messages[0].content.is_empty());
+        // Persisted on disk too so reload stays clean
+        let reloaded = get_session(&root, &orphan.id).unwrap();
+        assert_eq!(reloaded.messages[0].status.as_deref(), Some("error"));
     }
 }

@@ -75,11 +75,13 @@ pub struct AiContextPreview {
 #[derive(Clone)]
 struct ActiveRun {
     run_id: u64,
+    permission_profile_id: String,
+    policy_rule_revision: u64,
     child: Arc<Mutex<Option<Child>>>,
     cancelled: Arc<AtomicBool>,
 }
 
-/// Generation-owned handle returned by `RunTracker::begin_run` BEFORE spawning a worker.
+/// Generation-owned handle returned by `RunTracker::begin_run_with_profile` BEFORE spawning a worker.
 #[derive(Clone)]
 pub struct RunHandle {
     pub run_id: u64,
@@ -95,13 +97,22 @@ pub struct RunTracker {
 
 impl RunTracker {
     /// Atomically allocate a monotonic `run_id`, cancel any superseded run for `session_id`,
-    /// and register the new run BEFORE spawning its subprocess so pre-spawn cancel always succeeds.
-    pub fn begin_run(&self, session_id: &str) -> RunHandle {
+    /// and register the new run (tagged with `permission_profile_id` and `policy_rule_revision`)
+    /// BEFORE spawning its subprocess so pre-spawn cancel AND revision-aware profile cancellation
+    /// always find it even if `sessions/` is unreadable.
+    pub fn begin_run_with_profile(
+        &self,
+        session_id: &str,
+        permission_profile_id: &str,
+        policy_rule_revision: u64,
+    ) -> RunHandle {
         let run_id = self.next_run_id.fetch_add(1, Ordering::SeqCst) + 1;
         let child = Arc::new(Mutex::new(None));
         let cancelled = Arc::new(AtomicBool::new(false));
         let new_entry = ActiveRun {
             run_id,
+            permission_profile_id: permission_profile_id.to_owned(),
+            policy_rule_revision,
             child: child.clone(),
             cancelled: cancelled.clone(),
         };
@@ -119,6 +130,11 @@ impl RunTracker {
             child,
             cancelled,
         }
+    }
+
+    #[cfg(test)]
+    pub fn begin_run(&self, session_id: &str) -> RunHandle {
+        self.begin_run_with_profile(session_id, "", 0)
     }
 
     /// Attach a spawned `Child` to a pre-registered `RunHandle`.
@@ -159,6 +175,8 @@ impl RunTracker {
                 session_id.to_owned(),
                 ActiveRun {
                     run_id,
+                    permission_profile_id: String::new(),
+                    policy_rule_revision: 0,
                     child,
                     cancelled,
                 },
@@ -184,6 +202,49 @@ impl RunTracker {
             .ok()
             .and_then(|map| map.get(session_id).map(|e| e.run_id == run_id))
             .unwrap_or(false)
+    }
+
+    /// Returns true if any active run is currently registered for `session_id`.
+    pub fn has_active_run(&self, session_id: &str) -> bool {
+        self.runs
+            .lock()
+            .ok()
+            .is_some_and(|map| map.contains_key(session_id))
+    }
+
+    /// Cancel and kill EVERY active run executing under `profile_id` with `policy_rule_revision < min_revision`
+    /// directly from in-memory tracker state (works even when the `sessions/` directory on disk is unreadable,
+    /// and never falsely cancels a brand-new run that already resolved `min_revision`!).
+    pub fn cancel_runs_for_profile_below_revision(
+        &self,
+        profile_id: &str,
+        min_revision: u64,
+    ) -> usize {
+        let target = profile_id.trim();
+        if target.is_empty() {
+            return 0;
+        }
+        let victims: Vec<ActiveRun> = self
+            .runs
+            .lock()
+            .ok()
+            .map(|mut map| {
+                let keys: Vec<String> = map
+                    .iter()
+                    .filter(|(_, v)| {
+                        v.permission_profile_id == target && v.policy_rule_revision < min_revision
+                    })
+                    .map(|(k, _)| k.clone())
+                    .collect();
+                keys.into_iter().filter_map(|k| map.remove(&k)).collect()
+            })
+            .unwrap_or_default();
+        let count = victims.len();
+        for active in victims {
+            active.cancelled.store(true, Ordering::SeqCst);
+            kill_child(&active.child);
+        }
+        count
     }
 
     pub fn cancel(&self, session_id: &str) -> bool {
@@ -2018,28 +2079,7 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
         };
 
         if cancelled.load(Ordering::SeqCst) {
-            let _ = finalize_session_message(
-                &args.data_root,
-                &session_id,
-                &message_id,
-                "*(已停止生成)*",
-                "cancelled",
-                None,
-                None,
-                &finalize_ctx,
-            );
-            emit_stream(
-                &args.app,
-                AiStreamEvent {
-                    session_id,
-                    message_id,
-                    kind: "done".to_owned(),
-                    text: Some("*(已停止生成)*".to_owned()),
-                    error: None,
-                    external_session_id: None,
-                    usage: None,
-                },
-            );
+            emit_early_cancel(&args.app, &args.data_root, &session_id, &message_id, &finalize_ctx);
             return;
         }
 
@@ -2061,28 +2101,7 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
                 "AI engine '{}' ({}) was not found on this machine. Open Engine Settings to configure its binary path.",
                 args.engine.name, args.engine.command
             );
-            let _ = finalize_session_message(
-                &args.data_root,
-                &session_id,
-                &message_id,
-                &err,
-                "error",
-                None,
-                None,
-                &finalize_ctx,
-            );
-            emit_stream(
-                &args.app,
-                AiStreamEvent {
-                    session_id,
-                    message_id,
-                    kind: "error".to_owned(),
-                    text: None,
-                    error: Some(err),
-                    external_session_id: None,
-                    usage: None,
-                },
-            );
+            emit_early_error(&args.app, &args.data_root, &session_id, &message_id, err, &finalize_ctx);
             return;
         }
 
@@ -2114,28 +2133,7 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
         let guard = match CliGuardSession::create(&args.policy, real_aexus, db_path, att_path) {
             Ok(g) => g,
             Err(err) => {
-                let _ = finalize_session_message(
-                    &args.data_root,
-                    &session_id,
-                    &message_id,
-                    &err,
-                    "error",
-                    None,
-                    None,
-                    &finalize_ctx,
-                );
-                emit_stream(
-                    &args.app,
-                    AiStreamEvent {
-                        session_id,
-                        message_id,
-                        kind: "error".to_owned(),
-                        text: None,
-                        error: Some(err),
-                        external_session_id: None,
-                        usage: None,
-                    },
-                );
+                emit_early_error(&args.app, &args.data_root, &session_id, &message_id, err, &finalize_ctx);
                 return;
             }
         };
@@ -2187,28 +2185,7 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
 
         if cancelled.load(Ordering::SeqCst) {
             drop(guard);
-            let _ = finalize_session_message(
-                &args.data_root,
-                &session_id,
-                &message_id,
-                "*(已停止生成)*",
-                "cancelled",
-                None,
-                None,
-                &finalize_ctx,
-            );
-            emit_stream(
-                &args.app,
-                AiStreamEvent {
-                    session_id,
-                    message_id,
-                    kind: "done".to_owned(),
-                    text: Some("*(已停止生成)*".to_owned()),
-                    error: None,
-                    external_session_id: None,
-                    usage: None,
-                },
-            );
+            emit_early_cancel(&args.app, &args.data_root, &session_id, &message_id, &finalize_ctx);
             return;
         }
 
@@ -2236,28 +2213,7 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
             Ok(c) => c,
             Err(e) => {
                 let err = format!("Failed to launch '{}' ({}): {e}", args.engine.name, plan.program);
-                let _ = finalize_session_message(
-                    &args.data_root,
-                    &session_id,
-                    &message_id,
-                    &err,
-                    "error",
-                    None,
-                    None,
-                    &finalize_ctx,
-                );
-                emit_stream(
-                    &args.app,
-                    AiStreamEvent {
-                        session_id,
-                        message_id,
-                        kind: "error".to_owned(),
-                        text: None,
-                        error: Some(err),
-                        external_session_id: None,
-                        usage: None,
-                    },
-                );
+                emit_early_error(&args.app, &args.data_root, &session_id, &message_id, err, &finalize_ctx);
                 return;
             }
         };
@@ -2270,28 +2226,7 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
         if !args.tracker.attach_child(&run_handle, child) {
             drop(stdin_pipe);
             drop(guard);
-            let _ = finalize_session_message(
-                &args.data_root,
-                &session_id,
-                &message_id,
-                "*(已停止生成)*",
-                "cancelled",
-                None,
-                None,
-                &finalize_ctx,
-            );
-            emit_stream(
-                &args.app,
-                AiStreamEvent {
-                    session_id,
-                    message_id,
-                    kind: "done".to_owned(),
-                    text: Some("*(已停止生成)*".to_owned()),
-                    error: None,
-                    external_session_id: None,
-                    usage: None,
-                },
-            );
+            emit_early_cancel(&args.app, &args.data_root, &session_id, &message_id, &finalize_ctx);
             return;
         }
 
@@ -2579,6 +2514,85 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
             ),
         }
     });
+}
+
+fn emit_early_cancel(
+    app: &AppHandle,
+    data_root: &PathBuf,
+    session_id: &str,
+    message_id: &str,
+    owner_check: &FinalizeOwnerCheck,
+) {
+    match finalize_session_message(
+        data_root,
+        session_id,
+        message_id,
+        "*(已停止生成)*",
+        "cancelled",
+        None,
+        None,
+        owner_check,
+    ) {
+        Ok(_) => emit_stream(
+            app,
+            AiStreamEvent {
+                session_id: session_id.to_owned(),
+                message_id: message_id.to_owned(),
+                kind: "done".to_owned(),
+                text: Some("*(已停止生成)*".to_owned()),
+                error: None,
+                external_session_id: None,
+                usage: None,
+            },
+        ),
+        Err(persist_err) => emit_stream(
+            app,
+            AiStreamEvent {
+                session_id: session_id.to_owned(),
+                message_id: message_id.to_owned(),
+                kind: "error".to_owned(),
+                text: None,
+                error: Some(format!("Failed to persist cancelled AI turn: {persist_err}")),
+                external_session_id: None,
+                usage: None,
+            },
+        ),
+    }
+}
+
+fn emit_early_error(
+    app: &AppHandle,
+    data_root: &PathBuf,
+    session_id: &str,
+    message_id: &str,
+    err: String,
+    owner_check: &FinalizeOwnerCheck,
+) {
+    let final_err = match finalize_session_message(
+        data_root,
+        session_id,
+        message_id,
+        &err,
+        "error",
+        None,
+        None,
+        owner_check,
+    ) {
+        Ok(_) => err,
+        Err(persist_err) => format!("{err}\n\n(Also failed to persist session: {persist_err})"),
+    };
+    emit_stream(
+        app,
+        AiStreamEvent {
+            session_id: session_id.to_owned(),
+            message_id: message_id.to_owned(),
+            kind: "error".to_owned(),
+            text: None,
+            error: Some(final_err),
+            external_session_id: None,
+            usage: None,
+        },
+    );
 }
 
 pub(crate) struct FinalizeOwnerCheck {

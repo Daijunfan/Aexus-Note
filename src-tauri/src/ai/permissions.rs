@@ -2,6 +2,7 @@ use std::{
     collections::{HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
+    sync::{Mutex, OnceLock},
 };
 
 use serde::{Deserialize, Serialize};
@@ -11,6 +12,14 @@ use crate::ai::{engines::atomic_write, sessions::AiContext};
 use crate::routing::Store;
 
 pub const FULL_ACCESS_PROFILE_ID: &str = "full-access";
+
+/// Process-wide mutex serializing permission profile rule mutations (`save_profile`, `delete_profile`)
+/// with session send policy resolution + `RunTracker` registration so concurrent saves always produce
+/// strictly monotonic `rule_revision` values and concurrent sends can NEVER slip past cancellation.
+pub(crate) fn policy_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+}
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -202,6 +211,8 @@ fn effective_rules_changed(old: &AiPermissionProfile, next: &AiPermissionProfile
 }
 
 pub struct ProfileSaveOutcome {
+    pub profile_id: String,
+    pub rule_revision: u64,
     pub profiles: Vec<AiPermissionProfile>,
     pub affected_sessions: Vec<String>,
     pub isolation_errors: Vec<String>,
@@ -218,12 +229,13 @@ pub fn save_profile(root: &Path, profile: AiPermissionProfile) -> Result<Vec<AiP
 
 /// Persist a permission profile with a monotonic `rule_revision` whenever effective rules change,
 /// and converge ALL referencing sessions whose `policy_rule_revision < rule_revision`.
-/// Always returns `affected_sessions` even on partial isolation errors so callers can cancel
-/// every active run before surfacing the error; retrying an identical save heals remaining sessions!
+/// Serialized under `policy_lock()` so concurrent saves strictly increment `rule_revision` and
+/// cannot race with `handle_session_send` run registration.
 pub fn save_profile_with_affected_sessions(
     root: &Path,
     mut profile: AiPermissionProfile,
 ) -> Result<ProfileSaveOutcome, String> {
+    let _policy_guard = policy_lock().lock().unwrap_or_else(|e| e.into_inner());
     if profile.id.trim().is_empty() {
         profile.id = format!("perm-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
     } else {
@@ -273,6 +285,8 @@ pub fn save_profile_with_affected_sessions(
         (Vec::new(), Vec::new())
     };
     Ok(ProfileSaveOutcome {
+        profile_id,
+        rule_revision: target_revision,
         profiles,
         affected_sessions,
         isolation_errors,
@@ -289,6 +303,7 @@ pub fn delete_profile_with_replacement(
     id: &str,
     replacement_profile_id: Option<&str>,
 ) -> Result<Vec<AiPermissionProfile>, String> {
+    let _policy_guard = policy_lock().lock().unwrap_or_else(|e| e.into_inner());
     let trimmed = id.trim();
     if trimmed == FULL_ACCESS_PROFILE_ID {
         return Err("Cannot delete the default Full Access permission profile.".to_owned());
