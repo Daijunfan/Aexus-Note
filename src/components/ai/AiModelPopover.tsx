@@ -10,6 +10,7 @@ interface Props {
   loading: boolean;
   activeModelId: string;
   activeEffort: string;
+  effortSupportedForActiveModel?: boolean;
   onSelectModel: (modelId: string) => void;
   onSelectEffort: (effort: string) => void;
   onClose: () => void;
@@ -39,6 +40,7 @@ export function AiModelPopover({
   loading,
   activeModelId,
   activeEffort,
+  effortSupportedForActiveModel = true,
   onSelectModel,
   onSelectEffort,
   onClose,
@@ -99,23 +101,29 @@ export function AiModelPopover({
             <Brain size={11.5} />
             <span>{t('推理强度 (Reasoning Effort)', 'Reasoning Effort')}</span>
           </div>
-          <div className="ax-ai-effort-segmented" role="radiogroup" aria-label={t('推理强度', 'Reasoning Effort')}>
-            {effortLevels.map(level => {
-              const selected = activeEffort.toLowerCase() === level.toLowerCase();
-              return (
-                <button
-                  key={level}
-                  type="button"
-                  role="radio"
-                  aria-checked={selected}
-                  className={`ax-ai-effort-seg${selected ? ' is-active' : ''}`}
-                  onClick={() => onSelectEffort(level)}
-                >
-                  {formatEffortLabel(level)}
-                </button>
-              );
-            })}
-          </div>
+          {effortSupportedForActiveModel ? (
+            <div className="ax-ai-effort-segmented" role="radiogroup" aria-label={t('推理强度', 'Reasoning Effort')}>
+              {effortLevels.map(level => {
+                const selected = activeEffort.toLowerCase() === level.toLowerCase();
+                return (
+                  <button
+                    key={level}
+                    type="button"
+                    role="radio"
+                    aria-checked={selected}
+                    className={`ax-ai-effort-seg${selected ? ' is-active' : ''}`}
+                    onClick={() => onSelectEffort(level)}
+                  >
+                    {formatEffortLabel(level)}
+                  </button>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="ax-ai-effort-unsupported">
+              {t('当前模型使用内置推理策略，不支持单独调节推理强度', 'This model manages reasoning automatically (effort toggle not applicable)')}
+            </div>
+          )}
         </div>
       )}
 
