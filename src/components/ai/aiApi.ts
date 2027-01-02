@@ -722,16 +722,36 @@ export const aiApi = {
       const pageChars = pageContentPreview.length;
       const pageTokens = pageChars > 0 ? estimateTextTokens(pageContentPreview) : 0;
 
-      const includeSelection = allowed && Boolean(ctx?.attachSelection) && Boolean(ctx?.selectedText?.trim());
+      // Selection requires a verifiable, permitted source itemId (fail closed on missing itemId).
+      const includeSelection = allowed
+        && Boolean(ctx?.itemId)
+        && Boolean(ctx?.attachSelection)
+        && Boolean(ctx?.selectedText?.trim());
       const selectionPreview = includeSelection ? (ctx?.selectedText ?? '').trim() : '';
       const selectionChars = selectionPreview.length;
       const selectionTokens = selectionChars > 0 ? estimateTextTokens(selectionPreview) : 0;
 
-      const historyMessages = session?.messages.length ?? 0;
-      const historyTokens = (session?.messages ?? []).reduce(
-        (sum, msg) => sum + estimateTextTokens(msg.content) + 12,
-        0,
-      );
+      // Mirror Rust's transcriptStartIndex boundary + newest-first 12-turn / 14,000-char cap.
+      const startIdx = Math.max(0, Math.min(session?.transcriptStartIndex ?? 0, session?.messages.length ?? 0));
+      const eligible = (session?.messages ?? [])
+        .slice(startIdx)
+        .filter(m => m.status !== 'streaming' && m.content.trim().length > 0);
+      let keptMessages = 0;
+      let keptChars = 0;
+      let historyTokens = 0;
+      const MAX_TURNS = 12;
+      const MAX_CHARS = 14_000;
+      for (let i = eligible.length - 1; i >= 0 && keptMessages < MAX_TURNS; i--) {
+        const text = eligible[i].content;
+        const len = Array.from(text).length;
+        if (keptMessages > 0 && keptChars + len > MAX_CHARS) break;
+        const slice = keptChars + len > MAX_CHARS
+          ? Array.from(text).slice(0, Math.max(0, MAX_CHARS - keptChars)).join('')
+          : text;
+        keptChars += Array.from(slice).length;
+        historyTokens += estimateTextTokens(slice) + 12;
+        keptMessages += 1;
+      }
 
       return {
         allowed,
@@ -744,7 +764,7 @@ export const aiApi = {
         selectionPreview,
         selectionChars,
         selectionTokens,
-        historyMessages,
+        historyMessages: keptMessages,
         historyTokens,
         totalEstimatedTokens: historyTokens + pageTokens + selectionTokens,
         contextWindow,
@@ -867,6 +887,7 @@ export const aiApi = {
           : (engineChanged ? null : (current.effort ?? null)),
         permissionProfileId: payload.permissionProfileId ?? current.permissionProfileId,
         externalSessionId: (engineChanged || permissionChanged) ? null : current.externalSessionId,
+        transcriptStartIndex: permissionChanged ? current.messages.length : (current.transcriptStartIndex ?? null),
         updatedAt: Date.now(),
       };
       state.sessions[idx] = updated;
@@ -894,7 +915,20 @@ export const aiApi = {
       const state = loadMockState();
       const idx = state.permissions.findIndex(p => p.id === profile.id);
       if (idx >= 0) {
+        const prev = state.permissions[idx];
+        const rulesChanged = prev.mode !== profile.mode
+          || prev.allowCliWrite !== profile.allowCliWrite
+          || JSON.stringify(prev.allowedIds) !== JSON.stringify(profile.allowedIds)
+          || JSON.stringify(prev.deniedIds) !== JSON.stringify(profile.deniedIds);
         state.permissions[idx] = { ...profile };
+        if (rulesChanged) {
+          for (const sess of state.sessions) {
+            if (sess.permissionProfileId === profile.id) {
+              sess.externalSessionId = null;
+              sess.transcriptStartIndex = sess.messages.length;
+            }
+          }
+        }
       } else {
         state.permissions.push({ ...profile });
       }
@@ -925,6 +959,7 @@ export const aiApi = {
     engineId?: string;
     model?: string;
     effort?: string;
+    retryOfMessageId?: string;
     permissionProfileId?: string;
     context?: Partial<AiLiveContext> | null;
   }): Promise<AiSendResponse> {
@@ -937,6 +972,24 @@ export const aiApi = {
       const model = payload.model ?? session.model ?? getFallbackModelsForEngine(engineId).defaultModelId;
       const effort = payload.effort ?? session.effort ?? null;
       const permissionProfileId = payload.permissionProfileId || session.permissionProfileId;
+      // Fail closed: reject send if referenced permission profile does not exist.
+      const profile = state.permissions.find(p => p.id === permissionProfileId);
+      if (!profile) {
+        throw new Error(`Permission profile "${permissionProfileId}" not found (fail-closed). Select a valid profile first.`);
+      }
+      // Enforce permission gate on mock context payload too (including selection without itemId).
+      const rawCtx = payload.context ?? null;
+      const verdict = evaluatePagePermission(profile, rawCtx?.itemId ?? null, rawCtx?.folderId ?? null, FALLBACK_ENTITIES);
+      const safeCtx: Partial<AiLiveContext> | null = rawCtx
+        ? {
+          ...rawCtx,
+          attachPage: verdict.allowed && Boolean(rawCtx.attachPage) && Boolean(rawCtx.itemId),
+          attachSelection: verdict.allowed && Boolean(rawCtx.attachSelection) && Boolean(rawCtx.itemId) && Boolean(rawCtx.selectedText),
+          selectedText: (verdict.allowed && Boolean(rawCtx.attachSelection) && Boolean(rawCtx.itemId)) ? (rawCtx.selectedText ?? '') : '',
+          selectedSummary: (verdict.allowed && Boolean(rawCtx.attachSelection) && Boolean(rawCtx.itemId)) ? (rawCtx.selectedSummary ?? '') : '',
+        }
+        : null;
+
       const now = Date.now();
       const userMessage: AiMessage = {
         id: newId('msg-u'),
@@ -944,7 +997,9 @@ export const aiApi = {
         content: payload.prompt,
         engineId,
         model,
-        context: payload.context ?? null,
+        effort,
+        retryOfMessageId: payload.retryOfMessageId ?? null,
+        context: safeCtx,
         status: 'done',
         createdAt: now,
       };
@@ -954,9 +1009,17 @@ export const aiApi = {
         content: '',
         engineId,
         model,
+        effort,
+        retryOfMessageId: payload.retryOfMessageId ?? null,
         status: 'streaming',
         createdAt: now + 1,
       };
+      if (payload.retryOfMessageId) {
+        const failedTarget = session.messages.find(m => m.id === payload.retryOfMessageId);
+        if (failedTarget) {
+          failedTarget.retriedByMessageId = assistantMessage.id;
+        }
+      }
       if (session.messages.length === 0 && (session.title === '新对话' || session.title === 'New Chat')) {
         session.title = payload.prompt.trim().slice(0, 28) || session.title;
       }
@@ -969,8 +1032,7 @@ export const aiApi = {
       saveMockState(state);
 
       const engine = state.engines.find(e => e.id === engineId);
-      const profile = state.permissions.find(p => p.id === permissionProfileId) ?? DEFAULT_PERMISSION_PROFILE;
-      const fullText = buildMockAssistantText(engine, profile, payload.prompt, model, effort, payload.context);
+      const fullText = buildMockAssistantText(engine, profile, payload.prompt, model, effort, safeCtx);
       const chunks = fullText.match(/[\s\S]{1,28}/g) ?? [fullText];
 
       clearMockStream(session.id);
@@ -1022,6 +1084,7 @@ export const aiApi = {
           totalTokens: inputTokens + outputTokens,
           contextWindow: resolveModelContextWindow(engineId, model),
           estimated: true,
+          model,
         };
         if (targetMsg) {
           targetMsg.status = 'done';
@@ -1201,7 +1264,14 @@ export async function fetchWorkspaceEntities(): Promise<WorkspaceEntityItem[]> {
       if (raw.isDeleted === true) continue;
       const id = str(raw.id);
       const title = str(raw.title) || 'Untitled Page';
-      const parentIds = collectParentIds(raw.parentId, raw.parentPageId, raw.folderId);
+      const parentObj = raw.parent && typeof raw.parent === 'object' ? (raw.parent as Record<string, unknown>) : null;
+      const parentIds = collectParentIds(
+        parentObj ? str(parentObj.id) : str(raw.parent),
+        raw.parentId,
+        raw.parentPageId,
+        raw.parentNoteId,
+        raw.folderId,
+      );
       push({ id, title, kind: 'page', parentId: parentIds[0] ?? null, parentIds, updatedAt: num(raw.updatedAt) });
     }
   }
@@ -1236,7 +1306,15 @@ export async function fetchWorkspaceEntities(): Promise<WorkspaceEntityItem[]> {
               ? 'map'
               : 'note';
       const title = str(raw.title) || str(raw.name) || 'Untitled';
-      const parentIds = collectParentIds(raw.parentId, raw.parentNoteId, raw.parentPageId, raw.folderId);
+      const parentObj = raw.parent && typeof raw.parent === 'object' ? (raw.parent as Record<string, unknown>) : null;
+      const nestedParentId = parentObj ? str(parentObj.id) : str(raw.parent);
+      const parentIds = collectParentIds(
+        nestedParentId,
+        raw.parentId,
+        raw.parentNoteId,
+        raw.parentPageId,
+        raw.folderId,
+      );
       push({ id, title, kind, parentId: parentIds[0] ?? null, parentIds, updatedAt: num(raw.updatedAt) });
     }
   }

@@ -369,6 +369,8 @@ export function PadCodeDiagramWorkspace({
       setRenderError(null);
     }).catch(err => {
       if (!active) return;
+      // Clear stale preview SVG so an invalid diagram never pretends to be the prior valid SVG.
+      setRendered({ svg: '', key: renderKey, source: '' });
       const message = err instanceof Error ? err.message : String(err);
       const line = Number(message.match(/\bline\s*:?\s*(\d+)/i)?.[1] ?? err?.hash?.loc?.first_line);
       const offset = debouncedSource.slice(0, debouncedSource.indexOf(code)).split('\n').length - 1;
@@ -455,6 +457,26 @@ export function PadCodeDiagramWorkspace({
     if (nextType === diagramType && !isSourceStarter(source, diagramType)) return;
     if (nextType === diagramType && source.trim()) return;
     if (!isSourceStarter(source, diagramType)) {
+      setPendingConfirm({ kind: 'switch', nextType });
+      return;
+    }
+    applySwitchDiagramType(nextType);
+  };
+
+  const loadExampleDiagramType = (nextType: PadCodeDiagramType) => {
+    setTypeMenuAnchor(null);
+    setSyntaxGuideAnchor(null);
+    if (nextType === diagramType) {
+      const starter = starterPadDiagramCode(nextType, isChinese).trim();
+      if (source.trim() === starter) return;
+      if (!isSourceStarter(source, diagramType) && source.trim()) {
+        setPendingConfirm({ kind: 'reset' });
+        return;
+      }
+      applyResetTemplate();
+      return;
+    }
+    if (!isSourceStarter(source, diagramType) && source.trim()) {
       setPendingConfirm({ kind: 'switch', nextType });
       return;
     }
@@ -1052,7 +1074,7 @@ export function PadCodeDiagramWorkspace({
                 <button
                   type="button"
                   className="pad-syntax-load-btn"
-                  onClick={() => switchDiagramType(lang.sampleType)}
+                  onClick={() => loadExampleDiagramType(lang.sampleType)}
                 >
                   {t('载入示例', 'Load Example')}
                 </button>
