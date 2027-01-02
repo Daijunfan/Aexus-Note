@@ -11,7 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import { useLanguage } from '../common/useLanguage';
-import { formatContextWindow, formatTokenCount } from './aiApi';
+import { formatContextPercent, formatContextWindow, formatTokenCount } from './aiApi';
 import { sectionDisplayName } from './aiContext';
 import type {
   AiContextPreview,
@@ -126,13 +126,12 @@ export function AiContextPopover({
   const pageTokens = effectiveAllowed && attachPage ? (preview?.pageTokens ?? 0) : 0;
   const selectionTokens = effectiveAllowed && attachSelection ? (preview?.selectionTokens ?? 0) : 0;
   const baseHistoryTokens = preview?.historyTokens ?? 0;
-  const estimatedTotal = baseHistoryTokens + pageTokens + selectionTokens;
   const reportedTotal = usage && !usage.estimated && usage.totalTokens > 0 ? usage.totalTokens : 0;
-  const displayTotal = reportedTotal > estimatedTotal ? reportedTotal : estimatedTotal;
-  const historyTokens = Math.max(baseHistoryTokens, Math.max(0, displayTotal - pageTokens - selectionTokens));
+  const historyTokens = Math.max(baseHistoryTokens, reportedTotal);
+  const displayTotal = historyTokens + pageTokens + selectionTokens;
 
   const pct = Math.min(100, (displayTotal / effectiveWindow) * 100);
-  const pctFormatted = pct === 0 ? '0%' : pct < 1 ? `${pct.toFixed(1)}%` : `${Math.round(pct)}%`;
+  const pctFormatted = formatContextPercent(pct);
   const usageTone = pct >= 88 ? 'is-danger' : pct >= 70 ? 'is-warn' : 'is-normal';
 
   const toSegmentWidth = (tok: number) => {
@@ -148,7 +147,10 @@ export function AiContextPopover({
   const scale = sumWidth > 100 ? 100 / sumWidth : 1;
 
   const sectionLabel = sectionDisplayName(liveContext.section, isEn);
-  const pageDisplayTitle = preview?.pageTitle || liveContext.itemTitle || sectionLabel;
+  const rawPageTitle = (preview?.pageTitle || liveContext.itemTitle || '').trim();
+  const pageHeaderLabel = rawPageTitle && rawPageTitle !== sectionLabel
+    ? `${sectionLabel} · ${rawPageTitle}`
+    : sectionLabel;
   const selectionText = preview?.selectionPreview || liveContext.selectedText;
   const selectionChars = preview?.selectionChars ?? liveContext.selectedText.length;
 
@@ -278,7 +280,7 @@ export function AiContextPopover({
           <div className="ax-ai-ctx-section-head">
             <div className="ax-ai-ctx-item-title">
               <KindIcon kind={preview?.pageKind || liveContext.itemKind} />
-              <span>{sectionLabel} · {pageDisplayTitle}</span>
+              <span>{pageHeaderLabel}</span>
             </div>
             {effectiveAllowed && liveContext.itemId && (
               <label className="ax-ai-ctx-toggle">

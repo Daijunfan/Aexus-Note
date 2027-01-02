@@ -79,6 +79,30 @@ export function formatContextWindow(tokens: number): string {
   return `${safe}`;
 }
 
+export function formatContextPercent(percent: number): string {
+  if (!Number.isFinite(percent) || percent <= 0) return '0%';
+  if (percent < 0.1) return '<0.1%';
+  if (percent < 1) return `${percent.toFixed(1)}%`;
+  return `${Math.round(percent)}%`;
+}
+
+const EMBEDDED_EFFORT_RE = /-(minimal|low|medium|high|xhigh|max)$/i;
+
+export function extractEmbeddedEffort(modelId: string | null | undefined): string | null {
+  if (!modelId) return null;
+  const match = modelId.trim().match(EMBEDDED_EFFORT_RE);
+  return match ? match[1].toLowerCase() : null;
+}
+
+export function stripEmbeddedEffort(modelId: string): string {
+  return modelId.trim().replace(EMBEDDED_EFFORT_RE, '');
+}
+
+export function isEffortUnsupportedModel(modelId: string | null | undefined): boolean {
+  if (!modelId) return false;
+  return /orchestrator/i.test(modelId);
+}
+
 const MOCK_STORAGE_KEY = 'aexus:ai-browser-mock:v1';
 const STREAM_EVENT_NAME = 'aexus:ai-stream';
 

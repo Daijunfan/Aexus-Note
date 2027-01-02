@@ -38,11 +38,15 @@ import {
   BUILT_IN_ENGINES_SEED,
   DEFAULT_PERMISSION_PROFILE,
   DEFAULT_PERMISSION_PROFILE_ID,
+  extractEmbeddedEffort,
   fetchWorkspaceEntities,
+  formatContextPercent,
   formatContextWindow,
   formatTokenCount,
   getFallbackModelsForEngine,
+  isEffortUnsupportedModel,
   parseAiTimestampMs,
+  stripEmbeddedEffort,
 } from './aiApi';
 import {
   evaluatePagePermission,
@@ -71,6 +75,38 @@ import type {
 import './ai.css';
 
 const LAST_SESSION_KEY = 'aexus:ai-last-session-id';
+
+function resolveDefaultEffort(
+  catalog: AiModelListResponse,
+  modelId?: string | null,
+): string | undefined {
+  if (!catalog.supportsEffort || catalog.effortLevels.length === 0 || isEffortUnsupportedModel(modelId)) {
+    return undefined;
+  }
+  const embedded = extractEmbeddedEffort(modelId);
+  if (embedded && catalog.effortLevels.some(l => l.toLowerCase() === embedded)) {
+    return embedded;
+  }
+  return catalog.effortLevels.includes('medium') ? 'medium' : catalog.effortLevels[0];
+}
+
+function resolveEffortForSelectedModel(
+  catalog: AiModelListResponse,
+  modelId: string,
+  currentEffort: string,
+): string | undefined {
+  if (!catalog.supportsEffort || catalog.effortLevels.length === 0 || isEffortUnsupportedModel(modelId)) {
+    return undefined;
+  }
+  const embedded = extractEmbeddedEffort(modelId);
+  if (embedded && catalog.effortLevels.some(l => l.toLowerCase() === embedded)) {
+    return embedded;
+  }
+  if (currentEffort && catalog.effortLevels.some(l => l.toLowerCase() === currentEffort.toLowerCase())) {
+    return currentEffort;
+  }
+  return catalog.effortLevels.includes('medium') ? 'medium' : catalog.effortLevels[0];
+}
 
 interface Props {
   open: boolean;
@@ -282,13 +318,13 @@ export function AiSidebar({
       } else {
         const defaultEngine = finalEngines.find(e => e.available)?.id ?? finalEngines[0]?.id ?? 'codex';
         const catalog = await loadModelsForEngine(defaultEngine);
+        const defaultModel = catalog.defaultModelId || undefined;
+        const defaultEffort = resolveDefaultEffort(catalog, defaultModel);
         const created = await aiApi.createSession({
           title: isEn ? 'New Chat' : '新对话',
           engineId: defaultEngine,
-          model: catalog.defaultModelId || undefined,
-          effort: catalog.supportsEffort
-            ? (catalog.effortLevels.includes('medium') ? 'medium' : catalog.effortLevels[0])
-            : undefined,
+          model: defaultModel,
+          effort: defaultEffort,
           permissionProfileId: DEFAULT_PERMISSION_PROFILE_ID,
         });
         setActiveSession(created);
@@ -367,16 +403,35 @@ export function AiSidebar({
 
   const activeModelLabel = activeModelOption?.label || activeModelId || t('默认模型', 'Default');
 
+  const activeModelSupportsEffort = Boolean(
+    activeModelCatalog.supportsEffort
+    && activeModelCatalog.effortLevels.length > 0
+    && !isEffortUnsupportedModel(activeModelId),
+  );
+
   const activeEffort = useMemo(() => {
-    if (!activeModelCatalog.supportsEffort || activeModelCatalog.effortLevels.length === 0) return '';
+    if (!activeModelSupportsEffort) return '';
+    const embedded = extractEmbeddedEffort(activeModelId);
     const saved = activeSession?.effort?.trim();
+    if (embedded && activeModelCatalog.effortLevels.some(l => l.toLowerCase() === embedded)) {
+      if (!saved || saved.toLowerCase() === embedded) return embedded;
+    }
     if (saved && activeModelCatalog.effortLevels.some(l => l.toLowerCase() === saved.toLowerCase())) {
       return saved;
+    }
+    if (embedded && activeModelCatalog.effortLevels.some(l => l.toLowerCase() === embedded)) {
+      return embedded;
     }
     return activeModelCatalog.effortLevels.includes('medium')
       ? 'medium'
       : (activeModelCatalog.effortLevels[0] ?? '');
-  }, [activeModelCatalog, activeSession?.effort]);
+  }, [activeModelSupportsEffort, activeModelId, activeModelCatalog, activeSession?.effort]);
+
+  const showEffortPillOnTrigger = Boolean(
+    activeModelSupportsEffort
+    && activeEffort
+    && !new RegExp(`\\(${formatEffortLabel(activeEffort)}\\)$`, 'i').test(activeModelLabel.trim()),
+  );
 
   // Focus composer smoothly when opening the sidebar (unless a modal is open).
   useEffect(() => {
@@ -462,10 +517,16 @@ export function AiSidebar({
             };
           }
           if (event.kind === 'error') {
-            const errText = event.error || event.text || 'AI execution failed';
+            const errText = (event.error || event.text || 'AI execution failed').trim();
+            const existing = msg.content.trim();
+            const nextContent = !existing
+              ? errText
+              : existing.includes(errText)
+                ? msg.content
+                : `${msg.content}\n\n${errText}`;
             return {
               ...msg,
-              content: msg.content ? `${msg.content}\n\n${errText}` : errText,
+              content: nextContent,
               status: 'error' as const,
             };
           }
@@ -593,21 +654,15 @@ export function AiSidebar({
     : permissionVerdict.allowed;
   const livePageTokens = effectiveContextAllowed && attachPage ? (contextPreview?.pageTokens ?? 0) : 0;
   const liveSelectionTokens = effectiveContextAllowed && attachSelection ? (contextPreview?.selectionTokens ?? 0) : 0;
-  const liveHistoryTokens = contextPreview?.historyTokens ?? 0;
-  const estimatedContextTokens = liveHistoryTokens + livePageTokens + liveSelectionTokens;
+  const baseHistoryTokens = contextPreview?.historyTokens ?? 0;
   const effectiveReportedUsage = contextPreview?.reportedUsage ?? activeSession?.usage ?? null;
   const reportedTotalTokens = effectiveReportedUsage && !effectiveReportedUsage.estimated && effectiveReportedUsage.totalTokens > 0
     ? effectiveReportedUsage.totalTokens
     : 0;
-  const displayContextTokens = reportedTotalTokens > estimatedContextTokens
-    ? reportedTotalTokens
-    : estimatedContextTokens;
+  const liveHistoryTokens = Math.max(baseHistoryTokens, reportedTotalTokens);
+  const displayContextTokens = liveHistoryTokens + livePageTokens + liveSelectionTokens;
   const contextUsagePct = Math.min(100, (displayContextTokens / activeContextWindow) * 100);
-  const contextUsagePctLabel = contextUsagePct === 0
-    ? '0%'
-    : contextUsagePct < 1
-      ? `${contextUsagePct.toFixed(1)}%`
-      : `${Math.round(contextUsagePct)}%`;
+  const contextUsagePctLabel = formatContextPercent(contextUsagePct);
   const contextUsageTone = contextUsagePct >= 88
     ? 'is-danger'
     : contextUsagePct >= 70
@@ -644,7 +699,7 @@ export function AiSidebar({
         title: isEn ? 'New Chat' : '新对话',
         engineId: activeEngine.id,
         model: activeModelId || undefined,
-        effort: activeEffort || undefined,
+        effort: activeModelSupportsEffort && activeEffort ? activeEffort : undefined,
         permissionProfileId: activePermission.id,
       });
       setActiveSession(created);
@@ -696,9 +751,7 @@ export function AiSidebar({
     try {
       const catalog = modelCatalogs[engineId] ?? await loadModelsForEngine(engineId);
       const nextModel = catalog.defaultModelId || catalog.models[0]?.id || undefined;
-      const nextEffort = catalog.supportsEffort
-        ? (catalog.effortLevels.includes('medium') ? 'medium' : catalog.effortLevels[0])
-        : undefined;
+      const nextEffort = resolveDefaultEffort(catalog, nextModel);
       const updated = await aiApi.updateSession({
         id: activeSession.id,
         engineId,
@@ -716,10 +769,11 @@ export function AiSidebar({
     const trimmed = modelId.trim();
     if (!trimmed || !activeSession) return;
     try {
+      const nextEffort = resolveEffortForSelectedModel(activeModelCatalog, trimmed, activeEffort);
       const updated = await aiApi.updateSession({
         id: activeSession.id,
         model: trimmed,
-        effort: activeModelCatalog.supportsEffort ? (activeEffort || undefined) : undefined,
+        effort: nextEffort,
       });
       setActiveSession(updated);
       await refreshSessionsList();
@@ -729,11 +783,21 @@ export function AiSidebar({
   };
 
   const handleSelectEffort = async (effort: string) => {
-    if (!activeSession) return;
+    if (!activeSession || !activeModelSupportsEffort) return;
     try {
+      // If active model uses an effort suffix (e.g. gemini-4-neon-high) and a matching sibling variant
+      // exists in the catalog (e.g. gemini-4-neon-low), keep model & effort cleanly aligned.
+      let targetModel = activeModelId || undefined;
+      if (activeModelId && extractEmbeddedEffort(activeModelId)) {
+        const baseId = stripEmbeddedEffort(activeModelId);
+        const sibling = activeModelCatalog.models.find(
+          m => m.id.toLowerCase() === `${baseId}-${effort}`.toLowerCase(),
+        );
+        if (sibling) targetModel = sibling.id;
+      }
       const updated = await aiApi.updateSession({
         id: activeSession.id,
-        model: activeModelId || undefined,
+        model: targetModel,
         effort,
       });
       setActiveSession(updated);
@@ -790,7 +854,7 @@ export function AiSidebar({
         title: prompt.slice(0, 28),
         engineId: activeEngine.id,
         model: activeModelId || undefined,
-        effort: activeEffort || undefined,
+        effort: activeModelSupportsEffort && activeEffort ? activeEffort : undefined,
         permissionProfileId: activePermission.id,
       });
       setActiveSession(session);
@@ -819,7 +883,7 @@ export function AiSidebar({
         prompt,
         engineId: session.engineId,
         model: activeModelId || undefined,
-        effort: (activeModelCatalog.supportsEffort && activeEffort) ? activeEffort : undefined,
+        effort: activeModelSupportsEffort && activeEffort ? activeEffort : undefined,
         permissionProfileId: session.permissionProfileId,
         context: contextPayload,
       });
@@ -837,7 +901,7 @@ export function AiSidebar({
           ...prev,
           title: autoTitle,
           model: activeModelId || prev.model,
-          effort: (activeModelCatalog.supportsEffort && activeEffort) ? activeEffort : prev.effort,
+          effort: activeModelSupportsEffort && activeEffort ? activeEffort : null,
           updatedAt: Date.now(),
           messages: [...prev.messages, ...additions],
         };
@@ -1407,6 +1471,7 @@ export function AiSidebar({
             loading={modelsLoading}
             activeModelId={activeModelId}
             activeEffort={activeEffort}
+            effortSupportedForActiveModel={activeModelSupportsEffort}
             onSelectModel={(modelId) => void handleSelectModel(modelId)}
             onSelectEffort={(effort) => void handleSelectEffort(effort)}
             onClose={() => setModelMenuOpen(false)}
@@ -1566,7 +1631,7 @@ export function AiSidebar({
               >
                 <Cpu size={11.5} className="ax-ai-model-trigger-icon" />
                 <span className="ax-ai-model-pill-label">{activeModelLabel}</span>
-                {activeModelCatalog.supportsEffort && activeEffort && (
+                {showEffortPillOnTrigger && (
                   <span className="ax-ai-model-effort-pill">{formatEffortLabel(activeEffort)}</span>
                 )}
                 <ChevronDown size={11} className="ax-ai-chevron" />

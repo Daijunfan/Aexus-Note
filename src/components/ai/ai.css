@@ -1359,6 +1359,20 @@
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.36);
 }
 
+.ax-ai-effort-unsupported {
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--ax-text-tertiary);
+}
+
+.ax-ai-model-trigger:focus-visible,
+.ax-ai-ctx-usage-pill:focus-visible,
+.ax-ai-effort-seg:focus-visible,
+.ax-ai-error-retry-btn:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--ax-accent) 72%, var(--ax-workspace-accent));
+  outline-offset: 1px;
+}
+
 .ax-ai-custom-active-row {
   display: flex;
   align-items: center;
