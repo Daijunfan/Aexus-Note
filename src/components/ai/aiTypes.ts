@@ -52,6 +52,8 @@ export interface AiLiveContext {
   folderId?: string | null;
 }
 
+export type AiTimestamp = number | string;
+
 export type AiMessageRole = 'user' | 'assistant' | 'system';
 export type AiMessageStatus = 'streaming' | 'done' | 'error' | 'cancelled';
 
@@ -62,7 +64,7 @@ export interface AiMessage {
   engineId?: string | null;
   context?: Partial<AiLiveContext> | null;
   status?: AiMessageStatus;
-  createdAt: number;
+  createdAt: AiTimestamp;
 }
 
 export interface AiSessionSummary {
@@ -70,8 +72,8 @@ export interface AiSessionSummary {
   title: string;
   engineId: string;
   permissionProfileId: string;
-  updatedAt: number;
-  createdAt: number;
+  updatedAt: AiTimestamp;
+  createdAt: AiTimestamp;
   messageCount: number;
 }
 
@@ -81,8 +83,8 @@ export interface AiSessionDetail {
   engineId: string;
   permissionProfileId: string;
   externalSessionId?: string | null;
-  createdAt: number;
-  updatedAt: number;
+  createdAt: AiTimestamp;
+  updatedAt: AiTimestamp;
   messages: AiMessage[];
 }
 
@@ -107,8 +109,9 @@ export interface WorkspaceEntityItem {
   title: string;
   kind: WorkspaceEntityKind;
   parentId?: string | null;
+  parentIds?: string[];
   subtitle?: string;
-  updatedAt?: number;
+  updatedAt?: AiTimestamp;
 }
 
 export interface PagePermissionVerdict {

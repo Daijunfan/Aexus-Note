@@ -36,6 +36,7 @@ import {
   DEFAULT_PERMISSION_PROFILE,
   DEFAULT_PERMISSION_PROFILE_ID,
   fetchWorkspaceEntities,
+  parseAiTimestampMs,
 } from './aiApi';
 import {
   evaluatePagePermission,
@@ -54,6 +55,7 @@ import type {
   AiSessionDetail,
   AiSessionSummary,
   AiStreamEvent,
+  AiTimestamp,
   WorkspaceEntityItem,
 } from './aiTypes';
 import './ai.css';
@@ -69,8 +71,10 @@ interface Props {
   onError?: (msg: string) => void;
 }
 
-function formatRelativeTime(ts: number, english: boolean): string {
-  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+function formatRelativeTime(ts: AiTimestamp, english: boolean): string {
+  const ms = parseAiTimestampMs(ts);
+  if (!Number.isFinite(ms)) return '';
+  const diffSec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
   if (diffSec < 45) return english ? 'Just now' : '刚刚';
   if (diffSec < 3600) {
     const mins = Math.floor(diffSec / 60);
@@ -82,7 +86,7 @@ function formatRelativeTime(ts: number, english: boolean): string {
   }
   const days = Math.floor(diffSec / 86400);
   if (days < 7) return english ? `${days}d ago` : `${days}天前`;
-  return new Date(ts).toLocaleDateString();
+  return new Date(ms).toLocaleDateString();
 }
 
 function PageKindIcon({ kind }: { kind: AiItemKind }) {
@@ -411,8 +415,8 @@ export function AiSidebar({
   );
 
   const permissionVerdict = useMemo(
-    () => evaluatePagePermission(activePermission, liveContext.itemId, liveContext.folderId),
-    [activePermission, liveContext.itemId, liveContext.folderId],
+    () => evaluatePagePermission(activePermission, liveContext.itemId, liveContext.folderId, entities),
+    [activePermission, liveContext.itemId, liveContext.folderId, entities],
   );
 
   const isStreaming = Boolean(
