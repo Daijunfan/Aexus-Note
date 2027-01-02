@@ -18,6 +18,50 @@ export interface AiEngineConfigurePayload {
   delete?: boolean;
 }
 
+export interface AiModelOption {
+  id: string;
+  label: string;
+  contextWindow: number;
+  provider?: string;
+  description?: string;
+}
+
+export interface AiModelListResponse {
+  engineId: string;
+  models: AiModelOption[];
+  defaultModelId: string;
+  supportsEffort: boolean;
+  effortLevels: string[];
+}
+
+export interface AiSessionUsage {
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  totalTokens: number;
+  contextWindow: number;
+  estimated: boolean;
+}
+
+export interface AiContextPreview {
+  allowed: boolean;
+  blockedReason?: string | null;
+  pageTitle?: string | null;
+  pageKind?: string | null;
+  pageContentPreview: string;
+  pageChars: number;
+  pageTokens: number;
+  selectionPreview: string;
+  selectionChars: number;
+  selectionTokens: number;
+  historyMessages: number;
+  historyTokens: number;
+  totalEstimatedTokens: number;
+  contextWindow: number;
+  reportedUsage?: AiSessionUsage | null;
+}
+
 export type AiPermissionMode = 'full' | 'allowlist' | 'denylist' | 'readonly';
 
 export interface AiPermissionProfile {
@@ -62,6 +106,7 @@ export interface AiMessage {
   role: AiMessageRole;
   content: string;
   engineId?: string | null;
+  model?: string | null;
   context?: Partial<AiLiveContext> | null;
   status?: AiMessageStatus;
   createdAt: AiTimestamp;
@@ -71,21 +116,27 @@ export interface AiSessionSummary {
   id: string;
   title: string;
   engineId: string;
+  model?: string | null;
+  effort?: string | null;
   permissionProfileId: string;
   updatedAt: AiTimestamp;
   createdAt: AiTimestamp;
   messageCount: number;
+  usage?: AiSessionUsage | null;
 }
 
 export interface AiSessionDetail {
   id: string;
   title: string;
   engineId: string;
+  model?: string | null;
+  effort?: string | null;
   permissionProfileId: string;
   externalSessionId?: string | null;
   createdAt: AiTimestamp;
   updatedAt: AiTimestamp;
   messages: AiMessage[];
+  usage?: AiSessionUsage | null;
 }
 
 export interface AiSendResponse {
@@ -100,6 +151,7 @@ export interface AiStreamEvent {
   text?: string;
   error?: string;
   externalSessionId?: string;
+  usage?: AiSessionUsage | null;
 }
 
 export type WorkspaceEntityKind = 'note' | 'folder' | 'page' | 'pad' | 'map';
