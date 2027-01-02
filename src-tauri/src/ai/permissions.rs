@@ -115,12 +115,24 @@ fn permissions_path(root: &Path) -> PathBuf {
     root.join("permissions.json")
 }
 
-pub fn list_profiles(root: &Path) -> Vec<AiPermissionProfile> {
+pub fn load_profiles_strict(root: &Path) -> Result<Vec<AiPermissionProfile>, String> {
     let path = permissions_path(root);
-    let mut profiles: Vec<AiPermissionProfile> = fs::read_to_string(&path)
-        .ok()
-        .and_then(|raw| serde_json::from_str::<Vec<AiPermissionProfile>>(&raw).ok())
-        .unwrap_or_default();
+    let mut profiles: Vec<AiPermissionProfile> = if !path.exists() {
+        Vec::new()
+    } else {
+        let raw = fs::read_to_string(&path).map_err(|e| {
+            format!(
+                "Permission profiles file '{}' is unreadable; refusing to grant access: {e}",
+                path.display()
+            )
+        })?;
+        serde_json::from_str::<Vec<AiPermissionProfile>>(&raw).map_err(|e| {
+            format!(
+                "Permission profiles file '{}' is corrupted; refusing to fall back to Full Access: {e}",
+                path.display()
+            )
+        })?
+    };
 
     // Ensure full-access default profile is always present and positioned first.
     if let Some(pos) = profiles.iter().position(|p| p.id == FULL_ACCESS_PROFILE_ID) {
@@ -133,15 +145,43 @@ pub fn list_profiles(root: &Path) -> Vec<AiPermissionProfile> {
         profiles.insert(0, AiPermissionProfile::full_access_default());
     }
 
-    profiles
+    Ok(profiles)
 }
 
-pub fn get_profile(root: &Path, id: &str) -> AiPermissionProfile {
-    let profiles = list_profiles(root);
-    profiles
-        .into_iter()
-        .find(|p| p.id == id)
-        .unwrap_or_else(AiPermissionProfile::full_access_default)
+#[cfg(test)]
+pub fn list_profiles(root: &Path) -> Vec<AiPermissionProfile> {
+    load_profiles_strict(root).unwrap_or_else(|_| vec![fail_closed_readonly_profile("corrupt-permissions")])
+}
+
+#[cfg(test)]
+pub fn fail_closed_readonly_profile(reason_id: &str) -> AiPermissionProfile {
+    AiPermissionProfile {
+        id: reason_id.to_owned(),
+        name: "受限只读 (Fail-Closed Readonly)".to_owned(),
+        mode: PermissionMode::Readonly,
+        allowed_ids: Vec::new(),
+        denied_ids: Vec::new(),
+        allow_cli_write: false,
+        is_default: None,
+    }
+}
+
+/// Strictly resolve a permission profile by ID. Fails closed on corrupt storage or missing ID
+/// so an unresolved profile NEVER silently upgrades to Full Access.
+pub fn resolve_profile_strict(root: &Path, id: &str) -> Result<AiPermissionProfile, String> {
+    let trimmed = id.trim();
+    if trimmed.is_empty() {
+        return Err(
+            "Permission profile ID is empty; refusing to grant Full Access. Select a valid permission profile."
+                .to_owned(),
+        );
+    }
+    let profiles = load_profiles_strict(root)?;
+    profiles.into_iter().find(|p| p.id == trimmed).ok_or_else(|| {
+        format!(
+            "Permission profile '{trimmed}' was not found; refusing to fall back to Full Access. Select a valid permission profile."
+        )
+    })
 }
 
 pub fn save_profile(root: &Path, mut profile: AiPermissionProfile) -> Result<Vec<AiPermissionProfile>, String> {
@@ -170,7 +210,7 @@ pub fn save_profile(root: &Path, mut profile: AiPermissionProfile) -> Result<Vec
         }
     }
 
-    let mut profiles = list_profiles(root);
+    let mut profiles = load_profiles_strict(root)?;
     if let Some(existing) = profiles.iter_mut().find(|p| p.id == profile.id) {
         *existing = profile;
     } else {
@@ -181,17 +221,59 @@ pub fn save_profile(root: &Path, mut profile: AiPermissionProfile) -> Result<Vec
     Ok(profiles)
 }
 
+#[cfg(test)]
 pub fn delete_profile(root: &Path, id: &str) -> Result<Vec<AiPermissionProfile>, String> {
+    delete_profile_with_replacement(root, id, None)
+}
+
+pub fn delete_profile_with_replacement(
+    root: &Path,
+    id: &str,
+    replacement_profile_id: Option<&str>,
+) -> Result<Vec<AiPermissionProfile>, String> {
     let trimmed = id.trim();
     if trimmed == FULL_ACCESS_PROFILE_ID {
         return Err("Cannot delete the default Full Access permission profile.".to_owned());
     }
-    let mut profiles = list_profiles(root);
-    let before = profiles.len();
-    profiles.retain(|p| p.id != trimmed);
-    if profiles.len() == before {
+    let mut profiles = load_profiles_strict(root)?;
+    let exists = profiles.iter().any(|p| p.id == trimmed);
+    if !exists {
         return Err(format!("Permission profile '{trimmed}' not found."));
     }
+
+    // Fail closed if any saved sessions still reference this profile unless an explicit replacement is given.
+    let referencing: Vec<String> = crate::ai::sessions::list_sessions(root)
+        .into_iter()
+        .filter(|s| s.permission_profile_id == trimmed)
+        .map(|s| s.id)
+        .collect();
+    if !referencing.is_empty() {
+        let Some(repl) = replacement_profile_id.map(str::trim).filter(|s| !s.is_empty()) else {
+            return Err(format!(
+                "Permission profile '{trimmed}' is currently assigned to {} session(s). Reassign those sessions or specify replacementProfileId before deleting.",
+                referencing.len()
+            ));
+        };
+        if repl == trimmed {
+            return Err("replacementProfileId cannot be the profile being deleted.".to_owned());
+        }
+        if !profiles.iter().any(|p| p.id == repl) {
+            return Err(format!("Replacement permission profile '{repl}' not found."));
+        }
+        for sid in referencing {
+            let _ = crate::ai::sessions::update_session(
+                root,
+                &sid,
+                None,
+                None,
+                Some(repl.to_owned()),
+                None,
+                None,
+            );
+        }
+    }
+
+    profiles.retain(|p| p.id != trimmed);
     persist_profiles(root, &profiles)?;
     Ok(profiles)
 }
@@ -279,17 +361,23 @@ fn collect_workspace_hierarchy(store: &Store) -> HashMap<String, Vec<String>> {
             }
         }
     }
-    // Notes
+    // Notes (folderId + nested parentNoteId / parentPageId)
     if let Ok(Value::Array(notes)) = store.execute_core("note.list", json!({})) {
         for n in notes {
-            link(n.get("folderId").and_then(Value::as_str), n.get("id").and_then(Value::as_str));
+            let id = n.get("id").and_then(Value::as_str);
+            link(n.get("folderId").and_then(Value::as_str), id);
+            link(n.get("parentNoteId").and_then(Value::as_str), id);
+            link(n.get("parentPageId").and_then(Value::as_str), id);
         }
     }
-    // Workspace pages
+    // Workspace pages (folderId + parentId + parentPageId + parentNoteId)
     if let Ok(Value::Array(pages)) = store.execute_core("pages.list", json!({})) {
         for p in pages {
-            link(p.get("folderId").and_then(Value::as_str), p.get("id").and_then(Value::as_str));
-            link(p.get("parentId").and_then(Value::as_str), p.get("id").and_then(Value::as_str));
+            let id = p.get("id").and_then(Value::as_str);
+            link(p.get("folderId").and_then(Value::as_str), id);
+            link(p.get("parentId").and_then(Value::as_str), id);
+            link(p.get("parentPageId").and_then(Value::as_str), id);
+            link(p.get("parentNoteId").and_then(Value::as_str), id);
         }
     }
     // Canvases / Pads (cover folderId, padFolderId, parentDiagramId, parentId)
@@ -348,6 +436,71 @@ pub struct ContextGateOutcome {
     pub sanitized_context: Option<AiContext>,
     pub blocked: bool,
     pub block_notice: Option<String>,
+}
+
+/// Check live store lock state for a note or workspace page.
+/// Returns `true` if the item is currently locked and NOT unlocked in this session.
+pub fn is_item_locked(store: &Store, item_id: &str) -> bool {
+    let trimmed = item_id.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if let Ok(note) = store.execute_core("note.get", json!({ "id": trimmed })) {
+        if note.get("isLocked").and_then(Value::as_bool) == Some(true)
+            && note.get("isUnlocked").and_then(Value::as_bool) != Some(true)
+        {
+            return true;
+        }
+    }
+    if let Ok(page) = store.execute_core("pages.get", json!({ "id": trimmed })) {
+        if page.pointer("/properties/isLocked").and_then(Value::as_str) == Some("1") {
+            return true;
+        }
+        if let Some(linked_note_id) = page
+            .get("linkedNoteId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if let Ok(note) = store.execute_core("note.get", json!({ "id": linked_note_id })) {
+                if note.get("isLocked").and_then(Value::as_bool) == Some(true)
+                    && note.get("isUnlocked").and_then(Value::as_bool) != Some(true)
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Layer-1 Permission + Lock State Enforcement: Context Gate with live Store check.
+/// Blocks locked notes/pages BEFORE accepting either page content OR previously captured selection text.
+pub fn evaluate_context_gate_with_store(
+    policy: &ResolvedPermissionPolicy,
+    store: &Store,
+    context: Option<AiContext>,
+) -> ContextGateOutcome {
+    if let Some(mut ctx) = context.clone() {
+        if let Some(ref item_id) = ctx.item_id {
+            if !item_id.trim().is_empty() && is_item_locked(store, item_id) {
+                let locked_id = item_id.clone();
+                ctx.selected_text = None;
+                ctx.selected_summary = None;
+                ctx.attach_page = false;
+                ctx.attach_selection = false;
+                let notice = format!(
+                    "[LOCKED NOTE NOTICE] Access to the currently open item (itemId: {locked_id}) is BLOCKED because it is LOCKED. Page content and text selection have been withheld. Unlock the note before sharing it with AI."
+                );
+                return ContextGateOutcome {
+                    sanitized_context: Some(ctx),
+                    blocked: true,
+                    block_notice: Some(notice),
+                };
+            }
+        }
+    }
+    evaluate_context_gate(policy, context)
 }
 
 /// Layer-1 Permission Enforcement: Context Gate.

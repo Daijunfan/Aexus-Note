@@ -15,12 +15,13 @@ use uuid::Uuid;
 
 use crate::{
     ai::{
-        engines::{configure_engine, default_engine_id, list_engines, list_models},
+        engines::{configure_engine, default_engine_id, list_engines, list_models, resolve_context_window},
         permissions::{
-            delete_profile, evaluate_context_gate, get_profile, list_profiles, save_profile,
-            AiPermissionProfile, ResolvedPermissionPolicy, FULL_ACCESS_PROFILE_ID,
+            delete_profile_with_replacement, evaluate_context_gate_with_store, load_profiles_strict,
+            resolve_profile_strict, save_profile, AiPermissionProfile, ResolvedPermissionPolicy,
+            FULL_ACCESS_PROFILE_ID,
         },
-        runner::{build_context_preview, spawn_ai_turn, RunTracker, SpawnTurnArgs},
+        runner::{build_context_preview, spawn_ai_turn, AiContextPreview, RunTracker, SpawnTurnArgs},
         sessions::{
             create_session, delete_session, derive_title_from_prompt, get_session,
             is_default_title, list_sessions, mutate_session, now_iso, update_session, AiContext,
@@ -147,8 +148,14 @@ fn dispatch_sync(
             let title = optional_str(&payload, "title");
             let engine_id = optional_str(&payload, "engineId")
                 .unwrap_or_else(|| default_engine_id(root));
-            let perm_id = optional_str(&payload, "permissionProfileId")
-                .unwrap_or_else(|| FULL_ACCESS_PROFILE_ID.to_owned());
+            let perm_id = match optional_str(&payload, "permissionProfileId") {
+                Some(explicit_id) => {
+                    // Validate explicitly chosen profile strictly (fail closed if missing/corrupt)
+                    let _ = resolve_profile_strict(root, &explicit_id)?;
+                    explicit_id
+                }
+                None => FULL_ACCESS_PROFILE_ID.to_owned(),
+            };
             let model = optional_str(&payload, "model");
             let effort = optional_str(&payload, "effort");
             let detail = create_session(root, title, engine_id, perm_id, model, effort)?;
@@ -158,7 +165,13 @@ fn dispatch_sync(
             let id = required_str(&payload, "id")?;
             let title = optional_str(&payload, "title");
             let engine_id = optional_str(&payload, "engineId");
-            let perm_id = optional_str(&payload, "permissionProfileId");
+            let perm_id = match optional_str(&payload, "permissionProfileId") {
+                Some(explicit_id) => {
+                    let _ = resolve_profile_strict(root, &explicit_id)?;
+                    Some(explicit_id)
+                }
+                None => None,
+            };
             let model = optional_patch_str(&payload, "model");
             let effort = optional_patch_str(&payload, "effort");
             let detail = update_session(root, id, title, engine_id, perm_id, model, effort)?;
@@ -171,7 +184,7 @@ fn dispatch_sync(
             Ok(json!({ "deleted": true }))
         }
         "ai.permissions.list" => {
-            let profiles = list_profiles(root);
+            let profiles = load_profiles_strict(root)?;
             serde_json::to_value(profiles).map_err(|e| e.to_string())
         }
         "ai.permissions.save" => {
@@ -182,7 +195,8 @@ fn dispatch_sync(
         }
         "ai.permissions.delete" => {
             let id = required_str(&payload, "id")?;
-            let profiles = delete_profile(root, id)?;
+            let replacement = optional_str(&payload, "replacementProfileId");
+            let profiles = delete_profile_with_replacement(root, id, replacement.as_deref())?;
             serde_json::to_value(profiles).map_err(|e| e.to_string())
         }
         "ai.session.cancel" => {
@@ -217,7 +231,34 @@ fn handle_context_preview(
         .transpose()
         .map_err(|e| format!("Invalid AI context payload: {e}"))?;
 
-    let profile = get_profile(root, &perm_id);
+    // Fail closed if the permission profile is missing or permissions.json is corrupted!
+    let profile = match resolve_profile_strict(root, &perm_id) {
+        Ok(p) => p,
+        Err(reason) => {
+            let ctx_win = resolve_context_window(&engine_id, model.as_deref());
+            let blocked_preview = AiContextPreview {
+                allowed: false,
+                blocked_reason: Some(reason),
+                page_title: context.as_ref().and_then(|c| c.item_title.clone()),
+                page_kind: context
+                    .as_ref()
+                    .and_then(|c| c.item_kind.clone().or_else(|| c.section.clone())),
+                page_content_preview: String::new(),
+                page_chars: 0,
+                page_tokens: 0,
+                selection_preview: String::new(),
+                selection_chars: 0,
+                selection_tokens: 0,
+                history_messages: 0,
+                history_tokens: 0,
+                total_estimated_tokens: 0,
+                context_window: ctx_win,
+                reported_usage: session.as_ref().and_then(|s| s.usage.clone()),
+            };
+            return serde_json::to_value(blocked_preview).map_err(|e| e.to_string());
+        }
+    };
+
     let policy = ResolvedPermissionPolicy::from_profile_with_store(&profile, store);
     let preview = build_context_preview(
         store,
@@ -250,9 +291,6 @@ fn handle_session_send(
         .transpose()
         .map_err(|e| format!("Invalid AI context payload: {e}"))?;
 
-    // Cancel any previous in-flight run on this session before mutating session state.
-    tracker.cancel(&session_id);
-
     let initial_session = get_session(root, &session_id)?;
     let target_engine_id = override_engine
         .clone()
@@ -267,15 +305,20 @@ fn handle_session_send(
         None => initial_session.model.clone(),
     };
 
+    // Fail closed BEFORE cancelling or mutating if the engine or permission profile is invalid/corrupt!
     let engines_list = list_engines(root);
     let engine = engines_list
         .into_iter()
         .find(|e| e.id == target_engine_id)
         .ok_or_else(|| format!("Configured AI engine '{}' was not found.", target_engine_id))?;
 
-    let profile = get_profile(root, &target_perm_id);
+    let profile = resolve_profile_strict(root, &target_perm_id)?;
     let policy = ResolvedPermissionPolicy::from_profile_with_store(&profile, store);
-    let gate = evaluate_context_gate(&policy, context.clone());
+    let gate = evaluate_context_gate_with_store(&policy, store, context.clone());
+
+    // Atomically cancel any previous in-flight run AND pre-register our generation-owned run_handle
+    // BEFORE mutating state or spawning the worker thread.
+    let run_handle = tracker.begin_run(&session_id);
 
     let now = now_iso();
     let user_message = AiMessage {
@@ -309,7 +352,13 @@ fn handle_session_send(
             }
         }
         if let Some(ref perm) = override_perm {
-            session.permission_profile_id = perm.clone();
+            if perm != &session.permission_profile_id {
+                session.permission_profile_id = perm.clone();
+                session.external_session_id = None;
+                if !session.messages.is_empty() {
+                    session.transcript_start_index = Some(session.messages.len());
+                }
+            }
         }
         if let Some(ref next_model) = override_model {
             session.model = next_model.clone();
@@ -334,6 +383,7 @@ fn handle_session_send(
         store: store.clone(),
         data_root: root.clone(),
         tracker: tracker.clone(),
+        run_handle,
         session_snapshot: session,
         engine,
         policy,
@@ -366,10 +416,13 @@ mod tests {
             list_engines_with_dirs, parse_agy_models_output, parse_context_window_str,
             parse_kilo_models_output, parse_pi_models_output, split_shell_args,
         },
-        permissions::{expand_with_descendants, PermissionMode},
+        permissions::{
+            delete_profile, evaluate_context_gate, expand_with_descendants, list_profiles,
+            PermissionMode,
+        },
         runner::{
-            build_cli_command, build_full_prompt, estimate_tokens, parse_stream_line,
-            ParsedLineAction, StreamFormat, StreamParseState,
+            build_cli_command, build_cli_command_with_policy, build_full_prompt, estimate_tokens,
+            parse_stream_line, ParsedLineAction, StreamFormat, StreamParseState,
         },
         sessions::{format_rolling_transcript, save_session, AiSessionUsage},
     };
@@ -1816,7 +1869,388 @@ echo "EXEC_OK:$*"
         run_live("claude-code", None, Some("low"), true);
         run_live("codex", None, Some("low"), true);
         run_live("kilocode", Some("deepseek-official/deepseek-flash"), None, true);
-        // Pi's upstream group-openai endpoint may return 503 transiently; verify 0 CLI flag/arg errors & JSON session parsing.
-        run_live("pi", Some("group-openai/gpt-5.6"), Some("low"), false);
+
+        // Pi: verify CLI flags, JSON mode handshake, and model discovery; explicitly distinguish
+        // upstream HTTP 5xx service outage from any CLI/flag/auth failure.
+        let pi_eng = engines.iter().find(|e| e.id == "pi").expect("pi engine");
+        assert!(pi_eng.available, "expected pi to be detected");
+        let pi_models = list_models(tmp.path(), "pi", true);
+        assert!(!pi_models.models.is_empty());
+        assert!(
+            !pi_models.default_model_id.contains("codex-auto-review"),
+            "pi default model should prefer a thinking-capable model, got {}",
+            pi_models.default_model_id
+        );
+        let pi_plan = build_cli_command(
+            pi_eng,
+            "Reply with exactly: OK",
+            None,
+            &Uuid::new_v4().to_string(),
+            Some("group-openai/gpt-5.6"),
+            Some("low"),
+        );
+        let pi_out = Command::new(&pi_plan.program)
+            .args(&pi_plan.args)
+            .env("PATH", augmented_path_env(&[]))
+            .output()
+            .expect("run pi");
+        let mut pi_state = StreamParseState {
+            external_session_id: pi_plan.predefined_external_session_id.clone(),
+            context_window_hint: 400_000,
+            ..Default::default()
+        };
+        for line in String::from_utf8_lossy(&pi_out.stdout).lines() {
+            let _ = parse_stream_line(pi_plan.stream_format, line, &mut pi_state);
+        }
+        assert!(pi_out.status.success(), "pi CLI process exited non-zero");
+        assert!(pi_state.external_session_id.is_some(), "pi JSON session handshake missing");
+        let pi_has_ok = pi_state.accumulated.contains("OK");
+        let pi_upstream_5xx = pi_state
+            .last_error
+            .as_deref()
+            .is_some_and(|e| e.contains("503:") || e.contains("502:") || e.contains("500:"));
+        println!(
+            "[LIVE] pi: cli_flags=OK upstream_status={} ext_id={:?} text={:?} last_err={:?}",
+            if pi_has_ok { "LIVE_OK" } else if pi_upstream_5xx { "UPSTREAM_5XX_OUTAGE" } else { "UNEXPECTED_ERR" },
+            pi_state.external_session_id,
+            pi_state.accumulated.trim(),
+            pi_state.last_error
+        );
+        assert!(
+            pi_has_ok || pi_upstream_5xx,
+            "pi failed with non-5xx error: {:?} stderr={}",
+            pi_state.last_error,
+            String::from_utf8_lossy(&pi_out.stderr)
+        );
+    }
+
+    #[test]
+    fn astra_p0_locked_note_blocks_both_body_and_captured_selection() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let db_path = tmp.path().join("workspace.sqlite");
+        let mut core_store = aexus_note_core::AexusStore::open(&db_path).expect("open temp store");
+
+        core_store
+            .execute("security.setPassword", json!({ "password": "secret-pass-123" }))
+            .expect("set password");
+
+        let note = core_store
+            .execute(
+                "note.create",
+                json!({
+                    "title": "Private Vault",
+                    "markdown": "# Private Vault\n\nSensitive body content with token XYZ-999."
+                }),
+            )
+            .expect("create note");
+        let note_id = note["id"].as_str().unwrap().to_owned();
+
+        // Simulate user capturing a selection BEFORE locking and closing the note
+        let captured_ctx = AiContext {
+            section: Some("notes".into()),
+            item_id: Some(note_id.clone()),
+            item_title: Some("Private Vault".into()),
+            item_kind: Some("note".into()),
+            selected_text: Some("Sensitive selection XYZ-999".into()),
+            selected_summary: Some("27 chars".into()),
+            attach_page: true,
+            attach_selection: true,
+        };
+
+        // Now lock and close the note (simulating lock-after-selection / relock-before-send)
+        core_store
+            .execute("note.lock", json!({ "id": note_id, "password": "secret-pass-123" }))
+            .expect("lock note");
+        let _ = core_store.execute("note.close", json!({ "id": note_id }));
+
+        let routing_store = Store::new(core_store);
+        let full_policy = ResolvedPermissionPolicy::from_profile(&AiPermissionProfile::full_access_default());
+
+        // 1. Shared context gate MUST block both page AND previously captured selection
+        let gate = evaluate_context_gate_with_store(&full_policy, &routing_store, Some(captured_ctx.clone()));
+        assert!(gate.blocked, "locked note MUST be blocked by context gate");
+        assert!(gate.block_notice.as_deref().unwrap().contains("LOCKED"));
+        let sc = gate.sanitized_context.as_ref().unwrap();
+        assert!(!sc.attach_page);
+        assert!(!sc.attach_selection);
+        assert!(sc.selected_text.is_none(), "locked note selection MUST be stripped");
+
+        // 2. Context preview MUST report allowed=false and strip ALL content & selection
+        let preview = build_context_preview(
+            &routing_store,
+            &full_policy,
+            None,
+            "antigravity",
+            Some("gemini-4-neon"),
+            Some(captured_ctx),
+        );
+        assert!(!preview.allowed);
+        assert!(preview.blocked_reason.as_deref().unwrap().contains("LOCKED"));
+        assert!(preview.page_content_preview.is_empty());
+        assert_eq!(preview.page_chars, 0);
+        assert!(preview.selection_preview.is_empty());
+        assert_eq!(preview.selection_chars, 0);
+        assert_eq!(preview.selection_tokens, 0);
+
+        // 3. Outbound prompt built from gate MUST NOT leak selection or body
+        let outbound = build_full_prompt(
+            "Summarize this",
+            &full_policy,
+            &gate,
+            Some("SHOULD NEVER LEAK"),
+            None,
+            "/tmp/aexus",
+            false,
+        );
+        assert!(outbound.contains("LOCKED NOTE NOTICE"));
+        assert!(!outbound.contains("Sensitive selection XYZ-999"));
+        assert!(!outbound.contains("SHOULD NEVER LEAK"));
+    }
+
+    #[test]
+    fn astra_p0_fail_closed_missing_corrupt_and_referenced_permission_profiles() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path().join("ai-data");
+        let db_path = tmp.path().join("workspace.sqlite");
+        let core_store = aexus_note_core::AexusStore::open(&db_path).expect("open temp store");
+        let routing_store = Store::new(core_store);
+
+        // 1. Missing profile ID MUST fail closed (never silently return Full Access)
+        assert!(resolve_profile_strict(&root, "non-existent-profile").is_err());
+
+        // 2. Deleting a profile referenced by a session MUST fail closed without replacement
+        save_profile(
+            &root,
+            AiPermissionProfile {
+                id: "strict-ro".into(),
+                name: "Strict RO".into(),
+                mode: PermissionMode::Readonly,
+                allowed_ids: vec![],
+                denied_ids: vec![],
+                allow_cli_write: false,
+                is_default: None,
+            },
+        )
+        .unwrap();
+        let sess = create_session(
+            &root,
+            Some("Protected".into()),
+            "codex".into(),
+            "strict-ro".into(),
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(
+            delete_profile(&root, "strict-ro").is_err(),
+            "deleting referenced profile without replacement must fail closed"
+        );
+        // Deleting WITH explicit replacement reassigns cleanly
+        delete_profile_with_replacement(&root, "strict-ro", Some(FULL_ACCESS_PROFILE_ID))
+            .expect("delete with explicit replacement");
+        let updated_sess = get_session(&root, &sess.id).unwrap();
+        assert_eq!(updated_sess.permission_profile_id, FULL_ACCESS_PROFILE_ID);
+
+        // 3. Corrupt permissions.json MUST fail closed in load_profiles_strict, resolve_profile_strict, and ai.context.preview
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("permissions.json"), "{ this is not valid json").unwrap();
+        assert!(load_profiles_strict(&root).is_err());
+        assert!(resolve_profile_strict(&root, FULL_ACCESS_PROFILE_ID).is_err());
+
+        let preview_val = handle_context_preview(
+            &routing_store,
+            &root,
+            json!({
+                "permissionProfileId": FULL_ACCESS_PROFILE_ID,
+                "context": {
+                    "section": "notes",
+                    "itemId": "note-1",
+                    "selectedText": "must not leak",
+                    "attachPage": true,
+                    "attachSelection": true
+                }
+            }),
+        )
+        .expect("fail-closed preview returns blocked AiContextPreview");
+        assert_eq!(preview_val["allowed"], json!(false));
+        assert!(preview_val["blockedReason"].as_str().unwrap().contains("corrupted"));
+        assert_eq!(preview_val["selectionPreview"], json!(""));
+    }
+
+    #[test]
+    fn astra_p1_permission_tightening_isolates_history_and_run_tracker_generation_ownership() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path().join("ai-data");
+        let db_path = tmp.path().join("workspace.sqlite");
+        let core_store = aexus_note_core::AexusStore::open(&db_path).expect("open temp store");
+        let routing_store = Store::new(core_store);
+
+        let mut sess = create_session(
+            &root,
+            Some("Audit".into()),
+            "antigravity".into(),
+            FULL_ACCESS_PROFILE_ID.into(),
+            Some("gemini-4-neon".into()),
+            Some("medium".into()),
+        )
+        .unwrap();
+        sess.external_session_id = Some("ext-full-123".into());
+        sess.messages.push(AiMessage {
+            id: "u1".into(),
+            role: "user".into(),
+            content: "Top secret full-access note body content".into(),
+            engine_id: Some("antigravity".into()),
+            model: Some("gemini-4-neon".into()),
+            context: None,
+            status: Some("done".into()),
+            created_at: now_iso(),
+        });
+        save_session(&root, &sess).unwrap();
+
+        // Tighten permission profile -> MUST clear external_session_id AND set transcript_start_index
+        let tightened = update_session(
+            &root,
+            &sess.id,
+            None,
+            None,
+            Some("restricted-ro".into()),
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(tightened.external_session_id, None);
+        assert_eq!(tightened.transcript_start_index, Some(1));
+        assert!(tightened.eligible_history_messages(0).is_empty());
+
+        let ro_policy = ResolvedPermissionPolicy::from_profile(&AiPermissionProfile {
+            id: "restricted-ro".into(),
+            name: "Restricted".into(),
+            mode: PermissionMode::Readonly,
+            allowed_ids: vec![],
+            denied_ids: vec![],
+            allow_cli_write: false,
+            is_default: None,
+        });
+        let preview = build_context_preview(
+            &routing_store,
+            &ro_policy,
+            Some(&tightened),
+            "antigravity",
+            Some("gemini-4-neon"),
+            None,
+        );
+        assert_eq!(preview.history_messages, 0);
+        assert_eq!(preview.history_tokens, 0);
+
+        // RunTracker generation ownership: replacement run MUST NOT be unregistered by superseded run
+        let tracker = RunTracker::default();
+        let h1 = tracker.begin_run("s-race");
+        assert!(tracker.is_active_run("s-race", h1.run_id));
+        let h2 = tracker.begin_run("s-race");
+        assert!(h1.cancelled.load(std::sync::atomic::Ordering::SeqCst), "old run must be marked cancelled");
+        assert!(!h2.cancelled.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(!tracker.is_active_run("s-race", h1.run_id));
+        assert!(tracker.is_active_run("s-race", h2.run_id));
+
+        // Old worker cleaning up MUST NOT remove replacement run h2
+        tracker.unregister_if_matches("s-race", h1.run_id);
+        assert!(tracker.is_active_run("s-race", h2.run_id));
+        assert!(tracker.cancel("s-race"), "replacement run h2 must still be cancellable");
+        assert!(h2.cancelled.load(std::sync::atomic::Ordering::SeqCst));
+
+        // Read-only CLI flags tightening
+        let make_eng = |id: &str, cmd: &str| engines::AiEngineInfo {
+            id: id.into(),
+            name: id.into(),
+            command: cmd.into(),
+            resolved_path: Some(format!("/usr/local/bin/{cmd}")),
+            available: true,
+            custom_command: None,
+            extra_args: None,
+            built_in: true,
+            description: String::new(),
+        };
+        let codex_ro = build_cli_command_with_policy(&make_eng("codex", "codex"), "hi", None, "s1", None, None, true);
+        assert!(codex_ro.args.windows(2).any(|w| w == ["--sandbox", "read-only"]));
+        assert!(!codex_ro.args.contains(&"--dangerously-bypass-approvals-and-sandbox".to_owned()));
+
+        let claude_ro = build_cli_command_with_policy(&make_eng("claude-code", "claude"), "hi", None, "s1", None, None, true);
+        assert!(claude_ro.args.windows(2).any(|w| w == ["--disallowedTools", "Edit,Write,NotebookEdit"]));
+
+        let pi_ro = build_cli_command_with_policy(&make_eng("pi", "pi"), "hi", None, "s1", None, None, true);
+        assert!(pi_ro.args.windows(2).any(|w| w == ["--tools", "read,grep,find,ls"]));
+    }
+
+    #[test]
+    fn astra_p1_p2_stateless_preview_cap_and_nested_note_page_hierarchy() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path().join("ai-data");
+        let db_path = tmp.path().join("workspace.sqlite");
+        let mut core_store = aexus_note_core::AexusStore::open(&db_path).expect("open temp store");
+
+        // Create parent page -> child page -> grandchild note hierarchy
+        let parent_page = core_store
+            .execute("pages.create", json!({ "title": "Parent Workspace Page" }))
+            .expect("create parent page");
+        let parent_page_id = parent_page["id"].as_str().unwrap().to_owned();
+
+        let child_page = core_store
+            .execute(
+                "pages.create",
+                json!({ "title": "Child Workspace Page", "parentPageId": parent_page_id }),
+            )
+            .expect("create child page");
+        let child_page_id = child_page["id"].as_str().unwrap().to_owned();
+
+        let routing_store = Store::new(core_store);
+
+        let deny_parent = AiPermissionProfile {
+            id: "deny-parent-page".into(),
+            name: "Block Parent Page".into(),
+            mode: PermissionMode::Denylist,
+            allowed_ids: vec![],
+            denied_ids: vec![parent_page_id.clone()],
+            allow_cli_write: true,
+            is_default: None,
+        };
+        let deny_policy = ResolvedPermissionPolicy::from_profile_with_store(&deny_parent, &routing_store);
+        assert!(!deny_policy.is_item_allowed(&parent_page_id));
+        assert!(
+            !deny_policy.is_item_allowed(&child_page_id),
+            "nested child page under parentPageId MUST inherit denied policy"
+        );
+
+        // Stateless session with 20 messages MUST cap context preview history_messages to 12
+        let mut sess = create_session(
+            &root,
+            Some("Long Stateless".into()),
+            "cline".into(),
+            FULL_ACCESS_PROFILE_ID.into(),
+            None,
+            None,
+        )
+        .unwrap();
+        for i in 0..20 {
+            sess.messages.push(AiMessage {
+                id: format!("m-{i}"),
+                role: if i % 2 == 0 { "user" } else { "assistant" }.into(),
+                content: format!("Turn {i} message body"),
+                engine_id: Some("cline".into()),
+                model: None,
+                context: None,
+                status: Some("done".into()),
+                created_at: now_iso(),
+            });
+        }
+        let full_policy = ResolvedPermissionPolicy::from_profile(&AiPermissionProfile::full_access_default());
+        let preview = build_context_preview(
+            &routing_store,
+            &full_policy,
+            Some(&sess),
+            "cline",
+            None,
+            None,
+        );
+        assert_eq!(preview.history_messages, 12, "stateless preview must match 12-turn transcript cap");
     }
 }
