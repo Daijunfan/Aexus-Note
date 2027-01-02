@@ -906,6 +906,24 @@ export function renderDfdSvg(source: string, theme: DiagramTheme): string {
   const topArcLane = new Map<DfdFlow, number>();
   sortedTopArcs.forEach((f, idx) => topArcLane.set(f, idx));
 
+  // Precompute top-lane vertical stem X positions so lower-lane label pills NEVER sit over a higher lane's vertical stem!
+  const topArcAnchors = new Map<DfdFlow, { sx: number; ex: number; lane: number }>();
+  const prePairSeen = new Map<string, number>();
+  for (const f of flows) {
+    const a = nodeMap.get(f.from);
+    const b = nodeMap.get(f.to);
+    if (!a || !b) continue;
+    const key = [f.from, f.to].sort().join('::');
+    const totalForPair = pairCount.get(key) ?? 1;
+    const seenIdx = prePairSeen.get(key) ?? 0;
+    prePairSeen.set(key, seenIdx + 1);
+    const lane = topArcLane.get(f);
+    if (lane !== undefined) {
+      const anchorShift = totalForPair > 1 ? (seenIdx === 0 ? -16 : 16) : 0;
+      topArcAnchors.set(f, { sx: a.x + anchorShift, ex: b.x + anchorShift, lane });
+    }
+  }
+
   // Track placed label rects to avoid collisions & emit ALL label pills in a second pass ABOVE every edge!
   const placedLabels: Array<{ x: number; y: number; w: number; h: number }> = [];
   const labelLayer: string[] = [];
@@ -942,6 +960,36 @@ export function renderDfdSvg(source: string, theme: DiagramTheme): string {
       pathD = `M ${sx.toFixed(1)} ${sy.toFixed(1)} L ${sx.toFixed(1)} ${(laneY + r).toFixed(1)} Q ${sx.toFixed(1)} ${laneY.toFixed(1)} ${(sx + dirX * r).toFixed(1)} ${laneY.toFixed(1)} L ${(ex - dirX * r).toFixed(1)} ${laneY.toFixed(1)} Q ${ex.toFixed(1)} ${laneY.toFixed(1)} ${ex.toFixed(1)} ${(laneY + r).toFixed(1)} L ${ex.toFixed(1)} ${(ey - 2).toFixed(1)}`;
       lx = (sx + ex) / 2;
       ly = laneY;
+
+      // Avoid placing this lane's pill over any vertical stem of a HIGHER top lane!
+      if (f.label) {
+        const pillHalfW = (measureTextWidth(f.label, 11.5, 600) + 16) / 2;
+        const spanLo = Math.min(sx, ex) + 26;
+        const spanHi = Math.max(sx, ex) - 26;
+        const blockingStems: number[] = [];
+        for (const other of topArcAnchors.values()) {
+          if (other.lane <= lane) continue;
+          if (other.sx > spanLo && other.sx < spanHi) blockingStems.push(other.sx);
+          if (other.ex > spanLo && other.ex < spanHi) blockingStems.push(other.ex);
+        }
+        const collidesStem = blockingStems.some(bx => Math.abs(lx - bx) < pillHalfW + 12);
+        if (collidesStem && blockingStems.length > 0) {
+          blockingStems.sort((u, v) => u - v);
+          const cuts = [spanLo, ...blockingStems, spanHi];
+          let bestMid = lx;
+          let bestW = -1;
+          for (let ci = 0; ci < cuts.length - 1; ci++) {
+            const segLo = cuts[ci] + (ci === 0 ? 0 : 14);
+            const segHi = cuts[ci + 1] - (ci === cuts.length - 2 ? 0 : 14);
+            const segW = segHi - segLo;
+            if (segW > bestW) {
+              bestW = segW;
+              bestMid = (segLo + segHi) / 2;
+            }
+          }
+          lx = bestMid;
+        }
+      }
     } else if (isHorizontal) {
       const sign = dx >= 0 ? 1 : -1;
       const offsetSlot = totalForPair > 1 ? (seenIdx === 0 ? -15 : 15) : 0;
