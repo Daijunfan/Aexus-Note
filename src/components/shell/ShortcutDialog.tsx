@@ -17,6 +17,7 @@ export function ShortcutDialog({ onClose, closing, onExit }: { onClose: () => vo
       [shortcutLabel('5'), t('切换到 Pad 节点流图', 'Switch to Pad')],
       [shortcutLabel('4'), t('切换到 Map 拓扑图谱', 'Switch to Map')],
       [shortcutLabel('I', { alt: true }), t('显示/隐藏右侧检查器', 'Toggle Inspector')],
+      [shortcutLabel('J'), t('打开/收起 AI 右侧边栏', 'Toggle AI Right Sidebar')],
       [shortcutLabel('/'), t('快捷键速查表', 'Shortcut Cheat Sheet')],
       [shortcutLabel(','), t('偏好设置', 'Settings')],
     ] },

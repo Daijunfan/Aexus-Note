@@ -19,6 +19,7 @@ export interface WorkspaceState extends WorkspaceLayoutPreferences, WorkspaceHis
   focusContext: WorkspaceFocusContext;
   isComposing: boolean;
   isGlobalSearchOpen: boolean;
+  aiSidebarOpen: boolean;
   liveNoteTitles: Readonly<Record<string, string>>;
 
   /** Compatibility setters are synchronous; save owners must flush before calling. */
@@ -45,7 +46,25 @@ export interface WorkspaceState extends WorkspaceLayoutPreferences, WorkspaceHis
   setSidebarWidth: (width: number) => void;
   setInspectorVisible: (visible: boolean) => void;
   toggleInspector: () => void;
+  setAiSidebarOpen: (open: boolean) => void;
+  toggleAiSidebar: () => void;
   setFocusMode: (enabled: boolean) => void;
+}
+
+const AI_SIDEBAR_OPEN_KEY = 'aexus:ai-sidebar-open';
+function readInitialAiSidebarOpen(): boolean {
+  try {
+    return typeof window !== 'undefined' && window.localStorage.getItem(AI_SIDEBAR_OPEN_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+function persistAiSidebarOpen(open: boolean): void {
+  try {
+    if (typeof window !== 'undefined') window.localStorage.setItem(AI_SIDEBAR_OPEN_KEY, open ? '1' : '0');
+  } catch {
+    // Ignore storage quota / private mode failures.
+  }
 }
 
 function initialNavigation() {
@@ -138,6 +157,7 @@ function layoutPatch(state: WorkspaceState, preferences: Partial<WorkspaceLayout
 export const useWorkspaceStore = create<WorkspaceState>((set) => ({
   ...DEFAULT_WORKSPACE_LAYOUT,
   ...initialNavigation(),
+  aiSidebarOpen: readInitialAiSidebarOpen(),
   revision: 0,
   liveNoteTitles: {},
 
@@ -262,6 +282,16 @@ export const useWorkspaceStore = create<WorkspaceState>((set) => ({
   setSidebarWidth: (sidebarWidth) => set((state) => layoutPatch(state, { sidebarWidth })),
   setInspectorVisible: (inspectorVisible) => set((state) => state.inspectorVisible === inspectorVisible ? state : { inspectorVisible }),
   toggleInspector: () => set((state) => ({ inspectorVisible: !state.inspectorVisible })),
+  setAiSidebarOpen: (aiSidebarOpen) => set((state) => {
+    if (state.aiSidebarOpen === aiSidebarOpen) return state;
+    persistAiSidebarOpen(aiSidebarOpen);
+    return { aiSidebarOpen };
+  }),
+  toggleAiSidebar: () => set((state) => {
+    const next = !state.aiSidebarOpen;
+    persistAiSidebarOpen(next);
+    return { aiSidebarOpen: next };
+  }),
   setFocusMode: (focusMode) => set((state) => {
     if (state.focusMode === focusMode) return state;
     if (focusMode) {

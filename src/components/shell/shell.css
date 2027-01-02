@@ -98,7 +98,7 @@ body[data-workspace-busy="true"] .pad-drawio-frame { pointer-events: none; }
   .ax-toolbar-navigation,.ax-toolbar-actions { gap: 2px; }
   .ax-toolbar-history .ax-icon-button { width: 27px; min-width: 27px; }
 }
-@media print { .ax-toolbar,.ax-rail-host,.ax-sidebar-host,.ax-sidebar-resizer,.ax-inspector-host,.ax-inspector-scrim,.ax-toast,.ax-note-status,.ax-note-date,.ax-settings-error { display: none !important; } .ax-app,.ax-shell-client,.ax-detail,.ax-note-pane,.ax-note-editor-scroll { display: block !important; height: auto !important; overflow: visible !important; background: white !important; color: black !important; } }
+@media print { .ax-toolbar,.ax-rail-host,.ax-sidebar-host,.ax-sidebar-resizer,.ax-inspector-host,.ax-inspector-scrim,.ax-ai-host,.ax-ai-resizer,.ax-toast,.ax-note-status,.ax-note-date,.ax-settings-error { display: none !important; } .ax-app,.ax-shell-client,.ax-detail,.ax-note-pane,.ax-note-editor-scroll { display: block !important; height: auto !important; overflow: visible !important; background: white !important; color: black !important; } }
 
 @property --ax-sidebar-openness {
   syntax: '<number>';
@@ -166,3 +166,48 @@ body[data-workspace-busy="true"] .pad-drawio-frame { pointer-events: none; }
 .ax-native-auth-message { padding: 0 14px 10px; font-size: 11.5px; color: var(--ax-text-secondary); }
 
 [data-resolved-theme="dark"] .ax-inspector-drawer { box-shadow: -3px 0 12px rgba(0,0,0,.36); }
+
+.ax-toolbar .ax-toolbar-ai[aria-pressed="true"] {
+  color: var(--ax-accent-ink, #9a6d00);
+  background: color-mix(in srgb, var(--ax-accent, #e5a900) 16%, transparent);
+}
+.ax-ai-resizer {
+  width: 8px;
+  margin-right: -8px;
+  flex: 0 0 8px;
+  position: relative;
+  z-index: 12;
+  background: transparent;
+  cursor: col-resize;
+  touch-action: none;
+  outline: none;
+}
+.ax-ai-resizer:hover::after,
+.ax-ai-resizer:focus-visible::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 3px;
+  background: var(--ax-divider, rgba(0, 0, 0, 0.18));
+}
+.ax-ai-resizer:active::after,
+.ax-ai-resizer:focus-visible::after {
+  background: color-mix(in srgb, var(--ax-accent, #e5a900) 60%, transparent);
+}
+.ax-ai-host {
+  width: var(--ax-ai-live-width, var(--ax-ai-width, 390px));
+  flex: 0 0 auto;
+  min-width: 320px;
+  max-width: min(640px, 60vw);
+  height: 100%;
+  overflow: hidden;
+  border-left: 0.5px solid var(--ax-divider, rgba(0, 0, 0, 0.09));
+  background: var(--ax-sidebar-bg, #f9f8f5);
+  box-sizing: border-box;
+  z-index: 15;
+}
+.ax-ai-host[hidden] {
+  display: none !important;
+}
