@@ -255,6 +255,7 @@ export function AiSidebar({
   const [inlineError, setInlineError] = useState<string>('');
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const [retriedErrorIds, setRetriedErrorIds] = useState<Record<string, true>>({});
+  const [sendingSessionId, setSendingSessionId] = useState<string | null>(null);
 
   // Model catalogs & Context preview state
   const [modelCatalogs, setModelCatalogs] = useState<Record<string, AiModelListResponse>>({});
@@ -281,6 +282,7 @@ export function AiSidebar({
   const activeSessionIdRef = useRef<string | null>(null);
   const knownMessageIdsRef = useRef<Set<string>>(new Set());
   const inFlightSendSessionsRef = useRef<Set<string>>(new Set());
+  const creatingSendSessionRef = useRef(false);
   const pendingStreamBuffersRef = useRef<Map<string, PendingStreamBuffer>>(new Map());
   const sessionSwitchGenRef = useRef(0);
   const sessionMutationGenRef = useRef(0);
@@ -703,8 +705,14 @@ export function AiSidebar({
   const isStreaming = Boolean(
     activeSession?.messages.some(m => m.role === 'assistant' && m.status === 'streaming'),
   );
+  const isSendingActive = Boolean(
+    sendingSessionId && (!activeSession || sendingSessionId === activeSession.id),
+  );
+  const isBusyTurn = isStreaming || isSendingActive;
 
-  // Derived Context Usage Meter values (synchronized with AiContextPopover).
+  // Derived Context Usage Meter values — bottom pill, SVG ring, and warning tone reflect
+  // EXCLUSIVELY Next-Turn Estimated Context (estimatedTotal / currentWindow). Last-Turn CLI Reported
+  // is displayed strictly in its own separate row inside Context Inspector.
   const activeContextWindow = Math.max(
     1,
     activeModelOption?.contextWindow
@@ -722,16 +730,7 @@ export function AiSidebar({
   const liveHistoryTokens = contextPreview?.historyTokens ?? 0;
   const estimatedContextTokens = liveHistoryTokens + livePageTokens + liveSelectionTokens;
   const effectiveReportedUsage = contextPreview?.reportedUsage ?? activeSession?.usage ?? null;
-  const reportedMatchesActiveWindow = Boolean(
-    effectiveReportedUsage
-    && !effectiveReportedUsage.estimated
-    && effectiveReportedUsage.totalTokens > 0
-    && effectiveReportedUsage.contextWindow === activeContextWindow
-    && (!effectiveReportedUsage.model || effectiveReportedUsage.model === activeModelId),
-  );
-  const displayContextTokens = reportedMatchesActiveWindow
-    ? Math.max(effectiveReportedUsage!.totalTokens, estimatedContextTokens)
-    : estimatedContextTokens;
+  const displayContextTokens = estimatedContextTokens;
   const contextUsagePct = Math.min(100, (displayContextTokens / activeContextWindow) * 100);
   const contextUsagePctLabel = formatContextPercent(contextUsagePct);
   const contextUsageTone = contextUsagePct >= 88
@@ -997,7 +996,7 @@ export function AiSidebar({
     },
   ) => {
     const prompt = (promptOverride ?? draftPrompt).trim();
-    if (!prompt || isStreaming) return;
+    if (!prompt || isBusyTurn || creatingSendSessionRef.current) return;
 
     if (isPermissionUnresolved) {
       setInlineError(t(
@@ -1007,84 +1006,102 @@ export function AiSidebar({
       return;
     }
 
+    // Synchronously reserve the session BEFORE any await so overlapping sends can never slip in!
+    let session = activeSession;
+    const switchGen = sessionSwitchGenRef.current;
+    if (session && inFlightSendSessionsRef.current.has(session.id)) return;
+
+    if (session) {
+      inFlightSendSessionsRef.current.add(session.id);
+      setSendingSessionId(session.id);
+    } else {
+      creatingSendSessionRef.current = true;
+      setSendingSessionId('__creating__');
+    }
+
     setInlineError('');
     closeAllPopovers();
     stickToBottomRef.current = true;
 
-    let session = activeSession;
-    const switchGen = sessionSwitchGenRef.current;
-    if (!session) {
-      session = await aiApi.createSession({
-        title: prompt.slice(0, 28),
-        engineId: activeEngine.id,
-        model: activeModelId || undefined,
-        effort: activeModelSupportsEffort && activeEffort ? activeEffort : undefined,
-        permissionProfileId: activePermission.id,
-      });
-      if (sessionSwitchGenRef.current !== switchGen) return;
-      setActiveSession(session);
-      window.localStorage.setItem(LAST_SESSION_KEY, session.id);
-    }
-
-    const targetSessionId = session.id;
-    const targetEngineId = retryOpts?.engineId || session.engineId;
-    const targetModel = retryOpts?.model ?? (activeModelId || undefined);
-    const targetCatalog = modelCatalogs[targetEngineId] ?? getFallbackModelsForEngine(targetEngineId);
-    const targetSupportsEffort = Boolean(
-      targetCatalog.supportsEffort
-      && targetCatalog.effortLevels.length > 0
-      && !isEffortUnsupportedModel(targetModel),
-    );
-    const targetEffort = targetSupportsEffort
-      ? (retryOpts?.effort !== undefined
-        ? (retryOpts.effort || undefined)
-        : (retryOpts?.engineId && retryOpts.engineId !== activeEngine.id
-          ? resolveDefaultEffort(targetCatalog, targetModel)
-          : (activeEffort || undefined)))
-      : undefined;
-
-    // Enforce permission gate on outbound context payload while ALWAYS preserving source itemId for backend lock/permission re-verification!
-    let contextPayload: AiLiveContext;
-    if (retryOpts?.context !== undefined) {
-      const orig = retryOpts.context;
-      const origItemId = orig?.itemId ?? null;
-      const origVerdict = origItemId
-        ? evaluatePagePermission(activePermission, origItemId, orig?.folderId, entities)
-        : { allowed: false, readOnly: true, reason: null };
-      const allowOrigPage = Boolean(origItemId) && origVerdict.allowed && Boolean(orig?.attachPage);
-      const allowOrigSel = Boolean(origItemId) && origVerdict.allowed && Boolean(orig?.attachSelection) && Boolean(orig?.selectedText);
-      const keepSourceIdentity = allowOrigPage || allowOrigSel;
-      contextPayload = {
-        section: orig?.section ?? liveContext.section,
-        itemId: keepSourceIdentity ? origItemId : null,
-        itemTitle: keepSourceIdentity ? (orig?.itemTitle ?? '') : '',
-        itemKind: orig?.itemKind ?? liveContext.itemKind,
-        selectedText: allowOrigSel ? (orig?.selectedText ?? '') : '',
-        selectedSummary: allowOrigSel ? (orig?.selectedSummary ?? '') : '',
-        attachPage: allowOrigPage,
-        attachSelection: allowOrigSel,
-        folderId: keepSourceIdentity ? (orig?.folderId ?? null) : null,
-      };
-    } else {
-      const hasSourceId = Boolean(liveContext.itemId);
-      const safeAttachPage = hasSourceId && permissionVerdict.allowed && attachPage;
-      const safeAttachSelection = hasSourceId && permissionVerdict.allowed && attachSelection && Boolean(liveContext.selectedText);
-      contextPayload = {
-        ...liveContext,
-        attachPage: safeAttachPage,
-        attachSelection: safeAttachSelection,
-        selectedText: safeAttachSelection ? liveContext.selectedText : '',
-        selectedSummary: safeAttachSelection ? liveContext.selectedSummary : '',
-      };
-    }
-
-    if (promptOverride === undefined) {
-      setDraftPrompt('');
-      if (composerRef.current) composerRef.current.style.height = 'auto';
-    }
-
-    inFlightSendSessionsRef.current.add(targetSessionId);
+    let targetSessionId = session?.id ?? '';
     try {
+      if (!session) {
+        session = await aiApi.createSession({
+          title: prompt.slice(0, 28),
+          engineId: activeEngine.id,
+          model: activeModelId || undefined,
+          effort: activeModelSupportsEffort && activeEffort ? activeEffort : undefined,
+          permissionProfileId: activePermission.id,
+        });
+        targetSessionId = session.id;
+        inFlightSendSessionsRef.current.add(targetSessionId);
+        setSendingSessionId(targetSessionId);
+        creatingSendSessionRef.current = false;
+        if (sessionSwitchGenRef.current !== switchGen) {
+          inFlightSendSessionsRef.current.delete(targetSessionId);
+          setSendingSessionId(prev => (prev === targetSessionId ? null : prev));
+          return;
+        }
+        setActiveSession(session);
+        window.localStorage.setItem(LAST_SESSION_KEY, session.id);
+      }
+
+      const targetEngineId = retryOpts?.engineId || session.engineId;
+      const targetModel = retryOpts?.model ?? (activeModelId || undefined);
+      const targetCatalog = modelCatalogs[targetEngineId] ?? getFallbackModelsForEngine(targetEngineId);
+      const targetSupportsEffort = Boolean(
+        targetCatalog.supportsEffort
+        && targetCatalog.effortLevels.length > 0
+        && !isEffortUnsupportedModel(targetModel),
+      );
+      const targetEffort = targetSupportsEffort
+        ? (retryOpts?.effort !== undefined
+          ? (retryOpts.effort || undefined)
+          : (retryOpts?.engineId && retryOpts.engineId !== activeEngine.id
+            ? resolveDefaultEffort(targetCatalog, targetModel)
+            : (activeEffort || undefined)))
+        : undefined;
+
+      // Enforce permission gate on outbound context payload while ALWAYS preserving source itemId for backend lock/permission re-verification!
+      let contextPayload: AiLiveContext;
+      if (retryOpts?.context !== undefined) {
+        const orig = retryOpts.context;
+        const origItemId = orig?.itemId ?? null;
+        const origVerdict = origItemId
+          ? evaluatePagePermission(activePermission, origItemId, orig?.folderId, entities)
+          : { allowed: false, readOnly: true, reason: null };
+        const allowOrigPage = Boolean(origItemId) && origVerdict.allowed && Boolean(orig?.attachPage);
+        const allowOrigSel = Boolean(origItemId) && origVerdict.allowed && Boolean(orig?.attachSelection) && Boolean(orig?.selectedText);
+        const keepSourceIdentity = allowOrigPage || allowOrigSel;
+        contextPayload = {
+          section: orig?.section ?? liveContext.section,
+          itemId: keepSourceIdentity ? origItemId : null,
+          itemTitle: keepSourceIdentity ? (orig?.itemTitle ?? '') : '',
+          itemKind: orig?.itemKind ?? liveContext.itemKind,
+          selectedText: allowOrigSel ? (orig?.selectedText ?? '') : '',
+          selectedSummary: allowOrigSel ? (orig?.selectedSummary ?? '') : '',
+          attachPage: allowOrigPage,
+          attachSelection: allowOrigSel,
+          folderId: keepSourceIdentity ? (orig?.folderId ?? null) : null,
+        };
+      } else {
+        const hasSourceId = Boolean(liveContext.itemId);
+        const safeAttachPage = hasSourceId && permissionVerdict.allowed && attachPage;
+        const safeAttachSelection = hasSourceId && permissionVerdict.allowed && attachSelection && Boolean(liveContext.selectedText);
+        contextPayload = {
+          ...liveContext,
+          attachPage: safeAttachPage,
+          attachSelection: safeAttachSelection,
+          selectedText: safeAttachSelection ? liveContext.selectedText : '',
+          selectedSummary: safeAttachSelection ? liveContext.selectedSummary : '',
+        };
+      }
+
+      if (promptOverride === undefined) {
+        setDraftPrompt('');
+        if (composerRef.current) composerRef.current.style.height = 'auto';
+      }
+
       const res = await aiApi.sendMessage({
         sessionId: targetSessionId,
         prompt,
@@ -1095,6 +1112,11 @@ export function AiSidebar({
         permissionProfileId: session.permissionProfileId,
         context: contextPayload,
       });
+
+      // Mark superseded error card as retried ONLY after backend accepts the replacement turn!
+      if (retryOpts?.supersededErrorId) {
+        setRetriedErrorIds(prev => ({ ...prev, [retryOpts.supersededErrorId!]: true }));
+      }
 
       // Reconcile any coalesced early deltas + dedicated terminal event that arrived before send ACK!
       const eventKey = `${targetSessionId}:${res.assistantMessage.id}`;
@@ -1153,9 +1175,37 @@ export function AiSidebar({
             ))
             : prev.messages;
           const existingIds = new Set(baseMessages.map(m => m.id));
-          const additions: AiMessage[] = [];
-          if (!existingIds.has(reconciledUser.id)) additions.push(reconciledUser);
-          if (!existingIds.has(reconciledAssistant.id)) additions.push(reconciledAssistant);
+          const hasEarlyAssistant = existingIds.has(reconciledAssistant.id);
+          let nextMessages: AiMessage[];
+          if (hasEarlyAssistant) {
+            // Reconcile into existing early assistant placeholder AND guarantee user prompt precedes it!
+            nextMessages = [];
+            for (const m of baseMessages) {
+              if (m.id === reconciledAssistant.id) {
+                if (!existingIds.has(reconciledUser.id)) nextMessages.push(reconciledUser);
+                const isReconciledTerminal = reconciledAssistant.status === 'done'
+                  || reconciledAssistant.status === 'error'
+                  || reconciledAssistant.status === 'cancelled';
+                const isExistingTerminal = m.status === 'done'
+                  || m.status === 'error'
+                  || m.status === 'cancelled';
+                nextMessages.push({
+                  ...m,
+                  ...reconciledAssistant,
+                  content: reconciledAssistant.content.length >= m.content.length ? reconciledAssistant.content : m.content,
+                  status: isReconciledTerminal
+                    ? reconciledAssistant.status
+                    : (isExistingTerminal ? m.status : reconciledAssistant.status),
+                });
+              } else {
+                nextMessages.push(m);
+              }
+            }
+          } else {
+            nextMessages = [...baseMessages];
+            if (!existingIds.has(reconciledUser.id)) nextMessages.push(reconciledUser);
+            nextMessages.push(reconciledAssistant);
+          }
           return {
             ...prev,
             title: autoTitle,
@@ -1165,38 +1215,35 @@ export function AiSidebar({
             externalSessionId: reconciledExternalId ?? prev.externalSessionId,
             usage: reconciledUsage ?? prev.usage,
             updatedAt: Date.now(),
-            messages: [...baseMessages, ...additions],
+            messages: nextMessages,
           };
         });
       }
       void refreshSessionsList().catch(() => undefined);
     } catch (failure) {
-      if (retryOpts?.supersededErrorId) {
-        setRetriedErrorIds(prev => {
-          const next = { ...prev };
-          delete next[retryOpts.supersededErrorId!];
-          return next;
-        });
-      }
       // Guard error restoration so a delayed failure from Session A never pollutes newly switched Session B!
-      if (activeSessionIdRef.current === targetSessionId && sessionSwitchGenRef.current === switchGen) {
+      if ((!targetSessionId || activeSessionIdRef.current === targetSessionId) && sessionSwitchGenRef.current === switchGen) {
         const msg = errorMessage(failure);
         setInlineError(msg);
         if (promptOverride === undefined) setDraftPrompt(prompt);
       }
     } finally {
-      inFlightSendSessionsRef.current.delete(targetSessionId);
+      creatingSendSessionRef.current = false;
+      if (targetSessionId) {
+        inFlightSendSessionsRef.current.delete(targetSessionId);
+      }
+      setSendingSessionId(prev => (prev === targetSessionId || prev === '__creating__' ? null : prev));
     }
   };
 
   const handleRetryErrorMessage = (errorMsgIndex: number) => {
-    if (!activeSession || isStreaming) return;
+    if (!activeSession || isBusyTurn) return;
     const failedMsg = activeSession.messages[errorMsgIndex];
     if (!failedMsg) return;
     for (let i = errorMsgIndex - 1; i >= 0; i--) {
       const candidate = activeSession.messages[i];
       if (candidate.role === 'user' && candidate.content.trim()) {
-        setRetriedErrorIds(prev => ({ ...prev, [failedMsg.id]: true }));
+        // Do NOT mark is-retried optimistically before preflight & backend acceptance!
         void handleSend(candidate.content, {
           engineId: failedMsg.engineId || candidate.engineId || activeSession.engineId,
           model: failedMsg.model || candidate.model || activeModelId || undefined,
@@ -1709,7 +1756,7 @@ export function AiSidebar({
                           <button
                             type="button"
                             className="ax-ai-error-retry-btn"
-                            disabled={isStreaming}
+                            disabled={isBusyTurn}
                             title={t(
                               `使用原轮次配置（${msgEngine || activeEngine.name}${msg.model ? ` · ${msg.model}` : ''}）重试`,
                               `Retry with original turn settings (${msgEngine || activeEngine.name}${msg.model ? ` · ${msg.model}` : ''})`,
@@ -1996,7 +2043,7 @@ export function AiSidebar({
               <button
                 type="button"
                 className="ax-ai-send-btn"
-                disabled={!draftPrompt.trim()}
+                disabled={!draftPrompt.trim() || isSendingActive}
                 aria-label={t('发送消息', 'Send message')}
                 title={t('发送 (Enter)', 'Send (Enter)')}
                 onClick={() => void handleSend()}
