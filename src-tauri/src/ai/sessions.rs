@@ -217,7 +217,7 @@ pub fn delete_session(root: &Path, id: &str) -> Result<(), String> {
 pub fn is_default_title(title: &str) -> bool {
     matches!(
         title.trim(),
-        "" | "新会话" | "New Session" | "New Chat" | "Untitled Session"
+        "" | "新会话" | "新对话" | "默认会话" | "New Session" | "New Chat" | "Untitled" | "Untitled Session"
     )
 }
 

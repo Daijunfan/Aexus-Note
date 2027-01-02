@@ -271,10 +271,12 @@ fn collect_workspace_hierarchy(store: &Store) -> HashMap<String, Vec<String>> {
         }
     };
 
-    // Folders
-    if let Ok(Value::Array(folders)) = store.execute_core("folder.list", json!({})) {
-        for f in folders {
-            link(f.get("parentId").and_then(Value::as_str), f.get("id").and_then(Value::as_str));
+    // Folders (Notes/Pages folders, Pad folders, and Map/Topology folders)
+    for op in ["folder.list", "canvas.folder.list", "topology.folder.list"] {
+        if let Ok(Value::Array(folders)) = store.execute_core(op, json!({})) {
+            for f in folders {
+                link(f.get("parentId").and_then(Value::as_str), f.get("id").and_then(Value::as_str));
+            }
         }
     }
     // Notes
@@ -290,18 +292,25 @@ fn collect_workspace_hierarchy(store: &Store) -> HashMap<String, Vec<String>> {
             link(p.get("parentId").and_then(Value::as_str), p.get("id").and_then(Value::as_str));
         }
     }
-    // Canvases / Pads
+    // Canvases / Pads (cover folderId, padFolderId, parentDiagramId, parentId)
     if let Ok(Value::Array(canvases)) = store.execute_core("canvas.list", json!({})) {
         for c in canvases {
-            link(c.get("folderId").and_then(Value::as_str), c.get("id").and_then(Value::as_str));
-            link(c.get("parentId").and_then(Value::as_str), c.get("id").and_then(Value::as_str));
+            let id = c.get("id").and_then(Value::as_str);
+            link(c.get("folderId").and_then(Value::as_str), id);
+            link(c.get("padFolderId").and_then(Value::as_str), id);
+            link(c.get("parentDiagramId").and_then(Value::as_str), id);
+            link(c.get("parentId").and_then(Value::as_str), id);
         }
     }
-    // Mindmaps / Topologies
-    if let Ok(Value::Array(maps)) = store.execute_core("mindmap.list", json!({})) {
-        for m in maps {
-            link(m.get("folderId").and_then(Value::as_str), m.get("id").and_then(Value::as_str));
-            link(m.get("parentId").and_then(Value::as_str), m.get("id").and_then(Value::as_str));
+    // Topology Maps & Mindmaps (cover topology.list + mindmap.list, folderId, parentMapId, parentId)
+    for op in ["topology.list", "mindmap.list"] {
+        if let Ok(Value::Array(maps)) = store.execute_core(op, json!({})) {
+            for m in maps {
+                let id = m.get("id").and_then(Value::as_str);
+                link(m.get("folderId").and_then(Value::as_str), id);
+                link(m.get("parentMapId").and_then(Value::as_str), id);
+                link(m.get("parentId").and_then(Value::as_str), id);
+            }
         }
     }
 
