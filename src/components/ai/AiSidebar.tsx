@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties, KeyboardEvent, MouseEvent } from 'react';
 import {
   AlertCircle,
+  ArrowDown,
   ArrowUp,
   Check,
   ChevronDown,
@@ -305,6 +306,8 @@ export function AiSidebar({
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const [retriedErrorIds, setRetriedErrorIds] = useState<Record<string, true>>({});
   const [expandedThinkingIds, setExpandedThinkingIds] = useState<Record<string, boolean>>({});
+  const [expandedToolIds, setExpandedToolIds] = useState<Record<string, boolean>>({});
+  const [showScrollToBottom, setShowScrollToBottom] = useState(false);
   const [sendingSessionId, setSendingSessionId] = useState<string | null>(null);
 
   // Model catalogs & Context preview state
@@ -1786,7 +1789,9 @@ export function AiSidebar({
         onScroll={() => {
           const el = feedRef.current;
           if (!el) return;
-          stickToBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+          const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+          stickToBottomRef.current = distFromBottom < 48;
+          setShowScrollToBottom(distFromBottom > 120);
         }}
       >
         {loading && !activeSession ? (
@@ -1943,29 +1948,58 @@ export function AiSidebar({
                           </div>
                         );
                       })()}
-                      {msg.toolCalls && msg.toolCalls.length > 0 && (
-                        <div className="ax-ai-tool-list" role="list" aria-label={t('工具执行记录', 'Tool activity')}>
-                          {msg.toolCalls.map(tool => (
-                            <div
-                              key={tool.id}
-                              role="listitem"
-                              className={`ax-ai-tool-row is-${tool.status}`}
-                              title={tool.input || tool.name}
-                            >
-                              <span className="ax-ai-tool-icon" aria-hidden="true">
-                                {tool.status === 'running'
-                                  ? <Loader2 size={11} className="ax-ai-tool-spinner" />
-                                  : tool.status === 'error'
-                                    ? <AlertCircle size={11} />
-                                    : <Check size={11} />}
-                              </span>
-                              <Terminal size={10.5} className="ax-ai-tool-kind" aria-hidden="true" />
-                              <span className="ax-ai-tool-name">{tool.name}</span>
-                              {tool.input && <code className="ax-ai-tool-input">{tool.input}</code>}
-                            </div>
-                          ))}
-                        </div>
-                      )}
+                      {msg.toolCalls && msg.toolCalls.length > 0 && (() => {
+                        const tools = msg.toolCalls;
+                        const canCollapseTools = !isMsgStreaming && tools.length >= 3;
+                        const manualToolsOpen = expandedToolIds[msg.id];
+                        const isToolsExpanded = canCollapseTools
+                          ? (manualToolsOpen ?? false)
+                          : true;
+                        const failedCount = tools.filter(item => item.status === 'error').length;
+                        return (
+                          <div className="ax-ai-tool-group">
+                            {canCollapseTools && (
+                              <button
+                                type="button"
+                                className={`ax-ai-tool-summary-btn${failedCount > 0 ? ' has-error' : ''}`}
+                                aria-expanded={isToolsExpanded}
+                                onClick={() => setExpandedToolIds(prev => ({ ...prev, [msg.id]: !isToolsExpanded }))}
+                              >
+                                {isToolsExpanded ? <ChevronDown size={11.5} /> : <ChevronRight size={11.5} />}
+                                <Terminal size={11} />
+                                <span>
+                                  {failedCount > 0
+                                    ? t(`已执行 ${tools.length} 项工具操作（${failedCount} 项异常）`, `Executed ${tools.length} tool calls (${failedCount} failed)`)
+                                    : t(`已执行 ${tools.length} 项工具操作`, `Executed ${tools.length} tool calls`)}
+                                </span>
+                              </button>
+                            )}
+                            {isToolsExpanded && (
+                              <div className="ax-ai-tool-list" role="list" aria-label={t('工具执行记录', 'Tool activity')}>
+                                {tools.map(tool => (
+                                  <div
+                                    key={tool.id}
+                                    role="listitem"
+                                    className={`ax-ai-tool-row is-${tool.status}`}
+                                    title={tool.input || tool.name}
+                                  >
+                                    <span className="ax-ai-tool-icon" aria-hidden="true">
+                                      {tool.status === 'running'
+                                        ? <Loader2 size={11} className="ax-ai-tool-spinner" />
+                                        : tool.status === 'error'
+                                          ? <AlertCircle size={11} />
+                                          : <Check size={11} />}
+                                    </span>
+                                    <Terminal size={10.5} className="ax-ai-tool-kind" aria-hidden="true" />
+                                    <span className="ax-ai-tool-name">{tool.name}</span>
+                                    {tool.input && <code className="ax-ai-tool-input">{tool.input}</code>}
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
                       {msg.content ? (
                         <AssistantMarkdown
                           content={msg.content}
@@ -1995,6 +2029,20 @@ export function AiSidebar({
             })}
             <div ref={messagesEndRef} />
           </div>
+        )}
+        {showScrollToBottom && (
+          <button
+            type="button"
+            className="ax-ai-scroll-bottom-btn"
+            onClick={() => {
+              stickToBottomRef.current = true;
+              setShowScrollToBottom(false);
+              messagesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+            }}
+          >
+            <ArrowDown size={12} />
+            <span>{isStreaming ? t('跟随流式输出', 'Follow stream') : t('回到最新', 'Jump to latest')}</span>
+          </button>
         )}
       </div>
 
