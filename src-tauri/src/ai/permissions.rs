@@ -214,6 +214,7 @@ pub struct ProfileSaveOutcome {
     pub profile_id: String,
     pub rule_revision: u64,
     pub profiles: Vec<AiPermissionProfile>,
+    #[cfg_attr(not(test), allow(dead_code))]
     pub affected_sessions: Vec<String>,
     pub isolation_errors: Vec<String>,
 }

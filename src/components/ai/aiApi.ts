@@ -37,18 +37,28 @@ export function parseAiTimestampMs(value: AiTimestamp | null | undefined): numbe
   return Number.NaN;
 }
 
+function isCjkCodePoint(code: number): boolean {
+  return (
+    (code >= 0x2e80 && code <= 0x9fff)
+    || (code >= 0xac00 && code <= 0xd7af)
+    || (code >= 0xf900 && code <= 0xfaff)
+    || (code >= 0xfe30 && code <= 0xfe4f)
+    || (code >= 0xff00 && code <= 0xffef)
+    || (code >= 0x20000 && code <= 0x2fa1f)
+  );
+}
+
+/**
+ * Exact 1:1 parity with Rust `runner.rs::estimate_tokens` (Unicode scalar values + CJK ranges + trim).
+ */
 export function estimateTextTokens(text: string): number {
-  if (!text) return 0;
+  const trimmed = text.trim();
+  if (!trimmed) return 0;
   let cjkCount = 0;
   let nonCjkCount = 0;
-  for (let i = 0; i < text.length; i++) {
-    const code = text.charCodeAt(i);
-    if (
-      (code >= 0x4e00 && code <= 0x9fff)
-      || (code >= 0x3400 && code <= 0x4dbf)
-      || (code >= 0x3000 && code <= 0x30ff)
-      || (code >= 0xff00 && code <= 0xffef)
-    ) {
+  for (const ch of trimmed) {
+    const code = ch.codePointAt(0) ?? 0;
+    if (isCjkCodePoint(code)) {
       cjkCount += 1;
     } else {
       nonCjkCount += 1;
@@ -860,7 +870,21 @@ export const aiApi = {
       const state = loadMockState();
       const found = state.sessions.find(s => s.id === id);
       if (!found) throw new Error(`Session not found: ${id}`);
-      return { ...found, messages: [...found.messages] };
+      // Reconcile any orphaned `status: "streaming"` messages when no live browser mock timer
+      // exists for this session (e.g. after a mid-generation page reload), matching Rust behavior.
+      if (!activeMockTimers.has(found.id) && found.messages.some(m => m.status === 'streaming')) {
+        for (const msg of found.messages) {
+          if (msg.status === 'streaming') {
+            msg.status = 'error';
+            if (!msg.content.trim()) {
+              msg.content = 'Previous generation was interrupted before completing (no active run). You can retry this turn.';
+            }
+          }
+        }
+        found.updatedAt = Date.now();
+        saveMockState(state);
+      }
+      return { ...found, messages: found.messages.map(m => ({ ...m })) };
     });
   },
 

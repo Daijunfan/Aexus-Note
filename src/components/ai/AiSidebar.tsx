@@ -1208,16 +1208,28 @@ export function AiSidebar({
             nextMessages.push(reconciledAssistant);
           }
           const configChangedDuringSend = sessionMutationGenRef.current !== sendMutGen;
+          const nextEngineId = configChangedDuringSend ? prev.engineId : targetEngineId;
+          const engineSwitched = nextEngineId !== prev.engineId;
           return {
             ...prev,
-            // Preserve any newer title/engine/model/effort/permission updates made while send ACK was in flight!
+            // Preserve any newer title/engine/model/effort/permission updates made while send ACK was in flight;
+            // when no concurrent edit occurred, sync effective engine/model/effort (e.g. cross-engine Retry)
+            // with backend persisted state immediately so UI & context window stay consistent across reloads!
             title: configChangedDuringSend ? prev.title : autoTitle,
-            externalSessionId: configChangedDuringSend ? prev.externalSessionId : (reconciledExternalId ?? prev.externalSessionId),
+            engineId: nextEngineId,
+            model: configChangedDuringSend ? prev.model : (targetModel ?? (engineSwitched ? null : prev.model)),
+            effort: configChangedDuringSend ? prev.effort : (targetEffort ?? (engineSwitched ? null : prev.effort)),
+            externalSessionId: configChangedDuringSend
+              ? prev.externalSessionId
+              : (reconciledExternalId ?? (engineSwitched ? null : prev.externalSessionId)),
             usage: reconciledUsage ?? prev.usage,
             updatedAt: Date.now(),
             messages: nextMessages,
           };
         });
+        if (sessionMutationGenRef.current === sendMutGen && (targetEngineId !== session.engineId || (targetModel ?? null) !== (session.model ?? null))) {
+          setPreviewRefreshTick(n => n + 1);
+        }
       }
       void refreshSessionsList().catch(() => undefined);
     } catch (failure) {

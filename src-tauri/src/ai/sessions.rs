@@ -232,6 +232,28 @@ where
     Ok(session)
 }
 
+/// Atomically inspect and conditionally mutate/persist an AI session under `session_io_lock()`.
+/// If `f` returns `false`, the latest on-disk session is returned without rewriting disk.
+/// If `f` returns `true` and persisting fails (e.g. read-only filesystem), the mutated in-memory
+/// session is still returned via `Ok((session, Some(persist_err)))` so callers can handle degraded I/O
+/// without ever returning a stale snapshot.
+pub fn reconcile_session_atomic<F>(
+    root: &Path,
+    id: &str,
+    f: F,
+) -> Result<(AiSessionDetail, Option<String>), String>
+where
+    F: FnOnce(&mut AiSessionDetail) -> bool,
+{
+    let _guard = session_io_lock().lock().ok();
+    let mut session = get_session(root, id)?;
+    if f(&mut session) {
+        let persist_err = save_session_unlocked(root, &session).err();
+        return Ok((session, persist_err));
+    }
+    Ok((session, None))
+}
+
 #[cfg(test)]
 pub fn create_session(
     root: &Path,

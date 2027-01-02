@@ -194,31 +194,8 @@ fn dispatch_sync(
         "ai.permissions.save" => {
             let profile: AiPermissionProfile = serde_json::from_value(payload)
                 .map_err(|e| format!("Invalid permission profile payload: {e}"))?;
-            let outcome = save_profile_with_affected_sessions(root, profile)?;
-            // ALWAYS cancel every active run executing under this profile directly from RunTracker
-            // (works even when `sessions/` directory enumeration fails!) plus any affected session IDs.
-            let mut total_cancelled = if outcome.rule_revision > 0 {
-                tracker.cancel_runs_for_profile_below_revision(
-                    &outcome.profile_id,
-                    outcome.rule_revision,
-                )
-            } else {
-                0
-            };
-            for sid in &outcome.affected_sessions {
-                if tracker.cancel(sid) {
-                    total_cancelled += 1;
-                }
-            }
-            if !outcome.isolation_errors.is_empty() {
-                return Err(format!(
-                    "Permission profile '{}' saved at revision {} ({total_cancelled} active run(s) cancelled), but isolating referencing sessions failed — retry saving to converge: {}",
-                    outcome.profile_id,
-                    outcome.rule_revision,
-                    outcome.isolation_errors.join("; ")
-                ));
-            }
-            serde_json::to_value(outcome.profiles).map_err(|e| e.to_string())
+            let profiles = save_permission_profile_and_cancel_stale_runs(root, tracker, profile)?;
+            serde_json::to_value(profiles).map_err(|e| e.to_string())
         }
         "ai.permissions.delete" => {
             let id = required_str(&payload, "id")?;
@@ -237,41 +214,59 @@ fn dispatch_sync(
     }
 }
 
-/// Load a session and reconcile any orphaned `status: "streaming"` messages when `RunTracker`
-/// has NO active run for that session (e.g. after a crash or disk persistence failure),
-/// so reloading never gets stuck showing `Stop` with zero `Retry`.
+/// Cancel ONLY active runs executing under `outcome.profile_id` with a strictly older
+/// `rule_revision < outcome.rule_revision`. Never unconditionally cancel by `session_id`,
+/// because after `save_profile_with_affected_sessions` releases `policy_lock()`, a new run for an
+/// affected session may already have legitimately started on `outcome.rule_revision`.
+fn cancel_stale_runs_for_profile_outcome(
+    tracker: &RunTracker,
+    outcome: &permissions::ProfileSaveOutcome,
+) -> usize {
+    if outcome.rule_revision > 0 {
+        tracker.cancel_runs_for_profile_below_revision(&outcome.profile_id, outcome.rule_revision)
+    } else {
+        0
+    }
+}
+
+fn save_permission_profile_and_cancel_stale_runs(
+    root: &PathBuf,
+    tracker: &RunTracker,
+    profile: AiPermissionProfile,
+) -> Result<Vec<AiPermissionProfile>, String> {
+    let outcome = save_profile_with_affected_sessions(root, profile)?;
+    let total_cancelled = cancel_stale_runs_for_profile_outcome(tracker, &outcome);
+    if !outcome.isolation_errors.is_empty() {
+        return Err(format!(
+            "Permission profile '{}' saved at revision {} ({total_cancelled} active run(s) cancelled), but isolating referencing sessions failed — retry saving to converge: {}",
+            outcome.profile_id,
+            outcome.rule_revision,
+            outcome.isolation_errors.join("; ")
+        ));
+    }
+    Ok(outcome.profiles)
+}
+
+/// Load a session and atomically reconcile any orphaned `status: "streaming"` messages under
+/// `session_io_lock()` when `RunTracker` has NO active run for that session (e.g. after a crash or
+/// disk persistence failure). Because reading, checking `has_active_run`, and persisting all run
+/// under `session_io_lock()`, a concurrent background worker that finishes (`done` + full content)
+/// before dropping its `RunLease` can NEVER be misreported as an interrupted error.
 fn load_session_with_orphan_reconciliation(
     root: &PathBuf,
     tracker: &Arc<RunTracker>,
     id: &str,
 ) -> Result<sessions::AiSessionDetail, String> {
-    let mut detail = get_session(root, id)?;
-    if tracker.has_active_run(&detail.id) {
-        return Ok(detail);
-    }
-    let has_orphaned_streaming = detail
-        .messages
-        .iter()
-        .any(|m| m.status.as_deref() == Some("streaming"));
-    if !has_orphaned_streaming {
-        return Ok(detail);
-    }
-    for msg in &mut detail.messages {
-        if msg.status.as_deref() == Some("streaming") {
-            msg.status = Some("error".to_owned());
-            if msg.content.trim().is_empty() {
-                msg.content =
-                    "Previous generation was interrupted before completing (no active run). You can retry this turn."
-                        .to_owned();
-            }
-        }
-    }
-    detail.updated_at = now_iso();
-    // Best-effort persist reconciled state back to disk (if disk is temporarily read-only,
-    // still return the reconciled in-memory detail so the UI immediately unlocks Retry).
-    let _ = mutate_session(root, &detail.id, |session| {
+    let (session, _persist_err) = sessions::reconcile_session_atomic(root, id, |session| {
         if tracker.has_active_run(&session.id) {
-            return;
+            return false;
+        }
+        let has_orphaned_streaming = session
+            .messages
+            .iter()
+            .any(|m| m.status.as_deref() == Some("streaming"));
+        if !has_orphaned_streaming {
+            return false;
         }
         for msg in &mut session.messages {
             if msg.status.as_deref() == Some("streaming") {
@@ -284,8 +279,9 @@ fn load_session_with_orphan_reconciliation(
             }
         }
         session.updated_at = now_iso();
-    });
-    Ok(detail)
+        true
+    })?;
+    Ok(session)
 }
 
 fn handle_context_preview(
@@ -3078,5 +3074,148 @@ echo "EXEC_OK:$*"
         // Persisted on disk too so reload stays clean
         let reloaded = get_session(&root, &orphan.id).unwrap();
         assert_eq!(reloaded.messages[0].status.as_deref(), Some("error"));
+    }
+
+    #[test]
+    fn astra_r5_save_profile_preserves_new_revision_run_and_orphan_reconcile_respects_concurrent_completion() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path().join("ai-data");
+
+        // --- 1. [P1 #1] Post-save run on the NEW rule_revision for an affected session MUST survive ---
+        let prof_v0 = AiPermissionProfile {
+            id: "interleave-prof".into(),
+            name: "Interleave".into(),
+            mode: PermissionMode::Denylist,
+            allowed_ids: vec![],
+            denied_ids: vec!["a".into()],
+            allow_cli_write: true,
+            is_default: None,
+            rule_revision: 0,
+        };
+        save_profile(&root, prof_v0).unwrap();
+        let sess = create_session(
+            &root,
+            Some("Affected Session".into()),
+            "codex".into(),
+            "interleave-prof".into(),
+            None,
+            None,
+        )
+        .unwrap();
+
+        let prof_v1 = AiPermissionProfile {
+            id: "interleave-prof".into(),
+            name: "Interleave".into(),
+            mode: PermissionMode::Denylist,
+            allowed_ids: vec![],
+            denied_ids: vec!["a".into(), "b".into()],
+            allow_cli_write: true,
+            is_default: None,
+            rule_revision: 0,
+        };
+        let outcome = save_profile_with_affected_sessions(&root, prof_v1).unwrap();
+        assert_eq!(outcome.rule_revision, 1);
+        assert!(outcome.affected_sessions.contains(&sess.id));
+
+        // Simulate interleave: right after `save_profile_with_affected_sessions` releases `policy_lock`,
+        // the affected session starts a brand-new run already on `rule_revision = 1`, while another
+        // session still has a stale run on `rule_revision = 0`.
+        let tracker = Arc::new(RunTracker::default());
+        let new_rev_run = tracker.begin_run_with_profile(&sess.id, "interleave-prof", 1);
+        let stale_rev_run = tracker.begin_run_with_profile("sess-stale-r5", "interleave-prof", 0);
+
+        let cancelled = cancel_stale_runs_for_profile_outcome(&tracker, &outcome);
+        assert_eq!(cancelled, 1, "only stale rev-0 run should be cancelled");
+        assert!(stale_rev_run.cancelled.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(
+            !new_rev_run.cancelled.load(std::sync::atomic::Ordering::SeqCst),
+            "new rev-1 run on affected session MUST NOT be cancelled"
+        );
+        assert!(tracker.has_active_run(&sess.id));
+
+        // --- 2. [P1 #2] Concurrent worker completion vs `load_session_with_orphan_reconciliation` ---
+        let mut s2 = create_session(
+            &root,
+            Some("Race Session".into()),
+            "codex".into(),
+            FULL_ACCESS_PROFILE_ID.into(),
+            None,
+            None,
+        )
+        .unwrap();
+        s2.messages.push(AiMessage {
+            id: "race-msg-1".into(),
+            role: "assistant".into(),
+            content: String::new(),
+            engine_id: Some("codex".into()),
+            model: None,
+            effort: None,
+            context: None,
+            status: Some("streaming".into()),
+            retry_of_message_id: None,
+            retried_by_message_id: None,
+            created_at: now_iso(),
+        });
+        save_session(&root, &s2).unwrap();
+
+        // Worker starts, writes `done` + full content atomically, then releases its RunLease.
+        let lease_handle = tracker.begin_run(&s2.id);
+        mutate_session(&root, &s2.id, |session| {
+            if let Some(m) = session.messages.iter_mut().find(|m| m.id == "race-msg-1") {
+                m.status = Some("done".into());
+                m.content = "Completed full response body.".into();
+            }
+        })
+        .unwrap();
+        tracker.unregister_if_matches(&s2.id, lease_handle.run_id);
+
+        // Now `has_active_run` is false, and `load_session_with_orphan_reconciliation` MUST observe
+        // the latest persisted `done` status & full body (never stale `streaming` -> `error`).
+        let loaded = load_session_with_orphan_reconciliation(&root, &tracker, &s2.id).unwrap();
+        assert_eq!(loaded.messages[0].status.as_deref(), Some("done"));
+        assert_eq!(loaded.messages[0].content, "Completed full response body.");
+
+        // --- 3. [P2 #4] Unicode token estimator & rolling transcript parity (ASCII / Emoji / Hangul / 32 vs 33 budget) ---
+        assert_eq!(estimate_tokens("   \n\t  "), 0);
+        let mk_msg = |role: &str, content: String| AiMessage {
+            id: format!("m-{role}"),
+            role: role.into(),
+            content,
+            engine_id: None,
+            model: None,
+            effort: None,
+            context: None,
+            status: Some("done".into()),
+            retry_of_message_id: None,
+            retried_by_message_id: None,
+            created_at: now_iso(),
+        };
+        // 14,000-char rolling transcript: 100-char user + 13,967-char assistant -> budget = 14000 - (11+13967+2) = 20 <= 32 -> 1 msg kept!
+        let ascii_msgs = vec![mk_msg("user", "a".repeat(100)), mk_msg("assistant", "b".repeat(13967))];
+        let (ascii_tx, ascii_n) = sessions::format_rolling_transcript_with_count(&ascii_msgs, 12, 14_000);
+        assert_eq!(ascii_n, 1);
+        assert_eq!(estimate_tokens(ascii_tx.as_deref().unwrap()), 3679);
+
+        let emoji_msgs = vec![mk_msg("user", "😀".repeat(100)), mk_msg("assistant", "😀".repeat(13967))];
+        let (emoji_tx, emoji_n) = sessions::format_rolling_transcript_with_count(&emoji_msgs, 12, 14_000);
+        assert_eq!(emoji_n, 1);
+        assert_eq!(estimate_tokens(emoji_tx.as_deref().unwrap()), 3679);
+
+        let hangul_msgs = vec![mk_msg("user", "한".repeat(100)), mk_msg("assistant", "한".repeat(13967))];
+        let (hangul_tx, hangul_n) = sessions::format_rolling_transcript_with_count(&hangul_msgs, 12, 14_000);
+        assert_eq!(hangul_n, 1);
+        assert_eq!(estimate_tokens(hangul_tx.as_deref().unwrap()), 10479);
+
+        // Exact 32 vs 33 remaining char budget boundary:
+        // Assistant chunk = 11 ("Assistant: ") + N; sep = 2 ("\n\n"); remaining = 14000 - (11 + N + 2)
+        // N = 13955 -> remaining = 32 -> dropped (kept = 1); N = 13954 -> remaining = 33 -> truncated with '…' (kept = 2)
+        let b32_msgs = vec![mk_msg("user", "x".repeat(100)), mk_msg("assistant", "y".repeat(13955))];
+        let (_, b32_n) = sessions::format_rolling_transcript_with_count(&b32_msgs, 12, 14_000);
+        assert_eq!(b32_n, 1);
+        let b33_msgs = vec![mk_msg("user", "x".repeat(100)), mk_msg("assistant", "y".repeat(13954))];
+        let (b33_tx, b33_n) = sessions::format_rolling_transcript_with_count(&b33_msgs, 12, 14_000);
+        assert_eq!(b33_n, 2);
+        let b33_str = b33_tx.as_deref().unwrap();
+        assert!(b33_str.starts_with("User: ") && b33_str.contains('…'));
     }
 }
