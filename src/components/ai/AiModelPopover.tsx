@@ -18,6 +18,9 @@ interface Props {
 
 export function formatEffortLabel(level: string): string {
   switch (level.toLowerCase()) {
+    case 'none':
+    case 'off':
+      return 'Off';
     case 'minimal':
       return 'Min';
     case 'low':
@@ -27,8 +30,9 @@ export function formatEffortLabel(level: string): string {
     case 'high':
       return 'High';
     case 'xhigh':
-    case 'max':
       return 'XHigh';
+    case 'max':
+      return 'Max';
     default:
       return level.charAt(0).toUpperCase() + level.slice(1);
   }
@@ -48,6 +52,7 @@ export function AiModelPopover({
   const t = useLanguage();
   const [query, setQuery] = useState('');
   const [customDraft, setCustomDraft] = useState('');
+  const [customError, setCustomError] = useState('');
 
   const models = catalog?.models ?? [];
   const filteredModels = useMemo(() => {
@@ -68,6 +73,11 @@ export function AiModelPopover({
   const handleApplyCustom = () => {
     const trimmed = customDraft.trim();
     if (!trimmed) return;
+    if (trimmed.startsWith('-') || /[\s\u0000-\u001f]/.test(trimmed)) {
+      setCustomError(t('模型 ID 不能以 "-" 开头或包含空格', 'Model ID cannot start with "-" or contain spaces'));
+      return;
+    }
+    setCustomError('');
     onSelectModel(trimmed);
     setCustomDraft('');
     onClose();
@@ -194,7 +204,10 @@ export function AiModelPopover({
           <Cpu size={12} />
           <input
             value={customDraft}
-            onChange={(event) => setCustomDraft(event.target.value)}
+            onChange={(event) => {
+              setCustomDraft(event.target.value);
+              if (customError) setCustomError('');
+            }}
             placeholder={t('输入自定义模型 ID…', 'Custom model ID…')}
             aria-label={t('自定义模型 ID', 'Custom model ID')}
             onKeyDown={(event) => {
@@ -213,6 +226,7 @@ export function AiModelPopover({
             {t('应用', 'Apply')}
           </button>
         </div>
+        {customError && <div className="ax-ai-model-custom-error" role="alert">{customError}</div>}
       </div>
     </div>
   );

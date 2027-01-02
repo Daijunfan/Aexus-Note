@@ -120,7 +120,7 @@ export function AiContextPopover({
   const isEn = t('zh', 'en') === 'en';
 
   const effectiveAllowed = preview ? preview.allowed && permissionAllowed : permissionAllowed;
-  const effectiveWindow = Math.max(1, preview?.contextWindow || contextWindow || 200_000);
+  const effectiveWindow = Math.max(1, contextWindow || preview?.contextWindow || 200_000);
   const usage = preview?.reportedUsage ?? reportedUsage ?? null;
 
   const pageTokens = effectiveAllowed && attachPage ? (preview?.pageTokens ?? 0) : 0;
