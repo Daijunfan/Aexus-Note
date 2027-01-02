@@ -15,6 +15,9 @@ pub(crate) async fn request(
     operation: String,
     payload: Value,
 ) -> Result<Value, String> {
+    if operation.starts_with("ai.") {
+        return crate::ai::handle_request(app, state.snapshot(), &operation, payload).await;
+    }
     let store = state.snapshot();
     let is_snapshot = matches!(operation.as_str(), "backup.create" | "note.exportAll");
     let permit: Option<lifecycle::WorkspaceWritePermit> = match operation.as_str() {

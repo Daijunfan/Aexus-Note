@@ -1,5 +1,6 @@
 #[cfg(debug_assertions)]
 mod audit;
+mod ai;
 mod attachment_output;
 mod auth;
 mod auth_service;
@@ -120,6 +121,7 @@ pub fn run() {
         .manage(note_output::QuickNoteWindowState::default())
         .manage(session_monitor::SessionMonitor::default())
         .manage(speech::SpeechState::default())
+        .manage(ai::AiState::default())
         .manage(updater::UpdaterState::default())
         .register_asynchronous_uri_scheme_protocol("aexus-drawio", |context, request, responder| {
             let handle = context.app_handle().clone();
@@ -304,6 +306,7 @@ pub fn run() {
             handle.state::<session_monitor::SessionMonitor>().stop();
             handle.state::<workspace::retention::RetentionState>().stop();
             handle.state::<speech::SpeechState>().cancel_all();
+            handle.state::<ai::AiState>().cancel_all();
         }
         lifecycle::on_run_event(handle, event);
     });
