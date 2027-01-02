@@ -127,14 +127,26 @@ export function AiContextPopover({
   const selectionTokens = effectiveAllowed && attachSelection ? (preview?.selectionTokens ?? 0) : 0;
   const historyTokens = preview?.historyTokens ?? 0;
   const estimatedTotal = historyTokens + pageTokens + selectionTokens;
-  const reportedTotal = usage && !usage.estimated && usage.totalTokens > 0 ? usage.totalTokens : 0;
-  const headlineTokens = reportedTotal > 0 ? Math.max(reportedTotal, estimatedTotal) : estimatedTotal;
-
-  const pct = Math.min(100, (headlineTokens / effectiveWindow) * 100);
-  const pctFormatted = formatContextPercent(pct);
   const estimatedPct = Math.min(100, (estimatedTotal / effectiveWindow) * 100);
   const estimatedPctFormatted = formatContextPercent(estimatedPct);
-  const usageTone = pct >= 88 ? 'is-danger' : pct >= 70 ? 'is-warn' : 'is-normal';
+  const estimatedTone = estimatedPct >= 88 ? 'is-danger' : estimatedPct >= 70 ? 'is-warn' : 'is-normal';
+
+  // Compute Last-Turn reported usage strictly against its OWN reported contextWindow (never borrow next-turn window!).
+  const lastTurnWindow = usage && Number.isFinite(usage.contextWindow) && usage.contextWindow > 0
+    ? usage.contextWindow
+    : 0;
+  const lastTurnPct = usage && lastTurnWindow > 0
+    ? Math.min(100, (usage.totalTokens / lastTurnWindow) * 100)
+    : null;
+  const lastTurnReadout = usage
+    ? (lastTurnWindow > 0 && lastTurnPct !== null
+      ? `${formatTokenCount(usage.totalTokens)} / ${formatContextWindow(lastTurnWindow)} · ${formatContextPercent(lastTurnPct)}`
+      : `${formatTokenCount(usage.totalTokens)} / —`)
+    : '';
+
+  const ringPct = usage && !usage.estimated && lastTurnPct !== null && lastTurnWindow === effectiveWindow
+    ? Math.max(lastTurnPct, estimatedPct)
+    : estimatedPct;
 
   const toSegmentWidth = (tok: number) => {
     if (tok <= 0) return 0;
@@ -165,7 +177,7 @@ export function AiContextPopover({
       {/* Header */}
       <div className="ax-ai-ctx-pop-head">
         <div className="ax-ai-ctx-pop-title">
-          <ContextRing percent={pct} size={15} />
+          <ContextRing percent={ringPct} size={15} />
           <strong>{t('上下文检视器', 'Context Inspector')}</strong>
           <span className={`ax-ai-ctx-source-tag${usage && !usage.estimated ? ' is-reported' : ''}`}>
             {usage && !usage.estimated ? t('CLI 实测', 'Reported') : t('实时估算', 'Estimated')}
@@ -200,7 +212,7 @@ export function AiContextPopover({
             <span className="ax-ai-ctx-section-label">
               {t('本次发送估算（历史 + 附带上下文）', 'Next-Turn Estimated Context')}
             </span>
-            <span className={`ax-ai-ctx-meter-readout ${usageTone}`}>
+            <span className={`ax-ai-ctx-meter-readout ${estimatedTone}`}>
               {formatTokenCount(estimatedTotal)} / {formatContextWindow(effectiveWindow)} · {estimatedPctFormatted}
             </span>
           </div>
@@ -259,9 +271,7 @@ export function AiContextPopover({
                     ? t('上轮估算用量', 'Last Turn Estimated')
                     : t('上轮 CLI 实测总量', 'Last Turn CLI Reported')}
                 </span>
-                <strong>
-                  {formatTokenCount(usage.totalTokens)} / {formatContextWindow(effectiveWindow)} · {pctFormatted}
-                </strong>
+                <strong>{lastTurnReadout}</strong>
               </div>
               <div className="ax-ai-ctx-reported-grid">
                 <span>{t('输入', 'In')} <b>{formatTokenCount(usage.inputTokens)}</b></span>

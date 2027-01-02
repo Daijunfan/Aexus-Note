@@ -69,10 +69,18 @@ import type {
   AiPermissionProfile,
   AiSessionDetail,
   AiSessionSummary,
+  AiSessionUsage,
   AiStreamEvent,
   AiTimestamp,
   WorkspaceEntityItem,
 } from './aiTypes';
+
+interface PendingStreamBuffer {
+  deltaText: string;
+  terminal?: AiStreamEvent;
+  externalSessionId?: string;
+  usage?: AiSessionUsage | null;
+}
 import './ai.css';
 
 const LAST_SESSION_KEY = 'aexus:ai-last-session-id';
@@ -273,7 +281,7 @@ export function AiSidebar({
   const activeSessionIdRef = useRef<string | null>(null);
   const knownMessageIdsRef = useRef<Set<string>>(new Set());
   const inFlightSendSessionsRef = useRef<Set<string>>(new Set());
-  const pendingStreamEventsRef = useRef<Map<string, AiStreamEvent[]>>(new Map());
+  const pendingStreamBuffersRef = useRef<Map<string, PendingStreamBuffer>>(new Map());
   const sessionSwitchGenRef = useRef(0);
   const sessionMutationGenRef = useRef(0);
   const initializedRef = useRef(false);
@@ -531,13 +539,13 @@ export function AiSidebar({
     };
   }, [anyPopoverOpen]);
 
-  // Subscribe to real Tauri + browser-mock AI stream events (with early-event buffering before send ACK).
+  // Subscribe to real Tauri + browser-mock AI stream events (coalescing early deltas & preserving terminal slots).
   useEffect(() => {
     return aiApi.subscribeStream((event: AiStreamEvent) => {
       const eventKey = `${event.sessionId}:${event.messageId}`;
       const isSendInFlight = inFlightSendSessionsRef.current.has(event.sessionId);
 
-      // Buffer early events arriving before ai.session.send ACK so fast done/error/delta is never dropped!
+      // Buffer early events arriving before ai.session.send ACK: coalesce deltas & dedicate terminal slot so done/error is NEVER dropped!
       if (
         event.kind !== 'status'
         && event.messageId
@@ -546,15 +554,19 @@ export function AiSidebar({
           || (event.kind === 'done' && event.sessionId === activeSessionIdRef.current && !knownMessageIdsRef.current.has(event.messageId))
         )
       ) {
-        const list = pendingStreamEventsRef.current.get(eventKey) ?? [];
-        if (list.length < 400) {
-          list.push(event);
-          pendingStreamEventsRef.current.set(eventKey, list);
+        const entry = pendingStreamBuffersRef.current.get(eventKey) ?? { deltaText: '' };
+        if (event.kind === 'delta') {
+          entry.deltaText += event.text ?? '';
+        } else if (event.kind === 'done' || event.kind === 'error') {
+          entry.terminal = event;
         }
-        // Cap total buffered keys to prevent unbounded growth.
-        if (pendingStreamEventsRef.current.size > 32) {
-          const oldestKey = pendingStreamEventsRef.current.keys().next().value;
-          if (oldestKey) pendingStreamEventsRef.current.delete(oldestKey);
+        if (event.externalSessionId) entry.externalSessionId = event.externalSessionId;
+        if (event.usage !== undefined && event.usage !== null) entry.usage = event.usage;
+        pendingStreamBuffersRef.current.set(eventKey, entry);
+
+        if (pendingStreamBuffersRef.current.size > 64) {
+          const oldestKey = pendingStreamBuffersRef.current.keys().next().value;
+          if (oldestKey && oldestKey !== eventKey) pendingStreamBuffersRef.current.delete(oldestKey);
         }
         if (event.kind === 'done' || event.kind === 'error') {
           if (event.sessionId === activeSessionIdRef.current) setStreamStatus('');
@@ -710,11 +722,15 @@ export function AiSidebar({
   const liveHistoryTokens = contextPreview?.historyTokens ?? 0;
   const estimatedContextTokens = liveHistoryTokens + livePageTokens + liveSelectionTokens;
   const effectiveReportedUsage = contextPreview?.reportedUsage ?? activeSession?.usage ?? null;
-  const reportedTotalTokens = effectiveReportedUsage && !effectiveReportedUsage.estimated && effectiveReportedUsage.totalTokens > 0
-    ? effectiveReportedUsage.totalTokens
-    : 0;
-  const displayContextTokens = reportedTotalTokens > 0
-    ? Math.max(reportedTotalTokens, estimatedContextTokens)
+  const reportedMatchesActiveWindow = Boolean(
+    effectiveReportedUsage
+    && !effectiveReportedUsage.estimated
+    && effectiveReportedUsage.totalTokens > 0
+    && effectiveReportedUsage.contextWindow === activeContextWindow
+    && (!effectiveReportedUsage.model || effectiveReportedUsage.model === activeModelId),
+  );
+  const displayContextTokens = reportedMatchesActiveWindow
+    ? Math.max(effectiveReportedUsage!.totalTokens, estimatedContextTokens)
     : estimatedContextTokens;
   const contextUsagePct = Math.min(100, (displayContextTokens / activeContextWindow) * 100);
   const contextUsagePctLabel = formatContextPercent(contextUsagePct);
@@ -754,17 +770,23 @@ export function AiSidebar({
 
   const handleNewSession = async () => {
     closeAllPopovers();
+    // Fail-closed: never silently grant full-access when recovering from an unresolved permission policy.
+    if (isPermissionUnresolved) {
+      setInlineError(t(
+        '当前权限方案未解析（已启用保护拦截）。请先在权限方案管理中明确选择一个有效方案，再新建会话。',
+        'Active permission policy is unresolved (fail-closed). Explicitly select a valid permission profile before creating a new session.',
+      ));
+      setPermModalOpen(true);
+      return;
+    }
     const switchGen = ++sessionSwitchGenRef.current;
-    const safePermissionId = isPermissionUnresolved
-      ? (permissions.find(p => p.id === DEFAULT_PERMISSION_PROFILE_ID)?.id ?? permissions[0]?.id ?? DEFAULT_PERMISSION_PROFILE_ID)
-      : activePermission.id;
     try {
       const created = await aiApi.createSession({
         title: isEn ? 'New Chat' : '新对话',
         engineId: activeEngine.id,
         model: activeModelId || undefined,
         effort: activeModelSupportsEffort && activeEffort ? activeEffort : undefined,
-        permissionProfileId: safePermissionId,
+        permissionProfileId: activePermission.id,
       });
       if (sessionSwitchGenRef.current !== switchGen) return;
       setActiveSession(created);
@@ -969,6 +991,7 @@ export function AiSidebar({
     retryOpts?: {
       engineId?: string;
       model?: string;
+      effort?: string | null;
       context?: Partial<AiLiveContext> | null;
       supersededErrorId?: string;
     },
@@ -1013,34 +1036,39 @@ export function AiSidebar({
       && !isEffortUnsupportedModel(targetModel),
     );
     const targetEffort = targetSupportsEffort
-      ? (retryOpts?.engineId && retryOpts.engineId !== activeEngine.id
-        ? resolveDefaultEffort(targetCatalog, targetModel)
-        : (activeEffort || undefined))
+      ? (retryOpts?.effort !== undefined
+        ? (retryOpts.effort || undefined)
+        : (retryOpts?.engineId && retryOpts.engineId !== activeEngine.id
+          ? resolveDefaultEffort(targetCatalog, targetModel)
+          : (activeEffort || undefined)))
       : undefined;
 
-    // Enforce permission gate on outbound context payload (including retried turns!).
+    // Enforce permission gate on outbound context payload while ALWAYS preserving source itemId for backend lock/permission re-verification!
     let contextPayload: AiLiveContext;
     if (retryOpts?.context !== undefined) {
       const orig = retryOpts.context;
-      const origVerdict = orig?.itemId
-        ? evaluatePagePermission(activePermission, orig.itemId, orig.folderId, entities)
-        : { allowed: true, readOnly: false, reason: null };
-      const allowOrigPage = origVerdict.allowed && Boolean(orig?.attachPage) && Boolean(orig?.itemId);
-      const allowOrigSel = origVerdict.allowed && Boolean(orig?.attachSelection) && Boolean(orig?.selectedText);
+      const origItemId = orig?.itemId ?? null;
+      const origVerdict = origItemId
+        ? evaluatePagePermission(activePermission, origItemId, orig?.folderId, entities)
+        : { allowed: false, readOnly: true, reason: null };
+      const allowOrigPage = Boolean(origItemId) && origVerdict.allowed && Boolean(orig?.attachPage);
+      const allowOrigSel = Boolean(origItemId) && origVerdict.allowed && Boolean(orig?.attachSelection) && Boolean(orig?.selectedText);
+      const keepSourceIdentity = allowOrigPage || allowOrigSel;
       contextPayload = {
         section: orig?.section ?? liveContext.section,
-        itemId: allowOrigPage ? (orig?.itemId ?? null) : null,
-        itemTitle: allowOrigPage ? (orig?.itemTitle ?? '') : '',
+        itemId: keepSourceIdentity ? origItemId : null,
+        itemTitle: keepSourceIdentity ? (orig?.itemTitle ?? '') : '',
         itemKind: orig?.itemKind ?? liveContext.itemKind,
         selectedText: allowOrigSel ? (orig?.selectedText ?? '') : '',
         selectedSummary: allowOrigSel ? (orig?.selectedSummary ?? '') : '',
         attachPage: allowOrigPage,
         attachSelection: allowOrigSel,
-        folderId: allowOrigPage ? (orig?.folderId ?? null) : null,
+        folderId: keepSourceIdentity ? (orig?.folderId ?? null) : null,
       };
     } else {
-      const safeAttachPage = permissionVerdict.allowed && attachPage && Boolean(liveContext.itemId);
-      const safeAttachSelection = permissionVerdict.allowed && attachSelection && Boolean(liveContext.selectedText);
+      const hasSourceId = Boolean(liveContext.itemId);
+      const safeAttachPage = hasSourceId && permissionVerdict.allowed && attachPage;
+      const safeAttachSelection = hasSourceId && permissionVerdict.allowed && attachSelection && Boolean(liveContext.selectedText);
       contextPayload = {
         ...liveContext,
         attachPage: safeAttachPage,
@@ -1063,42 +1091,70 @@ export function AiSidebar({
         engineId: targetEngineId,
         model: targetModel,
         effort: targetEffort,
+        retryOfMessageId: retryOpts?.supersededErrorId,
         permissionProfileId: session.permissionProfileId,
         context: contextPayload,
       });
 
-      // Reconcile any early stream events (delta / done / error) that arrived before send ACK!
+      // Reconcile any coalesced early deltas + dedicated terminal event that arrived before send ACK!
       const eventKey = `${targetSessionId}:${res.assistantMessage.id}`;
-      const buffered = pendingStreamEventsRef.current.get(eventKey) ?? [];
-      pendingStreamEventsRef.current.delete(eventKey);
+      const buffered = pendingStreamBuffersRef.current.get(eventKey);
+      pendingStreamBuffersRef.current.delete(eventKey);
 
-      let reconciledAssistant = res.assistantMessage;
+      let reconciledAssistant: AiMessage = {
+        ...res.assistantMessage,
+        effort: res.assistantMessage.effort ?? targetEffort ?? null,
+        retryOfMessageId: res.assistantMessage.retryOfMessageId ?? retryOpts?.supersededErrorId ?? null,
+      };
+      const reconciledUser: AiMessage = {
+        ...res.userMessage,
+        effort: res.userMessage.effort ?? targetEffort ?? null,
+        retryOfMessageId: res.userMessage.retryOfMessageId ?? retryOpts?.supersededErrorId ?? null,
+      };
       let reconciledExternalId: string | undefined;
       let reconciledUsage = undefined as AiSessionDetail['usage'];
       let reachedTerminal = false;
-      for (const evt of buffered) {
-        reconciledAssistant = applyStreamEventToMessage(reconciledAssistant, evt);
-        if (evt.externalSessionId) reconciledExternalId = evt.externalSessionId;
-        if (evt.usage !== undefined && evt.usage !== null) reconciledUsage = evt.usage;
-        if (evt.kind === 'done' || evt.kind === 'error') reachedTerminal = true;
+
+      if (buffered) {
+        if (buffered.deltaText) {
+          reconciledAssistant = applyStreamEventToMessage(reconciledAssistant, {
+            sessionId: targetSessionId,
+            messageId: reconciledAssistant.id,
+            kind: 'delta',
+            text: buffered.deltaText,
+          });
+        }
+        if (buffered.terminal) {
+          reconciledAssistant = applyStreamEventToMessage(reconciledAssistant, buffered.terminal);
+          reachedTerminal = true;
+        }
+        if (buffered.externalSessionId) reconciledExternalId = buffered.externalSessionId;
+        if (buffered.usage !== undefined && buffered.usage !== null) reconciledUsage = buffered.usage;
       }
 
-      if (reachedTerminal && activeSessionIdRef.current === targetSessionId) {
+      if (reachedTerminal && activeSessionIdRef.current === targetSessionId && sessionSwitchGenRef.current === switchGen) {
         setStreamStatus('');
         setPreviewRefreshTick(n => n + 1);
       }
 
       if (activeSessionIdRef.current === targetSessionId && sessionSwitchGenRef.current === switchGen) {
-        knownMessageIdsRef.current.add(res.userMessage.id);
+        knownMessageIdsRef.current.add(reconciledUser.id);
         knownMessageIdsRef.current.add(reconciledAssistant.id);
         setActiveSession(prev => {
           if (!prev || prev.id !== targetSessionId) return prev;
           const autoTitle = prev.messages.length === 0 && (prev.title === '新对话' || prev.title === 'New Chat')
             ? prompt.slice(0, 28)
             : prev.title;
-          const existingIds = new Set(prev.messages.map(m => m.id));
+          const baseMessages = retryOpts?.supersededErrorId
+            ? prev.messages.map(m => (
+              m.id === retryOpts.supersededErrorId
+                ? { ...m, retriedByMessageId: reconciledAssistant.id }
+                : m
+            ))
+            : prev.messages;
+          const existingIds = new Set(baseMessages.map(m => m.id));
           const additions: AiMessage[] = [];
-          if (!existingIds.has(res.userMessage.id)) additions.push(res.userMessage);
+          if (!existingIds.has(reconciledUser.id)) additions.push(reconciledUser);
           if (!existingIds.has(reconciledAssistant.id)) additions.push(reconciledAssistant);
           return {
             ...prev,
@@ -1109,7 +1165,7 @@ export function AiSidebar({
             externalSessionId: reconciledExternalId ?? prev.externalSessionId,
             usage: reconciledUsage ?? prev.usage,
             updatedAt: Date.now(),
-            messages: [...prev.messages, ...additions],
+            messages: [...baseMessages, ...additions],
           };
         });
       }
@@ -1122,9 +1178,12 @@ export function AiSidebar({
           return next;
         });
       }
-      const msg = errorMessage(failure);
-      setInlineError(msg);
-      if (promptOverride === undefined) setDraftPrompt(prompt);
+      // Guard error restoration so a delayed failure from Session A never pollutes newly switched Session B!
+      if (activeSessionIdRef.current === targetSessionId && sessionSwitchGenRef.current === switchGen) {
+        const msg = errorMessage(failure);
+        setInlineError(msg);
+        if (promptOverride === undefined) setDraftPrompt(prompt);
+      }
     } finally {
       inFlightSendSessionsRef.current.delete(targetSessionId);
     }
@@ -1141,6 +1200,7 @@ export function AiSidebar({
         void handleSend(candidate.content, {
           engineId: failedMsg.engineId || candidate.engineId || activeSession.engineId,
           model: failedMsg.model || candidate.model || activeModelId || undefined,
+          effort: failedMsg.effort ?? candidate.effort ?? undefined,
           context: candidate.context ?? null,
           supersededErrorId: failedMsg.id,
         });
@@ -1151,20 +1211,33 @@ export function AiSidebar({
 
   const handleCancel = async () => {
     if (!activeSession) return;
+    const targetSessionId = activeSession.id;
+    const switchGen = sessionSwitchGenRef.current;
+    const streamingMsgIds = new Set(
+      activeSession.messages.filter(m => m.status === 'streaming').map(m => m.id),
+    );
     try {
-      await aiApi.cancelGeneration(activeSession.id);
+      await aiApi.cancelGeneration(targetSessionId);
+      // Guard cancel ACK so Session A's delayed cancel never stops streaming UI in newly switched Session B!
+      if (activeSessionIdRef.current !== targetSessionId || sessionSwitchGenRef.current !== switchGen) {
+        return;
+      }
       setStreamStatus('');
       setActiveSession(prev => {
-        if (!prev) return prev;
+        if (!prev || prev.id !== targetSessionId) return prev;
         return {
           ...prev,
           messages: prev.messages.map(m => (
-            m.status === 'streaming' ? { ...m, status: 'cancelled' as const } : m
+            m.status === 'streaming' && (streamingMsgIds.size === 0 || streamingMsgIds.has(m.id))
+              ? { ...m, status: 'cancelled' as const }
+              : m
           )),
         };
       });
     } catch (failure) {
-      setInlineError(errorMessage(failure));
+      if (activeSessionIdRef.current === targetSessionId && sessionSwitchGenRef.current === switchGen) {
+        setInlineError(errorMessage(failure));
+      }
     }
   };
 
@@ -1579,7 +1652,11 @@ export function AiSidebar({
               const msgEngine = engines.find(e => e.id === msg.engineId)?.name ?? msg.engineId;
               const isMsgStreaming = msg.status === 'streaming';
               const isMsgError = !isUser && msg.status === 'error';
-              const isRetriedError = isMsgError && Boolean(retriedErrorIds[msg.id]);
+              const isRetriedError = isMsgError && (
+                Boolean(msg.retriedByMessageId)
+                || Boolean(retriedErrorIds[msg.id])
+                || activeSession.messages.some(m => m.retryOfMessageId === msg.id)
+              );
               const canRetry = isMsgError && !isRetriedError && activeSession.messages.slice(0, msgIndex).some(m => m.role === 'user');
               return (
                 <article

@@ -42,6 +42,7 @@ export interface AiSessionUsage {
   totalTokens: number;
   contextWindow: number;
   estimated: boolean;
+  model?: string | null;
 }
 
 export interface AiContextPreview {
@@ -107,6 +108,9 @@ export interface AiMessage {
   content: string;
   engineId?: string | null;
   model?: string | null;
+  effort?: string | null;
+  retryOfMessageId?: string | null;
+  retriedByMessageId?: string | null;
   context?: Partial<AiLiveContext> | null;
   status?: AiMessageStatus;
   createdAt: AiTimestamp;
@@ -133,6 +137,7 @@ export interface AiSessionDetail {
   effort?: string | null;
   permissionProfileId: string;
   externalSessionId?: string | null;
+  transcriptStartIndex?: number | null;
   createdAt: AiTimestamp;
   updatedAt: AiTimestamp;
   messages: AiMessage[];
