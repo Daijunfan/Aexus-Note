@@ -547,6 +547,7 @@ pub fn configure_engine(root: &Path, payload: &Value) -> Result<Vec<AiEngineInfo
     if delete {
         overrides.retain(|item| item.id != id);
         save_overrides(root, &overrides)?;
+        invalidate_model_cache(&id);
         return Ok(list_engines(root));
     }
 
@@ -608,6 +609,7 @@ pub fn configure_engine(root: &Path, payload: &Value) -> Result<Vec<AiEngineInfo
     });
 
     save_overrides(root, &overrides)?;
+    invalidate_model_cache(&id);
     Ok(list_engines(root))
 }
 
@@ -693,6 +695,12 @@ struct ModelCacheEntry {
 fn model_discovery_cache() -> &'static Mutex<HashMap<String, ModelCacheEntry>> {
     static CACHE: OnceLock<Mutex<HashMap<String, ModelCacheEntry>>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub fn invalidate_model_cache(engine_id: &str) {
+    if let Ok(mut map) = model_discovery_cache().lock() {
+        map.remove(engine_id.trim());
+    }
 }
 
 fn run_probe_with_timeout(program: &str, args: &[&str], timeout: Duration) -> Option<String> {
@@ -838,7 +846,33 @@ fn format_model_label(id: &str) -> String {
     short.to_owned()
 }
 
+fn strip_agy_effort_suffix(id: &str) -> (&str, Option<&str>) {
+    for suffix in ["-xhigh", "-medium", "-high", "-low", "-max", "-none"] {
+        if let Some(base) = id.strip_suffix(suffix) {
+            if !base.is_empty() && !base.contains("orchestrator") {
+                return (base, Some(&suffix[1..]));
+            }
+        }
+    }
+    (id, None)
+}
+
+fn strip_agy_effort_label(label: &str) -> String {
+    let trimmed = label.trim();
+    for suffix in ["(XHigh)", "(High)", "(Medium)", "(Low)", "(Max)", "(None)"] {
+        if let Some(base) = trimmed.strip_suffix(suffix) {
+            let clean = base.trim();
+            if !clean.is_empty() {
+                return clean.to_owned();
+            }
+        }
+    }
+    trimmed.to_owned()
+}
+
 /// Parse `agy models` tab-separated output (`<id>\t<label>`).
+/// Collapses effort-suffixed variants (e.g. `gemini-4-neon-high/medium/low/xhigh`)
+/// into clean base model IDs (`gemini-4-neon`) so they pair cleanly with `--effort`.
 pub(crate) fn parse_agy_models_output(raw: &str) -> Vec<AiModelOption> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
@@ -848,21 +882,33 @@ pub(crate) fn parse_agy_models_output(raw: &str) -> Vec<AiModelOption> {
             continue;
         }
         if let Some((id_raw, label_raw)) = trimmed.split_once('\t') {
-            let id = id_raw.trim();
-            let label = label_raw.trim();
-            if id.is_empty() || id.contains(' ') || !seen.insert(id.to_owned()) {
+            let raw_id = id_raw.trim();
+            let raw_label = label_raw.trim();
+            if raw_id.is_empty() || raw_id.contains(' ') {
                 continue;
             }
+            let (base_id, had_effort_suffix) = strip_agy_effort_suffix(raw_id);
+            if !seen.insert(base_id.to_owned()) {
+                continue;
+            }
+            let label = if raw_label.is_empty() {
+                format_model_label(base_id)
+            } else if had_effort_suffix.is_some() {
+                strip_agy_effort_label(raw_label)
+            } else {
+                raw_label.to_owned()
+            };
+            let description = if base_id.contains("orchestrator") {
+                Some("Fixed reasoning profile".to_owned())
+            } else {
+                None
+            };
             out.push(AiModelOption {
-                id: id.to_owned(),
-                label: if label.is_empty() {
-                    format_model_label(id)
-                } else {
-                    label.to_owned()
-                },
-                context_window: infer_context_window("antigravity", Some(id)),
-                provider: Some(infer_provider_from_model_id(id, "Antigravity")),
-                description: None,
+                id: base_id.to_owned(),
+                label,
+                context_window: infer_context_window("antigravity", Some(base_id)),
+                provider: Some(infer_provider_from_model_id(base_id, "Antigravity")),
+                description,
             });
         }
     }
@@ -1053,18 +1099,17 @@ pub fn curated_models_for_engine(engine_id: &str) -> (Vec<AiModelOption>, bool, 
     match engine_id {
         "antigravity" => (
             vec![
-                m("gemini-4-neon-high", "Gemini Neon (High)", 1_000_000, "Google", Some("Balanced flagship reasoning")),
-                m("gemini-4-neon-xhigh", "Gemini Neon (XHigh)", 1_000_000, "Google", Some("Deepest reasoning")),
-                m("gemini-4-neon-medium", "Gemini Neon (Medium)", 1_000_000, "Google", Some("Fast everyday coding")),
-                m("gemini-4-neon-low", "Gemini Neon (Low)", 1_000_000, "Google", Some("Low-latency quick turns")),
-                m("gemini-4-carbon-high", "Gemini Carbon (High)", 1_000_000, "Google", None),
-                m("gemini-4-carbon-medium", "Gemini Carbon (Medium)", 1_000_000, "Google", None),
-                m("gemini-pro-orchestrator-neon", "Orchestrator (Neon)", 1_000_000, "Google", None),
-                m("claude-opus-5-5-high", "Claude Opus 5.5 (High)", 200_000, "Anthropic", None),
-                m("claude-sonnet-5-5-high", "Claude Sonnet 5.5 (High)", 200_000, "Anthropic", None),
+                m("gemini-4-neon", "Gemini Neon", 1_000_000, "Google", Some("Balanced flagship reasoning")),
+                m("gemini-4-carbon", "Gemini Carbon", 1_000_000, "Google", Some("Fast everyday coding")),
+                m("gemini-helium", "Gemini Helium", 1_000_000, "Google", None),
+                m("gemini-4-hydrogen", "Gemini Hydrogen", 1_000_000, "Google", None),
+                m("gemini-pro-orchestrator-neon", "Orchestrator (Neon)", 1_000_000, "Google", Some("Fixed reasoning profile")),
+                m("gemini-pro-orchestrator", "Orchestrator (Carbon)", 1_000_000, "Google", Some("Fixed reasoning profile")),
+                m("claude-opus-5-5", "Claude Opus 5.5", 200_000, "Anthropic", None),
+                m("claude-sonnet-5-5", "Claude Sonnet 5.5", 200_000, "Anthropic", None),
             ],
             true,
-            efforts(&["low", "medium", "high", "xhigh", "max"]),
+            efforts(&["low", "medium", "high", "xhigh"]),
         ),
         "codex" => (
             vec![

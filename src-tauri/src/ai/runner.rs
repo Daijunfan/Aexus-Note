@@ -147,9 +147,16 @@ pub struct CliCommandPlan {
 }
 
 fn clean_model_arg(model: Option<&str>) -> Option<&str> {
-    model
+    let trimmed = model
         .map(str::trim)
-        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("default"))
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("default"))?;
+    // Prevent CLI flag injection or malformed args via custom model IDs.
+    if trimmed.starts_with('-')
+        || trimmed.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return None;
+    }
+    Some(trimmed)
 }
 
 fn clean_effort_arg(effort: Option<&str>) -> Option<String> {
@@ -162,6 +169,64 @@ fn clean_effort_arg(effort: Option<&str>) -> Option<String> {
         None
     } else {
         Some(sanitized.to_ascii_lowercase())
+    }
+}
+
+fn clamp_agy_effort_for_model(base_model: Option<&str>, effort: &str) -> String {
+    let lower_eff = effort.trim().to_ascii_lowercase();
+    let max_is_high_only = base_model.is_some_and(|m| {
+        let low = m.to_ascii_lowercase();
+        low.contains("carbon") || low.starts_with("claude-")
+    });
+    match lower_eff.as_str() {
+        "max" => {
+            if max_is_high_only {
+                "high".to_owned()
+            } else {
+                "xhigh".to_owned()
+            }
+        }
+        "xhigh" if max_is_high_only => "high".to_owned(),
+        "minimal" => "low".to_owned(),
+        "off" => "none".to_owned(),
+        _ => lower_eff,
+    }
+}
+
+/// Resolve `(model, effort)` flags for `agy` so `--model` and `--effort` NEVER conflict:
+/// - `orchestrator` models reject `--effort` -> drop `--effort`.
+/// - Effort-suffixed models (e.g. `gemini-4-neon-high`) conflict with a different `--effort` ->
+///   strip suffix when explicit effort is provided, and clamp unsupported levels (`max`, or `xhigh` on carbon/claude).
+pub(crate) fn resolve_agy_model_and_effort(
+    model: Option<&str>,
+    effort: Option<&str>,
+) -> (Option<String>, Option<String>) {
+    let Some(m) = model else {
+        return (
+            None,
+            effort.map(|e| clamp_agy_effort_for_model(None, e)),
+        );
+    };
+    let lower_m = m.to_ascii_lowercase();
+    if lower_m.contains("orchestrator") {
+        return (Some(m.to_owned()), None);
+    }
+
+    let stripped_base = ["-xhigh", "-medium", "-high", "-low", "-max", "-none"]
+        .iter()
+        .find_map(|suffix| m.strip_suffix(suffix).filter(|b| !b.is_empty()));
+
+    match (stripped_base, effort) {
+        (Some(base), Some(eff)) => (
+            Some(base.to_owned()),
+            Some(clamp_agy_effort_for_model(Some(base), eff)),
+        ),
+        (Some(_), None) => (Some(m.to_owned()), None),
+        (None, Some(eff)) => (
+            Some(m.to_owned()),
+            Some(clamp_agy_effort_for_model(Some(m), eff)),
+        ),
+        (None, None) => (Some(m.to_owned()), None),
     }
 }
 
@@ -261,18 +326,21 @@ pub fn build_cli_command(
         "antigravity" => {
             // CRITICAL: `agy`'s `-p`/`--print` takes a string value (`--print=<prompt>`),
             // NOT a boolean flag! Always attach prompt to `--print=<prompt>` AFTER options.
+            // Also normalize `(model, effort)` so suffixed models & orchestrator never conflict with `--effort`.
+            let (agy_model, agy_effort) =
+                resolve_agy_model_and_effort(model_opt, effort_opt.as_deref());
             let mut args = vec![
                 "--dangerously-skip-permissions".to_owned(),
                 "--output-format".to_owned(),
                 "stream-json".to_owned(),
             ];
-            if let Some(m) = model_opt {
+            if let Some(m) = agy_model {
                 args.push("--model".to_owned());
-                args.push(m.to_owned());
+                args.push(m);
             }
-            if let Some(ref eff) = effort_opt {
+            if let Some(eff) = agy_effort {
                 args.push("--effort".to_owned());
-                args.push(eff.clone());
+                args.push(eff);
             }
             if let Some(ext_id) = external_session_id.filter(|s| !s.trim().is_empty()) {
                 args.push("--resume".to_owned());
@@ -505,6 +573,7 @@ fn parse_usage_object(
         total_tokens,
         context_window: ctx_win,
         estimated: false,
+        model: None,
     })
 }
 
@@ -856,6 +925,7 @@ pub fn parse_stream_line(
                         if ame_type == "text_delta" {
                             if let Some(delta) = ame.get("delta").and_then(Value::as_str) {
                                 if !delta.is_empty() {
+                                    state.last_error = None;
                                     state.emitted_any_delta = true;
                                     state.accumulated.push_str(delta);
                                     return ParsedLineAction::Delta(delta.to_owned());
@@ -914,6 +984,10 @@ pub fn parse_stream_line(
                     ParsedLineAction::Status(format!("Retrying request (attempt {attempt})..."))
                 }
                 "auto_retry_end" => {
+                    if val.get("success").and_then(Value::as_bool) == Some(true) {
+                        state.last_error = None;
+                        return ParsedLineAction::None;
+                    }
                     if val.get("success").and_then(Value::as_bool) == Some(false) {
                         let msg = val
                             .get("finalError")
@@ -1004,6 +1078,7 @@ pub fn parse_stream_line(
                                 total_tokens: computed_total,
                                 context_window: state.context_window_hint,
                                 estimated: false,
+                                model: None,
                             });
                         }
                     }
@@ -1425,11 +1500,38 @@ pub fn build_context_preview(
     };
 
     let reported_usage = session.and_then(|s| s.usage.clone());
-    let context_window = reported_usage
-        .as_ref()
-        .map(|u| u.context_window)
-        .filter(|&w| w > 0)
-        .unwrap_or_else(|| resolve_context_window(engine_id, model));
+    let resolved_ctx_window = resolve_context_window(engine_id, model);
+    let can_reuse_reported_window = session.is_some_and(|sess| {
+        if sess.engine_id != engine_id {
+            return false;
+        }
+        let requested_model = model
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let usage_model = reported_usage
+            .as_ref()
+            .and_then(|u| u.model.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        match (requested_model, usage_model) {
+            (Some(req), Some(prev)) => req.eq_ignore_ascii_case(prev),
+            (Some(req), None) => sess
+                .model
+                .as_deref()
+                .map(str::trim)
+                .is_some_and(|sm| sm.eq_ignore_ascii_case(req)),
+            (None, _) => true,
+        }
+    });
+    let context_window = if can_reuse_reported_window {
+        reported_usage
+            .as_ref()
+            .map(|u| u.context_window)
+            .filter(|&w| w > 0)
+            .unwrap_or(resolved_ctx_window)
+    } else {
+        resolved_ctx_window
+    };
 
     let raw_title = context
         .as_ref()
@@ -1921,18 +2023,9 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
                         );
                     }
                     ParsedLineAction::Error(err_text) => {
-                        emit_stream(
-                            &args.app,
-                            AiStreamEvent {
-                                session_id: session_id.clone(),
-                                message_id: message_id.clone(),
-                                kind: "error".to_owned(),
-                                text: None,
-                                error: Some(err_text),
-                                external_session_id: parse_state.external_session_id.clone(),
-                                usage: None,
-                            },
-                        );
+                        // Record authoritative error and emit ONCE after child exit
+                        // so the frontend never receives duplicate error events.
+                        parse_state.last_error = Some(err_text);
                     }
                     ParsedLineAction::None => {}
                 }
@@ -1961,6 +2054,7 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
             }
         }
 
+        let active_model_owned = args.session_snapshot.model.clone();
         let build_final_usage = |output_text: &str| -> AiSessionUsage {
             if let Some(mut u) = parse_state.usage.clone() {
                 if u.context_window == 0 {
@@ -1968,6 +2062,9 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
                 }
                 if u.total_tokens == 0 {
                     u.total_tokens = u.input_tokens.saturating_add(u.output_tokens);
+                }
+                if u.model.is_none() {
+                    u.model = active_model_owned.clone();
                 }
                 u
             } else {
@@ -1981,6 +2078,7 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
                     total_tokens: in_toks.saturating_add(out_toks),
                     context_window: context_window_hint,
                     estimated: true,
+                    model: active_model_owned.clone(),
                 }
             }
         };
@@ -2017,7 +2115,7 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
         }
 
         let succeeded = exit_status.is_some_and(|s| s.success());
-        if (!succeeded || parse_state.last_error.is_some()) && final_content.is_empty() {
+        if !succeeded || parse_state.last_error.is_some() {
             let code_str = exit_status
                 .and_then(|s| s.code())
                 .map(|c| format!("exit code {c}"))
@@ -2035,14 +2133,27 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
                 })
                 .unwrap_or_else(|| format!("{} exited with {code_str}.", args.engine.name));
 
+            let persisted_content = if final_content.is_empty() {
+                err_msg.clone()
+            } else if final_content.contains(err_msg.trim()) {
+                final_content.clone()
+            } else {
+                format!("{final_content}\n\n{err_msg}")
+            };
+            let usage = if !final_content.is_empty() || parse_state.usage.is_some() {
+                Some(build_final_usage(&final_content))
+            } else {
+                None
+            };
+
             finalize_session_message(
                 &args.data_root,
                 &session_id,
                 &message_id,
-                &err_msg,
+                &persisted_content,
                 "error",
                 parse_state.external_session_id.clone(),
-                None,
+                usage.clone(),
             );
             emit_stream(
                 &args.app,
@@ -2053,7 +2164,7 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
                     text: None,
                     error: Some(err_msg),
                     external_session_id: parse_state.external_session_id,
-                    usage: None,
+                    usage,
                 },
             );
             return;
@@ -2121,6 +2232,7 @@ fn finalize_session_message(
                 role: "assistant".to_owned(),
                 content: content.to_owned(),
                 engine_id: Some(session.engine_id.clone()),
+                model: session.model.clone(),
                 context: None,
                 status: Some(status.to_owned()),
                 created_at: now_iso(),
