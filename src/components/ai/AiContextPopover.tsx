@@ -125,13 +125,15 @@ export function AiContextPopover({
 
   const pageTokens = effectiveAllowed && attachPage ? (preview?.pageTokens ?? 0) : 0;
   const selectionTokens = effectiveAllowed && attachSelection ? (preview?.selectionTokens ?? 0) : 0;
-  const baseHistoryTokens = preview?.historyTokens ?? 0;
+  const historyTokens = preview?.historyTokens ?? 0;
+  const estimatedTotal = historyTokens + pageTokens + selectionTokens;
   const reportedTotal = usage && !usage.estimated && usage.totalTokens > 0 ? usage.totalTokens : 0;
-  const historyTokens = Math.max(baseHistoryTokens, reportedTotal);
-  const displayTotal = historyTokens + pageTokens + selectionTokens;
+  const headlineTokens = reportedTotal > 0 ? Math.max(reportedTotal, estimatedTotal) : estimatedTotal;
 
-  const pct = Math.min(100, (displayTotal / effectiveWindow) * 100);
+  const pct = Math.min(100, (headlineTokens / effectiveWindow) * 100);
   const pctFormatted = formatContextPercent(pct);
+  const estimatedPct = Math.min(100, (estimatedTotal / effectiveWindow) * 100);
+  const estimatedPctFormatted = formatContextPercent(estimatedPct);
   const usageTone = pct >= 88 ? 'is-danger' : pct >= 70 ? 'is-warn' : 'is-normal';
 
   const toSegmentWidth = (tok: number) => {
@@ -195,9 +197,11 @@ export function AiContextPopover({
         {/* Section A — Context Window Usage */}
         <section className="ax-ai-ctx-section">
           <div className="ax-ai-ctx-section-head">
-            <span className="ax-ai-ctx-section-label">{t('上下文窗口占用', 'Context Window Usage')}</span>
+            <span className="ax-ai-ctx-section-label">
+              {t('本次发送估算（历史 + 附带上下文）', 'Next-Turn Estimated Context')}
+            </span>
             <span className={`ax-ai-ctx-meter-readout ${usageTone}`}>
-              {formatTokenCount(displayTotal)} / {formatContextWindow(effectiveWindow)} · {pctFormatted}
+              {formatTokenCount(estimatedTotal)} / {formatContextWindow(effectiveWindow)} · {estimatedPctFormatted}
             </span>
           </div>
 
@@ -207,13 +211,13 @@ export function AiContextPopover({
             aria-label={t('上下文使用比例', 'Context usage meter')}
             aria-valuemin={0}
             aria-valuemax={effectiveWindow}
-            aria-valuenow={displayTotal}
+            aria-valuenow={estimatedTotal}
           >
             {historyTokens > 0 && (
               <div
                 className="ax-ai-ctx-bar-seg is-history"
                 style={{ width: `${historyWidth * scale}%` }}
-                title={`${t('历史对话', 'History')}: ${formatTokenCount(historyTokens)}`}
+                title={`${t('历史窗口', 'History Window')}: ${formatTokenCount(historyTokens)}`}
               />
             )}
             {pageTokens > 0 && (
@@ -235,7 +239,7 @@ export function AiContextPopover({
           <div className="ax-ai-ctx-legend">
             <span className="ax-ai-ctx-legend-item">
               <i className="is-history" />
-              {t('历史', 'History')} ({preview?.historyMessages ?? 0}): <b>{formatTokenCount(historyTokens)}</b>
+              {t('历史窗口', 'History')} ({preview?.historyMessages ?? 0}): <b>{formatTokenCount(historyTokens)}</b>
             </span>
             <span className="ax-ai-ctx-legend-item">
               <i className="is-page" />
@@ -248,15 +252,27 @@ export function AiContextPopover({
           </div>
 
           {usage && usage.totalTokens > 0 && (
-            <div className="ax-ai-ctx-reported-grid">
-              <span>{t('输入', 'In')} <b>{formatTokenCount(usage.inputTokens)}</b></span>
-              <span>{t('输出', 'Out')} <b>{formatTokenCount(usage.outputTokens)}</b></span>
-              {usage.cacheReadTokens > 0 && (
-                <span>{t('缓存命中', 'Cache R')} <b>{formatTokenCount(usage.cacheReadTokens)}</b></span>
-              )}
-              {usage.cacheWriteTokens > 0 && (
-                <span>{t('缓存写入', 'Cache W')} <b>{formatTokenCount(usage.cacheWriteTokens)}</b></span>
-              )}
+            <div className="ax-ai-ctx-reported-box">
+              <div className="ax-ai-ctx-reported-head">
+                <span>
+                  {usage.estimated
+                    ? t('上轮估算用量', 'Last Turn Estimated')
+                    : t('上轮 CLI 实测总量', 'Last Turn CLI Reported')}
+                </span>
+                <strong>
+                  {formatTokenCount(usage.totalTokens)} / {formatContextWindow(effectiveWindow)} · {pctFormatted}
+                </strong>
+              </div>
+              <div className="ax-ai-ctx-reported-grid">
+                <span>{t('输入', 'In')} <b>{formatTokenCount(usage.inputTokens)}</b></span>
+                <span>{t('输出', 'Out')} <b>{formatTokenCount(usage.outputTokens)}</b></span>
+                {usage.cacheReadTokens > 0 && (
+                  <span>{t('缓存命中', 'Cache R')} <b>{formatTokenCount(usage.cacheReadTokens)}</b></span>
+                )}
+                {usage.cacheWriteTokens > 0 && (
+                  <span>{t('缓存写入', 'Cache W')} <b>{formatTokenCount(usage.cacheWriteTokens)}</b></span>
+                )}
+              </div>
             </div>
           )}
 

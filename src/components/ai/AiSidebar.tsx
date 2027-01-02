@@ -39,6 +39,7 @@ import {
   DEFAULT_PERMISSION_PROFILE,
   DEFAULT_PERMISSION_PROFILE_ID,
   extractEmbeddedEffort,
+  FAIL_CLOSED_PERMISSION_PROFILE,
   fetchWorkspaceEntities,
   formatContextPercent,
   formatContextWindow,
@@ -75,6 +76,38 @@ import type {
 import './ai.css';
 
 const LAST_SESSION_KEY = 'aexus:ai-last-session-id';
+
+function applyStreamEventToMessage(msg: AiMessage, event: AiStreamEvent): AiMessage {
+  if (event.kind === 'delta') {
+    return {
+      ...msg,
+      content: msg.content + (event.text ?? ''),
+      status: 'streaming',
+    };
+  }
+  if (event.kind === 'done') {
+    return {
+      ...msg,
+      content: event.text ? (msg.content || event.text) : msg.content,
+      status: msg.status === 'cancelled' ? 'cancelled' : 'done',
+    };
+  }
+  if (event.kind === 'error') {
+    const errText = (event.error || event.text || 'AI execution failed').trim();
+    const existing = msg.content.trim();
+    const nextContent = !existing
+      ? errText
+      : existing.includes(errText)
+        ? msg.content
+        : `${msg.content}\n\n${errText}`;
+    return {
+      ...msg,
+      content: nextContent,
+      status: 'error',
+    };
+  }
+  return msg;
+}
 
 function resolveDefaultEffort(
   catalog: AiModelListResponse,
@@ -213,6 +246,7 @@ export function AiSidebar({
   const [streamStatus, setStreamStatus] = useState<string>('');
   const [inlineError, setInlineError] = useState<string>('');
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
+  const [retriedErrorIds, setRetriedErrorIds] = useState<Record<string, true>>({});
 
   // Model catalogs & Context preview state
   const [modelCatalogs, setModelCatalogs] = useState<Record<string, AiModelListResponse>>({});
@@ -237,11 +271,17 @@ export function AiSidebar({
   const feedRef = useRef<HTMLDivElement>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const activeSessionIdRef = useRef<string | null>(null);
+  const knownMessageIdsRef = useRef<Set<string>>(new Set());
+  const inFlightSendSessionsRef = useRef<Set<string>>(new Set());
+  const pendingStreamEventsRef = useRef<Map<string, AiStreamEvent[]>>(new Map());
+  const sessionSwitchGenRef = useRef(0);
+  const sessionMutationGenRef = useRef(0);
   const initializedRef = useRef(false);
   const stickToBottomRef = useRef(true);
   const previewReqIdRef = useRef(0);
 
   activeSessionIdRef.current = activeSession?.id ?? null;
+  knownMessageIdsRef.current = new Set((activeSession?.messages ?? []).map(m => m.id));
 
   const {
     context: liveContext,
@@ -305,9 +345,8 @@ export function AiSidebar({
         aiApi.listSessions(),
       ]);
       const finalEngines = engineList.length > 0 ? engineList : BUILT_IN_ENGINES_SEED;
-      const finalPerms = permList.length > 0 ? permList : [DEFAULT_PERMISSION_PROFILE];
       setEngines(finalEngines);
-      setPermissions(finalPerms);
+      setPermissions(permList);
       setSessions(sessionList);
 
       const savedId = window.localStorage.getItem(LAST_SESSION_KEY);
@@ -365,12 +404,23 @@ export function AiSidebar({
     [engines, activeSession?.engineId],
   );
 
-  const activePermission = useMemo(
-    () => permissions.find(p => p.id === activeSession?.permissionProfileId)
-      ?? permissions.find(p => p.id === DEFAULT_PERMISSION_PROFILE_ID)
-      ?? DEFAULT_PERMISSION_PROFILE,
+  const resolvedPermission = useMemo(
+    () => (activeSession?.permissionProfileId
+      ? permissions.find(p => p.id === activeSession.permissionProfileId) ?? null
+      : null),
     [permissions, activeSession?.permissionProfileId],
   );
+
+  const isPermissionUnresolved = Boolean(
+    activeSession?.permissionProfileId && !resolvedPermission,
+  );
+
+  // Fail-closed: NEVER silently grant Full Access when a session's permissionProfileId cannot be resolved.
+  const activePermission = useMemo(() => {
+    if (resolvedPermission) return resolvedPermission;
+    if (isPermissionUnresolved) return FAIL_CLOSED_PERMISSION_PROFILE;
+    return permissions.find(p => p.id === DEFAULT_PERMISSION_PROFILE_ID) ?? FAIL_CLOSED_PERMISSION_PROFILE;
+  }, [resolvedPermission, isPermissionUnresolved, permissions]);
 
   const permissionVerdict = useMemo(
     () => evaluatePagePermission(activePermission, liveContext.itemId, liveContext.folderId, entities),
@@ -481,9 +531,38 @@ export function AiSidebar({
     };
   }, [anyPopoverOpen]);
 
-  // Subscribe to real Tauri + browser-mock AI stream events.
+  // Subscribe to real Tauri + browser-mock AI stream events (with early-event buffering before send ACK).
   useEffect(() => {
     return aiApi.subscribeStream((event: AiStreamEvent) => {
+      const eventKey = `${event.sessionId}:${event.messageId}`;
+      const isSendInFlight = inFlightSendSessionsRef.current.has(event.sessionId);
+
+      // Buffer early events arriving before ai.session.send ACK so fast done/error/delta is never dropped!
+      if (
+        event.kind !== 'status'
+        && event.messageId
+        && (
+          (isSendInFlight && (!knownMessageIdsRef.current.has(event.messageId) || event.sessionId !== activeSessionIdRef.current))
+          || (event.kind === 'done' && event.sessionId === activeSessionIdRef.current && !knownMessageIdsRef.current.has(event.messageId))
+        )
+      ) {
+        const list = pendingStreamEventsRef.current.get(eventKey) ?? [];
+        if (list.length < 400) {
+          list.push(event);
+          pendingStreamEventsRef.current.set(eventKey, list);
+        }
+        // Cap total buffered keys to prevent unbounded growth.
+        if (pendingStreamEventsRef.current.size > 32) {
+          const oldestKey = pendingStreamEventsRef.current.keys().next().value;
+          if (oldestKey) pendingStreamEventsRef.current.delete(oldestKey);
+        }
+        if (event.kind === 'done' || event.kind === 'error') {
+          if (event.sessionId === activeSessionIdRef.current) setStreamStatus('');
+          void refreshSessionsList().catch(() => undefined);
+        }
+        return;
+      }
+
       if (event.sessionId !== activeSessionIdRef.current) {
         if (event.kind === 'done' || event.kind === 'error') {
           void refreshSessionsList().catch(() => undefined);
@@ -502,35 +581,7 @@ export function AiSidebar({
         const nextMessages = prev.messages.map(msg => {
           if (msg.id !== event.messageId) return msg;
           found = true;
-          if (event.kind === 'delta') {
-            return {
-              ...msg,
-              content: msg.content + (event.text ?? ''),
-              status: 'streaming' as const,
-            };
-          }
-          if (event.kind === 'done') {
-            return {
-              ...msg,
-              content: event.text ? (msg.content || event.text) : msg.content,
-              status: msg.status === 'cancelled' ? ('cancelled' as const) : ('done' as const),
-            };
-          }
-          if (event.kind === 'error') {
-            const errText = (event.error || event.text || 'AI execution failed').trim();
-            const existing = msg.content.trim();
-            const nextContent = !existing
-              ? errText
-              : existing.includes(errText)
-                ? msg.content
-                : `${msg.content}\n\n${errText}`;
-            return {
-              ...msg,
-              content: nextContent,
-              status: 'error' as const,
-            };
-          }
-          return msg;
+          return applyStreamEventToMessage(msg, event);
         });
 
         if (!found && event.kind === 'delta') {
@@ -547,7 +598,7 @@ export function AiSidebar({
           nextMessages.push({
             id: event.messageId || `err-${Date.now()}`,
             role: 'assistant',
-            content: event.error || event.text || 'AI execution failed',
+            content: (event.error || event.text || 'AI execution failed').trim(),
             engineId: prev.engineId,
             model: prev.model ?? null,
             status: 'error',
@@ -649,18 +700,22 @@ export function AiSidebar({
       || activeSession?.usage?.contextWindow
       || 200_000,
   );
-  const effectiveContextAllowed = contextPreview
-    ? (contextPreview.allowed && permissionVerdict.allowed)
-    : permissionVerdict.allowed;
+  const effectiveContextAllowed = !isPermissionUnresolved && (
+    contextPreview
+      ? (contextPreview.allowed && permissionVerdict.allowed)
+      : permissionVerdict.allowed
+  );
   const livePageTokens = effectiveContextAllowed && attachPage ? (contextPreview?.pageTokens ?? 0) : 0;
   const liveSelectionTokens = effectiveContextAllowed && attachSelection ? (contextPreview?.selectionTokens ?? 0) : 0;
-  const baseHistoryTokens = contextPreview?.historyTokens ?? 0;
+  const liveHistoryTokens = contextPreview?.historyTokens ?? 0;
+  const estimatedContextTokens = liveHistoryTokens + livePageTokens + liveSelectionTokens;
   const effectiveReportedUsage = contextPreview?.reportedUsage ?? activeSession?.usage ?? null;
   const reportedTotalTokens = effectiveReportedUsage && !effectiveReportedUsage.estimated && effectiveReportedUsage.totalTokens > 0
     ? effectiveReportedUsage.totalTokens
     : 0;
-  const liveHistoryTokens = Math.max(baseHistoryTokens, reportedTotalTokens);
-  const displayContextTokens = liveHistoryTokens + livePageTokens + liveSelectionTokens;
+  const displayContextTokens = reportedTotalTokens > 0
+    ? Math.max(reportedTotalTokens, estimatedContextTokens)
+    : estimatedContextTokens;
   const contextUsagePct = Math.min(100, (displayContextTokens / activeContextWindow) * 100);
   const contextUsagePctLabel = formatContextPercent(contextUsagePct);
   const contextUsageTone = contextUsagePct >= 88
@@ -680,37 +735,50 @@ export function AiSidebar({
   const handleSelectSession = async (id: string) => {
     closeAllPopovers();
     if (id === activeSession?.id) return;
+    const switchGen = ++sessionSwitchGenRef.current;
     try {
       const detail = await aiApi.getSession(id);
+      if (sessionSwitchGenRef.current !== switchGen) return;
       setActiveSession(detail);
       setStreamStatus('');
       setInlineError('');
+      setRetriedErrorIds({});
       stickToBottomRef.current = true;
       window.localStorage.setItem(LAST_SESSION_KEY, detail.id);
     } catch (failure) {
-      setInlineError(errorMessage(failure));
+      if (sessionSwitchGenRef.current === switchGen) {
+        setInlineError(errorMessage(failure));
+      }
     }
   };
 
   const handleNewSession = async () => {
     closeAllPopovers();
+    const switchGen = ++sessionSwitchGenRef.current;
+    const safePermissionId = isPermissionUnresolved
+      ? (permissions.find(p => p.id === DEFAULT_PERMISSION_PROFILE_ID)?.id ?? permissions[0]?.id ?? DEFAULT_PERMISSION_PROFILE_ID)
+      : activePermission.id;
     try {
       const created = await aiApi.createSession({
         title: isEn ? 'New Chat' : '新对话',
         engineId: activeEngine.id,
         model: activeModelId || undefined,
         effort: activeModelSupportsEffort && activeEffort ? activeEffort : undefined,
-        permissionProfileId: activePermission.id,
+        permissionProfileId: safePermissionId,
       });
+      if (sessionSwitchGenRef.current !== switchGen) return;
       setActiveSession(created);
       setStreamStatus('');
       setInlineError('');
+      setRetriedErrorIds({});
       stickToBottomRef.current = true;
       window.localStorage.setItem(LAST_SESSION_KEY, created.id);
       await refreshSessionsList();
       composerRef.current?.focus({ preventScroll: true });
     } catch (failure) {
-      setInlineError(errorMessage(failure));
+      if (sessionSwitchGenRef.current === switchGen) {
+        setInlineError(errorMessage(failure));
+      }
     }
   };
 
@@ -718,9 +786,12 @@ export function AiSidebar({
     const trimmed = renameDraft.trim();
     setRenamingSessionId(null);
     if (!trimmed) return;
+    const switchGen = sessionSwitchGenRef.current;
     try {
       const updated = await aiApi.updateSession({ id, title: trimmed });
-      if (activeSession?.id === id) setActiveSession(updated);
+      if (activeSessionIdRef.current === id && sessionSwitchGenRef.current === switchGen) {
+        setActiveSession(updated);
+      }
       await refreshSessionsList();
     } catch (failure) {
       setInlineError(errorMessage(failure));
@@ -728,13 +799,17 @@ export function AiSidebar({
   };
 
   const handleDeleteSession = async (id: string) => {
+    const isDeletingActive = activeSessionIdRef.current === id;
+    const switchGen = isDeletingActive ? ++sessionSwitchGenRef.current : sessionSwitchGenRef.current;
     try {
       await aiApi.deleteSession(id);
       const nextList = await refreshSessionsList();
-      if (activeSession?.id === id) {
+      if (isDeletingActive && sessionSwitchGenRef.current === switchGen) {
         if (nextList[0]) {
           const detail = await aiApi.getSession(nextList[0].id);
+          if (sessionSwitchGenRef.current !== switchGen) return;
           setActiveSession(detail);
+          setRetriedErrorIds({});
           window.localStorage.setItem(LAST_SESSION_KEY, detail.id);
         } else {
           await handleNewSession();
@@ -748,42 +823,74 @@ export function AiSidebar({
   const handleSwitchEngine = async (engineId: string) => {
     setEngineMenuOpen(false);
     if (!activeSession || activeSession.engineId === engineId) return;
+    const targetSessionId = activeSession.id;
+    const switchGen = sessionSwitchGenRef.current;
+    const mutGen = ++sessionMutationGenRef.current;
     try {
       const catalog = modelCatalogs[engineId] ?? await loadModelsForEngine(engineId);
+      if (
+        sessionSwitchGenRef.current !== switchGen
+        || activeSessionIdRef.current !== targetSessionId
+        || sessionMutationGenRef.current !== mutGen
+      ) {
+        return;
+      }
       const nextModel = catalog.defaultModelId || catalog.models[0]?.id || undefined;
       const nextEffort = resolveDefaultEffort(catalog, nextModel);
       const updated = await aiApi.updateSession({
-        id: activeSession.id,
+        id: targetSessionId,
         engineId,
         model: nextModel,
         effort: nextEffort,
       });
-      setActiveSession(updated);
+      if (
+        sessionSwitchGenRef.current === switchGen
+        && activeSessionIdRef.current === targetSessionId
+        && sessionMutationGenRef.current === mutGen
+      ) {
+        setActiveSession(updated);
+      }
       await refreshSessionsList();
     } catch (failure) {
-      setInlineError(errorMessage(failure));
+      if (activeSessionIdRef.current === targetSessionId && sessionSwitchGenRef.current === switchGen) {
+        setInlineError(errorMessage(failure));
+      }
     }
   };
 
   const handleSelectModel = async (modelId: string) => {
     const trimmed = modelId.trim();
     if (!trimmed || !activeSession) return;
+    const targetSessionId = activeSession.id;
+    const switchGen = sessionSwitchGenRef.current;
+    const mutGen = ++sessionMutationGenRef.current;
     try {
       const nextEffort = resolveEffortForSelectedModel(activeModelCatalog, trimmed, activeEffort);
       const updated = await aiApi.updateSession({
-        id: activeSession.id,
+        id: targetSessionId,
         model: trimmed,
         effort: nextEffort,
       });
-      setActiveSession(updated);
+      if (
+        sessionSwitchGenRef.current === switchGen
+        && activeSessionIdRef.current === targetSessionId
+        && sessionMutationGenRef.current === mutGen
+      ) {
+        setActiveSession(updated);
+      }
       await refreshSessionsList();
     } catch (failure) {
-      setInlineError(errorMessage(failure));
+      if (activeSessionIdRef.current === targetSessionId && sessionSwitchGenRef.current === switchGen) {
+        setInlineError(errorMessage(failure));
+      }
     }
   };
 
   const handleSelectEffort = async (effort: string) => {
     if (!activeSession || !activeModelSupportsEffort) return;
+    const targetSessionId = activeSession.id;
+    const switchGen = sessionSwitchGenRef.current;
+    const mutGen = ++sessionMutationGenRef.current;
     try {
       // If active model uses an effort suffix (e.g. gemini-4-neon-high) and a matching sibling variant
       // exists in the catalog (e.g. gemini-4-neon-low), keep model & effort cleanly aligned.
@@ -796,21 +903,39 @@ export function AiSidebar({
         if (sibling) targetModel = sibling.id;
       }
       const updated = await aiApi.updateSession({
-        id: activeSession.id,
+        id: targetSessionId,
         model: targetModel,
         effort,
       });
-      setActiveSession(updated);
+      if (
+        sessionSwitchGenRef.current === switchGen
+        && activeSessionIdRef.current === targetSessionId
+        && sessionMutationGenRef.current === mutGen
+      ) {
+        setActiveSession(updated);
+      }
       await refreshSessionsList();
     } catch (failure) {
-      setInlineError(errorMessage(failure));
+      if (activeSessionIdRef.current === targetSessionId && sessionSwitchGenRef.current === switchGen) {
+        setInlineError(errorMessage(failure));
+      }
     }
   };
 
   const handleSelectPermissionForSession = async (permissionProfileId: string) => {
     if (!activeSession) return;
-    const updated = await aiApi.updateSession({ id: activeSession.id, permissionProfileId });
-    setActiveSession(updated);
+    const targetSessionId = activeSession.id;
+    const switchGen = sessionSwitchGenRef.current;
+    const mutGen = ++sessionMutationGenRef.current;
+    const updated = await aiApi.updateSession({ id: targetSessionId, permissionProfileId });
+    if (
+      sessionSwitchGenRef.current === switchGen
+      && activeSessionIdRef.current === targetSessionId
+      && sessionMutationGenRef.current === mutGen
+    ) {
+      setActiveSession(updated);
+      setInlineError('');
+    }
     await refreshSessionsList();
   };
 
@@ -821,16 +946,15 @@ export function AiSidebar({
   };
 
   const handleDeletePermission = async (id: string) => {
+    // Fail-closed: never silently upgrade an active session to Full Access when deleting its profile.
+    if (activeSession?.permissionProfileId === id) {
+      throw new Error(t(
+        '当前会话正在使用该权限方案，请先为当前会话切换到其他方案后再删除。',
+        'Cannot delete the permission profile active on the current session. Switch profiles first.',
+      ));
+    }
     const updatedList = await aiApi.deletePermission(id);
     setPermissions(updatedList);
-    if (activeSession?.permissionProfileId === id) {
-      const updatedSession = await aiApi.updateSession({
-        id: activeSession.id,
-        permissionProfileId: DEFAULT_PERMISSION_PROFILE_ID,
-      });
-      setActiveSession(updatedSession);
-      await refreshSessionsList();
-    }
     return updatedList;
   };
 
@@ -840,15 +964,32 @@ export function AiSidebar({
     return updated;
   };
 
-  const handleSend = async (promptOverride?: string) => {
+  const handleSend = async (
+    promptOverride?: string,
+    retryOpts?: {
+      engineId?: string;
+      model?: string;
+      context?: Partial<AiLiveContext> | null;
+      supersededErrorId?: string;
+    },
+  ) => {
     const prompt = (promptOverride ?? draftPrompt).trim();
     if (!prompt || isStreaming) return;
+
+    if (isPermissionUnresolved) {
+      setInlineError(t(
+        '当前会话引用的权限方案不存在或已损坏，已启用保护拦截。请点击上方权限胶囊重新选择有效方案后再发送。',
+        'Active permission profile could not be resolved (fail-closed). Select a valid permission profile above before sending.',
+      ));
+      return;
+    }
 
     setInlineError('');
     closeAllPopovers();
     stickToBottomRef.current = true;
 
     let session = activeSession;
+    const switchGen = sessionSwitchGenRef.current;
     if (!session) {
       session = await aiApi.createSession({
         title: prompt.slice(0, 28),
@@ -857,69 +998,152 @@ export function AiSidebar({
         effort: activeModelSupportsEffort && activeEffort ? activeEffort : undefined,
         permissionProfileId: activePermission.id,
       });
+      if (sessionSwitchGenRef.current !== switchGen) return;
       setActiveSession(session);
       window.localStorage.setItem(LAST_SESSION_KEY, session.id);
     }
 
-    // Enforce permission gate on outbound context payload!
-    const safeAttachPage = permissionVerdict.allowed && attachPage && Boolean(liveContext.itemId);
-    const safeAttachSelection = permissionVerdict.allowed && attachSelection && Boolean(liveContext.selectedText);
-    const contextPayload: AiLiveContext = {
-      ...liveContext,
-      attachPage: safeAttachPage,
-      attachSelection: safeAttachSelection,
-      selectedText: safeAttachSelection ? liveContext.selectedText : '',
-      selectedSummary: safeAttachSelection ? liveContext.selectedSummary : '',
-    };
+    const targetSessionId = session.id;
+    const targetEngineId = retryOpts?.engineId || session.engineId;
+    const targetModel = retryOpts?.model ?? (activeModelId || undefined);
+    const targetCatalog = modelCatalogs[targetEngineId] ?? getFallbackModelsForEngine(targetEngineId);
+    const targetSupportsEffort = Boolean(
+      targetCatalog.supportsEffort
+      && targetCatalog.effortLevels.length > 0
+      && !isEffortUnsupportedModel(targetModel),
+    );
+    const targetEffort = targetSupportsEffort
+      ? (retryOpts?.engineId && retryOpts.engineId !== activeEngine.id
+        ? resolveDefaultEffort(targetCatalog, targetModel)
+        : (activeEffort || undefined))
+      : undefined;
+
+    // Enforce permission gate on outbound context payload (including retried turns!).
+    let contextPayload: AiLiveContext;
+    if (retryOpts?.context !== undefined) {
+      const orig = retryOpts.context;
+      const origVerdict = orig?.itemId
+        ? evaluatePagePermission(activePermission, orig.itemId, orig.folderId, entities)
+        : { allowed: true, readOnly: false, reason: null };
+      const allowOrigPage = origVerdict.allowed && Boolean(orig?.attachPage) && Boolean(orig?.itemId);
+      const allowOrigSel = origVerdict.allowed && Boolean(orig?.attachSelection) && Boolean(orig?.selectedText);
+      contextPayload = {
+        section: orig?.section ?? liveContext.section,
+        itemId: allowOrigPage ? (orig?.itemId ?? null) : null,
+        itemTitle: allowOrigPage ? (orig?.itemTitle ?? '') : '',
+        itemKind: orig?.itemKind ?? liveContext.itemKind,
+        selectedText: allowOrigSel ? (orig?.selectedText ?? '') : '',
+        selectedSummary: allowOrigSel ? (orig?.selectedSummary ?? '') : '',
+        attachPage: allowOrigPage,
+        attachSelection: allowOrigSel,
+        folderId: allowOrigPage ? (orig?.folderId ?? null) : null,
+      };
+    } else {
+      const safeAttachPage = permissionVerdict.allowed && attachPage && Boolean(liveContext.itemId);
+      const safeAttachSelection = permissionVerdict.allowed && attachSelection && Boolean(liveContext.selectedText);
+      contextPayload = {
+        ...liveContext,
+        attachPage: safeAttachPage,
+        attachSelection: safeAttachSelection,
+        selectedText: safeAttachSelection ? liveContext.selectedText : '',
+        selectedSummary: safeAttachSelection ? liveContext.selectedSummary : '',
+      };
+    }
 
     if (promptOverride === undefined) {
       setDraftPrompt('');
       if (composerRef.current) composerRef.current.style.height = 'auto';
     }
 
+    inFlightSendSessionsRef.current.add(targetSessionId);
     try {
       const res = await aiApi.sendMessage({
-        sessionId: session.id,
+        sessionId: targetSessionId,
         prompt,
-        engineId: session.engineId,
-        model: activeModelId || undefined,
-        effort: activeModelSupportsEffort && activeEffort ? activeEffort : undefined,
+        engineId: targetEngineId,
+        model: targetModel,
+        effort: targetEffort,
         permissionProfileId: session.permissionProfileId,
         context: contextPayload,
       });
 
-      setActiveSession(prev => {
-        if (!prev || prev.id !== session!.id) return prev;
-        const autoTitle = prev.messages.length === 0 && (prev.title === '新对话' || prev.title === 'New Chat')
-          ? prompt.slice(0, 28)
-          : prev.title;
-        const existingIds = new Set(prev.messages.map(m => m.id));
-        const additions: AiMessage[] = [];
-        if (!existingIds.has(res.userMessage.id)) additions.push(res.userMessage);
-        if (!existingIds.has(res.assistantMessage.id)) additions.push(res.assistantMessage);
-        return {
-          ...prev,
-          title: autoTitle,
-          model: activeModelId || prev.model,
-          effort: activeModelSupportsEffort && activeEffort ? activeEffort : null,
-          updatedAt: Date.now(),
-          messages: [...prev.messages, ...additions],
-        };
-      });
+      // Reconcile any early stream events (delta / done / error) that arrived before send ACK!
+      const eventKey = `${targetSessionId}:${res.assistantMessage.id}`;
+      const buffered = pendingStreamEventsRef.current.get(eventKey) ?? [];
+      pendingStreamEventsRef.current.delete(eventKey);
+
+      let reconciledAssistant = res.assistantMessage;
+      let reconciledExternalId: string | undefined;
+      let reconciledUsage = undefined as AiSessionDetail['usage'];
+      let reachedTerminal = false;
+      for (const evt of buffered) {
+        reconciledAssistant = applyStreamEventToMessage(reconciledAssistant, evt);
+        if (evt.externalSessionId) reconciledExternalId = evt.externalSessionId;
+        if (evt.usage !== undefined && evt.usage !== null) reconciledUsage = evt.usage;
+        if (evt.kind === 'done' || evt.kind === 'error') reachedTerminal = true;
+      }
+
+      if (reachedTerminal && activeSessionIdRef.current === targetSessionId) {
+        setStreamStatus('');
+        setPreviewRefreshTick(n => n + 1);
+      }
+
+      if (activeSessionIdRef.current === targetSessionId && sessionSwitchGenRef.current === switchGen) {
+        knownMessageIdsRef.current.add(res.userMessage.id);
+        knownMessageIdsRef.current.add(reconciledAssistant.id);
+        setActiveSession(prev => {
+          if (!prev || prev.id !== targetSessionId) return prev;
+          const autoTitle = prev.messages.length === 0 && (prev.title === '新对话' || prev.title === 'New Chat')
+            ? prompt.slice(0, 28)
+            : prev.title;
+          const existingIds = new Set(prev.messages.map(m => m.id));
+          const additions: AiMessage[] = [];
+          if (!existingIds.has(res.userMessage.id)) additions.push(res.userMessage);
+          if (!existingIds.has(reconciledAssistant.id)) additions.push(reconciledAssistant);
+          return {
+            ...prev,
+            title: autoTitle,
+            engineId: targetEngineId,
+            model: targetModel || prev.model,
+            effort: targetEffort ?? null,
+            externalSessionId: reconciledExternalId ?? prev.externalSessionId,
+            usage: reconciledUsage ?? prev.usage,
+            updatedAt: Date.now(),
+            messages: [...prev.messages, ...additions],
+          };
+        });
+      }
       void refreshSessionsList().catch(() => undefined);
     } catch (failure) {
+      if (retryOpts?.supersededErrorId) {
+        setRetriedErrorIds(prev => {
+          const next = { ...prev };
+          delete next[retryOpts.supersededErrorId!];
+          return next;
+        });
+      }
       const msg = errorMessage(failure);
       setInlineError(msg);
       if (promptOverride === undefined) setDraftPrompt(prompt);
+    } finally {
+      inFlightSendSessionsRef.current.delete(targetSessionId);
     }
   };
 
   const handleRetryErrorMessage = (errorMsgIndex: number) => {
     if (!activeSession || isStreaming) return;
+    const failedMsg = activeSession.messages[errorMsgIndex];
+    if (!failedMsg) return;
     for (let i = errorMsgIndex - 1; i >= 0; i--) {
       const candidate = activeSession.messages[i];
       if (candidate.role === 'user' && candidate.content.trim()) {
-        void handleSend(candidate.content);
+        setRetriedErrorIds(prev => ({ ...prev, [failedMsg.id]: true }));
+        void handleSend(candidate.content, {
+          engineId: failedMsg.engineId || candidate.engineId || activeSession.engineId,
+          model: failedMsg.model || candidate.model || activeModelId || undefined,
+          context: candidate.context ?? null,
+          supersededErrorId: failedMsg.id,
+        });
         return;
       }
     }
@@ -978,13 +1202,24 @@ export function AiSidebar({
   }, [sessions, sessionQuery]);
 
   const permissionPillMeta = useMemo(() => {
+    if (isPermissionUnresolved) {
+      return {
+        tone: 'is-unresolved',
+        icon: ShieldAlert,
+        label: t('策略缺失 · 已拦截', 'Policy Missing'),
+        title: t(
+          '当前会话引用的权限方案无法解析，已自动启用 fail-closed 保护拦截。点击重新选择有效方案。',
+          'Referenced permission profile is missing (fail-closed protection active). Click to select a valid profile.',
+        ),
+      };
+    }
     switch (activePermission.mode) {
       case 'full':
         return {
           tone: 'is-full',
           icon: ShieldCheck,
           label: t('最高权限', 'Full Access'),
-          title: t('当前为最高权限：可访问全部页面与完整 CLI 工具', 'Full Access: unrestricted pages & CLI tools'),
+          title: t('当前为最高权限：可访问全部未锁定页面与 aexus CLI 读写', 'Full Access: unlocked pages & aexus CLI read/write'),
         };
       case 'allowlist':
         return {
@@ -1005,10 +1240,10 @@ export function AiSidebar({
           tone: 'is-readonly',
           icon: Lock,
           label: t('只读', 'Read-Only'),
-          title: `${activePermission.name} · ${t('禁止 CLI 写入', 'CLI mutations blocked')}`,
+          title: `${activePermission.name} · ${t('禁止 aexus CLI 写入', 'aexus CLI mutations blocked')}`,
         };
     }
-  }, [activePermission, t]);
+  }, [activePermission, isPermissionUnresolved, t]);
 
   // Deduplicate error banner: never show a bottom banner if the latest assistant message already displays it in-thread.
   const latestMessage = activeSession?.messages[activeSession.messages.length - 1];
@@ -1344,11 +1579,12 @@ export function AiSidebar({
               const msgEngine = engines.find(e => e.id === msg.engineId)?.name ?? msg.engineId;
               const isMsgStreaming = msg.status === 'streaming';
               const isMsgError = !isUser && msg.status === 'error';
-              const canRetry = isMsgError && activeSession.messages.slice(0, msgIndex).some(m => m.role === 'user');
+              const isRetriedError = isMsgError && Boolean(retriedErrorIds[msg.id]);
+              const canRetry = isMsgError && !isRetriedError && activeSession.messages.slice(0, msgIndex).some(m => m.role === 'user');
               return (
                 <article
                   key={msg.id}
-                  className={`ax-ai-msg ${isUser ? 'is-user' : 'is-assistant'}${isMsgError ? ' is-error' : ''}`}
+                  className={`ax-ai-msg ${isUser ? 'is-user' : 'is-assistant'}${isMsgError ? ' is-error' : ''}${isRetriedError ? ' is-retried' : ''}`}
                 >
                   {isUser ? (
                     <>
@@ -1376,7 +1612,10 @@ export function AiSidebar({
                         <span className="ax-ai-error-title">
                           <AlertCircle size={13} />
                           <span>{msgEngine || activeEngine.name}</span>
-                          <span className="ax-ai-error-badge">{t('执行失败', 'Failed')}</span>
+                          {msg.model && <code className="ax-ai-assistant-model-tag">{msg.model}</code>}
+                          <span className="ax-ai-error-badge">
+                            {isRetriedError ? t('已重试', 'Retried') : t('执行失败', 'Failed')}
+                          </span>
                         </span>
                         <button
                           type="button"
@@ -1388,19 +1627,23 @@ export function AiSidebar({
                         </button>
                       </div>
                       <div className="ax-ai-error-card-body">{msg.content}</div>
-                      <div className="ax-ai-error-card-actions">
-                        {canRetry && (
+                      {canRetry && (
+                        <div className="ax-ai-error-card-actions">
                           <button
                             type="button"
                             className="ax-ai-error-retry-btn"
                             disabled={isStreaming}
+                            title={t(
+                              `使用原轮次配置（${msgEngine || activeEngine.name}${msg.model ? ` · ${msg.model}` : ''}）重试`,
+                              `Retry with original turn settings (${msgEngine || activeEngine.name}${msg.model ? ` · ${msg.model}` : ''})`,
+                            )}
                             onClick={() => handleRetryErrorMessage(msgIndex)}
                           >
                             <RotateCcw size={11.5} />
                             <span>{t('重试', 'Retry')}</span>
                           </button>
-                        )}
-                      </div>
+                        </div>
+                      )}
                     </div>
                   ) : (
                     <>
@@ -1485,7 +1728,7 @@ export function AiSidebar({
             liveContext={liveContext}
             attachPage={attachPage}
             attachSelection={attachSelection}
-            permissionAllowed={permissionVerdict.allowed}
+            permissionAllowed={!isPermissionUnresolved && permissionVerdict.allowed}
             contextWindow={activeContextWindow}
             reportedUsage={effectiveReportedUsage}
             onToggleAttachPage={setAttachPage}
@@ -1499,7 +1742,7 @@ export function AiSidebar({
         )}
 
         <div className="ax-ai-context-bar" aria-label={t('当前实时上下文', 'Live Page & Selection Context')}>
-          {!permissionVerdict.allowed ? (
+          {!effectiveContextAllowed ? (
             <button
               type="button"
               className="ax-ai-ctx-restricted ax-ai-popover-trigger"
@@ -1513,7 +1756,9 @@ export function AiSidebar({
             >
               <Lock size={12} />
               <span className="ax-ai-ctx-restricted-text">
-                {t('当前页面受权限限制，不会发送给该 AI', 'Page restricted by policy — excluded from AI context')}
+                {isPermissionUnresolved
+                  ? t('权限方案未解析，已自动拦截页面与选区上下文', 'Permission policy unresolved — context blocked (fail-closed)')
+                  : t('当前页面受权限限制或已锁定，不会发送给该 AI', 'Page restricted or locked — excluded from AI context')}
               </span>
               <Eye size={11.5} className="ax-ai-ctx-restricted-eye" />
             </button>
