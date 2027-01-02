@@ -1102,6 +1102,7 @@ export function AiSidebar({
         if (composerRef.current) composerRef.current.style.height = 'auto';
       }
 
+      const sendMutGen = sessionMutationGenRef.current;
       const res = await aiApi.sendMessage({
         sessionId: targetSessionId,
         prompt,
@@ -1206,13 +1207,12 @@ export function AiSidebar({
             if (!existingIds.has(reconciledUser.id)) nextMessages.push(reconciledUser);
             nextMessages.push(reconciledAssistant);
           }
+          const configChangedDuringSend = sessionMutationGenRef.current !== sendMutGen;
           return {
             ...prev,
-            title: autoTitle,
-            engineId: targetEngineId,
-            model: targetModel || prev.model,
-            effort: targetEffort ?? null,
-            externalSessionId: reconciledExternalId ?? prev.externalSessionId,
+            // Preserve any newer title/engine/model/effort/permission updates made while send ACK was in flight!
+            title: configChangedDuringSend ? prev.title : autoTitle,
+            externalSessionId: configChangedDuringSend ? prev.externalSessionId : (reconciledExternalId ?? prev.externalSessionId),
             usage: reconciledUsage ?? prev.usage,
             updatedAt: Date.now(),
             messages: nextMessages,
@@ -1283,6 +1283,19 @@ export function AiSidebar({
       });
     } catch (failure) {
       if (activeSessionIdRef.current === targetSessionId && sessionSwitchGenRef.current === switchGen) {
+        // Reconcile orphaned streaming UI cleanly even if backend reports no active run.
+        setStreamStatus('');
+        setActiveSession(prev => {
+          if (!prev || prev.id !== targetSessionId) return prev;
+          return {
+            ...prev,
+            messages: prev.messages.map(m => (
+              m.status === 'streaming' && (streamingMsgIds.size === 0 || streamingMsgIds.has(m.id))
+                ? { ...m, status: 'cancelled' as const }
+                : m
+            )),
+          };
+        });
         setInlineError(errorMessage(failure));
       }
     }

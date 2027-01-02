@@ -755,36 +755,38 @@ export const aiApi = {
       const selectionChars = selectionPreview.length;
       const selectionTokens = selectionChars > 0 ? estimateTextTokens(selectionPreview) : 0;
 
-      // Mirror Rust's transcriptStartIndex boundary + newest-first 12-turn / 14,000-char cap (including speaker prefix + separator + ellipsis).
+      // Exact 1:1 parity with Rust sessions.rs::format_rolling_transcript_with_count (12 turns / 14,000 Unicode chars, newest-first, '…' truncation, joined token estimate).
       const startIdx = Math.max(0, Math.min(session?.transcriptStartIndex ?? 0, session?.messages.length ?? 0));
-      const eligible = (session?.messages ?? [])
+      const completed = (session?.messages ?? [])
         .slice(startIdx)
-        .filter(m => m.status !== 'streaming' && m.content.trim().length > 0);
-      let keptMessages = 0;
-      let keptChars = 0;
-      let historyTokens = 0;
+        .filter(m => m.content.trim().length > 0 && m.status !== 'streaming');
       const MAX_TURNS = 12;
       const MAX_CHARS = 14_000;
-      for (let i = eligible.length - 1; i >= 0 && keptMessages < MAX_TURNS; i--) {
-        const msg = eligible[i];
-        const prefix = msg.role === 'user' ? 'User: ' : msg.role === 'assistant' ? 'Assistant: ' : 'System: ';
-        const sepCost = keptMessages > 0 ? 2 : 0; // "\n\n"
-        const formatted = `${prefix}${msg.content.trim()}`;
-        const formattedChars = Array.from(formatted);
-        const remaining = MAX_CHARS - keptChars - sepCost;
-        if (remaining <= prefix.length + 1) break;
-        let usedText: string;
-        if (formattedChars.length <= remaining) {
-          usedText = formatted;
+      const SEP_CHARS = 2; // "\n\n"
+      const windowMsgs = completed.slice(-MAX_TURNS);
+      const keptRev: string[] = [];
+      let usedChars = 0;
+      for (let i = windowMsgs.length - 1; i >= 0; i--) {
+        const msg = windowMsgs[i];
+        const speaker = msg.role === 'user' ? 'User' : msg.role === 'assistant' ? 'Assistant' : 'System';
+        const chunk = `${speaker}: ${msg.content.trim()}`;
+        const chunkChars = Array.from(chunk);
+        const sepCost = keptRev.length === 0 ? 0 : SEP_CHARS;
+        if (usedChars + sepCost + chunkChars.length <= MAX_CHARS) {
+          keptRev.push(chunk);
+          usedChars += sepCost + chunkChars.length;
         } else {
-          const budget = Math.max(0, remaining - 3);
-          usedText = `${formattedChars.slice(0, budget).join('')}...`;
+          const budget = Math.max(0, MAX_CHARS - (usedChars + sepCost));
+          if (budget >= 2 && (keptRev.length === 0 || budget > 32)) {
+            keptRev.push(`${chunkChars.slice(0, budget - 1).join('')}…`);
+          }
+          break;
         }
-        keptChars += sepCost + Array.from(usedText).length;
-        historyTokens += estimateTextTokens(usedText);
-        keptMessages += 1;
-        if (keptChars >= MAX_CHARS) break;
       }
+      keptRev.reverse();
+      const joinedTranscript = keptRev.join('\n\n').trim();
+      const keptMessages = joinedTranscript ? keptRev.length : 0;
+      const historyTokens = joinedTranscript ? estimateTextTokens(joinedTranscript) : 0;
 
       return {
         allowed,
