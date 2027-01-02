@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent, MouseEvent } from 'react';
 import {
+  AlertCircle,
   ArrowUp,
   Check,
   ChevronDown,
   Copy,
+  Cpu,
   Eye,
   EyeOff,
   FileText,
@@ -14,6 +16,7 @@ import {
   MessageSquare,
   Pencil,
   Plus,
+  RotateCcw,
   Search,
   Settings2,
   Shield,
@@ -36,6 +39,9 @@ import {
   DEFAULT_PERMISSION_PROFILE,
   DEFAULT_PERMISSION_PROFILE_ID,
   fetchWorkspaceEntities,
+  formatContextWindow,
+  formatTokenCount,
+  getFallbackModelsForEngine,
   parseAiTimestampMs,
 } from './aiApi';
 import {
@@ -45,12 +51,16 @@ import {
 } from './aiContext';
 import { AiPermissionModal } from './AiPermissionModal';
 import { AiEngineConfigModal } from './AiEngineConfigModal';
+import { AiModelPopover, formatEffortLabel } from './AiModelPopover';
+import { AiContextPopover, ContextRing } from './AiContextPopover';
 import type {
+  AiContextPreview,
   AiEngineConfigurePayload,
   AiEngineInfo,
   AiItemKind,
   AiLiveContext,
   AiMessage,
+  AiModelListResponse,
   AiPermissionProfile,
   AiSessionDetail,
   AiSessionSummary,
@@ -168,12 +178,21 @@ export function AiSidebar({
   const [inlineError, setInlineError] = useState<string>('');
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
 
+  // Model catalogs & Context preview state
+  const [modelCatalogs, setModelCatalogs] = useState<Record<string, AiModelListResponse>>({});
+  const [modelsLoading, setModelsLoading] = useState(false);
+  const [contextPreview, setContextPreview] = useState<AiContextPreview | null>(null);
+  const [contextPreviewLoading, setContextPreviewLoading] = useState(false);
+  const [previewRefreshTick, setPreviewRefreshTick] = useState(0);
+
   // Popovers & Modals
   const [sessionMenuOpen, setSessionMenuOpen] = useState(false);
   const [sessionQuery, setSessionQuery] = useState('');
   const [renamingSessionId, setRenamingSessionId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
   const [engineMenuOpen, setEngineMenuOpen] = useState(false);
+  const [modelMenuOpen, setModelMenuOpen] = useState(false);
+  const [contextPopoverOpen, setContextPopoverOpen] = useState(false);
   const [permModalOpen, setPermModalOpen] = useState(false);
   const [engineModalOpen, setEngineModalOpen] = useState(false);
 
@@ -184,6 +203,7 @@ export function AiSidebar({
   const activeSessionIdRef = useRef<string | null>(null);
   const initializedRef = useRef(false);
   const stickToBottomRef = useRef(true);
+  const previewReqIdRef = useRef(0);
 
   activeSessionIdRef.current = activeSession?.id ?? null;
 
@@ -221,6 +241,24 @@ export function AiSidebar({
     return list;
   }, []);
 
+  const loadModelsForEngine = useCallback(async (engineId: string): Promise<AiModelListResponse> => {
+    setModelsLoading(true);
+    try {
+      const result = await aiApi.listModels(engineId);
+      const safeResult = result && Array.isArray(result.models) && result.models.length > 0
+        ? result
+        : getFallbackModelsForEngine(engineId);
+      setModelCatalogs(prev => ({ ...prev, [engineId]: safeResult }));
+      return safeResult;
+    } catch {
+      const fallback = getFallbackModelsForEngine(engineId);
+      setModelCatalogs(prev => ({ ...prev, [engineId]: fallback }));
+      return fallback;
+    } finally {
+      setModelsLoading(false);
+    }
+  }, []);
+
   const bootstrap = useCallback(async () => {
     setLoading(true);
     setInlineError('');
@@ -243,9 +281,14 @@ export function AiSidebar({
         setActiveSession(detail);
       } else {
         const defaultEngine = finalEngines.find(e => e.available)?.id ?? finalEngines[0]?.id ?? 'codex';
+        const catalog = await loadModelsForEngine(defaultEngine);
         const created = await aiApi.createSession({
           title: isEn ? 'New Chat' : '新对话',
           engineId: defaultEngine,
+          model: catalog.defaultModelId || undefined,
+          effort: catalog.supportsEffort
+            ? (catalog.effortLevels.includes('medium') ? 'medium' : catalog.effortLevels[0])
+            : undefined,
           permissionProfileId: DEFAULT_PERMISSION_PROFILE_ID,
         });
         setActiveSession(created);
@@ -254,10 +297,13 @@ export function AiSidebar({
             id: created.id,
             title: created.title,
             engineId: created.engineId,
+            model: created.model ?? null,
+            effort: created.effort ?? null,
             permissionProfileId: created.permissionProfileId,
             createdAt: created.createdAt,
             updatedAt: created.updatedAt,
             messageCount: created.messages.length,
+            usage: created.usage ?? null,
           },
         ]);
         window.localStorage.setItem(LAST_SESSION_KEY, created.id);
@@ -270,7 +316,7 @@ export function AiSidebar({
     } finally {
       setLoading(false);
     }
-  }, [isEn, onError]);
+  }, [isEn, loadModelsForEngine, onError]);
 
   useEffect(() => {
     if (open && !initializedRef.current) {
@@ -278,11 +324,67 @@ export function AiSidebar({
     }
   }, [open, bootstrap]);
 
+  const activeEngine = useMemo(
+    () => engines.find(e => e.id === activeSession?.engineId) ?? engines[0] ?? BUILT_IN_ENGINES_SEED[0],
+    [engines, activeSession?.engineId],
+  );
+
+  const activePermission = useMemo(
+    () => permissions.find(p => p.id === activeSession?.permissionProfileId)
+      ?? permissions.find(p => p.id === DEFAULT_PERMISSION_PROFILE_ID)
+      ?? DEFAULT_PERMISSION_PROFILE,
+    [permissions, activeSession?.permissionProfileId],
+  );
+
+  const permissionVerdict = useMemo(
+    () => evaluatePagePermission(activePermission, liveContext.itemId, liveContext.folderId, entities),
+    [activePermission, liveContext.itemId, liveContext.folderId, entities],
+  );
+
+  // Auto-load models list whenever the active engine changes.
+  useEffect(() => {
+    if (!open || !activeEngine.id) return;
+    void loadModelsForEngine(activeEngine.id);
+  }, [open, activeEngine.id, loadModelsForEngine]);
+
+  const activeModelCatalog = useMemo(
+    () => modelCatalogs[activeEngine.id] ?? getFallbackModelsForEngine(activeEngine.id),
+    [modelCatalogs, activeEngine.id],
+  );
+
+  const activeModelId = useMemo(
+    () => activeSession?.model?.trim()
+      || activeModelCatalog.defaultModelId
+      || activeModelCatalog.models[0]?.id
+      || '',
+    [activeSession?.model, activeModelCatalog],
+  );
+
+  const activeModelOption = useMemo(
+    () => activeModelCatalog.models.find(m => m.id === activeModelId) ?? null,
+    [activeModelCatalog, activeModelId],
+  );
+
+  const activeModelLabel = activeModelOption?.label || activeModelId || t('默认模型', 'Default');
+
+  const activeEffort = useMemo(() => {
+    if (!activeModelCatalog.supportsEffort || activeModelCatalog.effortLevels.length === 0) return '';
+    const saved = activeSession?.effort?.trim();
+    if (saved && activeModelCatalog.effortLevels.some(l => l.toLowerCase() === saved.toLowerCase())) {
+      return saved;
+    }
+    return activeModelCatalog.effortLevels.includes('medium')
+      ? 'medium'
+      : (activeModelCatalog.effortLevels[0] ?? '');
+  }, [activeModelCatalog, activeSession?.effort]);
+
   // Focus composer smoothly when opening the sidebar (unless a modal is open).
   useEffect(() => {
     if (!open) {
       setSessionMenuOpen(false);
       setEngineMenuOpen(false);
+      setModelMenuOpen(false);
+      setContextPopoverOpen(false);
       return;
     }
     const timer = window.setTimeout(() => {
@@ -293,14 +395,17 @@ export function AiSidebar({
     return () => window.clearTimeout(timer);
   }, [open]);
 
-  // Close popovers on outside pointerdown or Escape.
+  // Close all floating popovers on outside pointerdown or Escape.
+  const anyPopoverOpen = sessionMenuOpen || engineMenuOpen || modelMenuOpen || contextPopoverOpen;
   useEffect(() => {
-    if (!sessionMenuOpen && !engineMenuOpen) return;
+    if (!anyPopoverOpen) return;
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target instanceof Element ? event.target : null;
       if (!target?.closest('.ax-ai-popover, .ax-ai-popover-trigger')) {
         setSessionMenuOpen(false);
         setEngineMenuOpen(false);
+        setModelMenuOpen(false);
+        setContextPopoverOpen(false);
         setRenamingSessionId(null);
       }
     };
@@ -308,6 +413,8 @@ export function AiSidebar({
       if (event.key === 'Escape') {
         setSessionMenuOpen(false);
         setEngineMenuOpen(false);
+        setModelMenuOpen(false);
+        setContextPopoverOpen(false);
         setRenamingSessionId(null);
       }
     };
@@ -317,7 +424,7 @@ export function AiSidebar({
       document.removeEventListener('pointerdown', onPointerDown);
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [sessionMenuOpen, engineMenuOpen]);
+  }, [anyPopoverOpen]);
 
   // Subscribe to real Tauri + browser-mock AI stream events.
   useEffect(() => {
@@ -358,7 +465,7 @@ export function AiSidebar({
             const errText = event.error || event.text || 'AI execution failed';
             return {
               ...msg,
-              content: msg.content ? `${msg.content}\n\n> ${errText}` : errText,
+              content: msg.content ? `${msg.content}\n\n${errText}` : errText,
               status: 'error' as const,
             };
           }
@@ -371,7 +478,18 @@ export function AiSidebar({
             role: 'assistant',
             content: event.text ?? '',
             engineId: prev.engineId,
+            model: prev.model ?? null,
             status: 'streaming',
+            createdAt: Date.now(),
+          });
+        } else if (!found && event.kind === 'error') {
+          nextMessages.push({
+            id: event.messageId || `err-${Date.now()}`,
+            role: 'assistant',
+            content: event.error || event.text || 'AI execution failed',
+            engineId: prev.engineId,
+            model: prev.model ?? null,
+            status: 'error',
             createdAt: Date.now(),
           });
         }
@@ -379,6 +497,7 @@ export function AiSidebar({
         return {
           ...prev,
           externalSessionId: event.externalSessionId ?? prev.externalSessionId,
+          usage: event.usage !== undefined ? (event.usage ?? prev.usage) : prev.usage,
           updatedAt: Date.now(),
           messages: nextMessages,
         };
@@ -386,46 +505,125 @@ export function AiSidebar({
 
       if (event.kind === 'done' || event.kind === 'error') {
         setStreamStatus('');
-        if (event.kind === 'error' && event.error) {
-          setInlineError(event.error);
+        // In-thread assistant error card already shows the error cleanly with a Retry button;
+        // do NOT duplicate it in the bottom inline alert banner.
+        if (event.kind === 'error') {
+          setInlineError('');
         }
+        setPreviewRefreshTick(n => n + 1);
         void refreshSessionsList().catch(() => undefined);
       }
     });
   }, [refreshSessionsList]);
 
-  // Auto-scroll message feed when pinned to bottom.
+  // Live Context Preview sync (powers both the Context Usage Ring Pill and Context Inspector Popover).
   const messagesCount = activeSession?.messages.length ?? 0;
   const lastMsgContentLen = activeSession?.messages[messagesCount - 1]?.content.length ?? 0;
+
+  useEffect(() => {
+    if (!open) return;
+    const reqId = ++previewReqIdRef.current;
+    const delay = contextPopoverOpen ? 30 : 180;
+    const timer = window.setTimeout(() => {
+      setContextPreviewLoading(true);
+      const snapshotPayload: Partial<AiLiveContext> = {
+        ...liveContext,
+        attachPage: attachPage && Boolean(liveContext.itemId),
+        attachSelection: attachSelection && Boolean(liveContext.selectedText),
+      };
+      void aiApi.previewContext({
+        sessionId: activeSession?.id,
+        engineId: activeEngine.id,
+        model: activeModelId || undefined,
+        permissionProfileId: activePermission.id,
+        context: snapshotPayload,
+      }).then((result) => {
+        if (previewReqIdRef.current !== reqId) return;
+        setContextPreview(result);
+      }).catch(() => {
+        // Keep last valid preview if transient failure occurs.
+      }).finally(() => {
+        if (previewReqIdRef.current === reqId) {
+          setContextPreviewLoading(false);
+        }
+      });
+    }, delay);
+    return () => window.clearTimeout(timer);
+  }, [
+    open,
+    activeSession?.id,
+    activeEngine.id,
+    activeModelId,
+    activePermission.id,
+    messagesCount,
+    liveContext.section,
+    liveContext.itemId,
+    liveContext.itemTitle,
+    liveContext.itemKind,
+    liveContext.selectedText,
+    liveContext.folderId,
+    attachPage,
+    attachSelection,
+    permissionVerdict.allowed,
+    workspaceRevision,
+    contextPopoverOpen,
+    previewRefreshTick,
+  ]);
+
+  // Auto-scroll message feed when pinned to bottom.
   useEffect(() => {
     if (!open || !stickToBottomRef.current) return;
     messagesEndRef.current?.scrollIntoView({ block: 'end' });
   }, [open, messagesCount, lastMsgContentLen, streamStatus]);
 
-  const activeEngine = useMemo(
-    () => engines.find(e => e.id === activeSession?.engineId) ?? engines[0] ?? BUILT_IN_ENGINES_SEED[0],
-    [engines, activeSession?.engineId],
-  );
-
-  const activePermission = useMemo(
-    () => permissions.find(p => p.id === activeSession?.permissionProfileId)
-      ?? permissions.find(p => p.id === DEFAULT_PERMISSION_PROFILE_ID)
-      ?? DEFAULT_PERMISSION_PROFILE,
-    [permissions, activeSession?.permissionProfileId],
-  );
-
-  const permissionVerdict = useMemo(
-    () => evaluatePagePermission(activePermission, liveContext.itemId, liveContext.folderId, entities),
-    [activePermission, liveContext.itemId, liveContext.folderId, entities],
-  );
-
   const isStreaming = Boolean(
     activeSession?.messages.some(m => m.role === 'assistant' && m.status === 'streaming'),
   );
 
-  const handleSelectSession = async (id: string) => {
+  // Derived Context Usage Meter values (synchronized with AiContextPopover).
+  const activeContextWindow = Math.max(
+    1,
+    contextPreview?.contextWindow
+      || activeModelOption?.contextWindow
+      || activeSession?.usage?.contextWindow
+      || 200_000,
+  );
+  const effectiveContextAllowed = contextPreview
+    ? (contextPreview.allowed && permissionVerdict.allowed)
+    : permissionVerdict.allowed;
+  const livePageTokens = effectiveContextAllowed && attachPage ? (contextPreview?.pageTokens ?? 0) : 0;
+  const liveSelectionTokens = effectiveContextAllowed && attachSelection ? (contextPreview?.selectionTokens ?? 0) : 0;
+  const liveHistoryTokens = contextPreview?.historyTokens ?? 0;
+  const estimatedContextTokens = liveHistoryTokens + livePageTokens + liveSelectionTokens;
+  const effectiveReportedUsage = contextPreview?.reportedUsage ?? activeSession?.usage ?? null;
+  const reportedTotalTokens = effectiveReportedUsage && !effectiveReportedUsage.estimated && effectiveReportedUsage.totalTokens > 0
+    ? effectiveReportedUsage.totalTokens
+    : 0;
+  const displayContextTokens = reportedTotalTokens > estimatedContextTokens
+    ? reportedTotalTokens
+    : estimatedContextTokens;
+  const contextUsagePct = Math.min(100, (displayContextTokens / activeContextWindow) * 100);
+  const contextUsagePctLabel = contextUsagePct === 0
+    ? '0%'
+    : contextUsagePct < 1
+      ? `${contextUsagePct.toFixed(1)}%`
+      : `${Math.round(contextUsagePct)}%`;
+  const contextUsageTone = contextUsagePct >= 88
+    ? 'is-danger'
+    : contextUsagePct >= 70
+      ? 'is-warn'
+      : 'is-normal';
+
+  const closeAllPopovers = () => {
     setSessionMenuOpen(false);
+    setEngineMenuOpen(false);
+    setModelMenuOpen(false);
+    setContextPopoverOpen(false);
     setRenamingSessionId(null);
+  };
+
+  const handleSelectSession = async (id: string) => {
+    closeAllPopovers();
     if (id === activeSession?.id) return;
     try {
       const detail = await aiApi.getSession(id);
@@ -440,12 +638,13 @@ export function AiSidebar({
   };
 
   const handleNewSession = async () => {
-    setSessionMenuOpen(false);
-    setRenamingSessionId(null);
+    closeAllPopovers();
     try {
       const created = await aiApi.createSession({
         title: isEn ? 'New Chat' : '新对话',
         engineId: activeEngine.id,
+        model: activeModelId || undefined,
+        effort: activeEffort || undefined,
         permissionProfileId: activePermission.id,
       });
       setActiveSession(created);
@@ -495,7 +694,48 @@ export function AiSidebar({
     setEngineMenuOpen(false);
     if (!activeSession || activeSession.engineId === engineId) return;
     try {
-      const updated = await aiApi.updateSession({ id: activeSession.id, engineId });
+      const catalog = modelCatalogs[engineId] ?? await loadModelsForEngine(engineId);
+      const nextModel = catalog.defaultModelId || catalog.models[0]?.id || undefined;
+      const nextEffort = catalog.supportsEffort
+        ? (catalog.effortLevels.includes('medium') ? 'medium' : catalog.effortLevels[0])
+        : undefined;
+      const updated = await aiApi.updateSession({
+        id: activeSession.id,
+        engineId,
+        model: nextModel,
+        effort: nextEffort,
+      });
+      setActiveSession(updated);
+      await refreshSessionsList();
+    } catch (failure) {
+      setInlineError(errorMessage(failure));
+    }
+  };
+
+  const handleSelectModel = async (modelId: string) => {
+    const trimmed = modelId.trim();
+    if (!trimmed || !activeSession) return;
+    try {
+      const updated = await aiApi.updateSession({
+        id: activeSession.id,
+        model: trimmed,
+        effort: activeModelCatalog.supportsEffort ? (activeEffort || undefined) : undefined,
+      });
+      setActiveSession(updated);
+      await refreshSessionsList();
+    } catch (failure) {
+      setInlineError(errorMessage(failure));
+    }
+  };
+
+  const handleSelectEffort = async (effort: string) => {
+    if (!activeSession) return;
+    try {
+      const updated = await aiApi.updateSession({
+        id: activeSession.id,
+        model: activeModelId || undefined,
+        effort,
+      });
       setActiveSession(updated);
       await refreshSessionsList();
     } catch (failure) {
@@ -541,6 +781,7 @@ export function AiSidebar({
     if (!prompt || isStreaming) return;
 
     setInlineError('');
+    closeAllPopovers();
     stickToBottomRef.current = true;
 
     let session = activeSession;
@@ -548,6 +789,8 @@ export function AiSidebar({
       session = await aiApi.createSession({
         title: prompt.slice(0, 28),
         engineId: activeEngine.id,
+        model: activeModelId || undefined,
+        effort: activeEffort || undefined,
         permissionProfileId: activePermission.id,
       });
       setActiveSession(session);
@@ -575,6 +818,8 @@ export function AiSidebar({
         sessionId: session.id,
         prompt,
         engineId: session.engineId,
+        model: activeModelId || undefined,
+        effort: (activeModelCatalog.supportsEffort && activeEffort) ? activeEffort : undefined,
         permissionProfileId: session.permissionProfileId,
         context: contextPayload,
       });
@@ -591,6 +836,8 @@ export function AiSidebar({
         return {
           ...prev,
           title: autoTitle,
+          model: activeModelId || prev.model,
+          effort: (activeModelCatalog.supportsEffort && activeEffort) ? activeEffort : prev.effort,
           updatedAt: Date.now(),
           messages: [...prev.messages, ...additions],
         };
@@ -600,6 +847,17 @@ export function AiSidebar({
       const msg = errorMessage(failure);
       setInlineError(msg);
       if (promptOverride === undefined) setDraftPrompt(prompt);
+    }
+  };
+
+  const handleRetryErrorMessage = (errorMsgIndex: number) => {
+    if (!activeSession || isStreaming) return;
+    for (let i = errorMsgIndex - 1; i >= 0; i--) {
+      const candidate = activeSession.messages[i];
+      if (candidate.role === 'user' && candidate.content.trim()) {
+        void handleSend(candidate.content);
+        return;
+      }
     }
   };
 
@@ -648,7 +906,11 @@ export function AiSidebar({
   const filteredSessions = useMemo(() => {
     const term = sessionQuery.trim().toLowerCase();
     if (!term) return sessions;
-    return sessions.filter(s => s.title.toLowerCase().includes(term) || s.engineId.toLowerCase().includes(term));
+    return sessions.filter(s =>
+      s.title.toLowerCase().includes(term)
+      || s.engineId.toLowerCase().includes(term)
+      || (s.model?.toLowerCase().includes(term) ?? false),
+    );
   }, [sessions, sessionQuery]);
 
   const permissionPillMeta = useMemo(() => {
@@ -683,6 +945,17 @@ export function AiSidebar({
         };
     }
   }, [activePermission, t]);
+
+  // Deduplicate error banner: never show a bottom banner if the latest assistant message already displays it in-thread.
+  const latestMessage = activeSession?.messages[activeSession.messages.length - 1];
+  const shouldShowInlineAlert = Boolean(
+    inlineError.trim()
+    && !(
+      latestMessage?.role === 'assistant'
+      && latestMessage.status === 'error'
+      && latestMessage.content.includes(inlineError.trim())
+    ),
+  );
 
   const PermIcon = permissionPillMeta.icon;
   const pageSectionLabel = sectionDisplayName(liveContext.section, isEn);
@@ -729,8 +1002,9 @@ export function AiSidebar({
             aria-haspopup="listbox"
             aria-expanded={sessionMenuOpen}
             onClick={() => {
-              setEngineMenuOpen(false);
-              setSessionMenuOpen(v => !v);
+              const next = !sessionMenuOpen;
+              closeAllPopovers();
+              setSessionMenuOpen(next);
             }}
             title={t('切换或管理 AI 会话', 'Switch or manage AI sessions')}
           >
@@ -806,6 +1080,9 @@ export function AiSidebar({
                               </div>
                               <div className="ax-ai-session-row-meta">
                                 <span className="ax-ai-badge">{eng?.name ?? item.engineId}</span>
+                                {item.model && (
+                                  <span className="ax-ai-badge is-model">{item.model}</span>
+                                )}
                                 {perm && perm.mode !== 'full' && (
                                   <span className="ax-ai-badge is-restricted">
                                     <Lock size={9.5} />
@@ -886,8 +1163,9 @@ export function AiSidebar({
             aria-haspopup="listbox"
             aria-expanded={engineMenuOpen}
             onClick={() => {
-              setSessionMenuOpen(false);
-              setEngineMenuOpen(v => !v);
+              const next = !engineMenuOpen;
+              closeAllPopovers();
+              setEngineMenuOpen(next);
             }}
             title={t('切换本地 AI CLI 引擎', 'Switch local AI CLI engine')}
           >
@@ -946,8 +1224,7 @@ export function AiSidebar({
           className={`ax-ai-perm-pill ${permissionPillMeta.tone}`}
           title={permissionPillMeta.title}
           onClick={() => {
-            setSessionMenuOpen(false);
-            setEngineMenuOpen(false);
+            closeAllPopovers();
             setPermModalOpen(true);
           }}
         >
@@ -979,8 +1256,8 @@ export function AiSidebar({
             <h3>{t('Aexus AI 助手', 'Aexus AI Workspace')}</h3>
             <p>
               {t(
-                `当前引擎：${activeEngine.name} · ${activePermission.name}。实时感知当前页面与选中文本，直接联动本机 CLI。`,
-                `Engine: ${activeEngine.name} · ${activePermission.name}. Live page & selection awareness powered by local CLI.`,
+                `当前引擎：${activeEngine.name} · ${activeModelLabel}。实时感知当前页面与选中文本，可随时点选下方上下文检视器核对发送内容。`,
+                `Engine: ${activeEngine.name} · ${activeModelLabel}. Live page & selection awareness with full Context Inspector.`,
               )}
             </p>
             <div className="ax-ai-starters">
@@ -998,14 +1275,16 @@ export function AiSidebar({
           </div>
         ) : (
           <div className="ax-ai-messages">
-            {activeSession.messages.map(msg => {
+            {activeSession.messages.map((msg, msgIndex) => {
               const isUser = msg.role === 'user';
               const msgEngine = engines.find(e => e.id === msg.engineId)?.name ?? msg.engineId;
               const isMsgStreaming = msg.status === 'streaming';
+              const isMsgError = !isUser && msg.status === 'error';
+              const canRetry = isMsgError && activeSession.messages.slice(0, msgIndex).some(m => m.role === 'user');
               return (
                 <article
                   key={msg.id}
-                  className={`ax-ai-msg ${isUser ? 'is-user' : 'is-assistant'}${msg.status === 'error' ? ' is-error' : ''}`}
+                  className={`ax-ai-msg ${isUser ? 'is-user' : 'is-assistant'}${isMsgError ? ' is-error' : ''}`}
                 >
                   {isUser ? (
                     <>
@@ -1027,12 +1306,45 @@ export function AiSidebar({
                       )}
                       <div className="ax-ai-user-bubble">{msg.content}</div>
                     </>
+                  ) : isMsgError ? (
+                    <div className="ax-ai-error-card" role="alert">
+                      <div className="ax-ai-error-card-head">
+                        <span className="ax-ai-error-title">
+                          <AlertCircle size={13} />
+                          <span>{msgEngine || activeEngine.name}</span>
+                          <span className="ax-ai-error-badge">{t('执行失败', 'Failed')}</span>
+                        </span>
+                        <button
+                          type="button"
+                          className="ax-ai-msg-copy"
+                          title={t('复制错误信息', 'Copy error')}
+                          onClick={() => handleCopyMessage(msg)}
+                        >
+                          {copiedMsgId === msg.id ? <Check size={11.5} /> : <Copy size={11.5} />}
+                        </button>
+                      </div>
+                      <div className="ax-ai-error-card-body">{msg.content}</div>
+                      <div className="ax-ai-error-card-actions">
+                        {canRetry && (
+                          <button
+                            type="button"
+                            className="ax-ai-error-retry-btn"
+                            disabled={isStreaming}
+                            onClick={() => handleRetryErrorMessage(msgIndex)}
+                          >
+                            <RotateCcw size={11.5} />
+                            <span>{t('重试', 'Retry')}</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
                   ) : (
                     <>
                       <div className="ax-ai-assistant-head">
                         <span className="ax-ai-assistant-engine">
                           <Sparkles size={11} />
                           <span>{msgEngine || activeEngine.name}</span>
+                          {msg.model && <code className="ax-ai-assistant-model-tag">{msg.model}</code>}
                         </span>
                         {!isMsgStreaming && msg.content && (
                           <button
@@ -1076,7 +1388,7 @@ export function AiSidebar({
         )}
       </div>
 
-      {inlineError && (
+      {shouldShowInlineAlert && (
         <div className="ax-ai-inline-alert" role="alert">
           <span>{inlineError}</span>
           <button type="button" aria-label={t('关闭错误提示', 'Dismiss error')} onClick={() => setInlineError('')}>
@@ -1087,46 +1399,108 @@ export function AiSidebar({
 
       {/* Live Context Bar + Composer */}
       <footer className="ax-ai-composer-shell">
+        {/* Floating Upward Popovers: Model & Effort Selector / Context Inspector */}
+        {modelMenuOpen && (
+          <AiModelPopover
+            engineName={activeEngine.name}
+            catalog={activeModelCatalog}
+            loading={modelsLoading}
+            activeModelId={activeModelId}
+            activeEffort={activeEffort}
+            onSelectModel={(modelId) => void handleSelectModel(modelId)}
+            onSelectEffort={(effort) => void handleSelectEffort(effort)}
+            onClose={() => setModelMenuOpen(false)}
+          />
+        )}
+
+        {contextPopoverOpen && (
+          <AiContextPopover
+            preview={contextPreview}
+            loading={contextPreviewLoading}
+            liveContext={liveContext}
+            attachPage={attachPage}
+            attachSelection={attachSelection}
+            permissionAllowed={permissionVerdict.allowed}
+            contextWindow={activeContextWindow}
+            reportedUsage={effectiveReportedUsage}
+            onToggleAttachPage={setAttachPage}
+            onToggleAttachSelection={setAttachSelection}
+            onClearSelection={clearSelection}
+            onRefresh={() => setPreviewRefreshTick(n => n + 1)}
+            onNewSession={() => void handleNewSession()}
+            onOpenPermissions={() => setPermModalOpen(true)}
+            onClose={() => setContextPopoverOpen(false)}
+          />
+        )}
+
         <div className="ax-ai-context-bar" aria-label={t('当前实时上下文', 'Live Page & Selection Context')}>
           {!permissionVerdict.allowed ? (
             <button
               type="button"
-              className="ax-ai-ctx-restricted"
-              onClick={() => setPermModalOpen(true)}
-              title={t('点击调整当前 AI 员工的页面权限', 'Click to adjust AI page permissions')}
+              className="ax-ai-ctx-restricted ax-ai-popover-trigger"
+              aria-expanded={contextPopoverOpen}
+              onClick={() => {
+                const next = !contextPopoverOpen;
+                closeAllPopovers();
+                setContextPopoverOpen(next);
+              }}
+              title={t('点击查看受限原因与上下文详情', 'Inspect blocked page & permission policy')}
             >
               <Lock size={12} />
-              <span>
+              <span className="ax-ai-ctx-restricted-text">
                 {t('当前页面受权限限制，不会发送给该 AI', 'Page restricted by policy — excluded from AI context')}
               </span>
+              <Eye size={11.5} className="ax-ai-ctx-restricted-eye" />
             </button>
           ) : (
             <>
-              <button
-                type="button"
-                className={`ax-ai-ctx-chip${attachPage && liveContext.itemId ? ' is-on' : ' is-off'}`}
-                disabled={!liveContext.itemId}
-                aria-pressed={attachPage && Boolean(liveContext.itemId)}
-                title={liveContext.itemId
-                  ? (attachPage
-                    ? t('发送消息时将附带当前页面上下文（点击关闭）', 'Current page context attached (click to exclude)')
-                    : t('当前页面上下文已暂停附带（点击开启）', 'Current page excluded (click to attach)'))
-                  : t('当前未打开具体页面', 'No active item selected')}
-                onClick={() => setAttachPage(v => !v)}
-              >
-                <PageKindIcon kind={liveContext.itemKind} />
-                <span className="ax-ai-ctx-chip-label">{pageChipLabel}</span>
-                {liveContext.itemId && (attachPage ? <Eye size={11} className="ax-ai-ctx-eye" /> : <EyeOff size={11} className="ax-ai-ctx-eye" />)}
-              </button>
+              <div className={`ax-ai-ctx-chip ax-ai-ctx-page-chip${attachPage && liveContext.itemId ? ' is-on' : ' is-off'}`}>
+                <button
+                  type="button"
+                  className="ax-ai-ctx-chip-main ax-ai-popover-trigger"
+                  aria-expanded={contextPopoverOpen}
+                  title={t('点击打开上下文检视器，查看将发送给 AI 的实际页面正文与 Token 占比', 'Open Context Inspector to preview exact page content & tokens')}
+                  onClick={() => {
+                    const next = !contextPopoverOpen;
+                    closeAllPopovers();
+                    setContextPopoverOpen(next);
+                  }}
+                >
+                  <PageKindIcon kind={liveContext.itemKind} />
+                  <span className="ax-ai-ctx-chip-label">{pageChipLabel}</span>
+                  {liveContext.itemId && (
+                    attachPage
+                      ? <Eye size={11} className="ax-ai-ctx-eye" />
+                      : <EyeOff size={11} className="ax-ai-ctx-eye" />
+                  )}
+                </button>
+                {liveContext.itemId && (
+                  <button
+                    type="button"
+                    className="ax-ai-ctx-clear"
+                    aria-label={attachPage ? t('移除当前页面上下文', 'Detach current page') : t('重新附带当前页面上下文', 'Re-attach current page')}
+                    title={attachPage ? t('快速移除当前页面', 'Detach page') : t('重新附带当前页面', 'Attach page')}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      setAttachPage(v => !v);
+                    }}
+                  >
+                    {attachPage ? <X size={10.5} /> : <Plus size={10.5} />}
+                  </button>
+                )}
+              </div>
 
               {liveContext.selectedText && (
                 <div className={`ax-ai-ctx-chip ax-ai-ctx-selection${attachSelection ? ' is-on' : ' is-off'}`}>
                   <button
                     type="button"
-                    className="ax-ai-ctx-selection-btn"
-                    aria-pressed={attachSelection}
-                    title={liveContext.selectedText}
-                    onClick={() => setAttachSelection(v => !v)}
+                    className="ax-ai-ctx-selection-btn ax-ai-popover-trigger"
+                    title={t('点击检视完整选中文本上下文', 'Inspect full selected text in Context Inspector')}
+                    onClick={() => {
+                      const next = !contextPopoverOpen;
+                      closeAllPopovers();
+                      setContextPopoverOpen(next);
+                    }}
                   >
                     <TextSelect size={11.5} />
                     <span className="ax-ai-ctx-chip-label">
@@ -1140,7 +1514,11 @@ export function AiSidebar({
                     type="button"
                     className="ax-ai-ctx-clear"
                     aria-label={t('清除选中上下文', 'Clear captured selection')}
-                    onClick={clearSelection}
+                    title={t('清除选中文本', 'Clear selection')}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      clearSelection();
+                    }}
                   >
                     <X size={10.5} />
                   </button>
@@ -1157,20 +1535,66 @@ export function AiSidebar({
             rows={1}
             value={draftPrompt}
             placeholder={t(
-              `向 ${activeEngine.name} 提问，或让它直接操作当前工作区…`,
-              `Ask ${activeEngine.name} anything about this workspace…`,
+              isMac()
+                ? `向 ${activeEngine.name} 提问… (Enter 发送 · ⇧Enter 换行)`
+                : `向 ${activeEngine.name} 提问… (Enter 发送 · Shift+Enter 换行)`,
+              isMac()
+                ? `Ask ${activeEngine.name}… (Enter send · ⇧Enter newline)`
+                : `Ask ${activeEngine.name}… (Enter send · Shift+Enter newline)`,
             )}
             aria-label={t('向 AI 发送消息', 'Message AI Assistant')}
             onChange={(event) => handleComposerInput(event.target.value)}
             onKeyDown={handleComposerKeyDown}
           />
           <div className="ax-ai-composer-footer">
-            <span className="ax-ai-composer-hint">
-              {t(
-                isMac() ? 'Enter 发送 · ⇧Enter 换行 · ⌘J 收起' : 'Enter 发送 · Shift+Enter 换行 · Ctrl+J 收起',
-                isMac() ? 'Enter Send · ⇧Enter Newline · ⌘J Hide' : 'Enter Send · Shift+Enter Newline · Ctrl+J Hide',
-              )}
-            </span>
+            <div className="ax-ai-composer-tools">
+              {/* Model & Effort Selector Pill */}
+              <button
+                type="button"
+                className={`ax-ai-model-trigger ax-ai-popover-trigger${modelMenuOpen ? ' is-open' : ''}`}
+                aria-haspopup="dialog"
+                aria-expanded={modelMenuOpen}
+                title={t(
+                  `当前模型：${activeModelLabel}${activeEffort ? ` (${formatEffortLabel(activeEffort)})` : ''} · 点击切换模型与推理强度`,
+                  `Model: ${activeModelLabel}${activeEffort ? ` (${formatEffortLabel(activeEffort)})` : ''} · Click to switch`,
+                )}
+                onClick={() => {
+                  const next = !modelMenuOpen;
+                  closeAllPopovers();
+                  setModelMenuOpen(next);
+                }}
+              >
+                <Cpu size={11.5} className="ax-ai-model-trigger-icon" />
+                <span className="ax-ai-model-pill-label">{activeModelLabel}</span>
+                {activeModelCatalog.supportsEffort && activeEffort && (
+                  <span className="ax-ai-model-effort-pill">{formatEffortLabel(activeEffort)}</span>
+                )}
+                <ChevronDown size={11} className="ax-ai-chevron" />
+              </button>
+
+              {/* Context Usage Ring Pill */}
+              <button
+                type="button"
+                className={`ax-ai-ctx-usage-pill ax-ai-popover-trigger ${contextUsageTone}${contextPopoverOpen ? ' is-open' : ''}`}
+                aria-haspopup="dialog"
+                aria-expanded={contextPopoverOpen}
+                title={t(
+                  `查看上下文 (${formatTokenCount(displayContextTokens)} / ${formatContextWindow(activeContextWindow)} · ${contextUsagePctLabel})`,
+                  `Inspect Context (${formatTokenCount(displayContextTokens)} / ${formatContextWindow(activeContextWindow)} · ${contextUsagePctLabel})`,
+                )}
+                onClick={() => {
+                  const next = !contextPopoverOpen;
+                  closeAllPopovers();
+                  setContextPopoverOpen(next);
+                }}
+              >
+                <ContextRing percent={contextUsagePct} size={14} />
+                <span className="ax-ai-ctx-usage-text">
+                  {formatTokenCount(displayContextTokens)} / {formatContextWindow(activeContextWindow)} · {contextUsagePctLabel}
+                </span>
+              </button>
+            </div>
+
             {isStreaming ? (
               <button
                 type="button"
