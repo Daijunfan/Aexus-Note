@@ -179,7 +179,7 @@ export const MOCK_MODELS_BY_ENGINE: Record<string, AiModelListResponse> = {
     engineId: 'antigravity',
     defaultModelId: 'gemini-3-pro',
     supportsEffort: true,
-    effortLevels: ['low', 'medium', 'high', 'xhigh'],
+    effortLevels: ['low', 'medium', 'high', 'xhigh', 'max'],
     models: [
       {
         id: 'gemini-3-pro',
@@ -251,7 +251,7 @@ export const MOCK_MODELS_BY_ENGINE: Record<string, AiModelListResponse> = {
     engineId: 'claude-code',
     defaultModelId: 'claude-sonnet-4-6',
     supportsEffort: true,
-    effortLevels: ['low', 'medium', 'high'],
+    effortLevels: ['low', 'medium', 'high', 'xhigh', 'max'],
     models: [
       {
         id: 'claude-sonnet-4-6',
@@ -280,7 +280,7 @@ export const MOCK_MODELS_BY_ENGINE: Record<string, AiModelListResponse> = {
     engineId: 'pi',
     defaultModelId: 'claude-sonnet-4-6',
     supportsEffort: true,
-    effortLevels: ['low', 'medium', 'high'],
+    effortLevels: ['low', 'medium', 'high', 'xhigh', 'max'],
     models: [
       {
         id: 'claude-sonnet-4-6',
@@ -315,8 +315,8 @@ export const MOCK_MODELS_BY_ENGINE: Record<string, AiModelListResponse> = {
   kilocode: {
     engineId: 'kilocode',
     defaultModelId: 'anthropic/claude-sonnet-4-6',
-    supportsEffort: false,
-    effortLevels: [],
+    supportsEffort: true,
+    effortLevels: ['low', 'medium', 'high'],
     models: [
       {
         id: 'anthropic/claude-sonnet-4-6',
@@ -546,7 +546,7 @@ function extractLiveDomPagePreview(context?: Partial<AiLiveContext> | null): str
   if (!context?.itemId) return '';
   if (typeof document !== 'undefined') {
     const editorEl = document.querySelector<HTMLElement>(
-      '.ax-detail .ProseMirror, .ax-detail .ax-note-editor, .ax-detail .bp-editor, .ax-detail textarea.pad-code-editor',
+      '.ax-detail .ProseMirror, .ax-detail .ax-note-editor, .ax-detail .bp-editor, .ax-detail textarea.pad-code-textarea, .ax-detail textarea.pad-code-editor',
     );
     if (editorEl) {
       const raw = editorEl instanceof HTMLTextAreaElement

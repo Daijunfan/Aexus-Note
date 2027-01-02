@@ -644,8 +644,8 @@ export function AiSidebar({
   // Derived Context Usage Meter values (synchronized with AiContextPopover).
   const activeContextWindow = Math.max(
     1,
-    contextPreview?.contextWindow
-      || activeModelOption?.contextWindow
+    activeModelOption?.contextWindow
+      || contextPreview?.contextWindow
       || activeSession?.usage?.contextWindow
       || 200_000,
   );
