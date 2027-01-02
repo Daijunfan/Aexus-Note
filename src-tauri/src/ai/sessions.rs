@@ -60,10 +60,16 @@ pub struct AiMessage {
     pub engine_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub context: Option<AiContext>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub status: Option<String>, // "streaming" | "done" | "error" | "cancelled"
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_of_message_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retried_by_message_id: Option<String>,
     pub created_at: String,
 }
 
@@ -105,6 +111,11 @@ pub struct AiSessionDetail {
     /// to the AI after a permission profile change.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transcript_start_index: Option<usize>,
+    /// Monotonic counter incremented whenever this session's effective permission policy changes
+    /// (either via profile switch OR in-place profile rule edit), preventing stale in-flight
+    /// workers from restoring outdated `external_session_id` or `usage`.
+    #[serde(default)]
+    pub policy_generation: u64,
     pub created_at: String,
     pub updated_at: String,
     pub messages: Vec<AiMessage>,
@@ -239,6 +250,7 @@ pub fn create_session(
         usage: None,
         external_session_id: None,
         transcript_start_index: None,
+        policy_generation: 0,
         created_at: now.clone(),
         updated_at: now,
         messages: Vec::new(),
@@ -278,9 +290,9 @@ pub fn update_session(
             if !trimmed.is_empty() && trimmed != session.permission_profile_id {
                 session.permission_profile_id = trimmed.to_owned();
                 // Isolate prior conversation context when permission profile changes:
-                // clear external CLI resume ID and advance transcript boundary so prior
-                // page content cannot leak into subsequent turns under a stricter policy.
+                // clear external CLI resume ID, advance transcript boundary, and bump policy_generation.
                 session.external_session_id = None;
+                session.policy_generation = session.policy_generation.saturating_add(1);
                 if !session.messages.is_empty() {
                     session.transcript_start_index = Some(session.messages.len());
                 }
@@ -338,6 +350,35 @@ pub fn derive_title_from_prompt(prompt: &str) -> String {
     title
 }
 
+/// Isolate all saved sessions referencing `profile_id` after that profile's effective rules
+/// were modified in place: clears `external_session_id`, advances `transcript_start_index`,
+/// and bumps `policy_generation` so prior turns or in-flight runs cannot leak context.
+/// Returns the IDs of all affected sessions.
+pub fn isolate_sessions_for_profile(root: &Path, profile_id: &str) -> Result<Vec<String>, String> {
+    let target = profile_id.trim();
+    if target.is_empty() {
+        return Ok(Vec::new());
+    }
+    let matching_ids: Vec<String> = list_sessions(root)
+        .into_iter()
+        .filter(|s| s.permission_profile_id == target)
+        .map(|s| s.id)
+        .collect();
+    for sid in &matching_ids {
+        mutate_session(root, sid, |session| {
+            if session.permission_profile_id == target {
+                session.external_session_id = None;
+                session.policy_generation = session.policy_generation.saturating_add(1);
+                if !session.messages.is_empty() {
+                    session.transcript_start_index = Some(session.messages.len());
+                }
+                session.updated_at = now_iso();
+            }
+        })?;
+    }
+    Ok(matching_ids)
+}
+
 pub const ROLLING_TRANSCRIPT_MAX_TURNS: usize = 12;
 pub const ROLLING_TRANSCRIPT_MAX_CHARS: usize = 14_000;
 
@@ -349,11 +390,16 @@ pub fn format_rolling_transcript(messages: &[AiMessage], max_turns: usize, max_c
 
 /// Same as `format_rolling_transcript`, also returning the exact number of included messages
 /// so `ai.context.preview` matches the outbound runner prompt 1:1.
+/// Measures strictly in Unicode scalar characters (never UTF-8 bytes) and retains NEWEST
+/// turns first, then restores chronological order while strictly guaranteeing `chars().count() <= max_chars`.
 pub fn format_rolling_transcript_with_count(
     messages: &[AiMessage],
     max_turns: usize,
     max_chars: usize,
 ) -> (Option<String>, usize) {
+    if max_turns == 0 || max_chars == 0 {
+        return (None, 0);
+    }
     let completed: Vec<&AiMessage> = messages
         .iter()
         .filter(|m| !m.content.trim().is_empty() && m.status.as_deref() != Some("streaming"))
@@ -362,31 +408,47 @@ pub fn format_rolling_transcript_with_count(
         return (None, 0);
     }
     let start = completed.len().saturating_sub(max_turns);
-    let mut buf = String::new();
-    let mut included_count = 0usize;
-    for msg in &completed[start..] {
+    let window = &completed[start..];
+
+    let mut kept_rev: Vec<String> = Vec::new();
+    let mut used_chars = 0usize;
+    const SEP_CHARS: usize = 2; // "\n\n"
+
+    for msg in window.iter().rev() {
         let speaker = match msg.role.as_str() {
             "user" => "User",
             "assistant" => "Assistant",
             _ => "System",
         };
-        let chunk = format!("{speaker}: {}\n\n", msg.content.trim());
-        if buf.len() + chunk.len() > max_chars {
-            let remaining = max_chars.saturating_sub(buf.len());
-            if remaining > 32 {
-                let truncated: String = chunk.chars().take(remaining).collect();
-                buf.push_str(&truncated);
-                buf.push_str("…\n");
-                included_count += 1;
+        let chunk = format!("{speaker}: {}", msg.content.trim());
+        let chunk_chars = chunk.chars().count();
+        let sep_cost = if kept_rev.is_empty() { 0 } else { SEP_CHARS };
+
+        if used_chars + sep_cost + chunk_chars <= max_chars {
+            kept_rev.push(chunk);
+            used_chars += sep_cost + chunk_chars;
+        } else {
+            let budget = max_chars.saturating_sub(used_chars + sep_cost);
+            // Always try to retain at least a truncated prefix of the newest message,
+            // or an older message if meaningful budget (> 32 chars) remains.
+            if budget >= 2 && (kept_rev.is_empty() || budget > 32) {
+                let mut truncated: String = chunk.chars().take(budget.saturating_sub(1)).collect();
+                truncated.push('…');
+                kept_rev.push(truncated);
             }
             break;
         }
-        buf.push_str(&chunk);
-        included_count += 1;
     }
-    if buf.trim().is_empty() {
+
+    if kept_rev.is_empty() {
+        return (None, 0);
+    }
+    kept_rev.reverse();
+    let count = kept_rev.len();
+    let joined = kept_rev.join("\n\n");
+    if joined.trim().is_empty() {
         (None, 0)
     } else {
-        (Some(buf.trim().to_owned()), included_count)
+        (Some(joined), count)
     }
 }
