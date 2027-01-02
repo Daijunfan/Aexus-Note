@@ -1,15 +1,19 @@
 import type { PadCodeDiagramType } from './padDiagramCatalog';
 import {
+  renderArchitectureSvg,
+  renderC4DiagramSvg,
   renderJourneySvg,
   renderMindMapSvg,
   renderPacketSvg,
   renderPieSvg,
   renderQuadrantSvg,
+  renderSequenceDiagramSvg,
   renderTimelineSvg,
   renderXyChartSvg,
 } from './customDiagramRenderers';
 import {
   DIAGRAM_FONT_FAMILY,
+  DIAGRAM_MONO_FAMILY,
   DIAGRAM_PALETTES,
   DIAGRAM_THEME_OPTIONS,
   diagramBackground,
@@ -18,10 +22,14 @@ import {
 } from './diagramThemes';
 import {
   isD2Code,
+  isDfdCode,
   isGraphvizDotCode,
+  isMarkdownCode,
   isPlantUmlCode,
   isRawSvgCode,
+  renderDfdSvg,
   renderGraphvizDotSvg,
+  renderMarkdownSvg,
   renderRawSvg,
   transpileD2ToFlowchart,
   transpilePlantUml,
@@ -32,28 +40,38 @@ export { DIAGRAM_THEME_OPTIONS, diagramBackground, normalizeDiagramTheme };
 export type { DiagramTheme };
 
 /**
- * Strip accidental Markdown code fences (e.g. ```mermaid, ```dot, ```plantuml, ```d2, ```svg)
+ * Strip accidental Markdown code fences (e.g. ```mermaid, ```markdown, ```dfd, ```dot, ```plantuml, ```d2, ```svg)
  * copied from AI chats or docs, and normalize CRLF line endings cleanly.
  */
 export function stripMermaidFences(raw: string): string {
   const normalized = raw.replace(/\r\n?/g, '\n');
   const trimmed = normalized.trim();
-  const fenced = trimmed.match(/^`{3,}\s*(?:mermaid|mmd|usecase|uml|dot|graphviz|plantuml|puml|d2|svg|xml)?[ \t]*\n([\s\S]*?)\n[ \t]*`{3,}\s*$/i);
-  return fenced ? fenced[1].trim() : trimmed;
+  const fenced = trimmed.match(/^(`{3,})[ \t]*(?:mermaid|mmd|markdown|md|dfd|dataflow|usecase|uml|dot|graphviz|plantuml|puml|d2|svg|xml)?[ \t]*\n([\s\S]*)\n[ \t]*\1\s*$/i);
+  if (!fenced) return trimmed;
+  // Avoid stripping if the inner body contains an unmatched fence (meaning the document itself is Markdown with multiple code blocks)
+  const inner = fenced[2];
+  const openTag = trimmed.match(/^`{3,}[ \t]*([a-z0-9_-]*)/i)?.[1]?.toLowerCase() ?? '';
+  if (openTag !== 'markdown' && openTag !== 'md' && /^`{3,}/m.test(inner)) {
+    return trimmed;
+  }
+  return inner.trim();
 }
 
 /**
  * Detect the diagram type from ANY supported language:
- * Raw SVG, Graphviz DOT, PlantUML, D2, UML Use Case DSL, or all 19 Mermaid syntaxes.
+ * Raw SVG, PlantUML, Graphviz DOT, DFD, UML Use Case DSL, all 19 Mermaid syntaxes, D2, and Markdown + KaTeX.
  */
 export function detectDiagramType(raw: string): PadCodeDiagramType | null {
-  const cleaned = stripMermaidFences(raw);
+  const trimmedRaw = raw.replace(/\r\n?/g, '\n').trim();
+  if (/^`{3,}[ \t]*(?:markdown|md)\b/i.test(trimmedRaw)) return 'markdown';
+  if (/^`{3,}[ \t]*(?:dfd|dataflow)\b/i.test(trimmedRaw)) return 'dfd';
+  const cleaned = stripMermaidFences(trimmedRaw);
   if (!cleaned) return null;
   if (isRawSvgCode(cleaned)) return 'svg';
   if (isPlantUmlCode(cleaned)) return 'plantuml';
   if (isGraphvizDotCode(cleaned)) return 'graphviz';
+  if (isDfdCode(cleaned)) return 'dfd';
   if (isUseCaseDsl(cleaned)) return 'usecase';
-  if (isD2Code(cleaned)) return 'd2';
   const lines = cleaned.split('\n');
   let i = 0;
   if (lines[0]?.trim() === '---') {
@@ -78,26 +96,29 @@ export function detectDiagramType(raw: string): PadCodeDiagramType | null {
     header = line;
     break;
   }
-  if (!header) return null;
-  if (/^(?:flowchart|graph)(?:\s+(?:TB|TD|BT|RL|LR))?(?:\s*;.*|\s*)$/i.test(header)) return 'flowchart';
-  if (/^sequenceDiagram\b/i.test(header)) return 'sequence';
-  if (/^architecture(?:-beta)?\b/i.test(header)) return 'architecture';
-  if (/^classDiagram(?:-v2)?\b/i.test(header)) return 'class';
-  if (/^erDiagram\b/i.test(header)) return 'er';
-  if (/^stateDiagram(?:-v2)?\b/i.test(header)) return 'state';
-  if (/^C4(?:Context|Container|Component|Dynamic|Deployment)\b/i.test(header)) return 'c4';
-  if (/^requirementDiagram\b/i.test(header)) return 'requirement';
-  if (/^gitGraph\b/i.test(header)) return 'git';
-  if (/^gantt\b/i.test(header)) return 'gantt';
-  if (/^timeline\b/i.test(header)) return 'timeline';
-  if (/^packet(?:-beta)?\b/i.test(header)) return 'packet';
-  if (/^mindmap\b/i.test(header)) return 'mindmap';
-  if (/^block(?:-beta)?\b/i.test(header)) return 'block';
-  if (/^journey\b/i.test(header)) return 'journey';
-  if (/^quadrantChart\b/i.test(header)) return 'quadrant';
-  if (/^xychart(?:-beta)?\b/i.test(header)) return 'xychart';
-  if (/^sankey(?:-beta)?\b/i.test(header)) return 'sankey';
-  if (/^pie\b/i.test(header)) return 'pie';
+  if (header) {
+    if (/^(?:flowchart|graph)(?:\s+(?:TB|TD|BT|RL|LR))?(?:\s*;.*|\s*)$/i.test(header)) return 'flowchart';
+    if (/^sequenceDiagram\b/i.test(header)) return 'sequence';
+    if (/^architecture(?:-beta)?\b/i.test(header)) return 'architecture';
+    if (/^classDiagram(?:-v2)?\b/i.test(header)) return 'class';
+    if (/^erDiagram\b/i.test(header)) return 'er';
+    if (/^stateDiagram(?:-v2)?\b/i.test(header)) return 'state';
+    if (/^C4(?:Context|Container|Component|Dynamic|Deployment)\b/i.test(header)) return 'c4';
+    if (/^requirementDiagram\b/i.test(header)) return 'requirement';
+    if (/^gitGraph\b/i.test(header)) return 'git';
+    if (/^gantt\b/i.test(header)) return 'gantt';
+    if (/^timeline\b/i.test(header)) return 'timeline';
+    if (/^packet(?:-beta)?\b/i.test(header)) return 'packet';
+    if (/^mindmap\b/i.test(header)) return 'mindmap';
+    if (/^block(?:-beta)?\b/i.test(header)) return 'block';
+    if (/^journey\b/i.test(header)) return 'journey';
+    if (/^quadrantChart\b/i.test(header)) return 'quadrant';
+    if (/^xychart(?:-beta)?\b/i.test(header)) return 'xychart';
+    if (/^sankey(?:-beta)?\b/i.test(header)) return 'sankey';
+    if (/^pie\b/i.test(header)) return 'pie';
+  }
+  if (isD2Code(cleaned)) return 'd2';
+  if (isMarkdownCode(cleaned)) return 'markdown';
   return null;
 }
 
@@ -263,9 +284,9 @@ function configuration(theme: DiagramTheme, code: string) {
       external_system_bg_color: surfaces[3],
       external_system_border_color: strokes[3],
     },
-    er: { useMaxWidth: false, nodeSpacing: 42, rankSpacing: 128 },
-    class: { useMaxWidth: false, nodeSpacing: 76, rankSpacing: 48 },
-    state: { useMaxWidth: false },
+    er: { useMaxWidth: false, nodeSpacing: 46, rankSpacing: 138 },
+    class: { useMaxWidth: false, nodeSpacing: 76, rankSpacing: 58 },
+    state: { useMaxWidth: false, nodeSpacing: 48, rankSpacing: 64 },
     gitGraph: { useMaxWidth: false, mainBranchName: 'main' },
     pie: { useMaxWidth: false },
     gantt: { useMaxWidth: false, useWidth: 880, barHeight: 30, barGap: 12, fontSize: 13, leftPadding: 110, rightPadding: 110 },
@@ -552,7 +573,7 @@ function finishArtwork(svg: SVGSVGElement, type: string | null, theme: DiagramTh
     });
     set('.cluster-label text, .cluster-label tspan', { 'font-weight': '700', fill: ink });
 
-    // Round sharp rectangular nodes & differentiate decision diamonds cleanly
+    // Round sharp rectangular nodes
     svg.querySelectorAll<SVGRectElement>('.node rect.basic').forEach(rect => {
       if (!rect.getAttribute('rx') || rect.getAttribute('rx') === '0') {
         rect.setAttribute('rx', '8');
@@ -562,19 +583,132 @@ function finishArtwork(svg: SVGSVGElement, type: string | null, theme: DiagramTh
       rect.setAttribute('stroke', strokes[0]);
       rect.setAttribute('stroke-width', '1.35');
     });
+
+    // Reshape giant bloated 1:1 rotated-square decision diamonds into sleek ~1.85:1 publication diamonds
+    // and smoothly extend any connected .flowchart-link paths so edges never detach!
+    const reshapedDiamonds: Array<{ cx: number; cy: number; oldRx: number; oldRy: number; newRx: number; newRy: number }> = [];
     svg.querySelectorAll<SVGPolygonElement>('.node polygon.label-container').forEach(poly => {
+      const pts = (poly.getAttribute('points') ?? '').trim().split(/\s+/).map(pair => pair.split(',').map(Number));
+      const isDiamond = pts.length === 4 && pts.every(pt => pt.length === 2 && Number.isFinite(pt[0]) && Number.isFinite(pt[1]));
+      if (!isDiamond) {
+        // Subroutine / stadium / hex polygon -> cohesive teal accent instead of clashing orange
+        poly.setAttribute('fill', surfaces[1]);
+        poly.setAttribute('stroke', strokes[1]);
+        poly.setAttribute('stroke-width', '1.35');
+        poly.setAttribute('stroke-linejoin', 'round');
+        return;
+      }
       poly.setAttribute('fill', surfaces[2]);
       poly.setAttribute('stroke', strokes[2]);
       poly.setAttribute('stroke-width', '1.4');
       poly.setAttribute('stroke-linejoin', 'round');
+
+      const xs = pts.map(pt => pt[0]);
+      const ys = pts.map(pt => pt[1]);
+      const oldW = Math.max(...xs) - Math.min(...xs);
+      const oldH = Math.max(...ys) - Math.min(...ys);
+      const oldRx = oldW / 2;
+      const oldRy = oldH / 2;
+      if (oldH > 96 && Math.abs(oldW - oldH) < 12) {
+        const nodeGroup = poly.closest<SVGGElement>('.node');
+        const labelText = nodeGroup?.querySelector<SVGGraphicsElement>('.label text, text');
+        let tw = 64, th = 18;
+        if (labelText) {
+          try {
+            const lb = labelText.getBBox();
+            if (lb.width > 0 && lb.height > 0) { tw = lb.width; th = lb.height; }
+          } catch { /* fallback */ }
+        }
+        const newRx = Math.min(oldRx, Math.max(tw * 0.64 + 26, 58));
+        const newRy = Math.min(oldRy * 0.62, Math.max(th * 0.95 + 22, 36));
+        const midX = (Math.min(...xs) + Math.max(...xs)) / 2;
+        const midY = (Math.min(...ys) + Math.max(...ys)) / 2;
+        const nextPts = [
+          `${midX.toFixed(1)},${(midY + newRy).toFixed(1)}`,
+          `${(midX + newRx).toFixed(1)},${midY.toFixed(1)}`,
+          `${midX.toFixed(1)},${(midY - newRy).toFixed(1)}`,
+          `${(midX - newRx).toFixed(1)},${midY.toFixed(1)}`,
+        ].join(' ');
+        poly.setAttribute('points', nextPts);
+
+        const tr = nodeGroup?.getAttribute('transform') ?? '';
+        const tm = tr.match(/translate\(\s*([-\d.]+)\s*[,\s]\s*([-\d.]+)\s*\)/);
+        if (tm) {
+          reshapedDiamonds.push({
+            cx: Number(tm[1]),
+            cy: Number(tm[2]),
+            oldRx,
+            oldRy,
+            newRx,
+            newRy,
+          });
+        }
+      }
     });
+
+    if (reshapedDiamonds.length > 0) {
+      // Extend edge start/end anchors that previously met the old diamond boundary straight onto the sleek new diamond boundary
+      const diamondBoundaryPt = (cx: number, cy: number, rx: number, ry: number, px: number, py: number): [number, number] => {
+        const dx = px - cx;
+        const dy = py - cy;
+        const l1 = Math.abs(dx) / Math.max(1, rx) + Math.abs(dy) / Math.max(1, ry);
+        if (l1 < 1e-4) return [cx, cy - ry];
+        return [cx + dx / l1, cy + dy / l1];
+      };
+      svg.querySelectorAll<SVGPathElement>('.flowchart-link').forEach(link => {
+        const d = link.getAttribute('d') ?? '';
+        const startM = d.match(/^M\s*([-\d.]+)[,\s]+([-\d.]+)/);
+        const endM = d.match(/([-\d.]+)[,\s]+([-\d.]+)\s*$/);
+        let updatedD = d;
+        if (startM) {
+          const sx = Number(startM[1]), sy = Number(startM[2]);
+          for (const dm of reshapedDiamonds) {
+            const norm = Math.abs(sx - dm.cx) / dm.oldRx + Math.abs(sy - dm.cy) / dm.oldRy;
+            if (norm >= 0.72 && norm <= 1.28) {
+              const [nx, ny] = diamondBoundaryPt(dm.cx, dm.cy, dm.newRx, dm.newRy, sx, sy);
+              updatedD = `M${nx.toFixed(1)},${ny.toFixed(1)}L${sx.toFixed(1)},${sy.toFixed(1)}` + updatedD.slice(startM[0].length);
+              break;
+            }
+          }
+        }
+        if (endM) {
+          const ex = Number(endM[1]), ey = Number(endM[2]);
+          for (const dm of reshapedDiamonds) {
+            const norm = Math.abs(ex - dm.cx) / dm.oldRx + Math.abs(ey - dm.cy) / dm.oldRy;
+            if (norm >= 0.72 && norm <= 1.32) {
+              const [nx, ny] = diamondBoundaryPt(dm.cx, dm.cy, dm.newRx + 3, dm.newRy + 3, ex, ey);
+              updatedD = `${updatedD}L${nx.toFixed(1)},${ny.toFixed(1)}`;
+              break;
+            }
+          }
+        }
+        if (updatedD !== d) link.setAttribute('d', updatedD);
+      });
+    }
+
     set('.node path.label-container', { fill: surfaces[1], stroke: strokes[1], 'stroke-width': '1.4' });
     set('.flowchart-link', { stroke: line, 'stroke-width': '1.6', 'stroke-linecap': 'round' });
     set('.edgeLabel text, .edgeLabel tspan', { stroke: 'none', 'font-size': '12.5px', 'font-weight': '600' });
     coverEdgeLabels(svg, background, border);
   } else if (type === 'stateDiagram' || type === 'state') {
     set('.statediagram-state rect.basic', { rx: '10', ry: '10', fill, stroke: strokes[0], 'stroke-width': '1.4' });
-    set('.statediagram-cluster rect.outer', { rx: '12', ry: '12', fill: surfaces[0], 'fill-opacity': theme === 'dark' ? '0.32' : '0.45', stroke: strokes[0], 'stroke-opacity': '0.55', 'stroke-width': '1.35' });
+    // Center state labels cleanly inside their rounded pills (Mermaid 12 often left-aligns composite children!)
+    svg.querySelectorAll<SVGGElement>('.statediagram-state:not(.statediagram-cluster)').forEach(node => {
+      const rect = node.querySelector<SVGRectElement>('rect.basic');
+      const labelG = node.querySelector<SVGGElement>(':scope > g.label');
+      const textEl = labelG?.querySelector<SVGTextElement>('text');
+      if (!rect || !labelG || !textEl) return;
+      try {
+        const rb = rect.getBBox();
+        const tb = textEl.getBBox();
+        if (rb.width > 0 && tb.width > 0) {
+          const targetTx = rb.x + (rb.width - tb.width) / 2 - tb.x;
+          const targetTy = rb.y + (rb.height - tb.height) / 2 - tb.y;
+          labelG.setAttribute('transform', `translate(${targetTx.toFixed(1)}, ${targetTy.toFixed(1)})`);
+        }
+      } catch { /* ignore */ }
+    });
+    set('.statediagram-cluster rect.outer', { rx: '12', ry: '12', fill: surfaces[0], 'fill-opacity': theme === 'dark' ? '0.32' : '0.45', stroke: strokes[0], 'stroke-opacity': '0.58', 'stroke-width': '1.35' });
     svg.querySelectorAll('.statediagram-cluster rect.inner').forEach(rect => {
       rect.setAttribute('rx', '10');
       rect.setAttribute('fill', background);
@@ -582,6 +716,7 @@ function finishArtwork(svg: SVGSVGElement, type: string | null, theme: DiagramTh
       rect.setAttribute('x', String(Number(rect.getAttribute('x')) + 0.5));
       rect.setAttribute('width', String(Number(rect.getAttribute('width')) - 1));
     });
+    set('.statediagram-cluster .cluster-label text, .statediagram-cluster .cluster-label tspan', { 'font-weight': '700', fill: ink });
     set('.transition', { stroke: line, 'stroke-width': '1.55' });
     set('.edgeLabel text, .edgeLabel tspan', { stroke: 'none', 'font-size': '12px', 'font-weight': '600' });
     coverEdgeLabels(svg, background, border);
@@ -595,48 +730,84 @@ function finishArtwork(svg: SVGSVGElement, type: string | null, theme: DiagramTh
     set('text.actor, text.actor tspan', { 'font-weight': '600' });
     if (theme === 'paper') set('marker[id$="sequencenumber"] circle', { fill: '#FFFFFF', stroke: '#111111' });
   } else if (type === 'classDiagram' || type === 'class') {
-    svg.querySelectorAll<SVGGElement>('.node').forEach(node => {
-      const box = node.querySelector<SVGGraphicsElement>('.basic.label-container, rect.outer, path.outer');
+    const defs = svg.querySelector('defs') ?? (() => {
+      const d = document.createElementNS(svg.namespaceURI, 'defs');
+      svg.prepend(d);
+      return d;
+    })();
+    svg.querySelectorAll<SVGGElement>('.node').forEach((node, idx) => {
+      const outer = node.querySelector<SVGGraphicsElement>('.outer-path, .basic.label-container');
       const divider = node.querySelector<SVGPathElement>('.divider path');
-      if (box) {
-        if (box.localName === 'rect') {
-          box.setAttribute('rx', '9');
-          box.setAttribute('ry', '9');
-        }
-        box.setAttribute('fill', fill);
-        box.setAttribute('stroke', strokes[0]);
-        box.setAttribute('stroke-width', '1.35');
-      }
-      if (box && divider) {
-        try {
-          const bb = box.getBBox();
+      if (!outer) return;
+      try {
+        const bb = outer.getBBox();
+        if (!Number.isFinite(bb.width) || bb.width <= 0 || bb.height <= 0) return;
+        const clipId = `cls-clip-${sequence}-${idx}`;
+        const cp = document.createElementNS(svg.namespaceURI, 'clipPath');
+        cp.setAttribute('id', clipId);
+        const cpRect = document.createElementNS(svg.namespaceURI, 'rect');
+        cpRect.setAttribute('x', String(bb.x));
+        cpRect.setAttribute('y', String(bb.y));
+        cpRect.setAttribute('width', String(bb.width));
+        cpRect.setAttribute('height', String(bb.height));
+        cpRect.setAttribute('rx', '10');
+        cpRect.setAttribute('ry', '10');
+        cp.appendChild(cpRect);
+        defs.appendChild(cp);
+
+        // Replace jagged sharp-corner Mermaid paths with a razor-sharp rounded card
+        outer.innerHTML = '';
+        const bgRect = document.createElementNS(svg.namespaceURI, 'rect');
+        bgRect.setAttribute('x', String(bb.x));
+        bgRect.setAttribute('y', String(bb.y));
+        bgRect.setAttribute('width', String(bb.width));
+        bgRect.setAttribute('height', String(bb.height));
+        bgRect.setAttribute('rx', '10');
+        bgRect.setAttribute('ry', '10');
+        bgRect.setAttribute('fill', fill);
+        bgRect.setAttribute('stroke', strokes[0]);
+        bgRect.setAttribute('stroke-width', '1.4');
+        outer.appendChild(bgRect);
+
+        if (divider) {
           const db = divider.getBBox();
           const headerH = db.y - bb.y;
-          if (Number.isFinite(headerH) && headerH > 12 && headerH < 100) {
+          if (Number.isFinite(headerH) && headerH > 12 && headerH < 120) {
             const band = document.createElementNS(svg.namespaceURI, 'rect');
-            band.setAttribute('x', String(bb.x + 0.8));
-            band.setAttribute('y', String(bb.y + 0.8));
-            band.setAttribute('width', String(Math.max(10, bb.width - 1.6)));
-            band.setAttribute('height', String(headerH - 0.8));
+            band.setAttribute('x', String(bb.x));
+            band.setAttribute('y', String(bb.y));
+            band.setAttribute('width', String(bb.width));
+            band.setAttribute('height', String(headerH));
             band.setAttribute('fill', surfaces[0]);
             band.setAttribute('stroke', 'none');
-            box.after(band);
+            band.setAttribute('clip-path', `url(#${clipId})`);
+            outer.appendChild(band);
+            // Re-stroke rounded outer border crisp on top
+            const borderRect = bgRect.cloneNode() as SVGRectElement;
+            borderRect.setAttribute('fill', 'none');
+            outer.appendChild(borderRect);
           }
-        } catch {
-          // Ignore unmeasurable nodes
         }
+      } catch {
+        // Ignore unmeasurable nodes
       }
     });
     set('.divider path', { stroke: grid, 'stroke-width': '1' });
     set('.relation', { stroke: line, 'stroke-width': '1.5' });
     set('.label-group text, .label-group tspan', { 'font-weight': '700' });
+    coverEdgeLabels(svg, background, border);
   } else if (type === 'er') {
+    const defs = svg.querySelector('defs') ?? (() => {
+      const d = document.createElementNS(svg.namespaceURI, 'defs');
+      svg.prepend(d);
+      return d;
+    })();
     svg.querySelectorAll<SVGMarkerElement>('marker.er').forEach(marker => {
       const w = Number(marker.getAttribute('markerWidth')), h = Number(marker.getAttribute('markerHeight'));
       marker.setAttribute('markerUnits', 'userSpaceOnUse');
       marker.setAttribute('viewBox', `0 0 ${w} ${h}`);
-      marker.setAttribute('markerWidth', String(w * .74));
-      marker.setAttribute('markerHeight', String(h * .74));
+      marker.setAttribute('markerWidth', String(w * .72));
+      marker.setAttribute('markerHeight', String(h * .72));
       marker.setAttribute('stroke-width', '1.5');
     });
     set('.outer-path path[stroke="none"]', { fill: surfaces[0] });
@@ -644,8 +815,79 @@ function finishArtwork(svg: SVGSVGElement, type: string | null, theme: DiagramTh
     set('.row-rect-even path[stroke="none"]', { fill: subtle });
     set('.outer-path path[fill="none"], .relationshipLine', { stroke: strokes[0], ...weight });
     set('.row-rect-odd path[fill="none"], .row-rect-even path[fill="none"], .divider path[fill="none"]', { stroke: grid, 'stroke-width': '0.95' });
+
+    // Round every ER entity card cleanly with clipPath & add semantic PK/FK/UK mini badges
+    svg.querySelectorAll<SVGGElement>('.node').forEach((node, idx) => {
+      const outer = node.querySelector<SVGGElement>('.outer-path');
+      if (!outer) return;
+      try {
+        const bb = outer.getBBox();
+        if (!Number.isFinite(bb.width) || bb.width <= 0 || bb.height <= 0) return;
+        const clipId = `er-clip-${sequence}-${idx}`;
+        const cp = document.createElementNS(svg.namespaceURI, 'clipPath');
+        cp.setAttribute('id', clipId);
+        const cpRect = document.createElementNS(svg.namespaceURI, 'rect');
+        cpRect.setAttribute('x', String(bb.x));
+        cpRect.setAttribute('y', String(bb.y));
+        cpRect.setAttribute('width', String(bb.width));
+        cpRect.setAttribute('height', String(bb.height));
+        cpRect.setAttribute('rx', '10');
+        cpRect.setAttribute('ry', '10');
+        cp.appendChild(cpRect);
+        defs.appendChild(cp);
+
+        // Clip outer & row backgrounds cleanly into the rounded silhouette
+        node.querySelectorAll('.outer-path, .row-rect-odd, .row-rect-even, .divider').forEach(g => {
+          g.setAttribute('clip-path', `url(#${clipId})`);
+        });
+        outer.querySelectorAll('path[fill="none"]').forEach(pEl => pEl.remove());
+
+        const crispBorder = document.createElementNS(svg.namespaceURI, 'rect');
+        crispBorder.setAttribute('x', String(bb.x));
+        crispBorder.setAttribute('y', String(bb.y));
+        crispBorder.setAttribute('width', String(bb.width));
+        crispBorder.setAttribute('height', String(bb.height));
+        crispBorder.setAttribute('rx', '10');
+        crispBorder.setAttribute('ry', '10');
+        crispBorder.setAttribute('fill', 'none');
+        crispBorder.setAttribute('stroke', strokes[0]);
+        crispBorder.setAttribute('stroke-width', '1.45');
+        node.appendChild(crispBorder);
+
+        // Style PK / FK / UK constraint cells as crisp mini pills
+        node.querySelectorAll<SVGTextElement>('text').forEach(tEl => {
+          const txt = (tEl.textContent ?? '').trim();
+          if (txt === 'PK' || txt === 'FK' || txt === 'UK') {
+            try {
+              const tb = tEl.getBBox();
+              if (!tb.width || !tb.height) return;
+              const ci = txt === 'PK' ? 2 : txt === 'FK' ? 0 : 1;
+              const pill = document.createElementNS(svg.namespaceURI, 'rect');
+              pill.setAttribute('x', String(tb.x - 5));
+              pill.setAttribute('y', String(tb.y - 2));
+              pill.setAttribute('width', String(tb.width + 10));
+              pill.setAttribute('height', String(tb.height + 4));
+              pill.setAttribute('rx', '4');
+              pill.setAttribute('fill', surfaces[ci]);
+              pill.setAttribute('stroke', strokes[ci]);
+              pill.setAttribute('stroke-opacity', '0.55');
+              pill.setAttribute('stroke-width', '0.9');
+              tEl.before(pill);
+              tEl.setAttribute('font-family', DIAGRAM_MONO_FAMILY);
+              tEl.setAttribute('font-size', '10.5px');
+              tEl.setAttribute('font-weight', '700');
+              tEl.setAttribute('fill', series[ci]);
+              tEl.querySelectorAll('tspan').forEach(ts => {
+                ts.setAttribute('fill', series[ci]);
+                ts.setAttribute('font-weight', '700');
+              });
+            } catch { /* ignore */ }
+          }
+        });
+      } catch { /* ignore */ }
+    });
+    coverEdgeLabels(svg, background, border);
   } else if (type === 'architecture') {
-    // Replace muddy brown square icons with crisp rounded semantic badges & soft group frames
     svg.querySelectorAll<SVGRectElement>('rect.node-bkg').forEach((rect, i) => {
       rect.setAttribute('rx', '14');
       rect.setAttribute('ry', '14');
@@ -675,19 +917,101 @@ function finishArtwork(svg: SVGSVGElement, type: string | null, theme: DiagramTh
       if (transform) group.setAttribute('transform', transform.replace(/^translate\([^,]+,/, 'translate(0,'));
     });
   } else if (type === 'requirement') {
-    svg.querySelectorAll<SVGRectElement>('.node rect.basic').forEach((rect, i) => {
-      rect.setAttribute('rx', '10');
-      rect.setAttribute('ry', '10');
-      rect.setAttribute('fill', i % 2 === 0 ? surfaces[0] : fill);
-      rect.setAttribute('stroke', strokes[i % 2 === 0 ? 0 : 1]);
-      rect.setAttribute('stroke-width', '1.35');
+    const defs = svg.querySelector('defs') ?? (() => {
+      const d = document.createElementNS(svg.namespaceURI, 'defs');
+      svg.prepend(d);
+      return d;
+    })();
+    svg.querySelectorAll<SVGGElement>('.node').forEach((node, idx) => {
+      const outer = node.querySelector<SVGGraphicsElement>('.outer-path, .basic.label-container');
+      const divider = node.querySelector<SVGPathElement>('.divider path');
+      const isElement = /element/i.test(node.textContent ?? '');
+      const ci = isElement ? 1 : 0;
+      if (!outer) return;
+      try {
+        const bb = outer.getBBox();
+        if (!Number.isFinite(bb.width) || bb.width <= 0 || bb.height <= 0) return;
+        const clipId = `req-clip-${sequence}-${idx}`;
+        const cp = document.createElementNS(svg.namespaceURI, 'clipPath');
+        cp.setAttribute('id', clipId);
+        const cpRect = document.createElementNS(svg.namespaceURI, 'rect');
+        cpRect.setAttribute('x', String(bb.x));
+        cpRect.setAttribute('y', String(bb.y));
+        cpRect.setAttribute('width', String(bb.width));
+        cpRect.setAttribute('height', String(bb.height));
+        cpRect.setAttribute('rx', '10');
+        cpRect.setAttribute('ry', '10');
+        cp.appendChild(cpRect);
+        defs.appendChild(cp);
+
+        outer.innerHTML = '';
+        const bgRect = document.createElementNS(svg.namespaceURI, 'rect');
+        bgRect.setAttribute('x', String(bb.x));
+        bgRect.setAttribute('y', String(bb.y));
+        bgRect.setAttribute('width', String(bb.width));
+        bgRect.setAttribute('height', String(bb.height));
+        bgRect.setAttribute('rx', '10');
+        bgRect.setAttribute('ry', '10');
+        bgRect.setAttribute('fill', fill);
+        bgRect.setAttribute('stroke', strokes[ci]);
+        bgRect.setAttribute('stroke-width', '1.4');
+        outer.appendChild(bgRect);
+
+        if (divider) {
+          const db = divider.getBBox();
+          const headerH = db.y - bb.y;
+          if (Number.isFinite(headerH) && headerH > 12 && headerH < 100) {
+            const band = document.createElementNS(svg.namespaceURI, 'rect');
+            band.setAttribute('x', String(bb.x));
+            band.setAttribute('y', String(bb.y));
+            band.setAttribute('width', String(bb.width));
+            band.setAttribute('height', String(headerH));
+            band.setAttribute('fill', surfaces[ci]);
+            band.setAttribute('stroke', 'none');
+            band.setAttribute('clip-path', `url(#${clipId})`);
+            outer.appendChild(band);
+            const borderRect = bgRect.cloneNode() as SVGRectElement;
+            borderRect.setAttribute('fill', 'none');
+            outer.appendChild(borderRect);
+          }
+        }
+      } catch { /* ignore */ }
     });
+    // Upgrade ASCII <<...>> to typographic «...» across all text nodes
+    const walker = document.createTreeWalker(svg, NodeFilter.SHOW_TEXT);
+    let textNode: Node | null;
+    while ((textNode = walker.nextNode())) {
+      if (textNode.textContent && textNode.textContent.includes('<<')) {
+        textNode.textContent = textNode.textContent.replace(/<<([^>]+)>>/g, '«$1»');
+      }
+    }
+    set('.divider path', { stroke: grid, 'stroke-width': '1' });
     set('.relationshipLine', { stroke: line, 'stroke-width': '1.5' });
+    coverEdgeLabels(svg, background, border);
   } else if (type === 'block') {
-    svg.querySelectorAll<SVGRectElement>('.node rect.basic').forEach((rect, i) => {
+    // Group block nodes by visual row so each architectural tier shares one cohesive semantic palette
+    const rowBuckets: number[] = [];
+    const getRowTier = (y: number) => {
+      const idx = rowBuckets.findIndex(ry => Math.abs(ry - y) < 36);
+      if (idx >= 0) return idx;
+      rowBuckets.push(y);
+      rowBuckets.sort((a, b) => a - b);
+      return rowBuckets.findIndex(ry => Math.abs(ry - y) < 36);
+    };
+    const nodes = Array.from(svg.querySelectorAll<SVGGElement>('.node'));
+    const metas = nodes.map(node => {
+      const tr = node.getAttribute('transform') ?? '';
+      const tm = tr.match(/translate\(\s*([-\d.]+)\s*[,\s]\s*([-\d.]+)\s*\)/);
+      const y = tm ? Number(tm[2]) : 0;
+      return { node, y };
+    });
+    metas.forEach(m => getRowTier(m.y));
+    metas.forEach(({ node, y }) => {
+      const rect = node.querySelector<SVGRectElement>('rect.basic');
+      if (!rect) return;
+      const tier = Math.max(0, getRowTier(y)) % surfaces.length;
       rect.setAttribute('rx', '9');
       rect.setAttribute('ry', '9');
-      const tier = Math.floor(i / 3) % surfaces.length;
       rect.setAttribute('fill', surfaces[tier]);
       rect.setAttribute('stroke', strokes[tier]);
       rect.setAttribute('stroke-width', '1.35');
@@ -952,8 +1276,14 @@ function tryCustomRenderer(cleanedCode: string, theme: DiagramTheme, id: string)
   if (isUseCaseDsl(cleanedCode)) {
     return renderUseCaseDiagramSvg(cleanedCode, theme, id);
   }
+  if (isDfdCode(cleanedCode)) {
+    return renderDfdSvg(cleanedCode, theme);
+  }
   const detected = detectDiagramType(cleanedCode);
   switch (detected) {
+    case 'sequence': return renderSequenceDiagramSvg(cleanedCode, theme);
+    case 'architecture': return renderArchitectureSvg(cleanedCode, theme);
+    case 'c4': return renderC4DiagramSvg(cleanedCode, theme);
     case 'mindmap': return renderMindMapSvg(cleanedCode, theme);
     case 'journey': return renderJourneySvg(cleanedCode, theme);
     case 'xychart': return renderXyChartSvg(cleanedCode, theme);
@@ -961,6 +1291,7 @@ function tryCustomRenderer(cleanedCode: string, theme: DiagramTheme, id: string)
     case 'timeline': return renderTimelineSvg(cleanedCode, theme);
     case 'packet': return renderPacketSvg(cleanedCode, theme);
     case 'quadrant': return renderQuadrantSvg(cleanedCode, theme);
+    case 'markdown': return renderMarkdownSvg(cleanedCode, theme);
     default: return null;
   }
 }
@@ -969,12 +1300,19 @@ function tryCustomRenderer(cleanedCode: string, theme: DiagramTheme, id: string)
 // rendering, and full root-space measurement cleanly across all mounted editors.
 export function renderDiagram(code: string, rawTheme: DiagramTheme | 'default' | 'forest', active: () => boolean) {
   const theme = normalizeDiagramTheme(rawTheme);
-  const cleanedCode = stripMermaidFences(code);
+  const rawTrimmed = code.replace(/\r\n?/g, '\n').trim();
+  const explicitlyMarkdown = /^`{3,}[ \t]*(?:markdown|md)\b/i.test(rawTrimmed);
+  const cleanedCode = stripMermaidFences(rawTrimmed);
   const task = pending.then(async () => {
     if (!active() || !cleanedCode) return null;
     await document.fonts.ready;
     if (!active()) return null;
     const id = 'aexus-pad-mmd-' + ++sequence;
+
+    // 0. Explicit ```markdown / ```md fence -> direct publication-grade Markdown + KaTeX SVG
+    if (explicitlyMarkdown) {
+      return active() ? renderMarkdownSvg(cleanedCode, theme) : null;
+    }
 
     // 1. Raw SVG -> DOMPurify-sanitized direct vector render
     if (isRawSvgCode(cleanedCode)) {
@@ -995,7 +1333,7 @@ export function renderDiagram(code: string, rawTheme: DiagramTheme | 'default' |
       effectiveCode = transpileD2ToFlowchart(cleanedCode);
     }
 
-    // 4. Bespoke publication-grade native SVG engines (Use Case, Mind Map, Journey, XY, Donut, Timeline, Packet, Quadrant)
+    // 4. Bespoke publication-grade native SVG engines (Sequence, Architecture, C4, DFD, Use Case, Markdown+KaTeX, Mind Map, Journey, XY, Donut, Timeline, Packet, Quadrant)
     const customSvg = tryCustomRenderer(effectiveCode, theme, id);
     if (customSvg) return active() ? customSvg : null;
 

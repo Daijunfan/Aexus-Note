@@ -735,7 +735,7 @@ export function PadLibrary({ selectedId, onSelect }: PadLibraryProps = {}) {
       <button type="button" title={t('新建空白画板', 'New Blank Pad')} onClick={() => createDiagram(creationDestination())}>
         <Plus className="ax-create-plus" strokeWidth={2.4} /><span>{t('新建画板', 'New Pad')}</span>
       </button>
-      <button type="button" title={t('代码绘制时序图、架构图、流程图、用例图等', 'Code Diagrams (Sequence, Architecture, Flowchart, Use Case...)')} aria-haspopup="menu"
+      <button type="button" title={t('代码绘制时序图、架构图、流程图、DFD 数据流、UML、Markdown+LaTeX、DOT、PlantUML、D2、SVG 等', 'Code Diagrams (Sequence, Architecture, Flow, DFD, UML, Markdown+KaTeX, DOT, PlantUML, D2, SVG...)')} aria-haspopup="menu"
         onClick={(event) => { const el = event.currentTarget; setMenu(prev => prev?.anchor.trigger === el ? null : { anchor: anchorAt(el), row: null, mode: 'diagrams' }); }}>
         <Plus className="ax-create-plus" strokeWidth={2.4} /><span>{t('新建图表', 'New Diagram')}</span><ChevronDown size={11} strokeWidth={2.2} style={{ opacity: 0.55, marginLeft: -2 }} />
       </button>

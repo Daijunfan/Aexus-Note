@@ -2,6 +2,7 @@ export type PadCodeDiagramType =
   | 'sequence'
   | 'architecture'
   | 'flowchart'
+  | 'dfd'
   | 'usecase'
   | 'class'
   | 'er'
@@ -22,11 +23,133 @@ export type PadCodeDiagramType =
   | 'graphviz'
   | 'plantuml'
   | 'd2'
+  | 'markdown'
   | 'svg';
 
 export type PadDiagramCategory = 'se' | 'engines' | 'data';
 
-export type PadDiagramEngine = 'mermaid' | 'usecase' | 'graphviz' | 'plantuml' | 'd2' | 'svg';
+export type PadDiagramEngine = 'mermaid' | 'dfd' | 'usecase' | 'markdown' | 'graphviz' | 'plantuml' | 'd2' | 'svg';
+
+export interface PadSupportedLanguageInfo {
+  engine: PadDiagramEngine;
+  sampleType: PadCodeDiagramType;
+  shortLabel: string;
+  labelZh: string;
+  labelEn: string;
+  accentHex: string;
+  fenceHint: string;
+  triggersZh: string;
+  triggersEn: string;
+  coverageZh: string;
+  coverageEn: string;
+}
+
+export const PAD_SUPPORTED_LANGUAGES: readonly PadSupportedLanguageInfo[] = [
+  {
+    engine: 'mermaid',
+    sampleType: 'sequence',
+    shortLabel: 'Mermaid',
+    labelZh: 'Mermaid 全套图表',
+    labelEn: 'Mermaid Full Suite',
+    accentHex: '#2563EB',
+    fenceHint: '```mermaid',
+    triggersZh: 'sequenceDiagram / flowchart / architecture-beta / classDiagram / erDiagram / stateDiagram-v2 / C4Context / gitGraph / gantt / mindmap / timeline / packet / block / xychart / quadrant / sankey / pie / journey / requirement',
+    triggersEn: 'sequenceDiagram / flowchart / architecture-beta / classDiagram / erDiagram / stateDiagram-v2 / C4Context / gitGraph / gantt / mindmap / timeline / packet / block / xychart / quadrant / sankey / pie / journey / requirement',
+    coverageZh: '时序、架构、流程、类图、ER、状态机、C4、Git、甘特、导图、统计等 19 类',
+    coverageEn: '19 types: Sequence, Architecture, Flow, Class, ER, State, C4, Git, Gantt & Charts',
+  },
+  {
+    engine: 'dfd',
+    sampleType: 'dfd',
+    shortLabel: 'DFD',
+    labelZh: 'DFD 数据流图',
+    labelEn: 'Data Flow Diagram (DFD)',
+    accentHex: '#0D9488',
+    fenceHint: '```dfd',
+    triggersZh: 'dfd · entity / process / store / A -> B : 数据流',
+    triggersEn: 'dfd · entity / process / store / A -> B : flow',
+    coverageZh: '标准 Gane-Sarson 外部实体、编号处理过程、开口数据存储与流向',
+    coverageEn: 'Authentic Gane-Sarson external entities, numbered processes & open data stores',
+  },
+  {
+    engine: 'markdown',
+    sampleType: 'markdown',
+    shortLabel: 'Markdown',
+    labelZh: 'Markdown + LaTeX',
+    labelEn: 'Markdown + KaTeX',
+    accentHex: '#6366F1',
+    fenceHint: '```markdown',
+    triggersZh: '# 标题 · $$公式$$ · $行内公式$ · | GFM 表格 | · ```代码块',
+    triggersEn: '# Heading · $$Math$$ · $inline$ · | GFM Table | · ```code',
+    coverageZh: '支持标题、KaTeX 数学公式、GFM 表格、任务列表、引用与代码块高清卡片导出',
+    coverageEn: 'Headings, KaTeX math, GFM tables, task lists, callouts & crisp SVG/PNG export',
+  },
+  {
+    engine: 'graphviz',
+    sampleType: 'graphviz',
+    shortLabel: 'DOT',
+    labelZh: 'Graphviz DOT',
+    labelEn: 'Graphviz DOT',
+    accentHex: '#0284C7',
+    fenceHint: '```dot',
+    triggersZh: 'digraph G { ... } · graph G { ... } · // engine: dot|neato|circo',
+    triggersEn: 'digraph G { ... } · graph G { ... } · // engine: dot|neato|circo',
+    coverageZh: '离线 WASM Graphviz 引擎：有向/无向图、编译器流水线、控制流图与子图集群',
+    coverageEn: 'Offline WASM Graphviz: directed/undirected graphs, CFGs & nested clusters',
+  },
+  {
+    engine: 'plantuml',
+    sampleType: 'plantuml',
+    shortLabel: 'PlantUML',
+    labelZh: 'PlantUML',
+    labelEn: 'PlantUML',
+    accentHex: '#059669',
+    fenceHint: '```plantuml',
+    triggersZh: '@startuml ... @enduml · @startmindmap · @startwbs',
+    triggersEn: '@startuml ... @enduml · @startmindmap · @startwbs',
+    coverageZh: '离线支持时序、用例、类图、状态机、组件部署与思维导图语法',
+    coverageEn: 'Offline Sequence, Use Case, Class, State, Component & Mindmap transpilation',
+  },
+  {
+    engine: 'd2',
+    sampleType: 'd2',
+    shortLabel: 'D2',
+    labelZh: 'D2 架构语言',
+    labelEn: 'D2 Language',
+    accentHex: '#7C3AED',
+    fenceHint: '```d2',
+    triggersZh: 'direction: right · container { a -> b } · db.shape: cylinder',
+    triggersEn: 'direction: right · container { a -> b } · db.shape: cylinder',
+    coverageZh: '声明式现代架构语法：嵌套分层容器、数据库圆柱、决策菱形与连接标注',
+    coverageEn: 'Declarative architecture containers, cylinders, diamonds & labeled connectors',
+  },
+  {
+    engine: 'usecase',
+    sampleType: 'usecase',
+    shortLabel: 'UML',
+    labelZh: 'UML 用例图',
+    labelEn: 'UML Use Case DSL',
+    accentHex: '#9333EA',
+    fenceHint: '```usecase',
+    triggersZh: 'usecaseDiagram · system / actor / usecase / ..> : <<include>>',
+    triggersEn: 'usecaseDiagram · system / actor / usecase / ..> : <<include>>',
+    coverageZh: '标准 UML 参与者小人、系统边界框、椭圆用例与 «include»/«extend» 虚线弧',
+    coverageEn: 'Authentic UML actors, system boundary, ovals & «include»/«extend» arcs',
+  },
+  {
+    engine: 'svg',
+    sampleType: 'svg',
+    shortLabel: 'SVG',
+    labelZh: '原生 SVG 矢量',
+    labelEn: 'Raw SVG Vector',
+    accentHex: '#D97706',
+    fenceHint: '```svg',
+    triggersZh: '<svg xmlns="..." viewBox="...">...</svg>',
+    triggersEn: '<svg xmlns="..." viewBox="...">...</svg>',
+    coverageZh: '直接粘贴或手写任意 SVG 矢量代码，安全净化并支持缩放与 2x PNG 导出',
+    coverageEn: 'Sanitized direct <svg> rendering with pan/zoom and 2x PNG raster export',
+  },
+];
 
 export interface PadCodeDiagramSpec {
   type: PadCodeDiagramType;
@@ -58,13 +181,13 @@ export interface PadQuickCreatePreset {
 export const PAD_QUICK_CREATE_PRESETS: readonly PadQuickCreatePreset[] = [
   {
     id: 'se',
-    diagramType: 'flowchart',
+    diagramType: 'sequence',
     labelZh: '软件工程图',
     labelEn: 'Software Engineering',
     titleZh: '软件工程图',
     titleEn: 'Software Engineering',
-    hintZh: '流程 / 时序 / 架构 / 类图 / ER / 状态机 / 用例 / DOT / PlantUML / D2',
-    hintEn: 'Flow, Sequence, Architecture, Class, ER, State, UML, DOT, PlantUML & D2',
+    hintZh: '时序 / 架构 / 流程 / DFD 数据流 / 类图 / ER / 状态机 / 用例 / C4',
+    hintEn: 'Sequence, Architecture, Flow, DFD, Class, ER, State, Use Case & C4',
   },
   {
     id: 'plan',
@@ -79,12 +202,12 @@ export const PAD_QUICK_CREATE_PRESETS: readonly PadQuickCreatePreset[] = [
   {
     id: 'charts',
     diagramType: 'xychart',
-    labelZh: '数据与矢量可视化',
-    labelEn: 'Data Charts & Vector',
-    titleZh: '数据与可视化图表',
-    titleEn: 'Data & Vector Chart',
-    hintZh: '柱折线图 / 环形饼图 / 象限矩阵 / 桑基流向 / 原生 SVG',
-    hintEn: 'XY Chart, Donut Pie, Quadrant, Sankey & Raw SVG',
+    labelZh: '数据与文档卡片',
+    labelEn: 'Data Charts & Docs',
+    titleZh: '数据与文档可视化',
+    titleEn: 'Data & Document Visual',
+    hintZh: '柱折线图 / 环形饼图 / 象限矩阵 / 桑基流向 / Markdown+LaTeX / SVG',
+    hintEn: 'XY Chart, Donut Pie, Quadrant, Sankey, Markdown+LaTeX & Raw SVG',
   },
   {
     id: 'blank',
@@ -95,14 +218,14 @@ export const PAD_QUICK_CREATE_PRESETS: readonly PadQuickCreatePreset[] = [
     labelEn: 'Blank Code Diagram (Auto-Detect)',
     titleZh: '代码图表',
     titleEn: 'Code Diagram',
-    hintZh: '自动识别 Mermaid / Graphviz DOT / PlantUML / D2 / UML / SVG',
-    hintEn: 'Auto-detects Mermaid, Graphviz DOT, PlantUML, D2, UML & SVG',
+    hintZh: '自动识别 Mermaid / Markdown / DFD / DOT / PlantUML / D2 / UML / SVG',
+    hintEn: 'Auto-detects Mermaid, Markdown, DFD, DOT, PlantUML, D2, UML & SVG',
   },
 ];
 
 export const PAD_DIAGRAM_CATEGORIES: readonly { id: PadDiagramCategory; labelZh: string; labelEn: string; tagZh: string; tagEn: string }[] = [
-  { id: 'se', labelZh: '软件工程', labelEn: 'Software Engineering', tagZh: '改代码自动识别切换', tagEn: 'Auto-Detect by Code' },
-  { id: 'engines', labelZh: '多引擎语法', labelEn: 'Multi-Engine Languages', tagZh: 'DOT · PlantUML · D2 · SVG', tagEn: 'DOT · PlantUML · D2 · SVG' },
+  { id: 'se', labelZh: '软件工程', labelEn: 'Software Engineering', tagZh: '时序 · 架构 · UML · DFD', tagEn: 'Sequence · Arch · UML · DFD' },
+  { id: 'engines', labelZh: '多引擎与文档语法', labelEn: 'Multi-Engine & Markdown', tagZh: 'Markdown · DOT · PlantUML · D2 · SVG', tagEn: 'Markdown · DOT · PlantUML · D2 · SVG' },
   { id: 'data', labelZh: '导图、规划与数据', labelEn: 'Mind Map, Planning & Data', tagZh: '出版级矢量渲染', tagEn: 'Publication-Grade Vector' },
 ];
 
@@ -152,6 +275,23 @@ export const PAD_CODE_DIAGRAM_SPECS: readonly PadCodeDiagramSpec[] = [
     accentHex: '#D97706',
     snippets: [
       { labelZh: '+ 判断菱形', labelEn: '+ Decision', code: '\n  Check{Condition?}\n  Check -->|Yes| NextStep[Continue]\n  Check -->|No| Fallback[Handle Error]' },
+    ],
+  },
+  {
+    type: 'dfd',
+    category: 'se',
+    engine: 'dfd',
+    labelZh: 'DFD 数据流图',
+    labelEn: 'Data Flow Diagram (DFD)',
+    defaultTitleZh: '数据流图 (DFD)',
+    defaultTitleEn: 'Data Flow Diagram (DFD)',
+    descZh: '标准 Gane-Sarson 外部实体、编号处理过程与开口数据存储',
+    descEn: 'Authentic Gane-Sarson external entities, numbered processes & open data stores',
+    accentHex: '#0D9488',
+    snippets: [
+      { labelZh: '+ 处理过程', labelEn: '+ Process', code: '\n  process P4 "4.0" "Audit Log"' },
+      { labelZh: '+ 数据存储', labelEn: '+ Data Store', code: '\n  store D3 "Audit DB"' },
+      { labelZh: '+ 数据流', labelEn: '+ Flow', code: '\n  P3 -> D3 : record event' },
     ],
   },
   {
@@ -425,6 +565,22 @@ export const PAD_CODE_DIAGRAM_SPECS: readonly PadCodeDiagramSpec[] = [
     snippets: [],
   },
   {
+    type: 'markdown',
+    category: 'engines',
+    engine: 'markdown',
+    labelZh: 'Markdown + LaTeX',
+    labelEn: 'Markdown + KaTeX',
+    defaultTitleZh: 'Markdown 技术文档卡',
+    defaultTitleEn: 'Markdown + LaTeX Card',
+    descZh: '支持标题、KaTeX 公式、GFM 表格、任务列表与代码块的高清矢量卡片',
+    descEn: 'Publication-grade Markdown with KaTeX math, GFM tables, lists & code blocks',
+    accentHex: '#6366F1',
+    snippets: [
+      { labelZh: '+ 数学公式', labelEn: '+ Math Block', code: '\n\n$$\n\\mathcal{L}(\\theta) = -\\frac{1}{N}\\sum_{i=1}^{N} y_i \\log p_\\theta(x_i)\n$$' },
+      { labelZh: '+ GFM 表格', labelEn: '+ GFM Table', code: '\n\n| Metric | Baseline | New |\n| :--- | :---: | ---: |\n| Latency | 42 ms | 11 ms |' },
+    ],
+  },
+  {
     type: 'svg',
     category: 'engines',
     engine: 'svg',
@@ -668,25 +824,79 @@ export function starterPadDiagramCode(type: PadCodeDiagramType, isChinese: boole
     datetime created_at
   }`;
 
+    case 'dfd':
+      return `dfd
+  title ${t('订单处理系统数据流图 (Level 1 DFD)', 'Order Processing Data Flow Diagram (Level 1 DFD)')}
+  entity Customer "${t('外部用户', 'Customer')}" left
+  entity Payment "${t('支付网关', 'Payment Gateway')}" right
+
+  process P1 "1.0" "${t('校验订单', 'Validate Order')}"
+  process P2 "2.0" "${t('扣款结算', 'Settle Payment')}"
+  process P3 "3.0" "${t('生成履约单', 'Fulfill Order')}"
+
+  store D1 "${t('订单数据库', 'Order Store')}"
+  store D2 "${t('库存与账务', 'Inventory Ledger')}"
+
+  Customer -> P1 : ${t('提交订单', 'Submit Order')}
+  P1 -> D1 : ${t('写入草稿', 'Save Draft')}
+  P1 -> P2 : ${t('有效订单', 'Verified Order')}
+  P2 -> Payment : ${t('扣款请求', 'Charge Request')}
+  Payment -> P2 : ${t('支付回执', 'Receipt')}
+  P2 -> D2 : ${t('扣减库存', 'Update Stock')}
+  P2 -> P3 : ${t('已支付单据', 'Paid Order')}
+  P3 -> D1 : ${t('更新状态', 'Mark Fulfilled')}
+  P3 -> Customer : ${t('履约确认', 'Confirmation')}`;
+
+    case 'markdown':
+      return `# ${t('检索增强推理架构规格 (RAG Spec)', 'Retrieval-Augmented Inference Spec')}
+
+> ${t('本卡片由 **Markdown + KaTeX** 原生矢量引擎实时渲染，支持高清 SVG 与 2x PNG 导出。', 'Rendered natively by the **Markdown + KaTeX** vector engine with crisp SVG & 2x PNG export.')}
+
+## 1. ${t('核心相似度与注意力公式', 'Scoring & Attention Formulation')}
+
+${t('对查询向量 $q \\in \\mathbb{R}^d$ 与候选文档键矩阵 $K$，采用缩放点积注意力与余弦重排：', 'Given query vector $q \\in \\mathbb{R}^d$ and key matrix $K$, scaled dot-product attention is computed as:')}
+
+$$
+\\mathrm{Attention}(Q, K, V) = \\mathrm{softmax}\\left(\\frac{Q K^\\top}{\\sqrt{d_k}}\\right) V
+$$
+
+## 2. ${t('端侧检索性能基准', 'Local Retrieval Benchmarks')}
+
+| ${t('引擎阶段', 'Pipeline Stage')} | ${t('P50 延迟', 'P50 Latency')} | ${t('P95 延迟', 'P95 Latency')} | ${t('召回率 @10', 'Recall @10')} |
+| :--- | :---: | :---: | ---: |
+| FTS5 BM25 | 0.8 ms | 1.9 ms | 84.2% |
+| HNSW Vector | 2.4 ms | 5.6 ms | 91.5% |
+| **Hybrid RRF** | **3.1 ms** | **7.2 ms** | **96.8%** |
+
+## 3. ${t('上线检查清单', 'Release Checklist')}
+
+- [x] ${t('SQLite WAL 增量快照与崩溃恢复验证', 'SQLite WAL incremental snapshot & crash recovery')}
+- [x] ${t('混合倒数排名融合 \`score = 1 / (k + rank)\` 校准', 'Hybrid Reciprocal Rank Fusion \`score = 1 / (k + rank)\` calibrated')}
+- [ ] ${t('灰度流量 10% 观测 48 小时', 'Canary rollout at 10% traffic for 48 hours')}
+
+\`\`\`rust
+pub fn rrf_score(bm25_rank: usize, vec_rank: usize) -> f64 {
+    1.0 / (60.0 + bm25_rank as f64) + 1.0 / (60.0 + vec_rank as f64)
+}
+\`\`\``;
+
     case 'state':
       return `stateDiagram-v2
   direction LR
   [*] --> Draft
   Draft --> Review : ${t('提交', 'submit')}
   state Review {
-    direction TB
+    direction LR
     [*] --> Build
-    Build --> Lint : [${t('编译成功', 'compiled')}]
-    Lint --> Peer : [${t('检查通过', 'valid')}]
-    Peer --> Sign : [${t('两人同意', 'approved')}]
-    Sign --> Stage : [${t('校验通过', 'verified')}]
-    Stage --> [*]
+    Build --> Lint : [${t('编译通过', 'compiled')}]
+    Lint --> Sign : [${t('评审同意', 'approved')}]
+    Sign --> [*]
   }
   Review --> Rejected : [${t('检查失败', 'failed')}]
   Rejected --> Draft : ${t('修订', 'revise')}
   Review --> Live : [${t('签署完成', 'signed')}]
   Live --> Rollback : ${t('故障', 'fault')}
-  Rollback --> Live : ${t('恢复服务', 'restored')}
+  Rollback --> Live : ${t('恢复', 'restored')}
   Live --> Archive : ${t('下线', 'retire')}
   Archive --> [*]`;
 

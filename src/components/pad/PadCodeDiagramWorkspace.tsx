@@ -2,8 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent, MutableRefObject } from 'react';
 import { createPortal } from 'react-dom';
 import {
-  AlertCircle, Check, ChevronDown, ClipboardPaste, Code2, Columns2, Copy, Download,
-  Eye, Maximize, Minus, Plus, RefreshCw, WrapText, X,
+  AlertCircle, BookOpen, Check, ChevronDown, ClipboardPaste, Code2, Columns2, Copy, Download,
+  Eye, Maximize, Minus, Plus, RefreshCw, Sparkles, WrapText, X,
 } from 'lucide-react';
 import { isTextEditingTarget, isWorkspaceInert, registerWorkspaceCommand, registerWorkspaceFlush, useWorkspaceStore } from '../../store';
 import { readClipboardText, writeClipboardText } from '../common/clipboard';
@@ -14,7 +14,8 @@ import {
 } from '../common/studioUtils';
 import { CodeDiagramSymbol } from '../sidebar/ui';
 import {
-  appendPadDiagramSnippet, getPadDiagramSpec, isAnyStarterPadDiagramCode, PAD_CODE_DIAGRAM_SPECS, PAD_DIAGRAM_CATEGORIES, starterPadDiagramCode,
+  appendPadDiagramSnippet, getPadDiagramSpec, isAnyStarterPadDiagramCode, PAD_CODE_DIAGRAM_SPECS,
+  PAD_DIAGRAM_CATEGORIES, PAD_SUPPORTED_LANGUAGES, starterPadDiagramCode,
 } from './padDiagramCatalog';
 import type { PadCodeDiagramType } from './padDiagramCatalog';
 import {
@@ -78,6 +79,8 @@ export function PadCodeDiagramWorkspace({
   const [saveState, setSaveState] = useState<'saved' | 'saving' | 'dirty'>('saved');
   const [copied, setCopied] = useState(false);
   const [typeMenuAnchor, setTypeMenuAnchor] = useState<DOMRect | null>(null);
+  const [syntaxGuideAnchor, setSyntaxGuideAnchor] = useState<DOMRect | null>(null);
+  const syntaxGuideTrigger = useRef<HTMLButtonElement>(null);
   const [pendingConfirm, setPendingConfirm] = useState<{ kind: 'switch'; nextType: PadCodeDiagramType } | { kind: 'reset' } | null>(null);
 
   const [zoomPct, setZoomPct] = useState(100);
@@ -374,17 +377,19 @@ export function PadCodeDiagramWorkspace({
     return () => { active = false; };
   }, [debouncedSource, theme, renderKey, scheduleSave]);
 
-  // Both toolbar popovers render outside the clipped studio header.
+  // Toolbar & syntax guide popovers render outside clipped panes via Portal.
   useEffect(() => {
-    if (!typeMenuAnchor && !themeAnchor) return;
+    if (!typeMenuAnchor && !themeAnchor && !syntaxGuideAnchor) return;
     const closeMenu = () => {
       setTypeMenuAnchor(null);
       setThemeAnchor(null);
+      setSyntaxGuideAnchor(null);
     };
     const onDown = (e: MouseEvent) => {
       const target = e.target instanceof Element ? e.target : null;
       if (!target?.closest('.pad-code-type-popover, .pad-code-type-select')) setTypeMenuAnchor(null);
       if (!target?.closest('.pad-theme-popover, .pad-theme-trigger')) setThemeAnchor(null);
+      if (!target?.closest('.pad-syntax-guide-popover, .pad-syntax-guide-trigger, .pad-lang-pill')) setSyntaxGuideAnchor(null);
     };
     const onKey = (e: globalThis.KeyboardEvent) => {
       if (e.isComposing || e.keyCode === 229) return;
@@ -393,6 +398,7 @@ export function PadCodeDiagramWorkspace({
         e.stopPropagation();
         closeMenu();
         if (themeAnchor) themeTrigger.current?.focus();
+        else if (syntaxGuideAnchor) syntaxGuideTrigger.current?.focus();
       }
     };
     document.addEventListener('pointerdown', onDown);
@@ -405,7 +411,7 @@ export function PadCodeDiagramWorkspace({
       window.removeEventListener('resize', closeMenu);
       window.removeEventListener('blur', closeMenu);
     };
-  }, [typeMenuAnchor, themeAnchor]);
+  }, [typeMenuAnchor, themeAnchor, syntaxGuideAnchor]);
 
   // Keyboard & focus handling for replace-code confirmation dialog
   useEffect(() => {
@@ -445,7 +451,9 @@ export function PadCodeDiagramWorkspace({
 
   const switchDiagramType = (nextType: PadCodeDiagramType) => {
     setTypeMenuAnchor(null);
-    if (nextType === diagramType) return;
+    setSyntaxGuideAnchor(null);
+    if (nextType === diagramType && !isSourceStarter(source, diagramType)) return;
+    if (nextType === diagramType && source.trim()) return;
     if (!isSourceStarter(source, diagramType)) {
       setPendingConfirm({ kind: 'switch', nextType });
       return;
@@ -543,8 +551,8 @@ export function PadCodeDiagramWorkspace({
       const hasCustomExisting = !isSourceStarter(latestDraftRef.current.source, latestDraftRef.current.diagramType);
       if (!detected && hasCustomExisting) {
         setActionError(t(
-          '剪贴板内容未识别为有效的图表代码（支持 Mermaid / Graphviz DOT / PlantUML / D2 / UML / SVG），已保留当前图表。',
-          'Clipboard text was not recognized as valid diagram syntax (Mermaid, Graphviz DOT, PlantUML, D2, UML, or SVG). Existing diagram preserved.',
+          '剪贴板内容未识别为有效的图表或文档代码（支持 Mermaid / DFD / Markdown / Graphviz DOT / PlantUML / D2 / UML / SVG），已保留当前内容。',
+          'Clipboard text was not recognized as valid syntax (Mermaid, DFD, Markdown, Graphviz DOT, PlantUML, D2, UML, or SVG). Existing content preserved.',
         ));
         return;
       }
@@ -586,9 +594,11 @@ export function PadCodeDiagramWorkspace({
             className="pad-code-type-select"
             onClick={e => {
               const rect = e.currentTarget.getBoundingClientRect();
+              setSyntaxGuideAnchor(null);
+              setThemeAnchor(null);
               setTypeMenuAnchor(prev => (prev ? null : rect));
             }}
-            title={t('查看示例并一键切换（直接改代码可自动识别 Mermaid / DOT / PlantUML / D2 / UML / SVG）', 'Browse Examples (Auto-Detects Mermaid, DOT, PlantUML, D2, UML & SVG)')}
+            title={t('查看示例并一键切换（直接改代码可自动识别 Mermaid / DFD / Markdown / DOT / PlantUML / D2 / UML / SVG）', 'Browse Examples (Auto-Detects Mermaid, DFD, Markdown, DOT, PlantUML, D2, UML & SVG)')}
           >
             <CodeDiagramSymbol size={13} />
             <span>{t(spec.labelZh, spec.labelEn)}</span>
@@ -709,11 +719,29 @@ export function PadCodeDiagramWorkspace({
                 {spec.engine === 'graphviz' ? 'Graphviz DOT'
                   : spec.engine === 'plantuml' ? 'PlantUML'
                     : spec.engine === 'd2' ? 'D2'
-                      : spec.engine === 'svg' ? 'SVG Vector'
-                        : spec.engine === 'usecase' ? 'UML Use Case'
-                          : 'Mermaid'} · {t('自动识别', 'Auto')} · {lineCount} {t('行', 'lines')}
+                      : spec.engine === 'dfd' ? 'DFD'
+                        : spec.engine === 'markdown' ? 'Markdown + KaTeX'
+                          : spec.engine === 'svg' ? 'SVG Vector'
+                            : spec.engine === 'usecase' ? 'UML Use Case'
+                              : 'Mermaid'} · {t('自动识别', 'Auto')} · {lineCount} {t('行', 'lines')}
               </span>
               <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                <button
+                  ref={syntaxGuideTrigger}
+                  type="button"
+                  className={'pad-code-mini-btn pad-syntax-guide-trigger' + (syntaxGuideAnchor ? ' is-active' : '')}
+                  aria-haspopup="dialog"
+                  aria-expanded={Boolean(syntaxGuideAnchor)}
+                  onClick={e => {
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    setTypeMenuAnchor(null);
+                    setThemeAnchor(null);
+                    setSyntaxGuideAnchor(prev => (prev ? null : rect));
+                  }}
+                  title={t('查看所有支持的代码渲染语法与示例', 'View All Supported Code Languages & Examples')}
+                >
+                  <BookOpen size={11} /><span>{t('支持语法', 'Supported Syntax')}</span>
+                </button>
                 <button
                   type="button"
                   className={'pad-code-mini-btn' + (wordWrap ? ' is-active' : '')}
@@ -731,6 +759,25 @@ export function PadCodeDiagramWorkspace({
                   <RefreshCw size={11} /><span>{t('示例模板', 'Template')}</span>
                 </button>
               </div>
+            </div>
+            <div className="pad-code-lang-strip" aria-label={t('支持的渲染引擎', 'Supported Rendering Engines')}>
+              {PAD_SUPPORTED_LANGUAGES.map(lang => (
+                <button
+                  key={lang.engine}
+                  type="button"
+                  className={'pad-lang-pill' + (spec.engine === lang.engine ? ' is-active' : '')}
+                  title={`${t(lang.labelZh, lang.labelEn)} — ${t(lang.triggersZh, lang.triggersEn)}`}
+                  onClick={e => {
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    setTypeMenuAnchor(null);
+                    setThemeAnchor(null);
+                    setSyntaxGuideAnchor(rect);
+                  }}
+                >
+                  <i style={{ backgroundColor: lang.accentHex }} aria-hidden="true" />
+                  <span>{lang.shortLabel}</span>
+                </button>
+              ))}
             </div>
             {spec.snippets.length > 0 && (
               <div className="pad-code-snippets">
@@ -753,7 +800,7 @@ export function PadCodeDiagramWorkspace({
               className={'pad-code-textarea' + (wordWrap ? ' is-wrapped' : '')}
               spellCheck={false}
               value={source}
-              placeholder={t('在此粘贴或编写任意图表代码（支持 Mermaid / Graphviz DOT / PlantUML / D2 / UML / SVG，自动识别并渲染）…', 'Paste or write diagram code here (Mermaid, Graphviz DOT, PlantUML, D2, UML, or SVG — auto-detected)…')}
+              placeholder={t('在此粘贴或编写任意代码（支持 Mermaid / DFD / Markdown+LaTeX / Graphviz DOT / PlantUML / D2 / UML / SVG，自动识别并渲染）…', 'Paste or write code here (Mermaid, DFD, Markdown+KaTeX, Graphviz DOT, PlantUML, D2, UML, or SVG — auto-detected)…')}
               aria-label={t('图表代码编辑器', 'Diagram Code Editor')}
               onPaste={e => {
                 const pasted = e.clipboardData.getData('text/plain');
@@ -812,7 +859,21 @@ export function PadCodeDiagramWorkspace({
             >
               {!renderError && (
                 <div className="pad-code-empty-canvas">
-                  <p>{t('在左侧粘贴或编写任意图表代码（支持 Mermaid / Graphviz DOT / PlantUML / D2 / UML / SVG），自动识别渲染高清矢量图。', 'Paste or write Mermaid, Graphviz DOT, PlantUML, D2, UML, or SVG code on the left to auto-detect and render crisp vector diagrams.')}</p>
+                  <p>{t('在左侧粘贴或编写任意代码，自动识别渲染出版级高清矢量图与文档卡片：', 'Paste or write any supported syntax on the left to auto-detect and render publication-grade vector diagrams:')}</p>
+                  <div className="pad-empty-lang-badges">
+                    {PAD_SUPPORTED_LANGUAGES.map(lang => (
+                      <button
+                        key={lang.engine}
+                        type="button"
+                        className="pad-empty-lang-chip"
+                        onClick={() => switchDiagramType(lang.sampleType)}
+                        title={t(lang.coverageZh, lang.coverageEn)}
+                      >
+                        <i style={{ backgroundColor: lang.accentHex }} aria-hidden="true" />
+                        <span>{lang.shortLabel}</span>
+                      </button>
+                    ))}
+                  </div>
                   <button type="button" className="pad-code-btn is-primary" onClick={() => void handlePasteMermaidCode()}>
                     <ClipboardPaste size={13} />
                     <span>{t('粘贴图表代码', 'Paste Diagram Code')}</span>
@@ -916,8 +977,8 @@ export function PadCodeDiagramWorkspace({
         >
           <div className="pad-code-type-hint">
             {t(
-              '全引擎通用画布：直接编写或粘贴 Mermaid / Graphviz DOT / PlantUML / D2 / UML / SVG 均可自动识别渲染，点下方示例一键载入。',
-              'Universal canvas: write or paste Mermaid, Graphviz DOT, PlantUML, D2, UML, or SVG — auto-detected & rendered. Click any example below.',
+              '全引擎通用画布：直接编写或粘贴 Mermaid / DFD / Markdown+LaTeX / Graphviz DOT / PlantUML / D2 / UML / SVG 均可自动识别渲染，点下方示例一键载入。',
+              'Universal canvas: write or paste Mermaid, DFD, Markdown+KaTeX, Graphviz DOT, PlantUML, D2, UML, or SVG — auto-detected & rendered. Click any example below.',
             )}
           </div>
           {PAD_DIAGRAM_CATEGORIES.map(cat => (
@@ -945,6 +1006,59 @@ export function PadCodeDiagramWorkspace({
               </div>
             </div>
           ))}
+        </div>,
+        document.body,
+      )}
+
+      {syntaxGuideAnchor && createPortal(
+        <div
+          className="pad-syntax-guide-popover"
+          role="dialog"
+          aria-label={t('支持的代码渲染语法指南', 'Supported Code Languages Reference')}
+          data-dark={dark}
+          style={{
+            left: Math.max(8, Math.min(syntaxGuideAnchor.left - 80, window.innerWidth - 536)),
+            top: Math.max(8, Math.min(syntaxGuideAnchor.bottom + 8, window.innerHeight - Math.min(580, window.innerHeight - 16) - 8)),
+          }}
+        >
+          <div className="pad-syntax-guide-head">
+            <div className="pad-syntax-guide-title">
+              <Sparkles size={14} />
+              <strong>{t('支持的代码渲染语法（8 大引擎 · 26 类图表/文档）', 'Supported Code Languages (8 Engines · 26 Types)')}</strong>
+            </div>
+            <button type="button" className="pad-code-mini-btn" aria-label={t('关闭', 'Close')} onClick={() => setSyntaxGuideAnchor(null)}>
+              <X size={13} />
+            </button>
+          </div>
+          <p className="pad-syntax-guide-sub">
+            {t(
+              '在左侧直接编写或粘贴任意下列语法（支持带 ``` 代码围栏），无需手动切引擎，自动识别并输出出版级 SVG / 2x PNG。',
+              'Write or paste any syntax below (with or without ``` fences) — auto-detected with zero engine switching, exporting crisp SVG & 2x PNG.',
+            )}
+          </p>
+          <div className="pad-syntax-guide-list">
+            {PAD_SUPPORTED_LANGUAGES.map(lang => (
+              <div key={lang.engine} className={'pad-syntax-guide-row' + (spec.engine === lang.engine ? ' is-current' : '')}>
+                <div className="pad-syntax-guide-info">
+                  <div className="pad-syntax-guide-row-top">
+                    <i className="pad-code-type-dot" style={{ backgroundColor: lang.accentHex }} aria-hidden="true" />
+                    <strong>{t(lang.labelZh, lang.labelEn)}</strong>
+                    <code>{lang.fenceHint}</code>
+                    {spec.engine === lang.engine && <span className="pad-syntax-active-tag">{t('当前', 'Active')}</span>}
+                  </div>
+                  <div className="pad-syntax-guide-desc">{t(lang.coverageZh, lang.coverageEn)}</div>
+                  <div className="pad-syntax-guide-triggers">{t(lang.triggersZh, lang.triggersEn)}</div>
+                </div>
+                <button
+                  type="button"
+                  className="pad-syntax-load-btn"
+                  onClick={() => switchDiagramType(lang.sampleType)}
+                >
+                  {t('载入示例', 'Load Example')}
+                </button>
+              </div>
+            ))}
+          </div>
         </div>,
         document.body,
       )}
