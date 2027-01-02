@@ -50,6 +50,10 @@ pub struct AiPermissionProfile {
     pub allow_cli_write: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub is_default: Option<bool>,
+    /// Monotonic revision incremented every time effective rules change so partial/failed
+    /// session isolations are ALWAYS retried and never skipped on repeat saves or sends.
+    #[serde(default)]
+    pub rule_revision: u64,
 }
 
 impl AiPermissionProfile {
@@ -62,6 +66,7 @@ impl AiPermissionProfile {
             denied_ids: Vec::new(),
             allow_cli_write: true,
             is_default: Some(true),
+            rule_revision: 0,
         }
     }
 
@@ -163,6 +168,7 @@ pub fn fail_closed_readonly_profile(reason_id: &str) -> AiPermissionProfile {
         denied_ids: Vec::new(),
         allow_cli_write: false,
         is_default: None,
+        rule_revision: 0,
     }
 }
 
@@ -195,18 +201,29 @@ fn effective_rules_changed(old: &AiPermissionProfile, next: &AiPermissionProfile
         || norm_set(&old.denied_ids) != norm_set(&next.denied_ids)
 }
 
-#[cfg(test)]
-pub fn save_profile(root: &Path, profile: AiPermissionProfile) -> Result<Vec<AiPermissionProfile>, String> {
-    save_profile_with_affected_sessions(root, profile).map(|(profiles, _)| profiles)
+pub struct ProfileSaveOutcome {
+    pub profiles: Vec<AiPermissionProfile>,
+    pub affected_sessions: Vec<String>,
+    pub isolation_errors: Vec<String>,
 }
 
-/// Persist a permission profile and, when an existing profile's effective rules change,
-/// isolate all sessions referencing that profile (clearing external_session_id, advancing
-/// transcript_start_index, and bumping policy_generation). Returns `(profiles, affected_session_ids)`.
+#[cfg(test)]
+pub fn save_profile(root: &Path, profile: AiPermissionProfile) -> Result<Vec<AiPermissionProfile>, String> {
+    let outcome = save_profile_with_affected_sessions(root, profile)?;
+    if !outcome.isolation_errors.is_empty() {
+        return Err(outcome.isolation_errors.join("; "));
+    }
+    Ok(outcome.profiles)
+}
+
+/// Persist a permission profile with a monotonic `rule_revision` whenever effective rules change,
+/// and converge ALL referencing sessions whose `policy_rule_revision < rule_revision`.
+/// Always returns `affected_sessions` even on partial isolation errors so callers can cancel
+/// every active run before surfacing the error; retrying an identical save heals remaining sessions!
 pub fn save_profile_with_affected_sessions(
     root: &Path,
     mut profile: AiPermissionProfile,
-) -> Result<(Vec<AiPermissionProfile>, Vec<String>), String> {
+) -> Result<ProfileSaveOutcome, String> {
     if profile.id.trim().is_empty() {
         profile.id = format!("perm-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
     } else {
@@ -234,21 +251,32 @@ pub fn save_profile_with_affected_sessions(
 
     let profile_id = profile.id.clone();
     let mut profiles = load_profiles_strict(root)?;
-    let mut rules_changed = false;
-    if let Some(existing) = profiles.iter_mut().find(|p| p.id == profile.id) {
-        rules_changed = effective_rules_changed(existing, &profile);
+    let target_revision = if let Some(existing) = profiles.iter_mut().find(|p| p.id == profile.id) {
+        let next_rev = if effective_rules_changed(existing, &profile) {
+            existing.rule_revision.saturating_add(1)
+        } else {
+            existing.rule_revision
+        };
+        profile.rule_revision = next_rev;
         *existing = profile;
+        next_rev
     } else {
+        profile.rule_revision = 0;
         profiles.push(profile);
-    }
+        0
+    };
 
     persist_profiles(root, &profiles)?;
-    let affected = if rules_changed {
-        crate::ai::sessions::isolate_sessions_for_profile(root, &profile_id)?
+    let (affected_sessions, isolation_errors) = if target_revision > 0 {
+        crate::ai::sessions::isolate_sessions_for_profile_revision(root, &profile_id, target_revision)
     } else {
-        Vec::new()
+        (Vec::new(), Vec::new())
     };
-    Ok((profiles, affected))
+    Ok(ProfileSaveOutcome {
+        profiles,
+        affected_sessions,
+        isolation_errors,
+    })
 }
 
 #[cfg(test)]
@@ -271,8 +299,8 @@ pub fn delete_profile_with_replacement(
         return Err(format!("Permission profile '{trimmed}' not found."));
     }
 
-    // Fail closed if any saved sessions still reference this profile unless an explicit replacement is given.
-    let referencing: Vec<String> = crate::ai::sessions::list_sessions(root)
+    // Strict enumeration: never silently ignore unreadable session files during deletion.
+    let referencing: Vec<String> = crate::ai::sessions::list_session_details_strict(root)?
         .into_iter()
         .filter(|s| s.permission_profile_id == trimmed)
         .map(|s| s.id)
@@ -287,17 +315,20 @@ pub fn delete_profile_with_replacement(
         if repl == trimmed {
             return Err("replacementProfileId cannot be the profile being deleted.".to_owned());
         }
-        if !profiles.iter().any(|p| p.id == repl) {
-            return Err(format!("Replacement permission profile '{repl}' not found."));
-        }
+        let repl_revision = profiles
+            .iter()
+            .find(|p| p.id == repl)
+            .map(|p| p.rule_revision)
+            .ok_or_else(|| format!("Replacement permission profile '{repl}' not found."))?;
         // Propagate every session reassignment failure so deletion aborts before removing the profile!
         for sid in referencing {
-            crate::ai::sessions::update_session(
+            crate::ai::sessions::update_session_with_revision(
                 root,
                 &sid,
                 None,
                 None,
                 Some(repl.to_owned()),
+                Some(repl_revision),
                 None,
                 None,
             )
@@ -333,6 +364,8 @@ pub struct ResolvedPermissionPolicy {
     pub allowed_ids: Vec<String>,
     pub denied_ids: Vec<String>,
     pub allow_cli_write: bool,
+    #[serde(default)]
+    pub rule_revision: u64,
 }
 
 impl ResolvedPermissionPolicy {
@@ -344,6 +377,7 @@ impl ResolvedPermissionPolicy {
             allowed_ids: profile.allowed_ids.iter().map(|s| normalize_entity_id(s)).collect(),
             denied_ids: profile.denied_ids.iter().map(|s| normalize_entity_id(s)).collect(),
             allow_cli_write: profile.effective_allow_cli_write(),
+            rule_revision: profile.rule_revision,
         }
     }
 
@@ -474,6 +508,115 @@ pub struct ContextGateOutcome {
     pub block_notice: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SourceResolution {
+    VerifiedUnlocked,
+    Locked,
+    Unresolved,
+}
+
+fn check_note_resolution(store: &Store, item_id: &str) -> Option<SourceResolution> {
+    let note = store.execute_core("note.get", json!({ "id": item_id })).ok()?;
+    if note.get("isDeleted").and_then(Value::as_bool) == Some(true) {
+        return Some(SourceResolution::Unresolved);
+    }
+    if note.get("isLocked").and_then(Value::as_bool) == Some(true)
+        && note.get("isUnlocked").and_then(Value::as_bool) != Some(true)
+    {
+        return Some(SourceResolution::Locked);
+    }
+    Some(SourceResolution::VerifiedUnlocked)
+}
+
+fn check_page_resolution(store: &Store, item_id: &str) -> Option<SourceResolution> {
+    let page = store.execute_core("pages.get", json!({ "id": item_id })).ok()?;
+    if page.get("isDeleted").and_then(Value::as_bool) == Some(true) {
+        return Some(SourceResolution::Unresolved);
+    }
+    if page.pointer("/properties/isLocked").and_then(Value::as_str) == Some("1") {
+        return Some(SourceResolution::Locked);
+    }
+    if let Some(linked_note_id) = page
+        .get("linkedNoteId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if matches!(
+            check_note_resolution(store, linked_note_id),
+            Some(SourceResolution::Locked)
+        ) {
+            return Some(SourceResolution::Locked);
+        }
+    }
+    Some(SourceResolution::VerifiedUnlocked)
+}
+
+fn check_canvas_resolution(store: &Store, item_id: &str) -> Option<SourceResolution> {
+    let canvas = store.execute_core("canvas.get", json!({ "id": item_id })).ok()?;
+    if canvas.get("isDeleted").and_then(Value::as_bool) == Some(true) {
+        return Some(SourceResolution::Unresolved);
+    }
+    if canvas.get("isLocked").and_then(Value::as_bool) == Some(true)
+        && canvas.get("isUnlocked").and_then(Value::as_bool) != Some(true)
+    {
+        return Some(SourceResolution::Locked);
+    }
+    Some(SourceResolution::VerifiedUnlocked)
+}
+
+fn check_map_resolution(store: &Store, item_id: &str) -> Option<SourceResolution> {
+    let map = store
+        .execute_core("topology.get", json!({ "id": item_id }))
+        .or_else(|_| store.execute_core("mindmap.get", json!({ "id": item_id })))
+        .ok()?;
+    if map.get("isDeleted").and_then(Value::as_bool) == Some(true) {
+        return Some(SourceResolution::Unresolved);
+    }
+    if map.get("isLocked").and_then(Value::as_bool) == Some(true)
+        && map.get("isUnlocked").and_then(Value::as_bool) != Some(true)
+    {
+        return Some(SourceResolution::Locked);
+    }
+    Some(SourceResolution::VerifiedUnlocked)
+}
+
+/// Strictly verify that `item_id` resolves to an existing, non-deleted, unlocked record
+/// appropriate to `item_kind` / `section` before accepting attached selection text or summaries.
+pub fn verify_selection_source(
+    store: &Store,
+    item_id: &str,
+    item_kind: Option<&str>,
+    section: Option<&str>,
+) -> SourceResolution {
+    let trimmed = item_id.trim();
+    if trimmed.is_empty() {
+        return SourceResolution::Unresolved;
+    }
+    let hint = item_kind
+        .or(section)
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+
+    let resolved = if hint.contains("pad") || hint.contains("canvas") || hint.contains("diagram") {
+        check_canvas_resolution(store, trimmed)
+    } else if hint.contains("map") || hint.contains("mindmap") || hint.contains("topology") {
+        check_map_resolution(store, trimmed)
+    } else if hint.contains("notion") || hint.contains("workspace") || hint.contains("page") {
+        check_page_resolution(store, trimmed).or_else(|| check_note_resolution(store, trimmed))
+    } else if hint.contains("note") {
+        check_note_resolution(store, trimmed).or_else(|| check_page_resolution(store, trimmed))
+    } else {
+        check_note_resolution(store, trimmed)
+            .or_else(|| check_page_resolution(store, trimmed))
+            .or_else(|| check_canvas_resolution(store, trimmed))
+            .or_else(|| check_map_resolution(store, trimmed))
+    };
+
+    resolved.unwrap_or(SourceResolution::Unresolved)
+}
+
 /// Check live store lock state for a note or workspace page.
 /// Returns `true` if the item is currently locked and NOT unlocked in this session.
 pub fn is_item_locked(store: &Store, item_id: &str) -> bool {
@@ -481,49 +624,33 @@ pub fn is_item_locked(store: &Store, item_id: &str) -> bool {
     if trimmed.is_empty() {
         return false;
     }
-    if let Ok(note) = store.execute_core("note.get", json!({ "id": trimmed })) {
-        if note.get("isLocked").and_then(Value::as_bool) == Some(true)
-            && note.get("isUnlocked").and_then(Value::as_bool) != Some(true)
-        {
-            return true;
-        }
-    }
-    if let Ok(page) = store.execute_core("pages.get", json!({ "id": trimmed })) {
-        if page.pointer("/properties/isLocked").and_then(Value::as_str) == Some("1") {
-            return true;
-        }
-        if let Some(linked_note_id) = page
-            .get("linkedNoteId")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            if let Ok(note) = store.execute_core("note.get", json!({ "id": linked_note_id })) {
-                if note.get("isLocked").and_then(Value::as_bool) == Some(true)
-                    && note.get("isUnlocked").and_then(Value::as_bool) != Some(true)
-                {
-                    return true;
-                }
-            }
-        }
-    }
-    false
+    matches!(
+        check_note_resolution(store, trimmed),
+        Some(SourceResolution::Locked)
+    ) || matches!(
+        check_page_resolution(store, trimmed),
+        Some(SourceResolution::Locked)
+    )
 }
 
-/// Layer-1 Permission + Lock State Enforcement: Context Gate with live Store check.
-/// Blocks locked notes/pages AND unverifiable selection-only attachments (missing source `itemId`)
-/// BEFORE accepting either page content OR previously captured selection text.
+/// Layer-1 Permission + Lock State + Source Resolution Enforcement: Context Gate with live Store check.
+/// Blocks locked notes/pages AND unverifiable/nonexistent/deleted selection sources BEFORE accepting
+/// either page content OR previously captured selection text / summaries.
 pub fn evaluate_context_gate_with_store(
     policy: &ResolvedPermissionPolicy,
     store: &Store,
     context: Option<AiContext>,
 ) -> ContextGateOutcome {
     if let Some(mut ctx) = context.clone() {
-        let has_selection_text = ctx.attach_selection
-            && ctx
+        let has_selection_payload = ctx.attach_selection
+            && (ctx
                 .selected_text
                 .as_deref()
-                .is_some_and(|s| !s.trim().is_empty());
+                .is_some_and(|s| !s.trim().is_empty())
+                || ctx
+                    .selected_summary
+                    .as_deref()
+                    .is_some_and(|s| !s.trim().is_empty()));
         let item_id_clean = ctx
             .item_id
             .as_deref()
@@ -546,7 +673,47 @@ pub fn evaluate_context_gate_with_store(
                     block_notice: Some(notice),
                 };
             }
-        } else if has_selection_text {
+            if has_selection_payload {
+                match verify_selection_source(
+                    store,
+                    item_id,
+                    ctx.item_kind.as_deref(),
+                    ctx.section.as_deref(),
+                ) {
+                    SourceResolution::VerifiedUnlocked => {}
+                    SourceResolution::Locked => {
+                        let locked_id = item_id.to_owned();
+                        ctx.selected_text = None;
+                        ctx.selected_summary = None;
+                        ctx.attach_page = false;
+                        ctx.attach_selection = false;
+                        let notice = format!(
+                            "[LOCKED NOTE NOTICE] Access to the currently open item (itemId: {locked_id}) is BLOCKED because it is LOCKED. Page content and text selection have been withheld. Unlock the note before sharing it with AI."
+                        );
+                        return ContextGateOutcome {
+                            sanitized_context: Some(ctx),
+                            blocked: true,
+                            block_notice: Some(notice),
+                        };
+                    }
+                    SourceResolution::Unresolved => {
+                        let unresolved_id = item_id.to_owned();
+                        ctx.selected_text = None;
+                        ctx.selected_summary = None;
+                        ctx.attach_selection = false;
+                        ctx.attach_page = false;
+                        let notice = format!(
+                            "[UNVERIFIED SELECTION NOTICE] Attached text selection was withheld because its source item (itemId: {unresolved_id}) could not be resolved or verified in the active workspace."
+                        );
+                        return ContextGateOutcome {
+                            sanitized_context: Some(ctx),
+                            blocked: true,
+                            block_notice: Some(notice),
+                        };
+                    }
+                }
+            }
+        } else if has_selection_payload {
             // Selection without a verifiable source itemId cannot be validated against
             // lock state or allowlist/denylist policies — fail closed and strip selection.
             ctx.selected_text = None;
