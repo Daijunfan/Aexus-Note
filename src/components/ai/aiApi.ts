@@ -443,6 +443,15 @@ export const DEFAULT_PERMISSION_PROFILE: AiPermissionProfile = {
   isDefault: true,
 };
 
+export const FAIL_CLOSED_PERMISSION_PROFILE: AiPermissionProfile = {
+  id: '__unresolved_fail_closed__',
+  name: '受限保护 (策略未解析)',
+  mode: 'allowlist',
+  allowedIds: [],
+  deniedIds: [],
+  allowCliWrite: false,
+};
+
 interface MockAiState {
   engines: AiEngineInfo[];
   permissions: AiPermissionProfile[];
@@ -680,19 +689,31 @@ export const aiApi = {
       const contextWindow = resolveModelContextWindow(engineId, modelId);
 
       const profileId = payload.permissionProfileId || session?.permissionProfileId || DEFAULT_PERMISSION_PROFILE_ID;
-      const profile = state.permissions.find(p => p.id === profileId) ?? DEFAULT_PERMISSION_PROFILE;
+      const resolvedProfile = state.permissions.find(p => p.id === profileId) ?? null;
+      const profile = resolvedProfile ?? FAIL_CLOSED_PERMISSION_PROFILE;
       const ctx = payload.context ?? null;
 
       const verdict = evaluatePagePermission(profile, ctx?.itemId ?? null, ctx?.folderId ?? null, FALLBACK_ENTITIES);
-      const allowed = verdict.allowed;
+      const allowed = Boolean(resolvedProfile) && verdict.allowed;
+      const isEnglishUi = typeof document !== 'undefined' && document.documentElement.lang.toLowerCase().startsWith('en');
       let blockedReason: string | null = null;
-      if (!allowed) {
+      if (!resolvedProfile) {
+        blockedReason = isEnglishUi
+          ? `Permission profile "${profileId}" is missing or unreadable. Fail-closed protection is active — neither page content nor selection will be sent.`
+          : `权限方案「${profileId}」不存在或无法读取，已自动启用 fail-closed 保护拦截，不会向 AI 发送任何页面正文或选区。`;
+      } else if (!allowed) {
         if (verdict.reason === 'not-in-allowlist') {
-          blockedReason = `权限方案「${profile.name}」仅允许访问白名单内的 ${profile.allowedIds.length} 个页面，当前页面不在允许列表中。`;
+          blockedReason = isEnglishUi
+            ? `Profile "${profile.name}" only allows ${profile.allowedIds.length} allowlisted item(s). This page is not in the allowlist.`
+            : `权限方案「${profile.name}」仅允许访问白名单内的 ${profile.allowedIds.length} 个页面，当前页面不在允许列表中。`;
         } else if (verdict.reason === 'in-denylist') {
-          blockedReason = `权限方案「${profile.name}」已将当前页面或其所属目录列入黑名单，正文与选区均不会发送给 AI。`;
+          blockedReason = isEnglishUi
+            ? `Profile "${profile.name}" denies access to this page or its parent folder. Page content and selection are withheld.`
+            : `权限方案「${profile.name}」已将当前页面或其所属目录列入黑名单，正文与选区均不会发送给 AI。`;
         } else {
-          blockedReason = `当前页面受权限方案「${profile.name}」限制，无法附加到 AI 上下文。`;
+          blockedReason = isEnglishUi
+            ? `This page is restricted by permission profile "${profile.name}" and excluded from AI context.`
+            : `当前页面受权限方案「${profile.name}」限制，无法附加到 AI 上下文。`;
         }
       }
 
@@ -832,13 +853,20 @@ export const aiApi = {
       const idx = state.sessions.findIndex(s => s.id === payload.id);
       if (idx < 0) throw new Error(`Session not found: ${payload.id}`);
       const current = state.sessions[idx];
+      const engineChanged = payload.engineId !== undefined && payload.engineId !== current.engineId;
+      const permissionChanged = payload.permissionProfileId !== undefined && payload.permissionProfileId !== current.permissionProfileId;
       const updated: AiSessionDetail = {
         ...current,
         title: payload.title !== undefined ? payload.title.trim() || current.title : current.title,
         engineId: payload.engineId ?? current.engineId,
-        model: payload.model !== undefined ? (payload.model.trim() || null) : (current.model ?? null),
-        effort: payload.effort !== undefined ? (payload.effort.trim() || null) : (current.effort ?? null),
+        model: payload.model !== undefined
+          ? (payload.model.trim() || null)
+          : (engineChanged ? null : (current.model ?? null)),
+        effort: payload.effort !== undefined
+          ? (payload.effort.trim() || null)
+          : (engineChanged ? null : (current.effort ?? null)),
         permissionProfileId: payload.permissionProfileId ?? current.permissionProfileId,
+        externalSessionId: (engineChanged || permissionChanged) ? null : current.externalSessionId,
         updatedAt: Date.now(),
       };
       state.sessions[idx] = updated;
@@ -881,12 +909,11 @@ export const aiApi = {
         throw new Error('Cannot delete the default Full Access profile.');
       }
       const state = loadMockState();
-      state.permissions = state.permissions.filter(p => p.id !== id);
-      for (const session of state.sessions) {
-        if (session.permissionProfileId === id) {
-          session.permissionProfileId = DEFAULT_PERMISSION_PROFILE_ID;
-        }
+      const inUse = state.sessions.some(s => s.permissionProfileId === id);
+      if (inUse) {
+        throw new Error('Cannot delete a permission profile while active sessions still reference it. Switch those sessions to another profile first.');
       }
+      state.permissions = state.permissions.filter(p => p.id !== id);
       saveMockState(state);
       return state.permissions;
     });
@@ -1113,13 +1140,26 @@ export async function fetchWorkspaceEntities(): Promise<WorkspaceEntityItem[]> {
     request<unknown>('canvas.list', {}),
     request<unknown>('topology.list', {}),
     request<unknown>('topology.folder.list', {}),
+    request<unknown>('tree.list', { projection: 'sidebar' }),
   ]);
 
   const entities: WorkspaceEntityItem[] = [];
-  const seen = new Set<string>();
+  const byId = new Map<string, WorkspaceEntityItem>();
   const push = (item: WorkspaceEntityItem) => {
-    if (!item.id || seen.has(item.id)) return;
-    seen.add(item.id);
+    if (!item.id) return;
+    const existing = byId.get(item.id);
+    if (existing) {
+      const mergedParents = collectParentIds(
+        existing.parentId,
+        ...(existing.parentIds ?? []),
+        item.parentId,
+        ...(item.parentIds ?? []),
+      );
+      existing.parentId = mergedParents[0] ?? null;
+      existing.parentIds = mergedParents;
+      return;
+    }
+    byId.set(item.id, item);
     entities.push(item);
   };
 
@@ -1179,6 +1219,25 @@ export async function fetchWorkspaceEntities(): Promise<WorkspaceEntityItem[]> {
       const title = str(raw.title) || str(raw.name) || 'Untitled Map';
       const parentIds = collectParentIds(raw.parentMapId, raw.folderId);
       push({ id, title, kind: 'map', parentId: parentIds[0] ?? null, parentIds, updatedAt: num(raw.updatedAt) });
+    }
+  }
+  if (results[6].status === 'fulfilled') {
+    for (const raw of extractArray(results[6].value, ['items', 'nodes', 'tree'])) {
+      if (raw.isDeleted === true) continue;
+      const id = str(raw.id);
+      const rawKind = str(raw.kind).toLowerCase();
+      const kind: WorkspaceEntityItem['kind'] = rawKind.includes('folder')
+        ? 'folder'
+        : rawKind.includes('page') || rawKind === 'notion'
+          ? 'page'
+          : rawKind.includes('pad') || rawKind.includes('canvas') || rawKind.includes('diagram')
+            ? 'pad'
+            : rawKind.includes('map') || rawKind.includes('topology')
+              ? 'map'
+              : 'note';
+      const title = str(raw.title) || str(raw.name) || 'Untitled';
+      const parentIds = collectParentIds(raw.parentId, raw.parentNoteId, raw.parentPageId, raw.folderId);
+      push({ id, title, kind, parentId: parentIds[0] ?? null, parentIds, updatedAt: num(raw.updatedAt) });
     }
   }
 

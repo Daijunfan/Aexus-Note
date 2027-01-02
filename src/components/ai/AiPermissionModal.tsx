@@ -185,11 +185,20 @@ export function AiPermissionModal({
 
   const handleDelete = async (id: string) => {
     if (id === DEFAULT_PERMISSION_PROFILE_ID) return;
+    if (id === activeProfileId) {
+      setError(t(
+        '当前会话正在使用该权限方案，请先为当前会话切换到其他方案后再删除。',
+        'This profile is active on the current session. Switch to another profile before deleting it.',
+      ));
+      return;
+    }
     setBusy(true);
     setError('');
     try {
       const next = await onDeleteProfile(id);
-      const fallback = next.find(p => p.id === DEFAULT_PERMISSION_PROFILE_ID) ?? next[0];
+      const fallback = next.find(p => p.id === activeProfileId)
+        ?? next.find(p => p.id === DEFAULT_PERMISSION_PROFILE_ID)
+        ?? next[0];
       if (fallback) selectProfile(fallback);
     } catch (failure) {
       setError(message(failure));
@@ -207,25 +216,25 @@ export function AiPermissionModal({
     {
       mode: 'full',
       title: t('最高权限 (Full Access)', 'Full Access'),
-      desc: t('默认模式：可访问工作区全部页面与完整 CLI 读写能力', 'Default: full workspace read/write & unrestricted CLI power'),
+      desc: t('默认模式：允许注入当前未锁定页面上下文，并放行 aexus CLI 读写操作', 'Default: injects unlocked page context and permits aexus CLI read/write'),
       icon: ShieldCheck,
     },
     {
       mode: 'allowlist',
       title: t('白名单：仅允许看指定页面', 'Allowlist: Specific Pages Only'),
-      desc: t('AI 仅能读取勾选的页面/文件夹，其余页面对上下文与 CLI 完全隐藏', 'AI can ONLY see checked pages/folders; all others are blocked'),
+      desc: t('上下文门控与 aexus CLI 策略包装层仅暴露勾选的页面/文件夹，其余页面不予注入或读取', 'Context gate & aexus CLI policy wrapper expose only checked pages/folders'),
       icon: Shield,
     },
     {
       mode: 'denylist',
       title: t('黑名单：禁止看指定页面', 'Denylist: Block Specific Pages'),
-      desc: t('AI 可看其他页面，但严禁读取勾选的私密页面/文件夹', 'AI can see everything EXCEPT checked private pages/folders'),
+      desc: t('上下文门控与 aexus CLI 策略包装层拦截勾选的私密页面/文件夹，禁止注入或读取', 'Context gate & aexus CLI policy wrapper block checked private pages/folders'),
       icon: ShieldAlert,
     },
     {
       mode: 'readonly',
       title: t('只读模式 (Read-Only)', 'Read-Only'),
-      desc: t('允许阅读工作区页面，但拦截所有 CLI 创建/修改/删除操作', 'Read workspace pages, block all CLI write/delete mutations'),
+      desc: t('允许只读注入页面上下文，并拦截经由 aexus CLI 发起的创建/修改/删除操作', 'Allows read-only context and blocks create/edit/delete via aexus CLI'),
       icon: Lock,
     },
   ];
@@ -321,8 +330,11 @@ export function AiPermissionModal({
                     <button
                       type="button"
                       className="ax-ai-perm-delete"
+                      disabled={isCurrent || busy}
                       aria-label={t('删除方案', 'Delete profile')}
-                      title={t('删除方案', 'Delete profile')}
+                      title={isCurrent
+                        ? t('当前会话正在使用此方案，请先切换后再删除', 'Active on current session — switch profile before deleting')
+                        : t('删除方案', 'Delete profile')}
                       onClick={(event) => {
                         event.stopPropagation();
                         void handleDelete(profile.id);
@@ -486,12 +498,22 @@ export function AiPermissionModal({
               <ShieldCheck size={14} />
               <span>
                 {t(
-                  '「最高权限」为内置默认方案，拥有完整工作区上下文与 CLI 自动化能力。点击左侧「新建」可为特定 AI 员工定制页面白名单或黑名单。',
-                  'Full Access is the built-in default policy with complete workspace & CLI capability. Click "New" on the left to create a scoped allowlist or denylist worker policy.',
+                  '「最高权限」为内置默认方案，允许注入未锁定工作区页面上下文并放行 aexus CLI 自动化操作。点击左侧「新建」可创建白名单、黑名单或只读方案。',
+                  'Full Access is the built-in default policy allowing unlocked workspace context and aexus CLI automation. Click "New" on the left to create an allowlist, denylist, or read-only policy.',
                 )}
               </span>
             </div>
           )}
+
+          <div className="ax-ai-perm-scope-note">
+            <ShieldAlert size={13.5} />
+            <span>
+              {t(
+                '保护范围说明：策略由 ① Aexus 上下文门控（拦截未授权/已锁定页面与选区注入）和 ② aexus CLI 策略包装层执行。外部本地 CLI（如 claude / codex / agy）仍在当前系统用户权限下运行，不构成操作系统级文件系统沙盒。',
+                'Enforcement scope: enforced by (1) Aexus Context Gate (blocks unauthorized and locked pages/selections) and (2) the aexus CLI policy wrapper. Local CLI binaries still run under your OS user account and are not OS-sandboxed.',
+              )}
+            </span>
+          </div>
 
           {error && <p className="ax-inline-error" role="alert">{error}</p>}
         </section>
