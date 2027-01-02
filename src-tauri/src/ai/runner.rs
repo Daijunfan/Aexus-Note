@@ -2,12 +2,13 @@ use std::{
     collections::HashMap,
     io::{BufRead, BufReader, Read, Write},
     path::PathBuf,
-    process::{Child, Command, Stdio},
+    process::{Child, Command, ExitStatus, Stdio},
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex,
     },
     thread,
+    time::Duration,
 };
 
 use serde::{Deserialize, Serialize};
@@ -19,11 +20,13 @@ use crate::{
         cli_guard::CliGuardSession,
         engines::{resolve_aexus_bin, resolve_context_window, AiEngineInfo},
         permissions::{
-            evaluate_context_gate, ContextGateOutcome, PermissionMode, ResolvedPermissionPolicy,
+            evaluate_context_gate_with_store, ContextGateOutcome, PermissionMode,
+            ResolvedPermissionPolicy,
         },
         sessions::{
-            format_rolling_transcript, mutate_session, now_iso, AiContext, AiMessage,
-            AiSessionDetail, AiSessionUsage,
+            format_rolling_transcript, format_rolling_transcript_with_count, mutate_session,
+            now_iso, AiContext, AiMessage, AiSessionDetail, AiSessionUsage,
+            ROLLING_TRANSCRIPT_MAX_CHARS, ROLLING_TRANSCRIPT_MAX_TURNS,
         },
     },
     events,
@@ -68,30 +71,118 @@ pub struct AiContextPreview {
     pub reported_usage: Option<AiSessionUsage>,
 }
 
+#[derive(Clone)]
 struct ActiveRun {
+    run_id: u64,
     child: Arc<Mutex<Option<Child>>>,
     cancelled: Arc<AtomicBool>,
 }
 
+/// Generation-owned handle returned by `RunTracker::begin_run` BEFORE spawning a worker.
+#[derive(Clone)]
+pub struct RunHandle {
+    pub run_id: u64,
+    pub child: Arc<Mutex<Option<Child>>>,
+    pub cancelled: Arc<AtomicBool>,
+}
+
 #[derive(Default)]
 pub struct RunTracker {
+    next_run_id: AtomicU64,
     runs: Mutex<HashMap<String, ActiveRun>>,
 }
 
 impl RunTracker {
-    pub fn register(&self, session_id: &str, child: Arc<Mutex<Option<Child>>>, cancelled: Arc<AtomicBool>) {
-        if let Ok(mut map) = self.runs.lock() {
-            map.insert(
-                session_id.to_owned(),
-                ActiveRun { child, cancelled },
-            );
+    /// Atomically allocate a monotonic `run_id`, cancel any superseded run for `session_id`,
+    /// and register the new run BEFORE spawning its subprocess so pre-spawn cancel always succeeds.
+    pub fn begin_run(&self, session_id: &str) -> RunHandle {
+        let run_id = self.next_run_id.fetch_add(1, Ordering::SeqCst) + 1;
+        let child = Arc::new(Mutex::new(None));
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let new_entry = ActiveRun {
+            run_id,
+            child: child.clone(),
+            cancelled: cancelled.clone(),
+        };
+        let previous = self
+            .runs
+            .lock()
+            .ok()
+            .and_then(|mut map| map.insert(session_id.to_owned(), new_entry));
+        if let Some(prev) = previous {
+            prev.cancelled.store(true, Ordering::SeqCst);
+            kill_child(&prev.child);
+        }
+        RunHandle {
+            run_id,
+            child,
+            cancelled,
         }
     }
 
-    pub fn unregister(&self, session_id: &str) {
-        if let Ok(mut map) = self.runs.lock() {
-            map.remove(session_id);
+    /// Attach a spawned `Child` to a pre-registered `RunHandle`.
+    /// If the run was already cancelled or superseded before spawn completed,
+    /// immediately kills and reaps `child` and returns `false`.
+    pub fn attach_child(&self, handle: &RunHandle, mut child: Child) -> bool {
+        if handle.cancelled.load(Ordering::SeqCst) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return false;
         }
+        if let Ok(mut guard) = handle.child.lock() {
+            if handle.cancelled.load(Ordering::SeqCst) {
+                drop(guard);
+                let _ = child.kill();
+                let _ = child.wait();
+                return false;
+            }
+            *guard = Some(child);
+            return true;
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        false
+    }
+
+    /// Legacy test helper: register an already-spawned child under a fresh run_id.
+    #[cfg(test)]
+    pub fn register(
+        &self,
+        session_id: &str,
+        child: Arc<Mutex<Option<Child>>>,
+        cancelled: Arc<AtomicBool>,
+    ) -> u64 {
+        let run_id = self.next_run_id.fetch_add(1, Ordering::SeqCst) + 1;
+        if let Ok(mut map) = self.runs.lock() {
+            map.insert(
+                session_id.to_owned(),
+                ActiveRun {
+                    run_id,
+                    child,
+                    cancelled,
+                },
+            );
+        }
+        run_id
+    }
+
+    /// Only remove the active run entry if it still belongs to `run_id`
+    /// (prevents an exiting older worker from unregistering a replacement run).
+    pub fn unregister_if_matches(&self, session_id: &str, run_id: u64) {
+        if let Ok(mut map) = self.runs.lock() {
+            if map.get(session_id).is_some_and(|e| e.run_id == run_id) {
+                map.remove(session_id);
+            }
+        }
+    }
+
+    /// Returns true if `run_id` is still the current owner for `session_id`.
+    pub fn is_active_run(&self, session_id: &str, run_id: u64) -> bool {
+        self.runs
+            .lock()
+            .ok()
+            .and_then(|map| map.get(session_id).map(|e| e.run_id == run_id))
+            .unwrap_or(false)
     }
 
     pub fn cancel(&self, session_id: &str) -> bool {
@@ -123,6 +214,33 @@ fn kill_child(child_arc: &Arc<Mutex<Option<Child>>>) {
         if let Some(child) = guard.as_mut() {
             let _ = child.kill();
             let _ = child.wait();
+        }
+    }
+}
+
+/// Wait for child exit WITHOUT holding the `child_arc` mutex across blocking I/O,
+/// so `cancel()` can always acquire the mutex and kill the subprocess immediately.
+fn wait_child_interruptibly(
+    child_arc: &Arc<Mutex<Option<Child>>>,
+    cancelled: &Arc<AtomicBool>,
+) -> Option<ExitStatus> {
+    loop {
+        if cancelled.load(Ordering::SeqCst) {
+            kill_child(child_arc);
+        }
+        let poll = {
+            let Ok(mut guard) = child_arc.lock() else {
+                return None;
+            };
+            let Some(child) = guard.as_mut() else {
+                return None;
+            };
+            child.try_wait()
+        };
+        match poll {
+            Ok(Some(status)) => return Some(status),
+            Ok(None) => thread::sleep(Duration::from_millis(15)),
+            Err(_) => return None,
         }
     }
 }
@@ -232,6 +350,7 @@ pub(crate) fn resolve_agy_model_and_effort(
 
 /// Construct the exact CLI command & flags for each supported engine.
 /// Flags are verified against real installed macOS CLIs (`codex`, `claude`, `agy`, `pi`, `kilocode`/`kilo`).
+#[cfg(test)]
 pub fn build_cli_command(
     engine: &AiEngineInfo,
     prompt: &str,
@@ -239,6 +358,28 @@ pub fn build_cli_command(
     aexus_session_id: &str,
     model: Option<&str>,
     effort: Option<&str>,
+) -> CliCommandPlan {
+    build_cli_command_with_policy(
+        engine,
+        prompt,
+        external_session_id,
+        aexus_session_id,
+        model,
+        effort,
+        false,
+    )
+}
+
+/// Policy-aware CLI command builder: tightens external CLI tool/sandbox flags when `read_only_cli` is true
+/// (e.g. `codex exec --sandbox read-only`, `claude --disallowedTools Edit,Write,NotebookEdit`, `pi --tools read,grep,find,ls`).
+pub fn build_cli_command_with_policy(
+    engine: &AiEngineInfo,
+    prompt: &str,
+    external_session_id: Option<&str>,
+    aexus_session_id: &str,
+    model: Option<&str>,
+    effort: Option<&str>,
+    read_only_cli: bool,
 ) -> CliCommandPlan {
     let program = engine
         .resolved_path
@@ -269,7 +410,12 @@ pub fn build_cli_command(
                 args.push(ext_id.to_owned());
                 args.push("-".to_owned());
             } else {
-                args.push("--dangerously-bypass-approvals-and-sandbox".to_owned());
+                if read_only_cli {
+                    args.push("--sandbox".to_owned());
+                    args.push("read-only".to_owned());
+                } else {
+                    args.push("--dangerously-bypass-approvals-and-sandbox".to_owned());
+                }
                 args.push("--skip-git-repo-check".to_owned());
                 args.push("--color".to_owned());
                 args.push("never".to_owned());
@@ -302,6 +448,10 @@ pub fn build_cli_command(
                 "--verbose".to_owned(),
                 "--include-partial-messages".to_owned(),
             ];
+            if read_only_cli {
+                args.push("--disallowedTools".to_owned());
+                args.push("Edit,Write,NotebookEdit".to_owned());
+            }
             if let Some(m) = model_opt {
                 args.push("--model".to_owned());
                 args.push(m.to_owned());
@@ -366,6 +516,10 @@ pub fn build_cli_command(
                 "json".to_owned(),
                 "--approve".to_owned(),
             ];
+            if read_only_cli {
+                args.push("--tools".to_owned());
+                args.push("read,grep,find,ls".to_owned());
+            }
             if let Some(m) = model_opt {
                 args.push("--model".to_owned());
                 args.push(m.to_owned());
@@ -1473,7 +1627,7 @@ fn truncate_preview(text: &str, max_chars: usize) -> String {
 }
 
 /// Build an exact live context preview matching what `spawn_ai_turn` will send to the AI,
-/// strictly gated by the active permission profile.
+/// strictly gated by the active permission profile AND note lock state.
 pub fn build_context_preview(
     store: &Store,
     policy: &ResolvedPermissionPolicy,
@@ -1482,19 +1636,35 @@ pub fn build_context_preview(
     model: Option<&str>,
     context: Option<AiContext>,
 ) -> AiContextPreview {
-    let gate = evaluate_context_gate(policy, context.clone());
+    let gate = evaluate_context_gate_with_store(policy, store, context.clone());
 
     let (history_messages, history_tokens) = if let Some(sess) = session {
-        let completed: Vec<&AiMessage> = sess
-            .messages
-            .iter()
-            .filter(|m| !m.content.trim().is_empty() && m.status.as_deref() != Some("streaming"))
-            .collect();
-        let tokens: u64 = completed
-            .iter()
-            .map(|m| estimate_tokens(&m.content))
-            .sum();
-        (completed.len(), tokens)
+        let eligible = sess.eligible_history_messages(0);
+        let has_native_resume = sess
+            .external_session_id
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+            && sess.engine_id == engine_id
+            && matches!(
+                engine_id,
+                "codex" | "claude-code" | "antigravity" | "pi" | "kilocode"
+            );
+        if has_native_resume {
+            let completed: Vec<&AiMessage> = eligible
+                .iter()
+                .filter(|m| !m.content.trim().is_empty() && m.status.as_deref() != Some("streaming"))
+                .collect();
+            let tokens: u64 = completed.iter().map(|m| estimate_tokens(&m.content)).sum();
+            (completed.len(), tokens)
+        } else {
+            let (transcript, count) = format_rolling_transcript_with_count(
+                eligible,
+                ROLLING_TRANSCRIPT_MAX_TURNS,
+                ROLLING_TRANSCRIPT_MAX_CHARS,
+            );
+            let tokens = transcript.as_deref().map(estimate_tokens).unwrap_or(0);
+            (count, tokens)
+        }
     } else {
         (0, 0)
     };
@@ -1760,6 +1930,7 @@ pub struct SpawnTurnArgs {
     pub store: Store,
     pub data_root: PathBuf,
     pub tracker: Arc<RunTracker>,
+    pub run_handle: RunHandle,
     pub session_snapshot: AiSessionDetail,
     pub engine: AiEngineInfo,
     pub policy: ResolvedPermissionPolicy,
@@ -1772,6 +1943,38 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
     thread::spawn(move || {
         let session_id = args.session_snapshot.id.clone();
         let message_id = args.assistant_message_id.clone();
+        let run_handle = args.run_handle;
+        let run_id = run_handle.run_id;
+        let cancelled = run_handle.cancelled.clone();
+        let child_arc = run_handle.child.clone();
+
+        if cancelled.load(Ordering::SeqCst) {
+            args.tracker.unregister_if_matches(&session_id, run_id);
+            let is_owner = args.tracker.is_active_run(&session_id, run_id);
+            finalize_session_message(
+                &args.data_root,
+                &session_id,
+                &message_id,
+                "*(已停止生成)*",
+                "cancelled",
+                None,
+                None,
+                is_owner,
+            );
+            emit_stream(
+                &args.app,
+                AiStreamEvent {
+                    session_id,
+                    message_id,
+                    kind: "done".to_owned(),
+                    text: Some("*(已停止生成)*".to_owned()),
+                    error: None,
+                    external_session_id: None,
+                    usage: None,
+                },
+            );
+            return;
+        }
 
         emit_stream(
             &args.app,
@@ -1791,6 +1994,8 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
                 "AI engine '{}' ({}) was not found on this machine. Open Engine Settings to configure its binary path.",
                 args.engine.name, args.engine.command
             );
+            let is_owner = args.tracker.is_active_run(&session_id, run_id);
+            args.tracker.unregister_if_matches(&session_id, run_id);
             finalize_session_message(
                 &args.data_root,
                 &session_id,
@@ -1799,6 +2004,7 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
                 "error",
                 None,
                 None,
+                is_owner,
             );
             emit_stream(
                 &args.app,
@@ -1815,8 +2021,8 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
             return;
         }
 
-        // Layer-1 Context Gate
-        let gate = evaluate_context_gate(&args.policy, args.context.clone());
+        // Layer-1 Context Gate + Live Lock State Check (re-verified right before launch to catch relock-before-send)
+        let gate = evaluate_context_gate_with_store(&args.policy, &args.store, args.context.clone());
         let page_snapshot = if !gate.blocked {
             gate.sanitized_context
                 .as_ref()
@@ -1826,12 +2032,13 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
             None
         };
 
-        // Build rolling transcript from prior turns (exclude the newly appended user + streaming assistant pair)
-        let prior_count = args.session_snapshot.messages.len().saturating_sub(2);
+        // Build rolling transcript ONLY from messages after any permission-change boundary
+        // (exclude the newly appended user + streaming assistant pair)
+        let eligible_history = args.session_snapshot.eligible_history_messages(2);
         let rolling = format_rolling_transcript(
-            &args.session_snapshot.messages[..prior_count],
-            12,
-            14_000,
+            eligible_history,
+            ROLLING_TRANSCRIPT_MAX_TURNS,
+            ROLLING_TRANSCRIPT_MAX_CHARS,
         );
 
         // Layer-2 Real CLI Guard Wrapper
@@ -1842,6 +2049,8 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
         let guard = match CliGuardSession::create(&args.policy, real_aexus, db_path, att_path) {
             Ok(g) => g,
             Err(err) => {
+                let is_owner = args.tracker.is_active_run(&session_id, run_id);
+                args.tracker.unregister_if_matches(&session_id, run_id);
                 finalize_session_message(
                     &args.data_root,
                     &session_id,
@@ -1850,6 +2059,7 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
                     "error",
                     None,
                     None,
+                    is_owner,
                 );
                 emit_stream(
                     &args.app,
@@ -1877,7 +2087,7 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
                 "codex" | "claude-code" | "antigravity" | "pi" | "kilocode"
             );
 
-        let full_prompt = build_full_prompt(
+        let mut full_prompt = build_full_prompt(
             &args.user_prompt,
             &args.policy,
             &gate,
@@ -1886,20 +2096,59 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
             &guard.shim_path.to_string_lossy(),
             has_native_resume,
         );
+        if args.session_snapshot.transcript_start_index.is_some_and(|idx| idx > 0) && !has_native_resume {
+            full_prompt = format!(
+                "[PERMISSION TRANSITION NOTICE] Earlier turns from a previous permission profile were withheld to prevent context leakage under \"{}\".\n\n{full_prompt}",
+                args.policy.name
+            );
+        }
 
         let context_window_hint = resolve_context_window(
             &args.engine.id,
             args.session_snapshot.model.as_deref(),
         );
 
-        let plan = build_cli_command(
+        let read_only_cli =
+            args.policy.mode == PermissionMode::Readonly || !args.policy.allow_cli_write;
+
+        let plan = build_cli_command_with_policy(
             &args.engine,
             &full_prompt,
             args.session_snapshot.external_session_id.as_deref(),
             &session_id,
             args.session_snapshot.model.as_deref(),
             args.session_snapshot.effort.as_deref(),
+            read_only_cli,
         );
+
+        if cancelled.load(Ordering::SeqCst) {
+            drop(guard);
+            let is_owner = args.tracker.is_active_run(&session_id, run_id);
+            args.tracker.unregister_if_matches(&session_id, run_id);
+            finalize_session_message(
+                &args.data_root,
+                &session_id,
+                &message_id,
+                "*(已停止生成)*",
+                "cancelled",
+                None,
+                None,
+                is_owner,
+            );
+            emit_stream(
+                &args.app,
+                AiStreamEvent {
+                    session_id,
+                    message_id,
+                    kind: "done".to_owned(),
+                    text: Some("*(已停止生成)*".to_owned()),
+                    error: None,
+                    external_session_id: None,
+                    usage: None,
+                },
+            );
+            return;
+        }
 
         let mut cmd = Command::new(&plan.program);
         cmd.args(&plan.args)
@@ -1925,6 +2174,8 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
             Ok(c) => c,
             Err(e) => {
                 let err = format!("Failed to launch '{}' ({}): {e}", args.engine.name, plan.program);
+                let is_owner = args.tracker.is_active_run(&session_id, run_id);
+                args.tracker.unregister_if_matches(&session_id, run_id);
                 finalize_session_message(
                     &args.data_root,
                     &session_id,
@@ -1933,6 +2184,7 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
                     "error",
                     None,
                     None,
+                    is_owner,
                 );
                 emit_stream(
                     &args.app,
@@ -1950,21 +2202,47 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
             }
         };
 
+        let mut stdin_pipe = child.stdin.take();
+        let stdout = child.stdout.take();
+        let stderr = child.stderr.take();
+
+        // Register spawned child immediately BEFORE writing stdin so cancel kills it cleanly.
+        if !args.tracker.attach_child(&run_handle, child) {
+            drop(stdin_pipe);
+            drop(guard);
+            args.tracker.unregister_if_matches(&session_id, run_id);
+            finalize_session_message(
+                &args.data_root,
+                &session_id,
+                &message_id,
+                "*(已停止生成)*",
+                "cancelled",
+                None,
+                None,
+                false,
+            );
+            emit_stream(
+                &args.app,
+                AiStreamEvent {
+                    session_id,
+                    message_id,
+                    kind: "done".to_owned(),
+                    text: Some("*(已停止生成)*".to_owned()),
+                    error: None,
+                    external_session_id: None,
+                    usage: None,
+                },
+            );
+            return;
+        }
+
         // Write prompt to stdin if required, then close stdin so the CLI proceeds immediately
         if let Some(ref stdin_text) = plan.stdin_prompt {
-            if let Some(mut stdin) = child.stdin.take() {
+            if let Some(mut stdin) = stdin_pipe.take() {
                 let _ = stdin.write_all(stdin_text.as_bytes());
                 let _ = stdin.flush();
             }
         }
-
-        let stdout = child.stdout.take();
-        let stderr = child.stderr.take();
-
-        let child_arc = Arc::new(Mutex::new(Some(child)));
-        let cancelled = Arc::new(AtomicBool::new(false));
-        args.tracker
-            .register(&session_id, child_arc.clone(), cancelled.clone());
 
         // Drain stderr on a helper thread so large stderr never deadlocks the pipe
         let stderr_handle = thread::spawn(move || {
@@ -2032,13 +2310,13 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
             }
         }
 
-        let exit_status = child_arc
-            .lock()
-            .ok()
-            .and_then(|mut g| g.as_mut().and_then(|c| c.wait().ok()));
+        let exit_status = wait_child_interruptibly(&child_arc, &cancelled);
         let stderr_text = stderr_handle.join().unwrap_or_default();
 
-        args.tracker.unregister(&session_id);
+        // Check run ownership BEFORE unregistering so superseded runs never overwrite
+        // a replacement run's external_session_id or usage!
+        let still_owner = args.tracker.is_active_run(&session_id, run_id);
+        args.tracker.unregister_if_matches(&session_id, run_id);
 
         // Keep guard alive until child has completely exited, then drop cleanly
         drop(guard);
@@ -2098,6 +2376,7 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
                 "cancelled",
                 parse_state.external_session_id.clone(),
                 Some(usage.clone()),
+                still_owner,
             );
             emit_stream(
                 &args.app,
@@ -2107,8 +2386,8 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
                     kind: "done".to_owned(),
                     text: Some(content),
                     error: None,
-                    external_session_id: parse_state.external_session_id,
-                    usage: Some(usage),
+                    external_session_id: if still_owner { parse_state.external_session_id } else { None },
+                    usage: if still_owner { Some(usage) } else { None },
                 },
             );
             return;
@@ -2154,6 +2433,7 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
                 "error",
                 parse_state.external_session_id.clone(),
                 usage.clone(),
+                still_owner,
             );
             emit_stream(
                 &args.app,
@@ -2163,8 +2443,8 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
                     kind: "error".to_owned(),
                     text: None,
                     error: Some(err_msg),
-                    external_session_id: parse_state.external_session_id,
-                    usage,
+                    external_session_id: if still_owner { parse_state.external_session_id } else { None },
+                    usage: if still_owner { usage } else { None },
                 },
             );
             return;
@@ -2191,6 +2471,7 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
             "done",
             parse_state.external_session_id.clone(),
             Some(final_usage.clone()),
+            still_owner,
         );
         emit_stream(
             &args.app,
@@ -2200,8 +2481,8 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
                 kind: "done".to_owned(),
                 text: Some(persisted_text),
                 error: None,
-                external_session_id: parse_state.external_session_id,
-                usage: Some(final_usage),
+                external_session_id: if still_owner { parse_state.external_session_id } else { None },
+                usage: if still_owner { Some(final_usage) } else { None },
             },
         );
     });
@@ -2215,13 +2496,16 @@ fn finalize_session_message(
     status: &str,
     external_session_id: Option<String>,
     usage: Option<AiSessionUsage>,
+    allow_session_metadata_write: bool,
 ) {
     let _ = mutate_session(root, session_id, |session| {
-        if let Some(ext) = external_session_id.filter(|s| !s.trim().is_empty()) {
-            session.external_session_id = Some(ext);
-        }
-        if let Some(u) = usage {
-            session.usage = Some(u);
+        if allow_session_metadata_write {
+            if let Some(ext) = external_session_id.filter(|s| !s.trim().is_empty()) {
+                session.external_session_id = Some(ext);
+            }
+            if let Some(u) = usage {
+                session.usage = Some(u);
+            }
         }
         if let Some(msg) = session.messages.iter_mut().find(|m| m.id == message_id) {
             msg.content = content.to_owned();

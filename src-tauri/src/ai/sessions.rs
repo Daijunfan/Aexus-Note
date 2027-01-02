@@ -100,6 +100,11 @@ pub struct AiSessionDetail {
     pub usage: Option<AiSessionUsage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub external_session_id: Option<String>,
+    /// Index into `messages` marking the permission-change boundary.
+    /// Messages before this index remain visible in UI history but are NEVER replayed
+    /// to the AI after a permission profile change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transcript_start_index: Option<usize>,
     pub created_at: String,
     pub updated_at: String,
     pub messages: Vec<AiMessage>,
@@ -119,6 +124,15 @@ impl AiSessionDetail {
             created_at: self.created_at.clone(),
             message_count: self.messages.len(),
         }
+    }
+
+    /// Return the slice of messages eligible for AI transcript replay,
+    /// respecting `transcript_start_index` (permission isolation boundary)
+    /// and excluding `exclude_tail` newly appended messages.
+    pub fn eligible_history_messages(&self, exclude_tail: usize) -> &[AiMessage] {
+        let end = self.messages.len().saturating_sub(exclude_tail);
+        let start = self.transcript_start_index.unwrap_or(0).min(end);
+        &self.messages[start..end]
     }
 }
 
@@ -224,6 +238,7 @@ pub fn create_session(
         effort: effort.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()),
         usage: None,
         external_session_id: None,
+        transcript_start_index: None,
         created_at: now.clone(),
         updated_at: now,
         messages: Vec::new(),
@@ -260,8 +275,15 @@ pub fn update_session(
         }
         if let Some(next_perm) = permission_profile_id {
             let trimmed = next_perm.trim();
-            if !trimmed.is_empty() {
+            if !trimmed.is_empty() && trimmed != session.permission_profile_id {
                 session.permission_profile_id = trimmed.to_owned();
+                // Isolate prior conversation context when permission profile changes:
+                // clear external CLI resume ID and advance transcript boundary so prior
+                // page content cannot leak into subsequent turns under a stricter policy.
+                session.external_session_id = None;
+                if !session.messages.is_empty() {
+                    session.transcript_start_index = Some(session.messages.len());
+                }
             }
         }
         if let Some(next_model) = model {
@@ -316,18 +338,32 @@ pub fn derive_title_from_prompt(prompt: &str) -> String {
     title
 }
 
+pub const ROLLING_TRANSCRIPT_MAX_TURNS: usize = 12;
+pub const ROLLING_TRANSCRIPT_MAX_CHARS: usize = 14_000;
+
 /// Build a compact rolling transcript of recent conversation turns for stateless CLIs
 /// or when continuing a session after switching engines.
 pub fn format_rolling_transcript(messages: &[AiMessage], max_turns: usize, max_chars: usize) -> Option<String> {
+    format_rolling_transcript_with_count(messages, max_turns, max_chars).0
+}
+
+/// Same as `format_rolling_transcript`, also returning the exact number of included messages
+/// so `ai.context.preview` matches the outbound runner prompt 1:1.
+pub fn format_rolling_transcript_with_count(
+    messages: &[AiMessage],
+    max_turns: usize,
+    max_chars: usize,
+) -> (Option<String>, usize) {
     let completed: Vec<&AiMessage> = messages
         .iter()
         .filter(|m| !m.content.trim().is_empty() && m.status.as_deref() != Some("streaming"))
         .collect();
     if completed.is_empty() {
-        return None;
+        return (None, 0);
     }
     let start = completed.len().saturating_sub(max_turns);
     let mut buf = String::new();
+    let mut included_count = 0usize;
     for msg in &completed[start..] {
         let speaker = match msg.role.as_str() {
             "user" => "User",
@@ -341,14 +377,16 @@ pub fn format_rolling_transcript(messages: &[AiMessage], max_turns: usize, max_c
                 let truncated: String = chunk.chars().take(remaining).collect();
                 buf.push_str(&truncated);
                 buf.push_str("…\n");
+                included_count += 1;
             }
             break;
         }
         buf.push_str(&chunk);
+        included_count += 1;
     }
     if buf.trim().is_empty() {
-        None
+        (None, 0)
     } else {
-        Some(buf.trim().to_owned())
+        (Some(buf.trim().to_owned()), included_count)
     }
 }

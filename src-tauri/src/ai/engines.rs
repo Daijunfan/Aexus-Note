@@ -1283,10 +1283,24 @@ pub fn list_models(root: &Path, engine_id: &str, refresh: bool) -> AiModelsRespo
     };
 
     let merged = merge_models(live_models, curated);
-    let default_model_id = merged
-        .first()
-        .map(|m| m.id.clone())
-        .unwrap_or_else(|| "default".to_owned());
+    let default_model_id = if trimmed_id == "pi" {
+        // Prefer an interactive thinking-capable model over utility models like `codex-auto-review` (thinking=no).
+        merged
+            .iter()
+            .find(|m| {
+                m.description
+                    .as_deref()
+                    .is_some_and(|d| d.to_ascii_lowercase().contains("thinking"))
+            })
+            .or_else(|| merged.first())
+            .map(|m| m.id.clone())
+            .unwrap_or_else(|| "default".to_owned())
+    } else {
+        merged
+            .first()
+            .map(|m| m.id.clone())
+            .unwrap_or_else(|| "default".to_owned())
+    };
 
     AiModelsResponse {
         engine_id: trimmed_id.to_owned(),
