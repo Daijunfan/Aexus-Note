@@ -681,12 +681,37 @@ export const aiApi = {
   }): Promise<AiContextPreview> {
     return callAiRpc('ai.context.preview', payload as unknown as Record<string, unknown>, () => {
       const state = loadMockState();
-      const session = payload.sessionId
-        ? state.sessions.find(s => s.id === payload.sessionId)
+      const explicitSessionId = payload.sessionId?.trim() || '';
+      const session = explicitSessionId
+        ? state.sessions.find(s => s.id === explicitSessionId)
         : undefined;
+      const isEnglishUi = typeof document !== 'undefined' && document.documentElement.lang.toLowerCase().startsWith('en');
       const engineId = payload.engineId || session?.engineId || 'antigravity';
       const modelId = payload.model || session?.model || getFallbackModelsForEngine(engineId).defaultModelId;
       const contextWindow = resolveModelContextWindow(engineId, modelId);
+
+      // Fail closed if an explicit sessionId was requested but cannot be loaded.
+      if (explicitSessionId && !session) {
+        return {
+          allowed: false,
+          blockedReason: isEnglishUi
+            ? `Session "${explicitSessionId}" could not be loaded (fail-closed). Context preview withheld.`
+            : `会话「${explicitSessionId}」无法读取（已启用 fail-closed 保护），上下文预览已拦截。`,
+          pageTitle: payload.context?.itemTitle || null,
+          pageKind: payload.context?.itemKind || null,
+          pageContentPreview: '',
+          pageChars: 0,
+          pageTokens: 0,
+          selectionPreview: '',
+          selectionChars: 0,
+          selectionTokens: 0,
+          historyMessages: 0,
+          historyTokens: 0,
+          totalEstimatedTokens: 0,
+          contextWindow,
+          reportedUsage: null,
+        };
+      }
 
       const profileId = payload.permissionProfileId || session?.permissionProfileId || DEFAULT_PERMISSION_PROFILE_ID;
       const resolvedProfile = state.permissions.find(p => p.id === profileId) ?? null;
@@ -695,7 +720,6 @@ export const aiApi = {
 
       const verdict = evaluatePagePermission(profile, ctx?.itemId ?? null, ctx?.folderId ?? null, FALLBACK_ENTITIES);
       const allowed = Boolean(resolvedProfile) && verdict.allowed;
-      const isEnglishUi = typeof document !== 'undefined' && document.documentElement.lang.toLowerCase().startsWith('en');
       let blockedReason: string | null = null;
       if (!resolvedProfile) {
         blockedReason = isEnglishUi
@@ -731,7 +755,7 @@ export const aiApi = {
       const selectionChars = selectionPreview.length;
       const selectionTokens = selectionChars > 0 ? estimateTextTokens(selectionPreview) : 0;
 
-      // Mirror Rust's transcriptStartIndex boundary + newest-first 12-turn / 14,000-char cap.
+      // Mirror Rust's transcriptStartIndex boundary + newest-first 12-turn / 14,000-char cap (including speaker prefix + separator + ellipsis).
       const startIdx = Math.max(0, Math.min(session?.transcriptStartIndex ?? 0, session?.messages.length ?? 0));
       const eligible = (session?.messages ?? [])
         .slice(startIdx)
@@ -742,15 +766,24 @@ export const aiApi = {
       const MAX_TURNS = 12;
       const MAX_CHARS = 14_000;
       for (let i = eligible.length - 1; i >= 0 && keptMessages < MAX_TURNS; i--) {
-        const text = eligible[i].content;
-        const len = Array.from(text).length;
-        if (keptMessages > 0 && keptChars + len > MAX_CHARS) break;
-        const slice = keptChars + len > MAX_CHARS
-          ? Array.from(text).slice(0, Math.max(0, MAX_CHARS - keptChars)).join('')
-          : text;
-        keptChars += Array.from(slice).length;
-        historyTokens += estimateTextTokens(slice) + 12;
+        const msg = eligible[i];
+        const prefix = msg.role === 'user' ? 'User: ' : msg.role === 'assistant' ? 'Assistant: ' : 'System: ';
+        const sepCost = keptMessages > 0 ? 2 : 0; // "\n\n"
+        const formatted = `${prefix}${msg.content.trim()}`;
+        const formattedChars = Array.from(formatted);
+        const remaining = MAX_CHARS - keptChars - sepCost;
+        if (remaining <= prefix.length + 1) break;
+        let usedText: string;
+        if (formattedChars.length <= remaining) {
+          usedText = formatted;
+        } else {
+          const budget = Math.max(0, remaining - 3);
+          usedText = `${formattedChars.slice(0, budget).join('')}...`;
+        }
+        keptChars += sepCost + Array.from(usedText).length;
+        historyTokens += estimateTextTokens(usedText);
         keptMessages += 1;
+        if (keptChars >= MAX_CHARS) break;
       }
 
       return {
@@ -1068,12 +1101,19 @@ export const aiApi = {
         const latest = loadMockState();
         const targetSession = latest.sessions.find(s => s.id === session.id);
         const targetMsg = targetSession?.messages.find(m => m.id === assistantMessage.id);
-        const pageSnippet = payload.context?.attachPage ? extractLiveDomPagePreview(payload.context) : '';
-        const historyTokens = (targetSession?.messages ?? []).reduce(
+        const pageSnippet = safeCtx?.attachPage ? extractLiveDomPagePreview(safeCtx) : '';
+        const startIdx = Math.max(0, Math.min(targetSession?.transcriptStartIndex ?? 0, targetSession?.messages.length ?? 0));
+        const eligibleHistory = (targetSession?.messages ?? [])
+          .slice(startIdx)
+          .filter(m => m.id !== assistantMessage.id && m.content.trim().length > 0)
+          .slice(-12);
+        const historyTokens = eligibleHistory.reduce(
           (sum, m) => sum + estimateTextTokens(m.content),
           0,
         );
-        const inputTokens = historyTokens + estimateTextTokens(pageSnippet) + estimateTextTokens(payload.context?.selectedText ?? '');
+        const inputTokens = historyTokens
+          + estimateTextTokens(pageSnippet)
+          + estimateTextTokens(safeCtx?.attachSelection ? (safeCtx.selectedText ?? '') : '');
         const outputTokens = estimateTextTokens(fullText);
         const cacheReadTokens = Math.floor(inputTokens * 0.35);
         const usage: AiSessionUsage = {

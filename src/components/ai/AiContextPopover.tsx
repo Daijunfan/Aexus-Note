@@ -144,9 +144,8 @@ export function AiContextPopover({
       : `${formatTokenCount(usage.totalTokens)} / —`)
     : '';
 
-  const ringPct = usage && !usage.estimated && lastTurnPct !== null && lastTurnWindow === effectiveWindow
-    ? Math.max(lastTurnPct, estimatedPct)
-    : estimatedPct;
+  // Header ring reflects exclusively Next-Turn Estimated Context (matching the bottom composer pill 100%).
+  const ringPct = estimatedPct;
 
   const toSegmentWidth = (tok: number) => {
     if (tok <= 0) return 0;

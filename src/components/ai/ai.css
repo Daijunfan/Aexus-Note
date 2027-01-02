@@ -1366,12 +1366,16 @@
   border: 0;
   border-radius: 6px;
   background: transparent;
-  color: var(--ax-text-secondary);
+  color: #424752;
   font-size: 11px;
   font-weight: 500;
   white-space: nowrap;
   cursor: pointer;
   transition: background var(--duration-hover) ease-out, color var(--duration-hover) ease-out, box-shadow var(--duration-hover) ease-out;
+}
+
+[data-resolved-theme="dark"] .ax-ai-effort-seg {
+  color: #c8ccd8;
 }
 
 .ax-ai-effort-seg:hover {
