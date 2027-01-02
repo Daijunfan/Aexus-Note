@@ -25,6 +25,8 @@ pub struct AiSessionUsage {
     pub total_tokens: u64,
     pub context_window: u64,
     pub estimated: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default, PartialEq, Eq)]
@@ -56,6 +58,8 @@ pub struct AiMessage {
     pub content: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub engine_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub context: Option<AiContext>,
     #[serde(skip_serializing_if = "Option::is_none")]

@@ -257,9 +257,15 @@ fn handle_session_send(
     let target_engine_id = override_engine
         .clone()
         .unwrap_or_else(|| initial_session.engine_id.clone());
+    let engine_will_change = target_engine_id != initial_session.engine_id;
     let target_perm_id = override_perm
         .clone()
         .unwrap_or_else(|| initial_session.permission_profile_id.clone());
+    let target_model = match &override_model {
+        Some(next) => next.clone(),
+        None if engine_will_change => None,
+        None => initial_session.model.clone(),
+    };
 
     let engines_list = list_engines(root);
     let engine = engines_list
@@ -277,6 +283,7 @@ fn handle_session_send(
         role: "user".to_owned(),
         content: prompt.clone(),
         engine_id: Some(engine.id.clone()),
+        model: target_model.clone(),
         context: gate.sanitized_context.clone(),
         status: Some("done".to_owned()),
         created_at: now.clone(),
@@ -286,6 +293,7 @@ fn handle_session_send(
         role: "assistant".to_owned(),
         content: String::new(),
         engine_id: Some(engine.id.clone()),
+        model: target_model,
         context: None,
         status: Some("streaming".to_owned()),
         created_at: now.clone(),
@@ -491,6 +499,7 @@ mod tests {
             role: "user".to_owned(),
             content: "Summarize my security notes".to_owned(),
             engine_id: Some("claude-code".to_owned()),
+            model: Some("claude-sonnet-4-6".to_owned()),
             context: None,
             status: Some("done".to_owned()),
             created_at: now_iso(),
@@ -959,7 +968,7 @@ echo "EXEC_OK:$*"
             Some("ag-1"),
             "s1",
             Some("gemini-4-neon-high"),
-            Some("xhigh"),
+            Some("medium"),
         );
         assert!(
             !agy_cmd.args.contains(&"-p".to_owned()),
@@ -967,11 +976,73 @@ echo "EXEC_OK:$*"
         );
         assert_eq!(agy_cmd.args[0], "--dangerously-skip-permissions");
         assert!(agy_cmd.args.windows(2).any(|w| w == ["--output-format", "stream-json"]));
-        assert!(agy_cmd.args.windows(2).any(|w| w == ["--model", "gemini-4-neon-high"]));
-        assert!(agy_cmd.args.windows(2).any(|w| w == ["--effort", "xhigh"]));
+        // Suffixed model + explicit effort strips suffix so `--model` and `--effort` never conflict!
+        assert!(agy_cmd.args.windows(2).any(|w| w == ["--model", "gemini-4-neon"]));
+        assert!(agy_cmd.args.windows(2).any(|w| w == ["--effort", "medium"]));
         assert!(agy_cmd.args.windows(2).any(|w| w == ["--resume", "ag-1"]));
         assert_eq!(agy_cmd.args.last().map(String::as_str), Some("--print=hi there"));
         assert_eq!(agy_cmd.stream_format, StreamFormat::AgyStreamJson);
+
+        // Orchestrator models MUST omit `--effort` (agy rejects `--effort` on orchestrator models)
+        let agy_orch = build_cli_command(
+            &make_engine("antigravity", "agy", None),
+            "hi",
+            None,
+            "s1",
+            Some("gemini-pro-orchestrator-neon"),
+            Some("low"),
+        );
+        assert!(agy_orch.args.windows(2).any(|w| w == ["--model", "gemini-pro-orchestrator-neon"]));
+        assert!(!agy_orch.args.contains(&"--effort".to_owned()));
+
+        // Carbon & Claude-5.5 clamp unsupported xhigh/max to high; Neon clamps max to xhigh
+        let agy_carbon = build_cli_command(
+            &make_engine("antigravity", "agy", None),
+            "hi",
+            None,
+            "s1",
+            Some("gemini-4-carbon-high"),
+            Some("xhigh"),
+        );
+        assert!(agy_carbon.args.windows(2).any(|w| w == ["--model", "gemini-4-carbon"]));
+        assert!(agy_carbon.args.windows(2).any(|w| w == ["--effort", "high"]));
+
+        let agy_claude = build_cli_command(
+            &make_engine("antigravity", "agy", None),
+            "hi",
+            None,
+            "s1",
+            Some("claude-opus-5-5"),
+            Some("xhigh"),
+        );
+        assert!(agy_claude.args.windows(2).any(|w| w == ["--model", "claude-opus-5-5"]));
+        assert!(agy_claude.args.windows(2).any(|w| w == ["--effort", "high"]));
+
+        let agy_neon_max = build_cli_command(
+            &make_engine("antigravity", "agy", None),
+            "hi",
+            None,
+            "s1",
+            Some("gemini-4-neon"),
+            Some("max"),
+        );
+        assert!(agy_neon_max.args.windows(2).any(|w| w == ["--effort", "xhigh"]));
+
+        // Security: unsafe model IDs (leading dash, whitespace, control chars) MUST be rejected
+        for unsafe_model in ["--sandbox", "-p", "gpt-5 --extra", "model\n--evil"] {
+            let safe_cmd = build_cli_command(
+                &make_engine("codex", "codex", None),
+                "hi",
+                None,
+                "s1",
+                Some(unsafe_model),
+                None,
+            );
+            assert!(
+                !safe_cmd.args.contains(&"-m".to_owned()),
+                "unsafe model '{unsafe_model}' must not be passed to -m"
+            );
+        }
 
         let pi_cmd = build_cli_command(
             &make_engine("pi", "pi", None),
@@ -1184,13 +1255,16 @@ echo "EXEC_OK:$*"
 
     #[test]
     fn model_discovery_parsers_and_curated_fallbacks_work_for_all_engines() {
-        let agy_raw = "Fetching available models...\ngemini-4-neon-high\tGemini Neon (High)\nclaude-opus-5-5-high\tClaude Opus 5.5 (High)\n";
+        let agy_raw = "Fetching available models...\ngemini-4-neon-high\tGemini Neon (High)\ngemini-4-neon-low\tGemini Neon (Low)\ngemini-pro-orchestrator-neon\tOrchestrator (Neon)\nclaude-opus-5-5-high\tClaude Opus 5.5 (High)\n";
         let agy_models = parse_agy_models_output(agy_raw);
-        assert_eq!(agy_models.len(), 2);
-        assert_eq!(agy_models[0].id, "gemini-4-neon-high");
-        assert_eq!(agy_models[0].label, "Gemini Neon (High)");
+        assert_eq!(agy_models.len(), 3);
+        assert_eq!(agy_models[0].id, "gemini-4-neon");
+        assert_eq!(agy_models[0].label, "Gemini Neon");
         assert_eq!(agy_models[0].context_window, 1_000_000);
-        assert_eq!(agy_models[1].provider.as_deref(), Some("Anthropic"));
+        assert_eq!(agy_models[1].id, "gemini-pro-orchestrator-neon");
+        assert_eq!(agy_models[2].id, "claude-opus-5-5");
+        assert_eq!(agy_models[2].label, "Claude Opus 5.5");
+        assert_eq!(agy_models[2].provider.as_deref(), Some("Anthropic"));
 
         let pi_raw = "provider      model              context  max-out  thinking  images\ngroup-openai  gpt-5.6            400K     32.8K    yes       yes\ngroup-openai  gpt-6.3-astra      272K     32.8K    yes       yes\n";
         let pi_models = parse_pi_models_output(pi_raw);
@@ -1265,6 +1339,7 @@ echo "EXEC_OK:$*"
             role: "user".into(),
             content: "请帮我解释奇异值分解的几何意义".into(),
             engine_id: Some("antigravity".into()),
+            model: Some("gemini-4-neon".into()),
             context: None,
             status: Some("done".into()),
             created_at: now_iso(),
@@ -1277,6 +1352,7 @@ echo "EXEC_OK:$*"
             total_tokens: 1500,
             context_window: 1_000_000,
             estimated: false,
+            model: Some("gemini-4-neon".into()),
         });
         save_session(&root, &sess).unwrap();
 
@@ -1297,7 +1373,7 @@ echo "EXEC_OK:$*"
             &full_policy,
             Some(&sess),
             "antigravity",
-            Some("gemini-4-neon-high"),
+            Some("gemini-4-neon"),
             Some(ctx.clone()),
         );
         assert!(preview.allowed);
@@ -1316,6 +1392,28 @@ echo "EXEC_OK:$*"
         );
         assert_eq!(preview.context_window, 1_000_000);
         assert_eq!(preview.reported_usage.as_ref().unwrap().total_tokens, 1500);
+
+        // Switching to a 200K model MUST update context_window immediately instead of reusing stale 1M usage
+        let switched_preview = build_context_preview(
+            &routing_store,
+            &full_policy,
+            Some(&sess),
+            "antigravity",
+            Some("claude-opus-5-5"),
+            Some(ctx.clone()),
+        );
+        assert_eq!(switched_preview.context_window, 200_000);
+
+        // Switching engines MUST also update context_window immediately
+        let switched_eng_preview = build_context_preview(
+            &routing_store,
+            &full_policy,
+            Some(&sess),
+            "deepseek-harness",
+            Some("deepseek-reasoner"),
+            Some(ctx.clone()),
+        );
+        assert_eq!(switched_eng_preview.context_window, 128_000);
 
         // Detaching page excludes page_tokens from total_estimated_tokens
         let mut detached_ctx = ctx.clone();
@@ -1711,7 +1809,10 @@ echo "EXEC_OK:$*"
             }
         };
 
-        run_live("antigravity", Some("gemini-4-neon-low"), Some("low"), true);
+        // Test all critical agy model+effort combinations (default, suffixed+different effort, orchestrator+effort, clamped xhigh)
+        run_live("antigravity", Some("gemini-4-neon-high"), Some("medium"), true);
+        run_live("antigravity", Some("gemini-pro-orchestrator-neon"), Some("low"), true);
+        run_live("antigravity", Some("claude-opus-5-5"), Some("xhigh"), true);
         run_live("claude-code", None, Some("low"), true);
         run_live("codex", None, Some("low"), true);
         run_live("kilocode", Some("deepseek-official/deepseek-flash"), None, true);
