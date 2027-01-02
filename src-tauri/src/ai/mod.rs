@@ -258,7 +258,7 @@ fn load_session_with_orphan_reconciliation(
     id: &str,
 ) -> Result<sessions::AiSessionDetail, String> {
     let (session, _persist_err) = sessions::reconcile_session_atomic(root, id, |session| {
-        if tracker.has_active_run(&session.id) {
+        if tracker.has_active_run(&session.id) || sessions::has_live_external_run_marker(root, &session.id) {
             return false;
         }
         let has_orphaned_streaming = session
@@ -449,6 +449,8 @@ fn handle_session_send(
             id: Uuid::new_v4().to_string(),
             role: "user".to_owned(),
             content: prompt.clone(),
+            thinking: None,
+            tool_calls: None,
             engine_id: Some(engine.id.clone()),
             model: target_model.clone(),
             effort: target_effort.clone(),
@@ -462,6 +464,8 @@ fn handle_session_send(
             id: assistant_id.clone(),
             role: "assistant".to_owned(),
             content: String::new(),
+            thinking: None,
+            tool_calls: None,
             engine_id: Some(engine.id.clone()),
             model: target_model,
             effort: target_effort,
@@ -725,6 +729,8 @@ mod tests {
             id: "m1".to_owned(),
             role: "user".to_owned(),
             content: "Summarize my security notes".to_owned(),
+            thinking: None,
+            tool_calls: None,
             engine_id: Some("claude-code".to_owned()),
             model: Some("claude-sonnet-4-6".to_owned()),
             effort: Some("medium".to_owned()),
@@ -1581,6 +1587,8 @@ echo "EXEC_OK:$*"
             id: "u1".into(),
             role: "user".into(),
             content: "请帮我解释奇异值分解的几何意义".into(),
+            thinking: None,
+            tool_calls: None,
             engine_id: Some("antigravity".into()),
             model: Some("gemini-4-neon".into()),
             effort: Some("high".into()),
@@ -2301,6 +2309,8 @@ echo "EXEC_OK:$*"
             id: "u1".into(),
             role: "user".into(),
             content: "Top secret full-access note body content".into(),
+            thinking: None,
+            tool_calls: None,
             engine_id: Some("antigravity".into()),
             model: Some("gemini-4-neon".into()),
             effort: Some("medium".into()),
@@ -2442,6 +2452,8 @@ echo "EXEC_OK:$*"
                 id: format!("m-{i}"),
                 role: if i % 2 == 0 { "user" } else { "assistant" }.into(),
                 content: format!("Turn {i} message body"),
+                thinking: None,
+                tool_calls: None,
                 engine_id: Some("cline".into()),
                 model: None,
                 effort: None,
@@ -2566,6 +2578,8 @@ echo "EXEC_OK:$*"
             id: "m-old".into(),
             role: "user".into(),
             content: "Before tightening".into(),
+            thinking: None,
+            tool_calls: None,
             engine_id: Some("pi".into()),
             model: None,
             effort: Some("high".into()),
@@ -2675,6 +2689,8 @@ echo "EXEC_OK:$*"
                 id: "c1".into(),
                 role: "user".into(),
                 content: cjk_body,
+                thinking: None,
+                tool_calls: None,
                 engine_id: None,
                 model: None,
                 effort: None,
@@ -2688,6 +2704,8 @@ echo "EXEC_OK:$*"
                 id: "c2".into(),
                 role: "assistant".into(),
                 content: "NEWEST_SHORT_REPLY".into(),
+                thinking: None,
+                tool_calls: None,
                 engine_id: None,
                 model: None,
                 effort: None,
@@ -2711,6 +2729,8 @@ echo "EXEC_OK:$*"
                 id: "a1".into(),
                 role: "user".into(),
                 content: huge_old,
+                thinking: None,
+                tool_calls: None,
                 engine_id: None,
                 model: None,
                 effort: None,
@@ -2724,6 +2744,8 @@ echo "EXEC_OK:$*"
                 id: "a2".into(),
                 role: "assistant".into(),
                 content: "CRITICAL_NEWEST_MSG".into(),
+                thinking: None,
+                tool_calls: None,
                 engine_id: None,
                 model: None,
                 effort: None,
@@ -2750,6 +2772,8 @@ echo "EXEC_OK:$*"
             id: "r2".into(),
             role: "assistant".into(),
             content: "Retried answer".into(),
+            thinking: None,
+            tool_calls: None,
             engine_id: Some("codex".into()),
             model: Some("gpt-6.3-astra".into()),
             effort: Some("high".into()),
@@ -2897,6 +2921,8 @@ echo "EXEC_OK:$*"
                 id: "msg-1".into(),
                 role: "assistant".into(),
                 content: "streaming".into(),
+                thinking: None,
+                tool_calls: None,
                 engine_id: Some("antigravity".into()),
                 model: Some("gemini-4-neon".into()),
                 effort: None,
@@ -3053,6 +3079,8 @@ echo "EXEC_OK:$*"
             id: "orph-msg-1".into(),
             role: "assistant".into(),
             content: String::new(),
+            thinking: None,
+            tool_calls: None,
             engine_id: Some("codex".into()),
             model: None,
             effort: None,
@@ -3152,6 +3180,8 @@ echo "EXEC_OK:$*"
             id: "race-msg-1".into(),
             role: "assistant".into(),
             content: String::new(),
+            thinking: None,
+            tool_calls: None,
             engine_id: Some("codex".into()),
             model: None,
             effort: None,
@@ -3202,6 +3232,8 @@ echo "EXEC_OK:$*"
             id: format!("m-{role}"),
             role: role.into(),
             content,
+            thinking: None,
+            tool_calls: None,
             engine_id: None,
             model: None,
             effort: None,
@@ -3260,5 +3292,165 @@ echo "EXEC_OK:$*"
         let capped_page = format!("{}\n...[truncated]...", "x".repeat(16_000));
         assert_eq!(capped_page.chars().count(), 16_018);
         assert_eq!(estimate_tokens(&capped_page), 4216);
+    }
+
+    #[test]
+    fn real_world_streaming_thinking_tools_and_external_run_marker() {
+        // 1. Claude Code live streaming: thinking_delta + tool_use + input_json_delta + tool_result + paragraph-separated text_delta
+        let mut st = StreamParseState {
+            context_window_hint: 1_000_000,
+            ..Default::default()
+        };
+        assert_eq!(
+            parse_stream_line(
+                StreamFormat::ClaudeStreamJson,
+                r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"Inspecting note..."}}}"#,
+                &mut st
+            ),
+            ParsedLineAction::Thinking("Inspecting note...".into())
+        );
+        assert_eq!(
+            parse_stream_line(
+                StreamFormat::ClaudeStreamJson,
+                r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"First step."}}}"#,
+                &mut st
+            ),
+            ParsedLineAction::Delta("First step.".into())
+        );
+        assert_eq!(
+            parse_stream_line(
+                StreamFormat::ClaudeStreamJson,
+                r#"{"type":"stream_event","event":{"type":"content_block_start","content_block":{"type":"tool_use","id":"toolu_1","name":"Bash"}}}"#,
+                &mut st
+            ),
+            ParsedLineAction::ToolStart {
+                id: "toolu_1".into(),
+                name: "Bash".into(),
+                input: None,
+            }
+        );
+        assert_eq!(
+            parse_stream_line(
+                StreamFormat::ClaudeStreamJson,
+                r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"input_json_delta","partial_json":"{\"command\":\"aexus note get 123 --format json\"}"}}}"#,
+                &mut st
+            ),
+            ParsedLineAction::None
+        );
+        assert_eq!(
+            parse_stream_line(
+                StreamFormat::ClaudeStreamJson,
+                r#"{"type":"stream_event","event":{"type":"content_block_stop"}}"#,
+                &mut st
+            ),
+            ParsedLineAction::ToolUpdate {
+                id: "toolu_1".into(),
+                name: Some("Bash".into()),
+                input: Some("aexus note get 123 --format json".into()),
+                status: "running".into(),
+            }
+        );
+        assert_eq!(
+            parse_stream_line(
+                StreamFormat::ClaudeStreamJson,
+                r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_1","is_error":false}]}}"#,
+                &mut st
+            ),
+            ParsedLineAction::ToolUpdate {
+                id: "toolu_1".into(),
+                name: None,
+                input: None,
+                status: "done".into(),
+            }
+        );
+        assert_eq!(
+            parse_stream_line(
+                StreamFormat::ClaudeStreamJson,
+                r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"Done!"}}}"#,
+                &mut st
+            ),
+            ParsedLineAction::Delta("\n\nDone!".into())
+        );
+        assert_eq!(st.accumulated, "First step.\n\nDone!");
+        assert_eq!(st.thinking, "Inspecting note...");
+        assert_eq!(st.tool_calls.len(), 1);
+        assert_eq!(st.tool_calls[0].status, "done");
+
+        // 2. Codex reasoning + command_execution streaming
+        let mut cst = StreamParseState::default();
+        assert_eq!(
+            parse_stream_line(
+                StreamFormat::CodexJsonl,
+                r#"{"type":"item.completed","item":{"id":"r1","type":"reasoning","text":"Checking database"}}"#,
+                &mut cst
+            ),
+            ParsedLineAction::Thinking("Checking database".into())
+        );
+        assert_eq!(
+            parse_stream_line(
+                StreamFormat::CodexJsonl,
+                r#"{"type":"item.started","item":{"id":"c1","type":"command_execution","command":"aexus status --json"}}"#,
+                &mut cst
+            ),
+            ParsedLineAction::ToolStart {
+                id: "c1".into(),
+                name: "Shell".into(),
+                input: Some("aexus status --json".into()),
+            }
+        );
+        assert_eq!(
+            parse_stream_line(
+                StreamFormat::CodexJsonl,
+                r#"{"type":"item.completed","item":{"id":"c1","type":"command_execution","command":"aexus status --json","exit_code":0}}"#,
+                &mut cst
+            ),
+            ParsedLineAction::ToolUpdate {
+                id: "c1".into(),
+                name: Some("Shell".into()),
+                input: Some("aexus status --json".into()),
+                status: "done".into(),
+            }
+        );
+
+        // 3. Cross-process active run marker: dead PID marker is cleaned up; live external PID marker protects streaming!
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("ai-data");
+        let mut s = create_session(&root, Some("Live".into()), "claude-code".into(), FULL_ACCESS_PROFILE_ID.into(), None, None).unwrap();
+        s.messages.push(AiMessage {
+            id: "m-live".into(),
+            role: "assistant".into(),
+            content: String::new(),
+            thinking: None,
+            tool_calls: None,
+            engine_id: Some("claude-code".into()),
+            model: None,
+            effort: None,
+            context: None,
+            status: Some("streaming".into()),
+            retry_of_message_id: None,
+            retried_by_message_id: None,
+            created_at: now_iso(),
+        });
+        save_session(&root, &s).unwrap();
+        let tracker = Arc::new(RunTracker::default());
+        // Spawn a short-lived dummy process to represent a live external PID owning the run
+        let mut sleeper = Command::new("sleep").arg("10").spawn().expect("spawn sleep");
+        let ext_pid = sleeper.id();
+        let marker_path = root.join("sessions").join(format!("{}.active", s.id));
+        fs::write(&marker_path, format!(r#"{{"pid":{ext_pid},"run_id":99}}"#)).unwrap();
+        let loaded_while_live = load_session_with_orphan_reconciliation(&root, &tracker, &s.id).unwrap();
+        assert_eq!(
+            loaded_while_live.messages[0].status.as_deref(),
+            Some("streaming"),
+            "live external owner PID must prevent false orphan reconciliation"
+        );
+        let _ = sleeper.kill();
+        let _ = sleeper.wait();
+        let loaded_after_dead = load_session_with_orphan_reconciliation(&root, &tracker, &s.id).unwrap();
+        assert_eq!(
+            loaded_after_dead.messages[0].status.as_deref(),
+            Some("error"),
+            "dead external PID marker must be cleaned up and orphaned streaming reconciled"
+        );
     }
 }

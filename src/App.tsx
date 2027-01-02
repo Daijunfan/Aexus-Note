@@ -306,7 +306,7 @@ function WorkspaceApp() {
           persistAiWidth(aiWidth + (event.key === 'ArrowLeft' ? 12 : -12));
         }} />}
       {(aiMounted || aiSidebarOpen) && <div ref={aiHost} className="ax-ai-host" hidden={!aiSidebarOpen} aria-hidden={!aiSidebarOpen} inert={!aiSidebarOpen} style={{ '--ax-ai-width': `${clampAiWidth(aiWidth)}px` } as CSSProperties}>
-        <AiSidebar open={aiSidebarOpen} onClose={() => setAiSidebarOpen(false)} activeNoteTitle={session.note?.title ?? null} activeNoteFolderId={session.note?.folderId ?? null} workspaceRevision={state.revision} onError={app.onError} />
+        <AiSidebar open={aiSidebarOpen} onClose={() => setAiSidebarOpen(false)} zoomScale={preferences.value.zoomScale} activeNoteTitle={session.note?.title ?? null} activeNoteFolderId={session.note?.folderId ?? null} workspaceRevision={state.revision} onError={app.onError} />
       </div>}
     </div>
     {search.present && <GlobalSearch initialQuery={activeQuery} folderId={app.searchFolderId} onClose={() => state.setGlobalSearchOpen(false)} onOpen={app.onOpen} onNew={(kind) => app.run(() => app.create(kind))} onShortcuts={() => app.setShortcutsOpen(true)} onInspector={toggleInspector} closing={search.closing} onExit={search.finishExit} />}

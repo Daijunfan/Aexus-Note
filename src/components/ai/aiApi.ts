@@ -691,6 +691,41 @@ function buildCappedPageSnapshot(context?: Partial<AiLiveContext> | null): strin
   return raw ? truncatePreviewCodePoints(raw, MAX_PAGE_SNAPSHOT_CHARS) : '';
 }
 
+function computeRollingTranscriptSummary(session: AiSessionDetail | null | undefined): { keptMessages: number; historyTokens: number } {
+  const startIdx = Math.max(0, Math.min(session?.transcriptStartIndex ?? 0, session?.messages.length ?? 0));
+  const completed = (session?.messages ?? [])
+    .slice(startIdx)
+    .filter(m => trimUnicodeWhitespace(m.content).length > 0 && m.status !== 'streaming');
+  const MAX_TURNS = 12;
+  const MAX_CHARS = 14_000;
+  const SEP_CHARS = 2; // "\n\n"
+  const windowMsgs = completed.slice(-MAX_TURNS);
+  const keptRev: string[] = [];
+  let usedChars = 0;
+  for (let i = windowMsgs.length - 1; i >= 0; i--) {
+    const msg = windowMsgs[i];
+    const speaker = msg.role === 'user' ? 'User' : msg.role === 'assistant' ? 'Assistant' : 'System';
+    const chunk = `${speaker}: ${trimUnicodeWhitespace(msg.content)}`;
+    const chunkChars = Array.from(chunk);
+    const sepCost = keptRev.length === 0 ? 0 : SEP_CHARS;
+    if (usedChars + sepCost + chunkChars.length <= MAX_CHARS) {
+      keptRev.push(chunk);
+      usedChars += sepCost + chunkChars.length;
+    } else {
+      const budget = Math.max(0, MAX_CHARS - (usedChars + sepCost));
+      if (budget >= 2 && (keptRev.length === 0 || budget > 32)) {
+        keptRev.push(`${chunkChars.slice(0, budget - 1).join('')}…`);
+      }
+      break;
+    }
+  }
+  keptRev.reverse();
+  const joinedTranscript = trimUnicodeWhitespace(keptRev.join('\n\n'));
+  const keptMessages = joinedTranscript ? keptRev.length : 0;
+  const historyTokens = joinedTranscript ? estimateTextTokens(joinedTranscript) : 0;
+  return { keptMessages, historyTokens };
+}
+
 export const aiApi = {
   async listEngines(): Promise<AiEngineInfo[]> {
     return callAiRpc('ai.engines.list', {}, () => loadMockState().engines);
@@ -789,37 +824,7 @@ export const aiApi = {
       const selectionPreview = selectionFull ? truncatePreviewCodePoints(selectionFull, 3_000) : '';
 
       // Exact 1:1 parity with Rust sessions.rs::format_rolling_transcript_with_count (12 turns / 14,000 Unicode chars, newest-first, '…' truncation, joined token estimate).
-      const startIdx = Math.max(0, Math.min(session?.transcriptStartIndex ?? 0, session?.messages.length ?? 0));
-      const completed = (session?.messages ?? [])
-        .slice(startIdx)
-        .filter(m => trimUnicodeWhitespace(m.content).length > 0 && m.status !== 'streaming');
-      const MAX_TURNS = 12;
-      const MAX_CHARS = 14_000;
-      const SEP_CHARS = 2; // "\n\n"
-      const windowMsgs = completed.slice(-MAX_TURNS);
-      const keptRev: string[] = [];
-      let usedChars = 0;
-      for (let i = windowMsgs.length - 1; i >= 0; i--) {
-        const msg = windowMsgs[i];
-        const speaker = msg.role === 'user' ? 'User' : msg.role === 'assistant' ? 'Assistant' : 'System';
-        const chunk = `${speaker}: ${trimUnicodeWhitespace(msg.content)}`;
-        const chunkChars = Array.from(chunk);
-        const sepCost = keptRev.length === 0 ? 0 : SEP_CHARS;
-        if (usedChars + sepCost + chunkChars.length <= MAX_CHARS) {
-          keptRev.push(chunk);
-          usedChars += sepCost + chunkChars.length;
-        } else {
-          const budget = Math.max(0, MAX_CHARS - (usedChars + sepCost));
-          if (budget >= 2 && (keptRev.length === 0 || budget > 32)) {
-            keptRev.push(`${chunkChars.slice(0, budget - 1).join('')}…`);
-          }
-          break;
-        }
-      }
-      keptRev.reverse();
-      const joinedTranscript = trimUnicodeWhitespace(keptRev.join('\n\n'));
-      const keptMessages = joinedTranscript ? keptRev.length : 0;
-      const historyTokens = joinedTranscript ? estimateTextTokens(joinedTranscript) : 0;
+      const { keptMessages, historyTokens } = computeRollingTranscriptSummary(session);
 
       return {
         allowed,
@@ -1051,8 +1056,12 @@ export const aiApi = {
       if (idx < 0) throw new Error(`Session not found: ${payload.sessionId}`);
       const session = state.sessions[idx];
       const engineId = payload.engineId || session.engineId;
-      const model = payload.model ?? session.model ?? getFallbackModelsForEngine(engineId).defaultModelId;
-      const effort = payload.effort ?? session.effort ?? null;
+      const engineChanged = engineId !== session.engineId;
+      const model = payload.model ?? (engineChanged ? getFallbackModelsForEngine(engineId).defaultModelId : (session.model ?? getFallbackModelsForEngine(engineId).defaultModelId));
+      const rawEffort = payload.effort !== undefined
+        ? (payload.effort.trim() || null)
+        : (engineChanged ? null : (session.effort ?? null));
+      const effort = isEffortUnsupportedModel(model) ? null : rawEffort;
       const permissionProfileId = payload.permissionProfileId || session.permissionProfileId;
       // Fail closed: reject send if referenced permission profile does not exist.
       const profile = state.permissions.find(p => p.id === permissionProfileId);
@@ -1071,6 +1080,13 @@ export const aiApi = {
           selectedSummary: (verdict.allowed && Boolean(rawCtx.attachSelection) && Boolean(rawCtx.itemId)) ? (rawCtx.selectedSummary ?? '') : '',
         }
         : null;
+
+      // Freeze rolling history tokens BEFORE pushing this turn + freeze exact 16,000-codepoint page snapshot & selection
+      // so completion usage matches previewContext and Rust 1:1 (never re-reading uncapped DOM or uncapped history!).
+      const { historyTokens: frozenHistoryTokens } = computeRollingTranscriptSummary(session);
+      const frozenPromptTokens = estimateTextTokens(payload.prompt);
+      const frozenPageSnapshot = safeCtx?.attachPage ? buildCappedPageSnapshot(safeCtx) : '';
+      const frozenSelectionSnapshot = safeCtx?.attachSelection ? trimUnicodeWhitespace(safeCtx.selectedText ?? '') : '';
 
       const now = Date.now();
       const userMessage: AiMessage = {
@@ -1113,11 +1129,6 @@ export const aiApi = {
       session.messages.push(userMessage, assistantMessage);
       saveMockState(state);
 
-      // Freeze exact 16,000-codepoint page snapshot & trimmed selection at send time
-      // so completion usage matches previewContext and Rust 1:1 (never re-reading uncapped DOM!).
-      const frozenPageSnapshot = safeCtx?.attachPage ? buildCappedPageSnapshot(safeCtx) : '';
-      const frozenSelectionSnapshot = safeCtx?.attachSelection ? trimUnicodeWhitespace(safeCtx.selectedText ?? '') : '';
-
       const engine = state.engines.find(e => e.id === engineId);
       const fullText = buildMockAssistantText(engine, profile, payload.prompt, model, effort, safeCtx);
       const chunks = fullText.match(/[\s\S]{1,28}/g) ?? [fullText];
@@ -1155,16 +1166,8 @@ export const aiApi = {
         const latest = loadMockState();
         const targetSession = latest.sessions.find(s => s.id === session.id);
         const targetMsg = targetSession?.messages.find(m => m.id === assistantMessage.id);
-        const startIdx = Math.max(0, Math.min(targetSession?.transcriptStartIndex ?? 0, targetSession?.messages.length ?? 0));
-        const eligibleHistory = (targetSession?.messages ?? [])
-          .slice(startIdx)
-          .filter(m => m.id !== assistantMessage.id && trimUnicodeWhitespace(m.content).length > 0)
-          .slice(-12);
-        const historyTokens = eligibleHistory.reduce(
-          (sum, m) => sum + estimateTextTokens(m.content),
-          0,
-        );
-        const inputTokens = historyTokens
+        const inputTokens = frozenHistoryTokens
+          + frozenPromptTokens
           + estimateTextTokens(frozenPageSnapshot)
           + estimateTextTokens(frozenSelectionSnapshot);
         const outputTokens = estimateTextTokens(fullText);

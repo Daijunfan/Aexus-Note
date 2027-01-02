@@ -628,10 +628,16 @@ pub fn default_engine_id(root: &Path) -> String {
         .unwrap_or_else(|| "codex".to_owned())
 }
 
+fn is_gui_desktop_binary(path: &Path) -> bool {
+    path.file_stem()
+        .and_then(|s| s.to_str())
+        .is_some_and(|stem| stem.eq_ignore_ascii_case("aexus-note"))
+}
+
 pub fn resolve_aexus_bin() -> Option<PathBuf> {
     if let Ok(explicit) = env::var("AEXUS_REAL_BIN").or_else(|_| env::var("AEXUS_BIN")) {
         let path = expand_tilde(&explicit);
-        if is_executable_file(&path) {
+        if is_executable_file(&path) && !is_gui_desktop_binary(&path) {
             return Some(path);
         }
     }
@@ -645,13 +651,13 @@ pub fn resolve_aexus_bin() -> Option<PathBuf> {
         };
         if let Some(dir) = exe.parent() {
             let sibling = dir.join(bin_name);
-            if is_executable_file(&sibling) {
+            if is_executable_file(&sibling) && !is_gui_desktop_binary(&sibling) {
                 return Some(sibling);
             }
             // In macOS .app bundle: Contents/MacOS/aexus or Contents/Resources/aexus
             if let Some(contents) = dir.parent() {
                 let resources = contents.join("Resources").join(bin_name);
-                if is_executable_file(&resources) {
+                if is_executable_file(&resources) && !is_gui_desktop_binary(&resources) {
                     return Some(resources);
                 }
             }
@@ -671,13 +677,13 @@ pub fn resolve_aexus_bin() -> Option<PathBuf> {
             cwd.join("../target/debug").join(bin_name),
             cwd.join("../target/release").join(bin_name),
         ] {
-            if is_executable_file(&candidate) {
+            if is_executable_file(&candidate) && !is_gui_desktop_binary(&candidate) {
                 return Some(candidate);
             }
         }
     }
 
-    resolve_binary("aexus")
+    resolve_binary("aexus").filter(|p| !is_gui_desktop_binary(p))
 }
 
 // ============================================================================

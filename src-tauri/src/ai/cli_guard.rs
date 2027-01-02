@@ -141,6 +141,8 @@ pub fn is_mutating_rpc_operation(op: &str) -> bool {
         ".diff",
         ".todos",
         ".search",
+        ".getbynote",
+        ".bindingsbynote",
     ];
     !readonly_suffixes.iter().any(|s| lower.ends_with(s))
 }
@@ -1007,7 +1009,7 @@ def is_mutating_rpc(op):
         return True
     if low in ("status", "doctor", "search", "catalog.snapshot", "settings.get", "settings.resolvedlanguage", "entity.preview.batch"):
         return False
-    return not any(low.endswith(s) for s in (".list", ".get", ".tree", ".preview", ".history", ".versions", ".bindings", ".backlinks", ".graph", ".export", ".render", ".validate", ".diff", ".todos", ".search"))
+    return not any(low.endswith(s) for s in (".list", ".get", ".tree", ".preview", ".history", ".versions", ".bindings", ".backlinks", ".graph", ".export", ".render", ".validate", ".diff", ".todos", ".search", ".getbynote", ".bindingsbynote"))
 
 
 def is_mutating(cmd, sub, rest, rpc_op):
@@ -1193,6 +1195,10 @@ def main():
     if not real_bin or not os.path.exists(real_bin):
         sys.stderr.write("[Aexus AI CLI Guard] Real aexus binary not found (AEXUS_REAL_BIN is unset or missing).\n")
         sys.exit(127)
+    base_lower = os.path.basename(real_bin).lower()
+    if base_lower in ("aexus-note", "aexus-note.exe"):
+        sys.stderr.write("[Aexus AI CLI Guard] Refusing to execute GUI binary Aexus-Note as CLI.\n")
+        sys.exit(126)
 
     argv = sys.argv[1:]
     if mode == "full":

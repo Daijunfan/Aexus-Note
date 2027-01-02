@@ -689,7 +689,7 @@
   background: color-mix(in srgb, var(--ax-accent) 16%, var(--ax-editor-bg));
   border: 0.75px solid color-mix(in srgb, var(--ax-accent) 28%, var(--ax-divider));
   color: var(--ax-text);
-  font-size: 13px;
+  font-size: calc(13px * var(--ax-ai-zoom, 1));
   line-height: 1.55;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -750,12 +750,29 @@
   color: var(--ax-text);
 }
 
-/* Assistant Markdown Typography */
+/* Assistant Markdown Typography — smoothly scaled with Cmd+/Cmd- workspace zoom */
 .ax-ai-markdown {
-  font-size: 13px;
+  font-size: calc(13px * var(--ax-ai-zoom, 1));
   line-height: 1.62;
   color: var(--ax-text);
   overflow-wrap: anywhere;
+}
+
+.ax-ai-markdown.is-streaming > :last-child::after {
+  content: '';
+  display: inline-block;
+  width: 2px;
+  height: 1em;
+  margin-left: 3px;
+  vertical-align: -0.14em;
+  border-radius: 1px;
+  background: var(--ax-accent-ink, var(--ax-accent));
+  animation: axAiCaretBlink 0.9s steps(2, start) infinite;
+}
+
+@keyframes axAiCaretBlink {
+  0%, 49% { opacity: 1; }
+  50%, 100% { opacity: 0; }
 }
 
 .ax-ai-markdown > :first-child {
@@ -775,9 +792,9 @@
   line-height: 1.35;
 }
 
-.ax-ai-markdown h1 { font-size: 15.5px; }
-.ax-ai-markdown h2 { font-size: 14.5px; }
-.ax-ai-markdown h3 { font-size: 13.5px; }
+.ax-ai-markdown h1 { font-size: calc(15.5px * var(--ax-ai-zoom, 1)); }
+.ax-ai-markdown h2 { font-size: calc(14.5px * var(--ax-ai-zoom, 1)); }
+.ax-ai-markdown h3 { font-size: calc(13.5px * var(--ax-ai-zoom, 1)); }
 
 .ax-ai-markdown p {
   margin: 6px 0;
@@ -807,7 +824,7 @@
   border-radius: 4px;
   background: var(--workspace-chip, var(--ax-surface));
   font-family: var(--font-mono);
-  font-size: 11.8px;
+  font-size: calc(11.8px * var(--ax-ai-zoom, 1));
 }
 
 .ax-ai-code-wrap {
@@ -854,7 +871,7 @@
   padding: 9px 10px;
   overflow-x: auto;
   font-family: var(--font-mono);
-  font-size: 11.8px;
+  font-size: calc(11.8px * var(--ax-ai-zoom, 1));
   line-height: 1.5;
 }
 
@@ -867,7 +884,7 @@
   width: 100%;
   border-collapse: collapse;
   margin: 8px 0;
-  font-size: 12px;
+  font-size: calc(12px * var(--ax-ai-zoom, 1));
 }
 
 .ax-ai-markdown th,
@@ -2756,4 +2773,169 @@
   .ax-ai-engine-inputs {
     flex-wrap: wrap;
   }
+}
+
+/* ==========================================================================
+   Live Thinking Accordion, Tool Execution Timeline & Cmd+/Cmd- Zoom Scaling
+   ========================================================================== */
+
+.ax-ai-composer-input {
+  font-size: calc(13px * var(--ax-ai-zoom, 1)) !important;
+}
+
+.ax-ai-composer-input::placeholder {
+  font-size: calc(12.5px * min(var(--ax-ai-zoom, 1), 1.15));
+}
+
+.ax-ai-error-card-body {
+  font-size: calc(12.5px * var(--ax-ai-zoom, 1)) !important;
+}
+
+.ax-ai-thinking,
+.ax-ai-streaming-bar {
+  font-size: calc(12px * var(--ax-ai-zoom, 1));
+}
+
+.ax-ai-empty h3 {
+  font-size: calc(15px * var(--ax-ai-zoom, 1));
+}
+
+.ax-ai-empty p,
+.ax-ai-starter-chip {
+  font-size: calc(12.5px * var(--ax-ai-zoom, 1));
+}
+
+.ax-ai-thinking-card {
+  margin: 4px 0 7px;
+  border-radius: 8px;
+  border: 0.75px solid var(--workspace-hairline, var(--ax-divider));
+  background: color-mix(in srgb, var(--ax-surface, #f5f4f0) 76%, transparent);
+  overflow: hidden;
+}
+
+[data-resolved-theme="dark"] .ax-ai-thinking-card {
+  background: rgba(255, 255, 255, 0.035);
+}
+
+.ax-ai-thinking-card-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 5px 8px;
+  border: 0;
+  background: transparent;
+  color: var(--ax-text-secondary);
+  font-size: calc(11.5px * var(--ax-ai-zoom, 1));
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ax-ai-thinking-card-head:hover {
+  background: var(--ax-hover);
+  color: var(--ax-text);
+}
+
+.ax-ai-thinking-card-body {
+  margin: 0;
+  padding: 6px 9px 8px;
+  border-top: 0.5px solid var(--ax-divider);
+  max-height: 220px;
+  overflow-y: auto;
+  font-family: var(--ax-font-family, var(--font-ui));
+  font-size: calc(11.5px * var(--ax-ai-zoom, 1));
+  line-height: 1.5;
+  color: var(--ax-text-secondary);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.ax-ai-tool-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 4px 0 8px;
+}
+
+.ax-ai-tool-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border-radius: 7px;
+  border: 0.75px solid var(--workspace-hairline, var(--ax-divider));
+  background: color-mix(in srgb, var(--ax-surface, #f5f4f0) 82%, transparent);
+  font-size: calc(11.5px * var(--ax-ai-zoom, 1));
+  line-height: 1.35;
+  min-width: 0;
+}
+
+[data-resolved-theme="dark"] .ax-ai-tool-row {
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.ax-ai-tool-row.is-running {
+  border-color: color-mix(in srgb, var(--ax-accent) 42%, var(--ax-divider));
+}
+
+.ax-ai-tool-row.is-error {
+  border-color: color-mix(in srgb, var(--ax-destructive) 42%, var(--ax-divider));
+}
+
+.ax-ai-tool-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  color: var(--ax-text-secondary);
+}
+
+.ax-ai-tool-row.is-running .ax-ai-tool-icon {
+  color: var(--ax-accent-ink, var(--ax-accent));
+}
+
+.ax-ai-tool-row.is-done .ax-ai-tool-icon {
+  color: #15803d;
+}
+
+[data-resolved-theme="dark"] .ax-ai-tool-row.is-done .ax-ai-tool-icon {
+  color: #4ade80;
+}
+
+.ax-ai-tool-row.is-error .ax-ai-tool-icon {
+  color: var(--ax-destructive, #dc2626);
+}
+
+.ax-ai-tool-spinner {
+  animation: axAiSpin 0.9s linear infinite;
+}
+
+@keyframes axAiSpin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+.ax-ai-tool-kind {
+  flex: none;
+  color: var(--ax-text-tertiary);
+}
+
+.ax-ai-tool-name {
+  flex: none;
+  font-weight: 600;
+  color: var(--ax-text);
+}
+
+.ax-ai-tool-input {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: calc(11px * var(--ax-ai-zoom, 1));
+  color: var(--ax-text-secondary);
+  background: transparent;
+  padding: 0;
 }

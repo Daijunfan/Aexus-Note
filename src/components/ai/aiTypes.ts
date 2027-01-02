@@ -102,10 +102,19 @@ export type AiTimestamp = number | string;
 export type AiMessageRole = 'user' | 'assistant' | 'system';
 export type AiMessageStatus = 'streaming' | 'done' | 'error' | 'cancelled';
 
+export interface AiToolCallEntry {
+  id: string;
+  name: string;
+  input?: string | null;
+  status: 'running' | 'done' | 'error';
+}
+
 export interface AiMessage {
   id: string;
   role: AiMessageRole;
   content: string;
+  thinking?: string | null;
+  toolCalls?: AiToolCallEntry[] | null;
   engineId?: string | null;
   model?: string | null;
   effort?: string | null;
@@ -152,9 +161,13 @@ export interface AiSendResponse {
 export interface AiStreamEvent {
   sessionId: string;
   messageId: string;
-  kind: 'delta' | 'status' | 'done' | 'error';
+  kind: 'delta' | 'thinking' | 'tool' | 'status' | 'done' | 'error';
   text?: string;
   error?: string;
+  toolId?: string;
+  toolName?: string;
+  toolInput?: string;
+  toolStatus?: 'running' | 'done' | 'error';
   externalSessionId?: string;
   usage?: AiSessionUsage | null;
 }

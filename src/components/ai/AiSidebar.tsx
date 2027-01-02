@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { KeyboardEvent, MouseEvent } from 'react';
+import type { CSSProperties, KeyboardEvent, MouseEvent } from 'react';
 import {
   AlertCircle,
   ArrowUp,
   Check,
   ChevronDown,
+  ChevronRight,
   Copy,
   Cpu,
   Eye,
@@ -12,6 +13,7 @@ import {
   FileText,
   GitBranch,
   LayoutGrid,
+  Loader2,
   Lock,
   MessageSquare,
   Pencil,
@@ -24,6 +26,7 @@ import {
   ShieldCheck,
   Sparkles,
   Square,
+  Terminal,
   TextSelect,
   Trash2,
   Workflow,
@@ -79,6 +82,8 @@ import type {
 
 interface PendingStreamBuffer {
   deltaText: string;
+  thinkingText: string;
+  toolEvents: AiStreamEvent[];
   terminal?: AiStreamEvent;
   externalSessionId?: string;
   usage?: AiSessionUsage | null;
@@ -88,6 +93,40 @@ import './ai.css';
 const LAST_SESSION_KEY = 'aexus:ai-last-session-id';
 
 function applyStreamEventToMessage(msg: AiMessage, event: AiStreamEvent): AiMessage {
+  if (event.kind === 'thinking') {
+    return {
+      ...msg,
+      thinking: (msg.thinking ?? '') + (event.text ?? ''),
+      status: 'streaming',
+    };
+  }
+  if (event.kind === 'tool') {
+    const toolId = event.toolId || `tool-${(msg.toolCalls?.length ?? 0) + 1}`;
+    const prevTools = msg.toolCalls ? [...msg.toolCalls] : [];
+    const idx = prevTools.findIndex(t => t.id === toolId);
+    const nextStatus = event.toolStatus ?? 'running';
+    if (idx >= 0) {
+      const existing = prevTools[idx];
+      prevTools[idx] = {
+        ...existing,
+        name: event.toolName || existing.name,
+        input: event.toolInput !== undefined ? event.toolInput : existing.input,
+        status: nextStatus,
+      };
+    } else {
+      prevTools.push({
+        id: toolId,
+        name: event.toolName || 'Tool',
+        input: event.toolInput ?? event.text ?? null,
+        status: nextStatus,
+      });
+    }
+    return {
+      ...msg,
+      toolCalls: prevTools,
+      status: 'streaming',
+    };
+  }
   if (event.kind === 'delta') {
     return {
       ...msg,
@@ -96,13 +135,16 @@ function applyStreamEventToMessage(msg: AiMessage, event: AiStreamEvent): AiMess
     };
   }
   if (event.kind === 'done') {
+    const finalizedTools = msg.toolCalls?.map(t => (t.status === 'running' ? { ...t, status: 'done' as const } : t));
     return {
       ...msg,
       content: event.text ? (msg.content || event.text) : msg.content,
+      toolCalls: finalizedTools ?? msg.toolCalls,
       status: msg.status === 'cancelled' ? 'cancelled' : 'done',
     };
   }
   if (event.kind === 'error') {
+    const finalizedTools = msg.toolCalls?.map(t => (t.status === 'running' ? { ...t, status: 'error' as const } : t));
     const errText = (event.error || event.text || 'AI execution failed').trim();
     const existing = msg.content.trim();
     const nextContent = !existing
@@ -113,6 +155,7 @@ function applyStreamEventToMessage(msg: AiMessage, event: AiStreamEvent): AiMess
     return {
       ...msg,
       content: nextContent,
+      toolCalls: finalizedTools ?? msg.toolCalls,
       status: 'error',
     };
   }
@@ -154,6 +197,7 @@ function resolveEffortForSelectedModel(
 interface Props {
   open: boolean;
   onClose: () => void;
+  zoomScale?: number;
   activeNoteTitle?: string | null;
   activeNoteFolderId?: string | null;
   workspaceRevision: number;
@@ -200,10 +244,11 @@ function enhanceCodeBlocks(html: string, copyLabel: string): string {
   }).replace(/<\/code><\/pre>/g, '</code></pre></div>');
 }
 
-function AssistantMarkdown({ content, copyLabel, copiedLabel }: {
+function AssistantMarkdown({ content, copyLabel, copiedLabel, streaming = false }: {
   content: string;
   copyLabel: string;
   copiedLabel: string;
+  streaming?: boolean;
 }) {
   const html = useMemo(() => {
     if (!content.trim()) return '';
@@ -229,7 +274,7 @@ function AssistantMarkdown({ content, copyLabel, copiedLabel }: {
 
   return (
     <div
-      className="ax-ai-markdown"
+      className={`ax-ai-markdown${streaming ? ' is-streaming' : ''}`}
       onClick={handleClick}
       dangerouslySetInnerHTML={{ __html: html }}
     />
@@ -239,11 +284,13 @@ function AssistantMarkdown({ content, copyLabel, copiedLabel }: {
 export function AiSidebar({
   open,
   onClose,
+  zoomScale = 1,
   activeNoteTitle,
   activeNoteFolderId,
   workspaceRevision,
   onError,
 }: Props) {
+  const clampedZoom = Number.isFinite(zoomScale) ? Math.max(0.7, Math.min(2, zoomScale)) : 1;
   const t = useLanguage();
   const isEn = t('zh', 'en') === 'en';
   const [engines, setEngines] = useState<AiEngineInfo[]>(BUILT_IN_ENGINES_SEED);
@@ -257,6 +304,7 @@ export function AiSidebar({
   const [inlineError, setInlineError] = useState<string>('');
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const [retriedErrorIds, setRetriedErrorIds] = useState<Record<string, true>>({});
+  const [expandedThinkingIds, setExpandedThinkingIds] = useState<Record<string, boolean>>({});
   const [sendingSessionId, setSendingSessionId] = useState<string | null>(null);
 
   // Model catalogs & Context preview state
@@ -558,9 +606,13 @@ export function AiSidebar({
           || (event.kind === 'done' && event.sessionId === activeSessionIdRef.current && !knownMessageIdsRef.current.has(event.messageId))
         )
       ) {
-        const entry = pendingStreamBuffersRef.current.get(eventKey) ?? { deltaText: '' };
+        const entry = pendingStreamBuffersRef.current.get(eventKey) ?? { deltaText: '', thinkingText: '', toolEvents: [] };
         if (event.kind === 'delta') {
           entry.deltaText += event.text ?? '';
+        } else if (event.kind === 'thinking') {
+          entry.thinkingText += event.text ?? '';
+        } else if (event.kind === 'tool') {
+          entry.toolEvents.push(event);
         } else if (event.kind === 'done' || event.kind === 'error') {
           entry.terminal = event;
         }
@@ -600,16 +652,17 @@ export function AiSidebar({
           return applyStreamEventToMessage(msg, event);
         });
 
-        if (!found && event.kind === 'delta') {
-          nextMessages.push({
+        if (!found && (event.kind === 'delta' || event.kind === 'thinking' || event.kind === 'tool')) {
+          const seed: AiMessage = {
             id: event.messageId,
             role: 'assistant',
-            content: event.text ?? '',
+            content: '',
             engineId: prev.engineId,
             model: prev.model ?? null,
             status: 'streaming',
             createdAt: Date.now(),
-          });
+          };
+          nextMessages.push(applyStreamEventToMessage(seed, event));
         } else if (!found && event.kind === 'error') {
           nextMessages.push({
             id: event.messageId || `err-${Date.now()}`,
@@ -646,7 +699,10 @@ export function AiSidebar({
 
   // Live Context Preview sync (powers both the Context Usage Ring Pill and Context Inspector Popover).
   const messagesCount = activeSession?.messages.length ?? 0;
-  const lastMsgContentLen = activeSession?.messages[messagesCount - 1]?.content.length ?? 0;
+  const lastMsg = activeSession?.messages[messagesCount - 1];
+  const lastMsgContentLen = lastMsg?.content.length ?? 0;
+  const lastMsgThinkingLen = lastMsg?.thinking?.length ?? 0;
+  const lastMsgToolCount = lastMsg?.toolCalls?.length ?? 0;
 
   useEffect(() => {
     if (!open) return;
@@ -702,7 +758,7 @@ export function AiSidebar({
   useEffect(() => {
     if (!open || !stickToBottomRef.current) return;
     messagesEndRef.current?.scrollIntoView({ block: 'end' });
-  }, [open, messagesCount, lastMsgContentLen, streamStatus]);
+  }, [open, messagesCount, lastMsgContentLen, lastMsgThinkingLen, lastMsgToolCount, streamStatus]);
 
   const isStreaming = Boolean(
     activeSession?.messages.some(m => m.role === 'assistant' && m.status === 'streaming'),
@@ -1163,6 +1219,17 @@ export function AiSidebar({
       let reachedTerminal = false;
 
       if (buffered) {
+        if (buffered.thinkingText) {
+          reconciledAssistant = applyStreamEventToMessage(reconciledAssistant, {
+            sessionId: targetSessionId,
+            messageId: reconciledAssistant.id,
+            kind: 'thinking',
+            text: buffered.thinkingText,
+          });
+        }
+        for (const toolEv of buffered.toolEvents) {
+          reconciledAssistant = applyStreamEventToMessage(reconciledAssistant, toolEv);
+        }
         if (buffered.deltaText) {
           reconciledAssistant = applyStreamEventToMessage(reconciledAssistant, {
             sessionId: targetSessionId,
@@ -1467,6 +1534,7 @@ export function AiSidebar({
     <aside
       ref={sidebarRef}
       className="ax-ai-sidebar"
+      style={{ '--ax-ai-zoom': String(clampedZoom) } as CSSProperties}
       aria-label={t('AI 助手右侧边栏', 'AI Assistant Right Sidebar')}
       data-workspace-focus="sidebar"
       data-ai-open={open ? 'true' : 'false'}
@@ -1847,11 +1915,63 @@ export function AiSidebar({
                           </button>
                         )}
                       </div>
+                      {msg.thinking && msg.thinking.trim().length > 0 && (() => {
+                        const manualToggle = expandedThinkingIds[msg.id];
+                        const isThinkingOpen = manualToggle !== undefined
+                          ? manualToggle
+                          : (isMsgStreaming && !msg.content);
+                        const thoughtChars = countCodePoints(msg.thinking.trim());
+                        return (
+                          <div className={`ax-ai-thinking-card${isThinkingOpen ? ' is-open' : ''}`}>
+                            <button
+                              type="button"
+                              className="ax-ai-thinking-card-head"
+                              aria-expanded={isThinkingOpen}
+                              onClick={() => setExpandedThinkingIds(prev => ({ ...prev, [msg.id]: !isThinkingOpen }))}
+                            >
+                              {isThinkingOpen ? <ChevronDown size={11.5} /> : <ChevronRight size={11.5} />}
+                              {isMsgStreaming && !msg.content && <span className="ax-ai-pulse-dot" />}
+                              <span>
+                                {isMsgStreaming && !msg.content
+                                  ? t(`正在深度思考… (${thoughtChars} 字)`, `Thinking… (${thoughtChars} chars)`)
+                                  : t(`思考过程 (${thoughtChars} 字)`, `Thought process (${thoughtChars} chars)`)}
+                              </span>
+                            </button>
+                            {isThinkingOpen && (
+                              <pre className="ax-ai-thinking-card-body">{msg.thinking.trim()}</pre>
+                            )}
+                          </div>
+                        );
+                      })()}
+                      {msg.toolCalls && msg.toolCalls.length > 0 && (
+                        <div className="ax-ai-tool-list" role="list" aria-label={t('工具执行记录', 'Tool activity')}>
+                          {msg.toolCalls.map(tool => (
+                            <div
+                              key={tool.id}
+                              role="listitem"
+                              className={`ax-ai-tool-row is-${tool.status}`}
+                              title={tool.input || tool.name}
+                            >
+                              <span className="ax-ai-tool-icon" aria-hidden="true">
+                                {tool.status === 'running'
+                                  ? <Loader2 size={11} className="ax-ai-tool-spinner" />
+                                  : tool.status === 'error'
+                                    ? <AlertCircle size={11} />
+                                    : <Check size={11} />}
+                              </span>
+                              <Terminal size={10.5} className="ax-ai-tool-kind" aria-hidden="true" />
+                              <span className="ax-ai-tool-name">{tool.name}</span>
+                              {tool.input && <code className="ax-ai-tool-input">{tool.input}</code>}
+                            </div>
+                          ))}
+                        </div>
+                      )}
                       {msg.content ? (
                         <AssistantMarkdown
                           content={msg.content}
                           copyLabel={t('复制', 'Copy')}
                           copiedLabel={t('已复制', 'Copied')}
+                          streaming={isMsgStreaming}
                         />
                       ) : isMsgStreaming ? (
                         <div className="ax-ai-thinking">
@@ -1862,7 +1982,7 @@ export function AiSidebar({
                       {isMsgStreaming && msg.content && (
                         <div className="ax-ai-streaming-bar">
                           <span className="ax-ai-pulse-dot" />
-                          <span>{streamStatus || t('正在生成…', 'Generating…')}</span>
+                          <span>{streamStatus || t('正在流式输出…', 'Streaming…')}</span>
                         </div>
                       )}
                       {msg.status === 'cancelled' && (

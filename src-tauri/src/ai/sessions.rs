@@ -52,10 +52,24 @@ pub struct AiContext {
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
+pub struct AiToolCallEntry {
+    pub id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input: Option<String>,
+    pub status: String, // "running" | "done" | "error"
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct AiMessage {
     pub id: String,
     pub role: String, // "user" | "assistant" | "system"
     pub content: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_calls: Option<Vec<AiToolCallEntry>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub engine_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -176,6 +190,88 @@ fn validate_session_id(id: &str) -> Result<&str, String> {
 fn session_file_path(root: &Path, id: &str) -> Result<PathBuf, String> {
     let safe_id = validate_session_id(id)?;
     Ok(sessions_dir(root).join(format!("{safe_id}.json")))
+}
+
+fn active_run_marker_path(root: &Path, id: &str) -> Result<PathBuf, String> {
+    let safe_id = validate_session_id(id)?;
+    Ok(sessions_dir(root).join(format!("{safe_id}.active")))
+}
+
+#[derive(Serialize, Deserialize)]
+struct ActiveRunMarker {
+    pid: u32,
+    run_id: u64,
+}
+
+#[cfg(unix)]
+fn is_process_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    extern "C" {
+        fn kill(pid: i32, sig: i32) -> i32;
+    }
+    // `kill(pid, 0)` returns 0 if process exists and is signalable, or -1 with EPERM if owned by another user.
+    let rc = unsafe { kill(pid as i32, 0) };
+    if rc == 0 {
+        return true;
+    }
+    std::io::Error::last_os_error().raw_os_error() == Some(1) // EPERM
+}
+
+#[cfg(not(unix))]
+fn is_process_alive(pid: u32) -> bool {
+    pid == std::process::id()
+}
+
+pub fn write_active_run_marker(root: &Path, session_id: &str, run_id: u64) {
+    let Ok(path) = active_run_marker_path(root, session_id) else {
+        return;
+    };
+    let marker = ActiveRunMarker {
+        pid: std::process::id(),
+        run_id,
+    };
+    if let Ok(bytes) = serde_json::to_vec(&marker) {
+        let _ = atomic_write(&path, &bytes);
+    }
+}
+
+pub fn remove_active_run_marker(root: &Path, session_id: &str, run_id: u64) {
+    let Ok(path) = active_run_marker_path(root, session_id) else {
+        return;
+    };
+    let matches_owner = fs::read_to_string(&path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<ActiveRunMarker>(&raw).ok())
+        .is_some_and(|m| m.pid == std::process::id() && m.run_id == run_id);
+    if matches_owner {
+        let _ = fs::remove_file(&path);
+    }
+}
+
+/// Returns true if another still-alive Aexus-Note process currently owns an active run for `session_id`.
+/// Cleans up stale markers left by dead PIDs automatically.
+pub fn has_live_external_run_marker(root: &Path, session_id: &str) -> bool {
+    let Ok(path) = active_run_marker_path(root, session_id) else {
+        return false;
+    };
+    let Ok(raw) = fs::read_to_string(&path) else {
+        return false;
+    };
+    let Ok(marker) = serde_json::from_str::<ActiveRunMarker>(&raw) else {
+        let _ = fs::remove_file(&path);
+        return false;
+    };
+    if marker.pid == std::process::id() {
+        return false;
+    }
+    if is_process_alive(marker.pid) {
+        true
+    } else {
+        let _ = fs::remove_file(&path);
+        false
+    }
 }
 
 pub fn list_sessions(root: &Path) -> Vec<AiSessionSummary> {

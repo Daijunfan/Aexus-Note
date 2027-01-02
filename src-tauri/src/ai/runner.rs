@@ -25,8 +25,9 @@ use crate::{
             ResolvedPermissionPolicy,
         },
         sessions::{
-            format_rolling_transcript, format_rolling_transcript_with_count, mutate_session,
-            now_iso, AiContext, AiMessage, AiSessionDetail, AiSessionUsage,
+            format_rolling_transcript, format_rolling_transcript_with_count,
+            mutate_session, now_iso, remove_active_run_marker, write_active_run_marker,
+            AiContext, AiMessage, AiSessionDetail, AiSessionUsage, AiToolCallEntry,
             ROLLING_TRANSCRIPT_MAX_CHARS, ROLLING_TRANSCRIPT_MAX_TURNS,
         },
     },
@@ -41,11 +42,19 @@ pub const AI_STREAM_EVENT: &str = "aexus:ai-stream";
 pub struct AiStreamEvent {
     pub session_id: String,
     pub message_id: String,
-    pub kind: String, // "delta" | "status" | "done" | "error"
+    pub kind: String, // "delta" | "thinking" | "tool" | "status" | "done" | "error"
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_input: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_status: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub external_session_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -139,25 +148,22 @@ impl RunTracker {
 
     /// Attach a spawned `Child` to a pre-registered `RunHandle`.
     /// If the run was already cancelled or superseded before spawn completed,
-    /// immediately kills and reaps `child` and returns `false`.
+    /// immediately kills the entire process group and reaps `child`, returning `false`.
     pub fn attach_child(&self, handle: &RunHandle, mut child: Child) -> bool {
         if handle.cancelled.load(Ordering::SeqCst) {
-            let _ = child.kill();
-            let _ = child.wait();
+            kill_child_process_group(&mut child);
             return false;
         }
         if let Ok(mut guard) = handle.child.lock() {
             if handle.cancelled.load(Ordering::SeqCst) {
                 drop(guard);
-                let _ = child.kill();
-                let _ = child.wait();
+                kill_child_process_group(&mut child);
                 return false;
             }
             *guard = Some(child);
             return true;
         }
-        let _ = child.kill();
-        let _ = child.wait();
+        kill_child_process_group(&mut child);
         false
     }
 
@@ -271,17 +277,21 @@ impl RunTracker {
     }
 }
 
-/// RAII drop guard guaranteeing `unregister_if_matches` runs on EVERY exit, error, or panic path.
+/// RAII drop guard guaranteeing `unregister_if_matches` and cross-process `.active` marker cleanup
+/// run on EVERY exit, error, or panic path.
 pub struct RunLease {
     tracker: Arc<RunTracker>,
+    data_root: PathBuf,
     session_id: String,
     run_id: u64,
 }
 
 impl RunLease {
-    pub fn new(tracker: Arc<RunTracker>, session_id: String, run_id: u64) -> Self {
+    pub fn new(tracker: Arc<RunTracker>, data_root: PathBuf, session_id: String, run_id: u64) -> Self {
+        write_active_run_marker(&data_root, &session_id, run_id);
         Self {
             tracker,
+            data_root,
             session_id,
             run_id,
         }
@@ -291,7 +301,27 @@ impl RunLease {
 impl Drop for RunLease {
     fn drop(&mut self) {
         self.tracker.unregister_if_matches(&self.session_id, self.run_id);
+        remove_active_run_marker(&self.data_root, &self.session_id, self.run_id);
     }
+}
+
+/// Kill the spawned CLI and its entire Unix process group (all subshells / tool children) so
+/// cancelling or retrying a turn NEVER leaves orphaned background processes behind.
+fn kill_child_process_group(child: &mut Child) {
+    #[cfg(unix)]
+    {
+        extern "C" {
+            fn kill(pid: i32, sig: i32) -> i32;
+        }
+        let pid = child.id() as i32;
+        if pid > 0 {
+            unsafe {
+                let _ = kill(-pid, 9); // SIGKILL to entire process group
+            }
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 /// Take the `Child` out of `child_arc`, RELEASE the mutex immediately, and THEN kill & reap it
@@ -299,8 +329,7 @@ impl Drop for RunLease {
 fn kill_child(child_arc: &Arc<Mutex<Option<Child>>>) {
     let taken = child_arc.lock().ok().and_then(|mut guard| guard.take());
     if let Some(mut child) = taken {
-        let _ = child.kill();
-        let _ = child.wait();
+        kill_child_process_group(&mut child);
     }
 }
 
@@ -755,15 +784,106 @@ pub struct StreamParseState {
     pub external_session_id: Option<String>,
     pub emitted_any_delta: bool,
     pub accumulated: String,
+    pub thinking: String,
+    pub tool_calls: Vec<AiToolCallEntry>,
+    pub active_tool_id: Option<String>,
+    pub active_tool_name: Option<String>,
+    pub active_tool_input_json: String,
+    pub need_paragraph_break: bool,
     pub last_error: Option<String>,
     pub usage: Option<AiSessionUsage>,
     pub has_step_usage: bool,
     pub context_window_hint: u64,
 }
 
+impl StreamParseState {
+    pub fn record_tool_start(&mut self, id: &str, name: &str, input: Option<String>) {
+        if let Some(existing) = self.tool_calls.iter_mut().find(|t| t.id == id) {
+            existing.name = name.to_owned();
+            if input.is_some() {
+                existing.input = input;
+            }
+            existing.status = "running".to_owned();
+        } else {
+            self.tool_calls.push(AiToolCallEntry {
+                id: id.to_owned(),
+                name: name.to_owned(),
+                input,
+                status: "running".to_owned(),
+            });
+        }
+    }
+
+    pub fn record_tool_update(
+        &mut self,
+        id: &str,
+        name: Option<&str>,
+        input: Option<String>,
+        status: &str,
+    ) {
+        if let Some(existing) = self.tool_calls.iter_mut().find(|t| t.id == id) {
+            if let Some(n) = name {
+                existing.name = n.to_owned();
+            }
+            if input.is_some() {
+                existing.input = input;
+            }
+            existing.status = status.to_owned();
+        } else if let Some(n) = name {
+            self.tool_calls.push(AiToolCallEntry {
+                id: id.to_owned(),
+                name: n.to_owned(),
+                input,
+                status: status.to_owned(),
+            });
+        }
+    }
+
+    pub fn finalize_open_tools(&mut self, failed: bool) {
+        for tool in &mut self.tool_calls {
+            if tool.status == "running" {
+                tool.status = if failed { "error".to_owned() } else { "done".to_owned() };
+            }
+        }
+    }
+}
+
+fn summarize_tool_input_json(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let val = serde_json::from_str::<Value>(trimmed).ok()?;
+    let obj = val.as_object()?;
+    for key in ["command", "cmd", "file_path", "path", "pattern", "query", "url", "description"] {
+        if let Some(s) = obj.get(key).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+            let compact: String = s.split_whitespace().collect::<Vec<_>>().join(" ");
+            let truncated: String = compact.chars().take(120).collect();
+            return Some(if compact.chars().count() > 120 {
+                format!("{truncated}…")
+            } else {
+                truncated
+            });
+        }
+    }
+    None
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum ParsedLineAction {
     Delta(String),
+    Thinking(String),
+    ToolStart {
+        id: String,
+        name: String,
+        input: Option<String>,
+    },
+    ToolUpdate {
+        id: String,
+        name: Option<String>,
+        input: Option<String>,
+        status: String,
+    },
     Status(String),
     Error(String),
     None,
@@ -877,10 +997,23 @@ pub fn parse_stream_line(
                 "item.started" | "item.updated" => {
                     if let Some(item) = val.get("item") {
                         let itype = item.get("type").and_then(Value::as_str).unwrap_or("");
+                        let item_id = item
+                            .get("id")
+                            .and_then(Value::as_str)
+                            .unwrap_or("codex-cmd")
+                            .to_owned();
                         if itype == "command_execution" {
-                            if let Some(cmd) = item.get("command").and_then(Value::as_str) {
-                                return ParsedLineAction::Status(format!("Running: {cmd}"));
-                            }
+                            let cmd = item
+                                .get("command")
+                                .and_then(Value::as_str)
+                                .map(|s| s.chars().take(120).collect::<String>());
+                            state.record_tool_start(&item_id, "Shell", cmd.clone());
+                            state.need_paragraph_break = true;
+                            return ParsedLineAction::ToolStart {
+                                id: item_id,
+                                name: "Shell".to_owned(),
+                                input: cmd,
+                            };
                         }
                     }
                     ParsedLineAction::None
@@ -888,7 +1021,39 @@ pub fn parse_stream_line(
                 "item.completed" => {
                     if let Some(item) = val.get("item") {
                         let itype = item.get("type").and_then(Value::as_str).unwrap_or("");
-                        if itype == "agent_message" || itype == "message" {
+                        let item_id = item
+                            .get("id")
+                            .and_then(Value::as_str)
+                            .unwrap_or("codex-cmd")
+                            .to_owned();
+                        if itype == "reasoning" {
+                            if let Some(text) = item.get("text").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                                let chunk = if state.thinking.is_empty() {
+                                    text.to_owned()
+                                } else {
+                                    format!("\n{text}")
+                                };
+                                state.thinking.push_str(&chunk);
+                                return ParsedLineAction::Thinking(chunk);
+                            }
+                        } else if itype == "command_execution" {
+                            let cmd = item
+                                .get("command")
+                                .and_then(Value::as_str)
+                                .map(|s| s.chars().take(120).collect::<String>());
+                            let failed = item
+                                .get("exit_code")
+                                .and_then(Value::as_i64)
+                                .is_some_and(|c| c != 0);
+                            let status = if failed { "error" } else { "done" }.to_owned();
+                            state.record_tool_update(&item_id, Some("Shell"), cmd.clone(), &status);
+                            return ParsedLineAction::ToolUpdate {
+                                id: item_id,
+                                name: Some("Shell".to_owned()),
+                                input: cmd,
+                                status,
+                            };
+                        } else if itype == "agent_message" || itype == "message" {
                             if let Some(text) = item.get("text").and_then(Value::as_str) {
                                 if !text.is_empty() {
                                     let chunk = if state.accumulated.is_empty() {
@@ -897,6 +1062,7 @@ pub fn parse_stream_line(
                                         format!("\n\n{text}")
                                     };
                                     state.emitted_any_delta = true;
+                                    state.need_paragraph_break = false;
                                     state.accumulated.push_str(&chunk);
                                     return ParsedLineAction::Delta(chunk);
                                 }
@@ -950,21 +1116,141 @@ pub fn parse_stream_line(
                             state.usage = Some(u);
                         }
                     }
-                    if let Some(text) = val
-                        .pointer("/event/delta/text")
+                    let ev_type = val
+                        .pointer("/event/type")
                         .and_then(Value::as_str)
-                    {
-                        if !text.is_empty() {
-                            state.emitted_any_delta = true;
-                            state.accumulated.push_str(text);
-                            return ParsedLineAction::Delta(text.to_owned());
+                        .unwrap_or("");
+                    match ev_type {
+                        "content_block_start" => {
+                            let cb_type = val
+                                .pointer("/event/content_block/type")
+                                .and_then(Value::as_str)
+                                .unwrap_or("");
+                            if cb_type == "tool_use" {
+                                let tool_id = val
+                                    .pointer("/event/content_block/id")
+                                    .and_then(Value::as_str)
+                                    .map(str::to_owned)
+                                    .unwrap_or_else(|| format!("tool-{}", state.tool_calls.len() + 1));
+                                let tool_name = val
+                                    .pointer("/event/content_block/name")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("Tool")
+                                    .to_owned();
+                                state.active_tool_id = Some(tool_id.clone());
+                                state.active_tool_name = Some(tool_name.clone());
+                                state.active_tool_input_json.clear();
+                                state.need_paragraph_break = true;
+                                state.record_tool_start(&tool_id, &tool_name, None);
+                                return ParsedLineAction::ToolStart {
+                                    id: tool_id,
+                                    name: tool_name,
+                                    input: None,
+                                };
+                            }
+                        }
+                        "content_block_delta" => {
+                            if let Some(thinking) = val
+                                .pointer("/event/delta/thinking")
+                                .and_then(Value::as_str)
+                            {
+                                if !thinking.is_empty() {
+                                    state.thinking.push_str(thinking);
+                                    return ParsedLineAction::Thinking(thinking.to_owned());
+                                }
+                            }
+                            if let Some(partial) = val
+                                .pointer("/event/delta/partial_json")
+                                .and_then(Value::as_str)
+                            {
+                                if state.active_tool_id.is_some()
+                                    && state.active_tool_input_json.len() < 4096
+                                {
+                                    state.active_tool_input_json.push_str(partial);
+                                }
+                                return ParsedLineAction::None;
+                            }
+                            if let Some(text) = val
+                                .pointer("/event/delta/text")
+                                .and_then(Value::as_str)
+                            {
+                                if !text.is_empty() {
+                                    let chunk = if state.need_paragraph_break
+                                        && !state.accumulated.is_empty()
+                                        && !state.accumulated.ends_with('\n')
+                                    {
+                                        format!("\n\n{text}")
+                                    } else {
+                                        text.to_owned()
+                                    };
+                                    state.need_paragraph_break = false;
+                                    state.emitted_any_delta = true;
+                                    state.accumulated.push_str(&chunk);
+                                    return ParsedLineAction::Delta(chunk);
+                                }
+                            }
+                        }
+                        "content_block_stop" => {
+                            if let Some(tool_id) = state.active_tool_id.take() {
+                                let tool_name = state.active_tool_name.take();
+                                let summary = summarize_tool_input_json(&state.active_tool_input_json);
+                                state.active_tool_input_json.clear();
+                                if summary.is_some() {
+                                    state.record_tool_update(
+                                        &tool_id,
+                                        tool_name.as_deref(),
+                                        summary.clone(),
+                                        "running",
+                                    );
+                                    return ParsedLineAction::ToolUpdate {
+                                        id: tool_id,
+                                        name: tool_name,
+                                        input: summary,
+                                        status: "running".to_owned(),
+                                    };
+                                }
+                            }
+                        }
+                        _ => {
+                            // Backwards-compatible fallback when event.type is omitted in synthetic tests
+                            if let Some(text) = val
+                                .pointer("/event/delta/text")
+                                .and_then(Value::as_str)
+                            {
+                                if !text.is_empty() {
+                                    state.emitted_any_delta = true;
+                                    state.accumulated.push_str(text);
+                                    return ParsedLineAction::Delta(text.to_owned());
+                                }
+                            }
+                            if let Some(tool_name) = val
+                                .pointer("/event/content_block/name")
+                                .and_then(Value::as_str)
+                            {
+                                return ParsedLineAction::Status(format!("Using tool: {tool_name}"));
+                            }
                         }
                     }
-                    if let Some(tool_name) = val
-                        .pointer("/event/content_block/name")
-                        .and_then(Value::as_str)
-                    {
-                        return ParsedLineAction::Status(format!("Using tool: {tool_name}"));
+                    ParsedLineAction::None
+                }
+                "user" => {
+                    // Claude Code emits `type: "user"` carrying `tool_result` blocks when a tool finishes!
+                    if let Some(blocks) = val.pointer("/message/content").and_then(Value::as_array) {
+                        for b in blocks {
+                            if b.get("type").and_then(Value::as_str) == Some("tool_result") {
+                                if let Some(tid) = b.get("tool_use_id").and_then(Value::as_str) {
+                                    let is_err = b.get("is_error").and_then(Value::as_bool).unwrap_or(false);
+                                    let status = if is_err { "error" } else { "done" }.to_owned();
+                                    state.record_tool_update(tid, None, None, &status);
+                                    return ParsedLineAction::ToolUpdate {
+                                        id: tid.to_owned(),
+                                        name: None,
+                                        input: None,
+                                        status,
+                                    };
+                                }
+                            }
+                        }
                     }
                     ParsedLineAction::None
                 }
@@ -1070,6 +1356,16 @@ pub fn parse_stream_line(
                             state.last_error = Some(err.to_owned());
                             return ParsedLineAction::Error(err.to_owned());
                         }
+                        if let Some(thought) = su
+                            .get("thought_delta")
+                            .or_else(|| su.get("thinking_delta"))
+                            .and_then(Value::as_str)
+                        {
+                            if !thought.is_empty() {
+                                state.thinking.push_str(thought);
+                                return ParsedLineAction::Thinking(thought.to_owned());
+                            }
+                        }
                         if let Some(delta) = su.get("text_delta").and_then(Value::as_str) {
                             if !delta.is_empty() {
                                 state.emitted_any_delta = true;
@@ -1086,7 +1382,31 @@ pub fn parse_stream_line(
                                 .or_else(|| su.get("name"))
                                 .and_then(Value::as_str)
                             {
-                                return ParsedLineAction::Status(format!("Running: {tool}"));
+                                let tid = su
+                                    .get("step_id")
+                                    .or_else(|| su.get("id"))
+                                    .and_then(Value::as_str)
+                                    .map(str::to_owned)
+                                    .unwrap_or_else(|| format!("agy-{}", state.tool_calls.len() + 1));
+                                let done = su
+                                    .get("status")
+                                    .and_then(Value::as_str)
+                                    .is_some_and(|s| matches!(s, "done" | "completed" | "success"));
+                                if done {
+                                    state.record_tool_update(&tid, Some(tool), None, "done");
+                                    return ParsedLineAction::ToolUpdate {
+                                        id: tid,
+                                        name: Some(tool.to_owned()),
+                                        input: None,
+                                        status: "done".to_owned(),
+                                    };
+                                }
+                                state.record_tool_start(&tid, tool, None);
+                                return ParsedLineAction::ToolStart {
+                                    id: tid,
+                                    name: tool.to_owned(),
+                                    input: None,
+                                };
                             }
                         }
                     }
@@ -1184,7 +1504,14 @@ pub fn parse_stream_line(
                     }
                     if let Some(ame) = val.get("assistantMessageEvent") {
                         let ame_type = ame.get("type").and_then(Value::as_str).unwrap_or("");
-                        if ame_type == "text_delta" {
+                        if ame_type == "thinking_delta" {
+                            if let Some(delta) = ame.get("delta").and_then(Value::as_str) {
+                                if !delta.is_empty() {
+                                    state.thinking.push_str(delta);
+                                    return ParsedLineAction::Thinking(delta.to_owned());
+                                }
+                            }
+                        } else if ame_type == "text_delta" {
                             if let Some(delta) = ame.get("delta").and_then(Value::as_str) {
                                 if !delta.is_empty() {
                                     state.last_error = None;
@@ -1958,11 +2285,23 @@ pub fn build_full_prompt(
     };
 
     parts.push(format!(
-        "[Aexus-Note Assistant Context]\n\
-         You are assisting the user inside Aexus-Note.\n\
+        "[Aexus-Note Assistant Context — Full CLI-Complete Workspace]\n\
+         You are assisting the user inside Aexus-Note. Aexus-Note is 100% CLI-complete via `\"$AEXUS_BIN\"` (pointing to `{aexus_bin_hint}`) or `aexus` (targeting active workspace `$AEXUS_DB_PATH`). NEVER invoke the desktop GUI binary `Aexus-Note`.\n\
          {perm_summary}\n\
-         CLI tool: invoke `\"$AEXUS_BIN\"` (pointing to `{aexus_bin_hint}`) or `aexus` (targeting active workspace `$AEXUS_DB_PATH`).\n\
-         Useful commands (always prefer `--json` for structured output): `aexus status --json`, `aexus search <query> --json`, `aexus note list --json`, `aexus note get <UUID> --format md`, `aexus note create --title ... --body ...`, `aexus note update <UUID> --body ...`, `aexus canvas list --json`, `aexus canvas get <UUID> --format code`, `aexus topology list --json`, `aexus pages tree --json`."
+         Full workspace capabilities via `\"$AEXUS_BIN\"` (always prefer `--json`, run `\"$AEXUS_BIN\" <cmd> --help` for full flags):\n\
+         - **Inspect & Search**: `aexus status --json`, `aexus search <query> --json`, `aexus note list --json`, `aexus note get <UUID> --format json|md`, `aexus attachment list --note <UUID> --json`, `aexus attachment preview <ATT_UUID> --out <PATH>`.\n\
+         - **Rich Note Editing (text, colors, highlights, image resize, tables, databases, visual links at ANY position)**:\n\
+           1) Read full structured JSON: `aexus note get <UUID> --format json` -> edit `document.segments` -> save via `aexus note update <UUID> --document -` (stdin JSON).\n\
+           2) **Resize any embedded image**: edit its `attachment` segment's `displayWidth` (integer px, e.g. `280`..`1000`) and `displaySize` (`\"small\"` or `\"large\"`).\n\
+           3) **Edit text & colors**: in `richText` segment `paragraphs[].runs[]`, set `text`, `textColorHex` (e.g. `\"#D93025\"`), `highlight` / `highlightHex`, `bold`, `italic`, `underline`, `strikethrough`, `inlineCode`, `fontSizeDelta`.\n\
+           4) **Insert blocks anywhere**: insert/reorder segments in `document.segments` (`richText`, `table`, `latex`, `callout`/`noteBlocks`, `database`: `{{\"database\":{{\"id\":\"<NEW_UUID>\",\"databaseId\":\"<DB_UUID>\"}}}}`, `visualLink`: `{{\"visualLink\":{{\"id\":\"<NEW_UUID>\",\"targetKind\":\"pad\"|\"note\"|\"map\"|\"diagram\",\"targetId\":\"<UUID>\",\"title\":\"...\",\"displayMode\":\"card\"|\"inline\"|\"text\"}}}}`).\n\
+         - **Databases (create & edit)**: `aexus workspace db-list|db-create|db-update|db-items|db-item-add|db-item-update|db-item-move|db-item-delete|db-subtask|db-view` — then embed into any Note via a `database` segment.\n\
+         - **Pads, Diagrams & Binding Note Image/Text Elements to Pads**:\n\
+           1) Create/draw Pads: `aexus canvas create --kind diagram --pad-kind drawio|code --title \"...\" [--diagram-type sequence|architecture|dfd|mindmap|flowchart|class|er|state|c4|plantuml|graphviz|d2|markdown|svg|usecase] [--code \"...\"]` and `aexus canvas update <PAD_UUID> --code \"...\"|--xml <PATH>|--dsl <PATH>`.\n\
+           2) Pair Pad with Note: `aexus rpc --operation canvas.pair.set --payload '{{\"diagramId\":\"<PAD_UUID>\",\"noteId\":\"<NOTE_UUID>\"}}'`.\n\
+           3) Inspect Pad cells: `aexus rpc --operation canvas.cells.list --payload '{{\"diagramId\":\"<PAD_UUID>\"}}'`.\n\
+           4) Bind a Note image (`elementKind\":\"image\"`, `elementId\":\"<attachment_segment_id>\"`) or text paragraph (`elementKind\":\"text\"`, `elementId\":\"<paragraph_id>\"`) to a Pad cell/sub-diagram: `aexus rpc --operation canvas.elementBinding.set --payload '{{\"diagramId\":\"<PAD_UUID>\",\"noteId\":\"<NOTE_UUID>\",\"elementKind\":\"image\",\"elementId\":\"<SEGMENT_ID>\",\"elementLabel\":\"...\",\"pageId\":\"...\",\"cellId\":\"...\"}}'`.\n\
+         - **Maps, Folders, Tags, Links & Raw RPC**: `aexus topology`, `aexus folder`, `aexus tag`, `aexus link`, `aexus pages`, `aexus rpc --operation <OP> --payload <JSON>`."
     ));
 
     // 2. Permission block notice (if Layer-1 Context Gate blocked the open page)
@@ -2067,8 +2406,13 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
         let cancelled = run_handle.cancelled.clone();
         let child_arc = run_handle.child.clone();
 
-        // RAII guard ensures `unregister_if_matches` executes on EVERY return or panic path.
-        let _run_lease = RunLease::new(args.tracker.clone(), session_id.clone(), run_id);
+        // RAII guard ensures `unregister_if_matches` and cross-process `.active` marker cleanup run on EVERY exit/panic path.
+        let _run_lease = RunLease::new(
+            args.tracker.clone(),
+            args.data_root.clone(),
+            session_id.clone(),
+            run_id,
+        );
 
         let finalize_ctx = FinalizeOwnerCheck {
             tracker: args.tracker.clone(),
@@ -2091,6 +2435,10 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
                 kind: "status".to_owned(),
                 text: Some(format!("Starting {}...", args.engine.name)),
                 error: None,
+                tool_id: None,
+                tool_name: None,
+                tool_input: None,
+                tool_status: None,
                 external_session_id: None,
                 usage: None,
             },
@@ -2127,7 +2475,7 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
 
         // Layer-2 Real CLI Guard Wrapper
         let (db_path, att_path) = read_workspace_paths(&args.store);
-        let before_version = read_data_version(&args.store);
+        let mut last_seen_version = read_data_version(&args.store);
         let real_aexus = resolve_aexus_bin();
 
         let guard = match CliGuardSession::create(&args.policy, real_aexus, db_path, att_path) {
@@ -2200,6 +2548,13 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
         }
         for (k, v) in guard.build_env() {
             cmd.env(k, v);
+        }
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            // Spawn CLI in its own process group so cancelling/retrying kills the CLI AND all tool subshells.
+            cmd.process_group(0);
         }
 
         #[cfg(target_os = "windows")]
@@ -2275,10 +2630,89 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
                                 kind: "delta".to_owned(),
                                 text: Some(text),
                                 error: None,
+                                tool_id: None,
+                                tool_name: None,
+                                tool_input: None,
+                                tool_status: None,
                                 external_session_id: parse_state.external_session_id.clone(),
                                 usage: parse_state.usage.clone(),
                             },
                         );
+                    }
+                    ParsedLineAction::Thinking(thinking_text) => {
+                        emit_stream(
+                            &args.app,
+                            AiStreamEvent {
+                                session_id: session_id.clone(),
+                                message_id: message_id.clone(),
+                                kind: "thinking".to_owned(),
+                                text: Some(thinking_text),
+                                error: None,
+                                tool_id: None,
+                                tool_name: None,
+                                tool_input: None,
+                                tool_status: None,
+                                external_session_id: parse_state.external_session_id.clone(),
+                                usage: parse_state.usage.clone(),
+                            },
+                        );
+                    }
+                    ParsedLineAction::ToolStart { id, name, input } => {
+                        emit_stream(
+                            &args.app,
+                            AiStreamEvent {
+                                session_id: session_id.clone(),
+                                message_id: message_id.clone(),
+                                kind: "tool".to_owned(),
+                                text: Some(match &input {
+                                    Some(inp) => format!("{name}: {inp}"),
+                                    None => format!("Using {name}…"),
+                                }),
+                                error: None,
+                                tool_id: Some(id),
+                                tool_name: Some(name),
+                                tool_input: input,
+                                tool_status: Some("running".to_owned()),
+                                external_session_id: parse_state.external_session_id.clone(),
+                                usage: parse_state.usage.clone(),
+                            },
+                        );
+                    }
+                    ParsedLineAction::ToolUpdate {
+                        id,
+                        name,
+                        input,
+                        status,
+                    } => {
+                        let completed_tool = status == "done";
+                        emit_stream(
+                            &args.app,
+                            AiStreamEvent {
+                                session_id: session_id.clone(),
+                                message_id: message_id.clone(),
+                                kind: "tool".to_owned(),
+                                text: input.clone(),
+                                error: None,
+                                tool_id: Some(id),
+                                tool_name: name,
+                                tool_input: input,
+                                tool_status: Some(status),
+                                external_session_id: parse_state.external_session_id.clone(),
+                                usage: parse_state.usage.clone(),
+                            },
+                        );
+                        // Live workspace sync mid-turn: immediately refresh open Notes/Databases/Pads
+                        // as soon as a CLI tool call mutates the SQLite store!
+                        if completed_tool
+                            && args.policy.allow_cli_write
+                            && args.policy.mode != PermissionMode::Readonly
+                        {
+                            let after_ver = read_data_version(&args.store);
+                            if after_ver.is_some() && after_ver != last_seen_version {
+                                last_seen_version = after_ver;
+                                events::changed(&args.app, "ai.session.sync", None);
+                            }
+                        }
                     }
                     ParsedLineAction::Status(status_text) => {
                         emit_stream(
@@ -2289,6 +2723,10 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
                                 kind: "status".to_owned(),
                                 text: Some(status_text),
                                 error: None,
+                                tool_id: None,
+                                tool_name: None,
+                                tool_input: None,
+                                tool_status: None,
                                 external_session_id: parse_state.external_session_id.clone(),
                                 usage: None,
                             },
@@ -2316,14 +2754,15 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
         // Notify frontend if the AI CLI mutated the underlying SQLite workspace
         if args.policy.allow_cli_write && args.policy.mode != PermissionMode::Readonly {
             let after_version = read_data_version(&args.store);
-            if before_version.is_some() && after_version != before_version {
+            if after_version.is_some() && after_version != last_seen_version {
                 events::changed(&args.app, "ai.session.sync", None);
             }
         }
 
         let active_model_owned = args.session_snapshot.model.clone();
+        let parsed_usage_snapshot = parse_state.usage.clone();
         let build_final_usage = |output_text: &str| -> AiSessionUsage {
-            if let Some(mut u) = parse_state.usage.clone() {
+            if let Some(mut u) = parsed_usage_snapshot.clone() {
                 if u.context_window == 0 {
                     u.context_window = context_window_hint;
                 }
@@ -2350,19 +2789,32 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
             }
         };
 
+        let persisted_thinking = {
+            let trimmed = parse_state.thinking.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_owned())
+            }
+        };
+
         if was_cancelled {
+            parse_state.finalize_open_tools(true);
+            let persisted_tools = (!parse_state.tool_calls.is_empty()).then(|| parse_state.tool_calls.clone());
             let content = if final_content.is_empty() {
                 "*(已停止生成)*".to_owned()
             } else {
                 final_content
             };
             let usage = build_final_usage(&content);
-            match finalize_session_message(
+            match finalize_session_message_with_trace(
                 &args.data_root,
                 &session_id,
                 &message_id,
                 &content,
                 "cancelled",
+                persisted_thinking,
+                persisted_tools,
                 parse_state.external_session_id.clone(),
                 Some(usage.clone()),
                 &finalize_ctx,
@@ -2375,6 +2827,10 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
                         kind: "done".to_owned(),
                         text: Some(content),
                         error: None,
+                        tool_id: None,
+                        tool_name: None,
+                        tool_input: None,
+                        tool_status: None,
                         external_session_id: if wrote_meta { parse_state.external_session_id } else { None },
                         usage: if wrote_meta { Some(usage) } else { None },
                     },
@@ -2387,6 +2843,10 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
                         kind: "error".to_owned(),
                         text: None,
                         error: Some(format!("Failed to persist cancelled AI turn: {persist_err}")),
+                        tool_id: None,
+                        tool_name: None,
+                        tool_input: None,
+                        tool_status: None,
                         external_session_id: None,
                         usage: None,
                     },
@@ -2397,6 +2857,8 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
 
         let succeeded = exit_status.is_some_and(|s| s.success());
         if !succeeded || parse_state.last_error.is_some() {
+            parse_state.finalize_open_tools(true);
+            let persisted_tools = (!parse_state.tool_calls.is_empty()).then(|| parse_state.tool_calls.clone());
             let code_str = exit_status
                 .and_then(|s| s.code())
                 .map(|c| format!("exit code {c}"))
@@ -2427,12 +2889,14 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
                 None
             };
 
-            match finalize_session_message(
+            match finalize_session_message_with_trace(
                 &args.data_root,
                 &session_id,
                 &message_id,
                 &persisted_content,
                 "error",
+                persisted_thinking,
+                persisted_tools,
                 parse_state.external_session_id.clone(),
                 usage.clone(),
                 &finalize_ctx,
@@ -2445,6 +2909,10 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
                         kind: "error".to_owned(),
                         text: None,
                         error: Some(err_msg),
+                        tool_id: None,
+                        tool_name: None,
+                        tool_input: None,
+                        tool_status: None,
                         external_session_id: if wrote_meta { parse_state.external_session_id } else { None },
                         usage: if wrote_meta { usage } else { None },
                     },
@@ -2457,6 +2925,10 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
                         kind: "error".to_owned(),
                         text: None,
                         error: Some(format!("{err_msg}\n\n(Also failed to persist session: {persist_err})")),
+                        tool_id: None,
+                        tool_name: None,
+                        tool_input: None,
+                        tool_status: None,
                         external_session_id: None,
                         usage: None,
                     },
@@ -2464,6 +2936,9 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
             }
             return;
         }
+
+        parse_state.finalize_open_tools(false);
+        let persisted_tools = (!parse_state.tool_calls.is_empty()).then(|| parse_state.tool_calls.clone());
 
         let persisted_text = if final_content.is_empty() {
             let trimmed_err = stderr_text.trim();
@@ -2478,12 +2953,14 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
 
         let final_usage = build_final_usage(&persisted_text);
 
-        match finalize_session_message(
+        match finalize_session_message_with_trace(
             &args.data_root,
             &session_id,
             &message_id,
             &persisted_text,
             "done",
+            persisted_thinking,
+            persisted_tools,
             parse_state.external_session_id.clone(),
             Some(final_usage.clone()),
             &finalize_ctx,
@@ -2496,6 +2973,10 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
                     kind: "done".to_owned(),
                     text: Some(persisted_text),
                     error: None,
+                    tool_id: None,
+                    tool_name: None,
+                    tool_input: None,
+                    tool_status: None,
                     external_session_id: if wrote_meta { parse_state.external_session_id } else { None },
                     usage: if wrote_meta { Some(final_usage) } else { None },
                 },
@@ -2508,6 +2989,10 @@ pub fn spawn_ai_turn(args: SpawnTurnArgs) {
                     kind: "error".to_owned(),
                     text: None,
                     error: Some(format!("Failed to persist AI turn to disk: {persist_err}")),
+                    tool_id: None,
+                    tool_name: None,
+                    tool_input: None,
+                    tool_status: None,
                     external_session_id: None,
                     usage: None,
                 },
@@ -2541,6 +3026,10 @@ fn emit_early_cancel(
                 kind: "done".to_owned(),
                 text: Some("*(已停止生成)*".to_owned()),
                 error: None,
+                tool_id: None,
+                tool_name: None,
+                tool_input: None,
+                tool_status: None,
                 external_session_id: None,
                 usage: None,
             },
@@ -2553,6 +3042,10 @@ fn emit_early_cancel(
                 kind: "error".to_owned(),
                 text: None,
                 error: Some(format!("Failed to persist cancelled AI turn: {persist_err}")),
+                tool_id: None,
+                tool_name: None,
+                tool_input: None,
+                tool_status: None,
                 external_session_id: None,
                 usage: None,
             },
@@ -2589,6 +3082,10 @@ fn emit_early_error(
             kind: "error".to_owned(),
             text: None,
             error: Some(final_err),
+            tool_id: None,
+            tool_name: None,
+            tool_input: None,
+            tool_status: None,
             external_session_id: None,
             usage: None,
         },
@@ -2618,6 +3115,33 @@ pub(crate) fn finalize_session_message(
     usage: Option<AiSessionUsage>,
     owner_check: &FinalizeOwnerCheck,
 ) -> Result<bool, String> {
+    finalize_session_message_with_trace(
+        root,
+        session_id,
+        message_id,
+        content,
+        status,
+        None,
+        None,
+        external_session_id,
+        usage,
+        owner_check,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn finalize_session_message_with_trace(
+    root: &PathBuf,
+    session_id: &str,
+    message_id: &str,
+    content: &str,
+    status: &str,
+    thinking: Option<String>,
+    tool_calls: Option<Vec<AiToolCallEntry>>,
+    external_session_id: Option<String>,
+    usage: Option<AiSessionUsage>,
+    owner_check: &FinalizeOwnerCheck,
+) -> Result<bool, String> {
     let mut candidate_wrote_metadata = false;
     mutate_session(root, session_id, |session| {
         let same_owner = owner_check.tracker.is_active_run(session_id, owner_check.run_id)
@@ -2637,11 +3161,19 @@ pub(crate) fn finalize_session_message(
         if let Some(msg) = session.messages.iter_mut().find(|m| m.id == message_id) {
             msg.content = content.to_owned();
             msg.status = Some(status.to_owned());
+            if thinking.is_some() {
+                msg.thinking = thinking;
+            }
+            if tool_calls.is_some() {
+                msg.tool_calls = tool_calls;
+            }
         } else {
             session.messages.push(AiMessage {
                 id: message_id.to_owned(),
                 role: "assistant".to_owned(),
                 content: content.to_owned(),
+                thinking,
+                tool_calls,
                 engine_id: Some(session.engine_id.clone()),
                 model: session.model.clone(),
                 effort: session.effort.clone(),
